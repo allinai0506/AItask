@@ -18,6 +18,7 @@ import { TaskSchedulingSkill } from './skills/taskSchedulingSkill';
 export function createHAFlowApp(options?: {
   dbPath?: string;
   llmClient?: EnterpriseLLMClient;
+  fetchImpl?: typeof fetch;
 }) {
   const db = new HAFlowDatabase(options?.dbPath);
   const llm = options?.llmClient || defaultLLMClient;
@@ -27,12 +28,21 @@ export function createHAFlowApp(options?: {
   const schedulingSkill = new TaskSchedulingSkill(db, llm, security);
   const runtime = new ExecutionRuntimeAndMasterAgent(db, llm, schedulingSkill, security);
   const riskMonitor = new AutomatedRiskMonitor(db, security);
-  const connectorManager = new ConnectorManager(db, fieldCollection, txManager, security);
+  const connectorManager = new ConnectorManager(db, fieldCollection, txManager, security, {
+    fetchImpl: options?.fetchImpl,
+  });
   const workflowEngine = new WorkflowEngine(db, connectorManager, security);
   const analytics = new AnalyticsService(db, llm);
 
   const app = express();
-  app.use(express.json({ limit: '4mb' }));
+  app.use(
+    express.json({
+      limit: '4mb',
+      verify: (req, _res, buf) => {
+        (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8');
+      },
+    })
+  );
 
   const api = express.Router();
 

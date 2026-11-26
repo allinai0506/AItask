@@ -14,9 +14,30 @@ import {
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { apiRequest } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
 import { ConnectorProtocol, WorkflowDefinition, WorkflowNode, WorkflowNodeType } from '../../types/domain';
+
+interface ConnectorDiagnostic {
+  id: string;
+  code: string;
+  authScheme: string;
+  isIntranetSystem: boolean;
+  credentialCheck: {
+    ready: boolean;
+    productionVerified: boolean;
+    missingEnvVars: string[];
+    hasWebhookSecret: boolean;
+    detail: string;
+  };
+  urlPolicy: {
+    allowed: boolean;
+    targetType: string;
+    matchedRule?: string;
+    reason: string;
+  };
+}
 
 type IntegrationTab = 'connectors' | 'workflows' | 'mapping' | 'transactions';
 
@@ -58,6 +79,26 @@ export function IntegrationsView() {
   const [tab, setTab] = useState<IntegrationTab>('connectors');
   const [selectedSourceId, setSelectedSourceId] = useState(sources[0]?.id || 'src-dingtalk');
   const selectedSource = sources.find((s) => s.id === selectedSourceId) || sources[0];
+  const [diagnostics, setDiagnostics] = useState<Record<string, ConnectorDiagnostic>>({});
+
+  useEffect(() => {
+    let active = true;
+    apiRequest<{ connectors: ConnectorDiagnostic[] }>('/connectors/diagnostics')
+      .then((res) => {
+        if (!active) return;
+        const map: Record<string, ConnectorDiagnostic> = {};
+        for (const item of res.connectors || []) map[item.id] = item;
+        setDiagnostics(map);
+      })
+      .catch(() => {
+        // Non-blocking diagnostics load
+      });
+    return () => {
+      active = false;
+    };
+  }, [sources]);
+
+  const selectedDiag = selectedSource ? diagnostics[selectedSource.id] : undefined;
 
   // Mapping Test Bench State
   const [samplePayload, setSamplePayload] = useState(
@@ -315,6 +356,27 @@ export function IntegrationsView() {
                 </div>
               </div>
 
+              {selectedDiag && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs bg-slate-50 border border-slate-200 rounded-md p-3">
+                  <div>
+                    <div className="text-slate-500 font-medium">厂商认证与验签机制</div>
+                    <div className="font-mono text-slate-800 mt-0.5 break-all">{selectedDiag.authScheme}</div>
+                    <div className="text-[11px] text-slate-500 mt-1">
+                      网络边界：{selectedDiag.isIntranetSystem ? '企业内网系统（支持 CONNECTOR_INTRANET_ALLOWLIST 白名单）' : '公网 SaaS 平台'} · 生产联调状态：
+                      <span className={selectedDiag.credentialCheck.productionVerified ? 'text-emerald-700 font-semibold' : 'text-amber-700 font-semibold'}>
+                        {selectedDiag.credentialCheck.productionVerified ? '已通过实时联调验证' : '尚未完成生产联调验证'}
+                      </span>
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-500 font-medium">出站地址与内网白名单策略</div>
+                    <div className={`mt-0.5 font-medium ${selectedDiag.urlPolicy.allowed ? 'text-emerald-700' : 'text-amber-700'}`}>
+                      {selectedDiag.urlPolicy.reason}
+                    </div>
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
                 <div>
                   <label className="block text-slate-600 mb-1 font-medium">接入协议类型</label>
@@ -333,7 +395,7 @@ export function IntegrationsView() {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-slate-600 mb-1 font-medium">入站 Webhook 端点</label>
+                  <label className="block text-slate-600 mb-1 font-medium">入站 Webhook 端点（支持厂商加密验签）</label>
                   <div className="px-2.5 py-1.5 border border-slate-200 rounded bg-slate-50 font-mono text-slate-700 truncate">
                     POST /api/webhooks/{selectedSource.code || selectedSource.id}
                   </div>

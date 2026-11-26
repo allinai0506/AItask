@@ -3,7 +3,11 @@ import { Priority, Project, Source, WorkItem, WorkItemStatus } from '../../src/t
 import { ExecutionRuntimeAndMasterAgent } from '../agents/executionRuntime';
 import { AutomatedRiskMonitor } from '../agents/riskMonitor';
 import { AnalyticsService } from '../analytics/analyticsService';
-import { ConnectorManager, WorkflowEngine } from '../connectors/connectorAndWorkflowEngine';
+import {
+  ConnectorManager,
+  WebhookSignatureError,
+  WorkflowEngine,
+} from '../connectors/connectorAndWorkflowEngine';
 import { executeFieldMapping, TransactionManager } from '../connectors/mappingAndTransaction';
 import { HAFlowDatabase } from '../db/database';
 import { nowTimestamp, todayIso } from '../db/seedBootstrap';
@@ -29,6 +33,14 @@ export interface RouteServices {
 }
 
 export function handleRouteError(err: unknown, res: express.Response) {
+  if (err instanceof WebhookSignatureError) {
+    res.status(401).json({
+      error: err.message,
+      code: 'WEBHOOK_SIGNATURE_INVALID',
+      algorithm: err.algorithm,
+    });
+    return;
+  }
   if (err instanceof LLMConfigurationError) {
     res.status(503).json({ error: err.message, code: 'LLM_NOT_CONFIGURED' });
     return;
@@ -77,7 +89,14 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
     }
   });
 
-  // ---- Connectors, Mapping Engine & Webhooks ----
+  // ---- Connectors, Adapters, Mapping Engine & Webhooks ----
+  router.get('/connectors/diagnostics', security.requireAuth, (_req, res) => {
+    res.json({
+      connectors: connectorManager.getDiagnostics(),
+      adapters: connectorManager.listSupportedAdapters(),
+    });
+  });
+
   router.post('/connectors/:id/test-mapping', security.requireAuth, (req, res) => {
     try {
       const source = db.getSources().find((s) => s.id === req.params.id || s.code === req.params.id);
@@ -156,15 +175,51 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
     }
   );
 
-  router.post('/webhooks/:connectorCode', security.requireAuth, async (req, res) => {
+  router.post(
+    '/connectors/:id/send-message',
+    security.requireAuth,
+    security.requirePermission('connector:manage'),
+    async (req, res) => {
+      try {
+        const result = await connectorManager.sendOutboundMessage({
+          connectorId: req.params.id,
+          entityId: String(req.body.entityId || 'MSG-TEST'),
+          title: req.body.title ? String(req.body.title) : undefined,
+          status: String(req.body.status || '催办通知'),
+          summary: String(req.body.summary || '请及时处理关联工作事项'),
+          recipient: req.body.recipient ? String(req.body.recipient) : undefined,
+          idempotencyKey: req.headers['idempotency-key'] as string | undefined,
+          simulateFailure: Boolean(req.body.simulateFailure),
+          actorId: req.auth!.user.id,
+          actorName: req.auth!.user.name,
+        });
+        res.json(result);
+      } catch (err) {
+        handleRouteError(err, res);
+      }
+    }
+  );
+
+  router.post('/webhooks/:connectorCode', async (req, res) => {
     try {
+      // Allow either authenticated operator OR external vendor webhook with verified cryptographic signature
+      const authHeader = req.headers.authorization || '';
+      const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const authCtx = token ? security.resolveSession(token) : null;
+      const rawBody = (req as express.Request & { rawBody?: string }).rawBody ?? JSON.stringify(req.body || {});
+
       const result = await connectorManager.ingestWebhook({
         connectorCode: req.params.connectorCode,
         payload: (req.body || {}) as Record<string, unknown>,
+        rawBody,
+        headers: req.headers as Record<string, string | string[] | undefined>,
+        query: req.query as Record<string, string | string[] | undefined>,
         idempotencyKey: (req.headers['idempotency-key'] as string) || req.body?.idempotencyKey,
-        actorId: req.auth!.user.id,
-        actorName: req.auth!.user.name,
+        requireVerifiedSignature: !authCtx,
+        actorId: authCtx?.user.id || `webhook:${req.params.connectorCode}`,
+        actorName: authCtx?.user.name || `${req.params.connectorCode} Webhook`,
       });
+
       res.status(result.deduplicated ? 200 : 201).json(result);
     } catch (err) {
       handleRouteError(err, res);

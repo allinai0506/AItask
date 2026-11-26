@@ -435,24 +435,27 @@ export function buildEnterpriseSources(): Source[] {
       name: '腾讯会议',
       vendor: 'Tencent Meeting Cloud Transcript & File Upload',
       protocol: '文件上传',
-      connectionStatus: '已连接',
+      connectionStatus:
+        process.env.TENCENT_MEETING_SECRET_ID && process.env.TENCENT_MEETING_SECRET_KEY
+          ? '已连接'
+          : '待配置外部凭据',
       requiredEnvVars: ['TENCENT_MEETING_SECRET_ID', 'TENCENT_MEETING_SECRET_KEY'],
-      integrationMode: '会议转写 Webhook + 线下纪要文件直接上传解析',
-      endpoint: '/api/signals/upload-minutes',
+      integrationMode: '会议转写 Webhook (TC3-HMAC-SHA256) + 线下纪要文件上传解析',
+      endpoint: process.env.TENCENT_MEETING_API_URL || 'https://api.meeting.qq.com/v1/meetings',
       lastSyncAt: ts,
       syncSuccessRate: 99.6,
       avgLatencyMs: 95,
       syncedEventCount: 94,
       failedEventCount: 0,
       syncIntervalMinutes: 5,
-      supportsWriteback: false,
+      supportsWriteback: true,
       fieldMappings: [
-        { externalField: 'meeting_code', externalType: 'string', internalField: 'sourceExternalId', transformRule: '保留会议号 TMEET-{code}', targetType: 'string', required: true, onError: 'default', defaultValue: 'TMEET-LOCAL' },
+        { externalField: 'meeting_code', externalType: 'string', internalField: 'sourceExternalId', transformRule: '保留会议号 TMEET-{code}', targetType: 'string', required: true, onError: 'fail' },
         { externalField: 'subject', externalType: 'string', internalField: 'title', transformRule: '会议主题', targetType: 'string', required: true, onError: 'default', defaultValue: '会议纪要待提取' },
         { externalField: 'transcript', externalType: 'string', internalField: 'rawContent', transformRule: '转写正文交现场信息采集Skill提取多任务', targetType: 'string', required: true, onError: 'fail' },
       ],
       recentSyncLogs: [
-        { id: 'sl-tm-1', timestamp: ts, status: '成功', eventsFetched: 1, latencyMs: 88, message: '本地纪要上传与实时解析通道在线可用' },
+        { id: 'sl-tm-1', timestamp: ts, status: '沙箱验证', eventsFetched: 1, latencyMs: 88, message: '本地纪要上传解析可用；腾讯会议云端 Webhook/API 需配置 TENCENT_MEETING_SECRET_ID/KEY' },
       ],
     },
   ];

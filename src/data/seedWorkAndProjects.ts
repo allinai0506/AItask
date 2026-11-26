@@ -66,7 +66,7 @@ export const SEED_SIGNALS: Signal[] = [
     sevenElementsDraft: {
       title: '落地 ERP 退货冲红原单号字段透传与华东大客户对账回归校验',
       objective: '解决华东 12 家大客户月度对账单中退货冲红金额与回款明细口径不一致的问题，实现字段自动透传。',
-      ownerId: 'usr-lin', assigneeType: 'human', assigneeId: 'usr-zhao', dueDate: '', priority: 'P0', acceptanceCriteria: '',
+      ownerId: 'usr-lin', assigneeType: 'human', assigneeId: 'usr-zhao', startDate: '2026-11-25', dueDate: '', priority: 'P0', acceptanceCriteria: '', projectId: 'PRJ-101',
       missingFields: ['截止时间', '交付标准'],
     },
     processingHistory: [
@@ -85,8 +85,8 @@ export const SEED_SIGNALS: Signal[] = [
     aiSuggestedAction: '关联已有任务', suggestedTargetWorkItemId: 'WI-1004', suggestedTargetProjectId: 'PRJ-101',
     sevenElementsDraft: {
       title: '加急处理恒瑞精密 11 月对账单导出 504 超时', objective: '保障恒瑞精密次日 10:00 前完成月结对账单导出并进入付款审批。',
-      ownerId: 'usr-chen', assigneeType: 'human', assigneeId: 'usr-zhao', dueDate: '2026-11-26', priority: 'P0',
-      acceptanceCriteria: '恒瑞精密 11 月 1.8 万行对账单在 5 秒内成功导出，财务抽检金额零偏差。', missingFields: [],
+      ownerId: 'usr-chen', assigneeType: 'human', assigneeId: 'usr-zhao', startDate: '2026-11-25', dueDate: '2026-11-26', priority: 'P0',
+      acceptanceCriteria: '恒瑞精密 11 月 1.8 万行对账单在 5 秒内成功导出，财务抽检金额零偏差。', projectId: 'PRJ-101', missingFields: [],
     },
     processingHistory: [
       { id: 'ph-92-1', timestamp: '2026-11-25 20:45', actor: 'Pulse · 信息采集 Agent', action: '信号接入', detail: '捕获钉钉华东交付群高优告警消息 DT-MSG-992841。' },

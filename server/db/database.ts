@@ -329,7 +329,7 @@ export class HAFlowDatabase {
   public getSources(): Source[] {
     return (this.db.prepare('SELECT * FROM sources ORDER BY id').all() as Record<string, unknown>[]).map((r) => {
       const reqEnv = parseJson<string[]>(r.required_env_vars_json, []);
-      const envReady = reqEnv.length === 0 || reqEnv.some((k) => Boolean(process.env[k]));
+      const envReady = reqEnv.length > 0 && reqEnv.every((k) => Boolean(process.env[k]));
       return {
         id: String(r.id),
         code: String(r.code),

@@ -55,18 +55,28 @@ LLM_API_KEY="internal-gateway-token"
 
 > **防伪造约束**：若未配置上述有效密钥或内网模型端点不可达，所有 AI 接口将明确返回 `HTTP 503 (LLM_NOT_CONFIGURED)` 或 `HTTP 502 (LLM_INVOCATION_FAILED)`，系统绝不会返回伪造或硬编码的 AI 分析结果。
 
-## 4. 企业外部系统连接器配置
+## 4. 企业外部系统连接器与内网白名单配置
 
-在 `.env` 或 Kubernetes Secret 中按需配置以下外部租户凭证（未配置项将诚实保持「待配置外部凭证」状态，支持 Webhook/映射引擎测试，不伪造实盘推送）：
+在 `.env` 或 Kubernetes Secret 中按需配置以下外部租户凭证（未配置项将诚实保持「待配置外部凭据」与「尚未完成生产联调验证」状态，支持契约测试与字段映射验证，绝不伪造实盘推送）：
 
-- **钉钉**：`DINGTALK_APP_KEY`, `DINGTALK_APP_SECRET`, `DINGTALK_WEBHOOK_URL`
-- **飞书**：`FEISHU_APP_ID`, `FEISHU_APP_SECRET`, `FEISHU_WEBHOOK_URL`
-- **企业微信**：`WECOM_CORP_ID`, `WECOM_CORP_SECRET`, `WECOM_WEBHOOK_URL`
-- **SAP S/4HANA**：`SAP_ODATA_BASE_URL`, `SAP_API_TOKEN`
-- **用友 YonBIP**：`YONYOU_BASE_URL`, `YONYOU_APP_KEY`, `YONYOU_APP_SECRET`
-- **金蝶云·苍穹**：`KINGDEE_BASE_URL`, `KINGDEE_API_TOKEN`
-- **泛微 OA**：`WEAVER_OA_BASE_URL`, `WEAVER_OA_TOKEN`
-- **腾讯会议**：`TENCENT_MEETING_SECRET_ID`, `TENCENT_MEETING_SECRET_KEY`
+- **钉钉**：`DINGTALK_APP_KEY`, `DINGTALK_APP_SECRET`, `DINGTALK_WEBHOOK_URL`（HMAC-SHA256 验签与签名 URL）
+- **飞书**：`FEISHU_APP_ID`, `FEISHU_APP_SECRET`, `FEISHU_WEBHOOK_URL`（SHA256/HMAC-SHA256 事件验签与互动卡片）
+- **企业微信**：`WECOM_CORP_ID`, `WECOM_AGENT_SECRET`, `WECOM_WEBHOOK_URL`（SHA1 回调验签与 Markdown 推送）
+- **SAP S/4HANA**：`SAP_ODATA_URL`, `SAP_CLIENT_ID`, `SAP_API_TOKEN`（SOAP XML Envelope / OData JSON + `X-SAP-Signature`）
+- **用友 YonBIP**：`YONYOU_API_URL`, `YONYOU_APP_KEY`, `YONYOU_APP_SECRET`（REST + `X-Yonyou-Signature` HMAC-SHA256）
+- **金蝶云·苍穹**：`KINGDEE_API_URL`, `KINGDEE_ACCT_ID`, `KINGDEE_APP_SECRET`（JDBC / K3Cloud REST + `X-Kingdee-Signature`）
+- **泛微 OA**：`WEAVER_OA_URL`, `WEAVER_APP_ID`, `WEAVER_TOKEN`（REST / 非侵入式 UI 适配 + `X-Weaver-Signature`）
+- **腾讯会议**：`TENCENT_MEETING_API_URL`, `TENCENT_MEETING_SECRET_ID`, `TENCENT_MEETING_SECRET_KEY`（TC3-HMAC-SHA256 验签 + 本地纪要文件上传）
+
+### 企业内网白名单与 Webhook 严格验签
+```env
+# 允许出站访问的内网 ERP/OA 域名或网段（支持精确主机、通配域名、IPv4 与 CIDR）
+# 云元数据地址 (169.254.169.254) 始终被无条件拦截
+CONNECTOR_INTRANET_ALLOWLIST="*.xinghai.internal,*.enterprise.internal,10.20.0.0/16"
+
+# 生产环境强制所有入站 Webhook 必须配置密钥并通过厂商加密验签
+CONNECTOR_STRICT_WEBHOOK_SIGNATURE="true"
+```
 
 ## 5. 数据库迁移、备份与恢复
 

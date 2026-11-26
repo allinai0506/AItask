@@ -3,104 +3,263 @@ import { HAFlowDatabase } from '../db/database';
 import { nowTimestamp } from '../db/seedBootstrap';
 import { SecurityService } from '../security/auditAndRbac';
 import { FieldCollectionSkill } from '../skills/fieldCollectionSkill';
+import { getConnectorAdapter, listConnectorAdapters } from './adapters/vendorAdapters';
+import {
+  AdapterCredentialCheck,
+  OutboundDispatchPayload,
+  OutboundHttpRequest,
+  WebhookVerificationResult,
+} from './adapters/types';
 import { executeFieldMapping, TransactionManager } from './mappingAndTransaction';
+import { evaluateOutboundUrlPolicy, OutboundUrlPolicyResult } from './urlPolicy';
 
-function isSafeOutboundUrl(rawUrl: string): boolean {
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
-    const host = parsed.hostname.toLowerCase();
-    // Block SSRF targets (loopback, link-local metadata, private RFC1918 unless explicitly allowlisted)
-    if (
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host === '::1' ||
-      host.startsWith('169.254.') ||
-      host.startsWith('10.') ||
-      host.startsWith('192.168.') ||
-      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
-      host.endsWith('.internal')
-    ) {
-      return false;
-    }
-    return true;
-  } catch {
-    return false;
+export class WebhookSignatureError extends Error {
+  public readonly statusCode = 401;
+  public readonly algorithm: string;
+  constructor(message: string, algorithm: string) {
+    super(message);
+    this.name = 'WebhookSignatureError';
+    this.algorithm = algorithm;
   }
 }
 
 export interface ConnectorDispatchResult {
   delivered: boolean;
-  mode: 'live_http' | 'external_env_required' | 'error';
+  productionVerified: boolean;
+  mode: 'live_http' | 'external_env_required' | 'url_blocked' | 'error';
   connectorId: string;
+  connectorCode: string;
   connectorName: string;
+  protocolUsed: string;
+  authSchemeUsed: string;
+  vendorCode?: string | number;
+  externalReceiptId?: string;
   latencyMs: number;
   missingEnvVars?: string[];
+  urlPolicy?: OutboundUrlPolicyResult;
+  requestPreview?: {
+    method: string;
+    url: string;
+    headerKeys: string[];
+  };
   message: string;
 }
 
+export interface ConnectorDiagnosticItem {
+  id: string;
+  code: string;
+  name: string;
+  vendor: string;
+  protocol: string;
+  authScheme: string;
+  isIntranetSystem: boolean;
+  connectionStatus: Source['connectionStatus'];
+  credentialCheck: AdapterCredentialCheck;
+  urlPolicy: OutboundUrlPolicyResult;
+  syncSuccessRate: number;
+  syncedEventCount: number;
+  failedEventCount: number;
+  lastSyncAt: string;
+  recentSyncLogs: Source['recentSyncLogs'];
+}
+
 export class ConnectorManager {
+  private readonly fetchImpl: typeof fetch;
+
   constructor(
     private readonly db: HAFlowDatabase,
     private readonly fieldCollection: FieldCollectionSkill,
     private readonly txManager: TransactionManager,
-    private readonly security: SecurityService
-  ) {}
+    private readonly security: SecurityService,
+    options?: { fetchImpl?: typeof fetch }
+  ) {
+    this.fetchImpl = options?.fetchImpl || globalThis.fetch.bind(globalThis);
+  }
 
-  public ingestWebhook(params: {
+  public getDiagnostics(allowlistOverride?: string[]): ConnectorDiagnosticItem[] {
+    const sources = this.db.getSources();
+    return sources.map((source) => {
+      const adapter = getConnectorAdapter(source.code || source.id);
+      const cred = adapter
+        ? adapter.checkCredentials(source)
+        : {
+            ready: false,
+            productionVerified: false,
+            missingEnvVars: source.requiredEnvVars || [],
+            hasWebhookSecret: false,
+            authScheme: '未注册适配器',
+            detail: '未找到对应厂商适配器',
+          };
+      const effectiveUrl = this.resolveEffectiveEndpoint(source);
+      const urlPolicy = evaluateOutboundUrlPolicy(effectiveUrl, allowlistOverride);
+      return {
+        id: source.id,
+        code: source.code || source.id,
+        name: source.name,
+        vendor: source.vendor,
+        protocol: source.protocol || adapter?.defaultProtocol || 'REST API',
+        authScheme: adapter?.authScheme || '未定义',
+        isIntranetSystem: adapter?.isIntranetSystem ?? false,
+        connectionStatus: cred.productionVerified ? '已连接' : cred.ready ? '待配置' : '待配置外部凭据',
+        credentialCheck: cred,
+        urlPolicy,
+        syncSuccessRate: source.syncSuccessRate,
+        syncedEventCount: source.syncedEventCount,
+        failedEventCount: source.failedEventCount,
+        lastSyncAt: source.lastSyncAt,
+        recentSyncLogs: source.recentSyncLogs,
+      };
+    });
+  }
+
+  public listSupportedAdapters() {
+    return listConnectorAdapters().map((a) => ({
+      code: a.code,
+      sourceId: a.sourceId,
+      vendorName: a.vendorName,
+      defaultProtocol: a.defaultProtocol,
+      authScheme: a.authScheme,
+      requiredEnvVars: a.requiredEnvVars,
+      webhookSecretEnvVar: a.webhookSecretEnvVar,
+      isIntranetSystem: a.isIntranetSystem,
+    }));
+  }
+
+  public async ingestWebhook(params: {
     connectorCode: string;
     payload: Record<string, unknown>;
+    rawBody?: string;
+    headers?: Record<string, string | string[] | undefined>;
+    query?: Record<string, string | string[] | undefined>;
     idempotencyKey?: string;
+    requireVerifiedSignature?: boolean;
     actorId: string;
     actorName: string;
-  }): Promise<{ signal: Signal; mapped: Record<string, unknown>; deduplicated: boolean }> {
-    const source = this.db.getSources().find((s) => s.code === params.connectorCode || s.id === params.connectorCode);
+  }): Promise<{
+    signal: Signal;
+    mapped: Record<string, unknown>;
+    externalPrimaryKey: string;
+    deduplicated: boolean;
+    signatureVerification: WebhookVerificationResult;
+  }> {
+    const source = this.db
+      .getSources()
+      .find((s) => s.code === params.connectorCode || s.id === params.connectorCode);
     if (!source) {
       throw new Error(`未找到连接器 ${params.connectorCode}`);
     }
+    const adapter = getConnectorAdapter(source.code || source.id);
+    if (!adapter) {
+      throw new Error(`连接器 ${source.name} 缺少厂商适配器实现`);
+    }
 
     const started = Date.now();
+    const rawBody = params.rawBody ?? JSON.stringify(params.payload);
+
+    // 1. Vendor-specific Webhook cryptographic signature verification
+    const sigCheck = adapter.verifyWebhookSignature({
+      headers: params.headers || {},
+      query: params.query || {},
+      rawBody,
+      payload: params.payload,
+    });
+    if (!sigCheck.valid || (params.requireVerifiedSignature && sigCheck.mode !== 'verified')) {
+      const rejectReason = !sigCheck.valid
+        ? sigCheck.reason
+        : `匿名入站 Webhook 必须配置 ${adapter.webhookSecretEnvVar} 并通过 ${sigCheck.algorithm} 加密验签`;
+      this.recordConnectorRun(source, '失败', 0, Date.now() - started, `Webhook 验签拒绝：${rejectReason}`);
+      this.security.recordAudit({
+        actorType: 'system',
+        actorId: params.actorId,
+        actorName: params.actorName,
+        category: '系统集成',
+        entityType: 'Source',
+        entityId: source.id,
+        action: `${source.name} Webhook 验签失败`,
+        result: '拒绝',
+        detail: `${rejectReason}（算法：${sigCheck.algorithm}）`,
+      });
+      throw new WebhookSignatureError(rejectReason, sigCheck.algorithm);
+    }
+
+    // 2. Field Mapping & Validation
     const mapping = executeFieldMapping(params.payload, source.fieldMappings);
     if (!mapping.success) {
-      this.recordConnectorRun(source, '失败', 0, Date.now() - started, `字段映射失败：${mapping.errors.join('；')}`);
+      this.recordConnectorRun(
+        source,
+        '失败',
+        0,
+        Date.now() - started,
+        `字段映射失败：${mapping.errors.join('；')}`
+      );
       throw new Error(`入站字段映射校验失败：${mapping.errors.join('；')}`);
     }
 
-    const idemKey =
-      params.idempotencyKey ||
-      `${source.code}:${String(mapping.mapped.sourceExternalId || Date.now())}`;
+    // 3. Preserve External Primary Key verbatim
+    const externalPrimaryKey = adapter.extractExternalPrimaryKey(params.payload, mapping.mapped);
+    if (!externalPrimaryKey) {
+      const msg = `${source.name} 入站事件缺少外部业务主键 (sourceExternalId)，拒绝生成无法追溯的信号`;
+      this.recordConnectorRun(source, '失败', 0, Date.now() - started, msg);
+      throw new Error(msg);
+    }
 
-    return this.txManager
-      .executeIdempotent({
-        idempotencyKey: idemKey,
-        operation: 'connector.webhook.ingest',
-        sourceSystem: source.name,
-        targetSystem: 'HAFlow Inbox',
-        entityType: 'Signal',
-        entityId: String(mapping.mapped.sourceExternalId || 'PENDING'),
-        actorId: params.actorId,
-        actorName: params.actorName,
-        action: async () => {
-          const signal = this.fieldCollection.ingestSignal({
-            sourceId: source.id,
-            sourceSystem: source.name,
-            sourceExternalId: String(mapping.mapped.sourceExternalId || `${source.code?.toUpperCase()}-${Date.now()}`),
-            title: String(mapping.mapped.title || `${source.name} 入站工作信号`),
-            rawContent: String(mapping.mapped.rawContent || JSON.stringify(params.payload)),
-            actorId: params.actorId,
-            actorName: params.actorName,
-          });
-          this.recordConnectorRun(
-            source,
-            '成功',
-            1,
-            Date.now() - started,
-            `通过 ${source.protocol} 成功接收并转换入站事件，生成信号 ${signal.id}`
-          );
-          return { signal, mapped: mapping.mapped };
-        },
-      })
-      .then((res) => ({ ...res.result, deduplicated: res.deduplicated }));
+    // 4. Atomic Idempotent Ingestion
+    const idemKey = params.idempotencyKey || `${adapter.code}:inbound:${externalPrimaryKey}`;
+
+    const txRes = await this.txManager.executeIdempotent({
+      idempotencyKey: idemKey,
+      operation: `connector.${adapter.code}.webhook.ingest`,
+      sourceSystem: source.name,
+      targetSystem: 'HAFlow Inbox',
+      entityType: 'Signal',
+      entityId: externalPrimaryKey,
+      actorId: params.actorId,
+      actorName: params.actorName,
+      action: async () => {
+        const signal = this.fieldCollection.ingestSignal({
+          sourceId: source.id,
+          sourceSystem: source.name,
+          sourceExternalId: externalPrimaryKey,
+          title: String(mapping.mapped.title || `${source.name} 入站工作信号`),
+          rawContent: String(mapping.mapped.rawContent || rawBody),
+          actorId: params.actorId,
+          actorName: params.actorName,
+        });
+        this.recordConnectorRun(
+          source,
+          sigCheck.mode === 'verified' ? '成功' : '沙箱验证',
+          1,
+          Date.now() - started,
+          `[${adapter.code}] 通过 ${source.protocol} 接收事件（外部主键 ${externalPrimaryKey}，验签：${sigCheck.mode}），生成信号 ${signal.id}`
+        );
+        return { signal, mapped: mapping.mapped, externalPrimaryKey };
+      },
+    });
+
+    return {
+      ...txRes.result,
+      deduplicated: txRes.deduplicated,
+      signatureVerification: sigCheck,
+    };
+  }
+
+  public async sendOutboundMessage(params: {
+    connectorId: string;
+    entityId: string;
+    title?: string;
+    status: string;
+    summary: string;
+    recipient?: string;
+    idempotencyKey?: string;
+    actorId: string;
+    actorName: string;
+    allowlistOverride?: string[];
+    simulateFailure?: boolean;
+  }): Promise<ConnectorDispatchResult> {
+    return this.dispatchOutbound({
+      ...params,
+      kind: 'reminder_message',
+    });
   }
 
   public async writebackStatus(params: {
@@ -111,17 +270,54 @@ export class ConnectorManager {
     idempotencyKey?: string;
     actorId: string;
     actorName: string;
+    allowlistOverride?: string[];
     simulateFailure?: boolean;
   }): Promise<ConnectorDispatchResult> {
-    const source = this.db.getSources().find((s) => s.id === params.connectorId || s.code === params.connectorId);
+    return this.dispatchOutbound({
+      ...params,
+      kind: 'status_writeback',
+    });
+  }
+
+  private async dispatchOutbound(params: {
+    kind: OutboundDispatchPayload['kind'];
+    connectorId: string;
+    entityId: string;
+    title?: string;
+    status: string;
+    summary: string;
+    recipient?: string;
+    idempotencyKey?: string;
+    actorId: string;
+    actorName: string;
+    allowlistOverride?: string[];
+    simulateFailure?: boolean;
+  }): Promise<ConnectorDispatchResult> {
+    const source = this.db
+      .getSources()
+      .find((s) => s.id === params.connectorId || s.code === params.connectorId);
     if (!source) throw new Error(`未找到目标连接器 ${params.connectorId}`);
 
+    const adapter = getConnectorAdapter(source.code || source.id);
+    if (!adapter) throw new Error(`目标连接器 ${source.name} 缺少厂商适配器`);
+
     const started = Date.now();
-    const idemKey = params.idempotencyKey || `wb:${source.id}:${params.entityId}:${params.status}`;
+    const idemKey =
+      params.idempotencyKey || `${params.kind}:${adapter.code}:${params.entityId}:${params.status}`;
+
+    const outboundPayload: OutboundDispatchPayload = {
+      kind: params.kind,
+      entityId: params.entityId,
+      title: params.title,
+      status: params.status,
+      summary: params.summary,
+      recipient: params.recipient,
+      idempotencyKey: idemKey,
+    };
 
     const execResult = await this.txManager.executeIdempotent<ConnectorDispatchResult>({
       idempotencyKey: idemKey,
-      operation: 'connector.status.writeback',
+      operation: `connector.${adapter.code}.${params.kind}`,
       sourceSystem: 'HAFlow',
       targetSystem: source.name,
       entityType: 'WorkItem',
@@ -134,58 +330,175 @@ export class ConnectorManager {
           throw new Error(`模拟目标系统 ${source.name} 返回 503 Service Unavailable`);
         }
 
-        const missingVars = (source.requiredEnvVars || []).filter((k) => !process.env[k]);
-        const hasLiveEnv = missingVars.length === 0 && (source.requiredEnvVars?.length || 0) > 0;
+        const outboundReq: OutboundHttpRequest = adapter.buildOutboundRequest(outboundPayload, source);
+        const credCheck = adapter.checkCredentials(source);
+        const urlPolicy = evaluateOutboundUrlPolicy(outboundReq.url, params.allowlistOverride);
 
-        // Honest external dependency reporting: NEVER fake a live external call when credentials are missing
-        if (!hasLiveEnv || !isSafeOutboundUrl(source.endpoint)) {
+        // 1. Honest external credentials boundary: NEVER fake live delivery without credentials
+        if (!credCheck.ready) {
           const latencyMs = Date.now() - started;
-          const msg = `连接器「${source.name}」回写报文已构造并验证通过，但未检测到生产外部凭据（缺失环境变量：${
-            missingVars.join(', ') || '公网可达 Webhook URL'
-          }），未伪造真实外发成功。`;
-          this.recordConnectorRun(source, '沙箱验证', 1, latencyMs, msg);
+          const msg = `连接器「${source.name}」[${outboundReq.protocolUsed}] 报文已按厂商规范构造，但生产凭据未配置（缺失：${credCheck.missingEnvVars.join(', ')}），生产连接尚未验证，未伪造外发成功。`;
+          this.recordConnectorRun(source, '沙箱验证', 0, latencyMs, msg, '待配置外部凭据');
           return {
             delivered: false,
+            productionVerified: false,
             mode: 'external_env_required',
             connectorId: source.id,
+            connectorCode: adapter.code,
             connectorName: source.name,
+            protocolUsed: outboundReq.protocolUsed,
+            authSchemeUsed: outboundReq.authSchemeUsed,
             latencyMs,
-            missingEnvVars: missingVars,
+            missingEnvVars: credCheck.missingEnvVars,
+            urlPolicy,
+            requestPreview: {
+              method: outboundReq.method,
+              url: outboundReq.url.split('?')[0],
+              headerKeys: Object.keys(outboundReq.headers),
+            },
             message: msg,
           };
         }
 
-        const resp = await fetch(source.endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idemKey },
-          body: JSON.stringify({
-            msgtype: 'text',
-            entityId: params.entityId,
-            status: params.status,
-            text: { content: `[HAFlow 状态回写] ${params.entityId} -> ${params.status}: ${params.summary}` },
-          }),
-        });
-        const latencyMs = Date.now() - started;
-        if (!resp.ok) {
-          this.recordConnectorRun(source, '失败', 0, latencyMs, `外部回写失败 HTTP ${resp.status}`);
-          throw new Error(`外部连接器 ${source.name} 返回 HTTP ${resp.status}`);
+        // 2. Enterprise Intranet Allowlist & SSRF Policy check
+        if (!urlPolicy.allowed) {
+          const latencyMs = Date.now() - started;
+          const msg = `出站地址安全策略拦截（${source.name}）：${urlPolicy.reason}`;
+          this.recordConnectorRun(source, '失败', 0, latencyMs, msg, '同步异常');
+          this.security.recordAudit({
+            actorType: 'system',
+            actorId: params.actorId,
+            actorName: params.actorName,
+            category: '系统集成',
+            entityType: 'Source',
+            entityId: source.id,
+            action: '出站地址白名单拦截',
+            result: '拒绝',
+            detail: msg,
+          });
+          return {
+            delivered: false,
+            productionVerified: false,
+            mode: 'url_blocked',
+            connectorId: source.id,
+            connectorCode: adapter.code,
+            connectorName: source.name,
+            protocolUsed: outboundReq.protocolUsed,
+            authSchemeUsed: outboundReq.authSchemeUsed,
+            latencyMs,
+            urlPolicy,
+            message: msg,
+          };
         }
-        this.recordConnectorRun(source, '成功', 1, latencyMs, `已成功向 ${source.name} 回写 ${params.entityId} 状态 (${params.status})`);
+
+        if (urlPolicy.targetType === 'jdbc') {
+          const latencyMs = Date.now() - started;
+          const msg = `连接器「${source.name}」当前端点为 JDBC 连接串，请配置 REST 回写端点或外部 JDBC 代理后执行实时写入。`;
+          this.recordConnectorRun(source, '沙箱验证', 0, latencyMs, msg);
+          return {
+            delivered: false,
+            productionVerified: false,
+            mode: 'external_env_required',
+            connectorId: source.id,
+            connectorCode: adapter.code,
+            connectorName: source.name,
+            protocolUsed: outboundReq.protocolUsed,
+            authSchemeUsed: outboundReq.authSchemeUsed,
+            latencyMs,
+            urlPolicy,
+            message: msg,
+          };
+        }
+
+        // 3. Real HTTP Dispatch with vendor-specific headers & payload
+        const resp = await this.fetchImpl(outboundReq.url, {
+          method: outboundReq.method,
+          headers: outboundReq.headers,
+          body: outboundReq.body,
+        });
+        const rawRespBody = await resp.text().catch(() => '');
+        const latencyMs = Date.now() - started;
+
+        // 4. Vendor-specific business response parsing (catches HTTP 200 + business errcode != 0)
+        const parsed = adapter.parseOutboundResponse(resp.status, rawRespBody);
+        if (!parsed.ok) {
+          this.recordConnectorRun(source, '失败', 0, latencyMs, parsed.message, '同步异常');
+          throw new Error(parsed.message);
+        }
+
+        const successMsg = `已实时发送至 ${source.name} [${outboundReq.protocolUsed}]（${parsed.message}，通道：${urlPolicy.targetType}）`;
+        this.recordConnectorRun(source, '成功', 1, latencyMs, successMsg, '已连接');
+        this.security.recordAudit({
+          actorType: 'system',
+          actorId: params.actorId,
+          actorName: params.actorName,
+          category: '系统集成',
+          entityType: 'Source',
+          entityId: source.id,
+          action: params.kind === 'reminder_message' ? '外部消息实时发送成功' : '外部状态实时回写成功',
+          result: '成功',
+          detail: successMsg,
+          sourceRef: params.entityId,
+        });
+
         return {
           delivered: true,
+          productionVerified: true,
           mode: 'live_http',
           connectorId: source.id,
+          connectorCode: adapter.code,
           connectorName: source.name,
+          protocolUsed: outboundReq.protocolUsed,
+          authSchemeUsed: outboundReq.authSchemeUsed,
+          vendorCode: parsed.vendorCode,
+          externalReceiptId: parsed.externalReceiptId,
           latencyMs,
-          message: `已实时回写至 ${source.name}（HTTP ${resp.status}）`,
+          urlPolicy,
+          requestPreview: {
+            method: outboundReq.method,
+            url: outboundReq.url.split('?')[0],
+            headerKeys: Object.keys(outboundReq.headers),
+          },
+          message: successMsg,
         };
       },
       compensate: async (err) => {
-        return `已记录回写失败补偿条目并恢复本地任务同步标志位（原异常：${err.message}）`;
+        this.recordConnectorRun(
+          source,
+          '失败',
+          0,
+          Date.now() - started,
+          `重试耗尽触发补偿：${err.message}`,
+          '同步异常'
+        );
+        return `已记录 ${source.name} 外发失败补偿条目并保持本地同步状态为待补推（原异常：${err.message}）`;
       },
     });
 
     return execResult.result;
+  }
+
+  private resolveEffectiveEndpoint(source: Source): string {
+    switch (source.code) {
+      case 'dingtalk':
+        return process.env.DINGTALK_WEBHOOK_URL || source.endpoint;
+      case 'feishu':
+        return process.env.FEISHU_WEBHOOK_URL || source.endpoint;
+      case 'wecom':
+        return process.env.WECOM_WEBHOOK_URL || source.endpoint;
+      case 'sap':
+        return process.env.SAP_ODATA_URL || source.endpoint;
+      case 'yonyou':
+        return process.env.YONYOU_API_URL || source.endpoint;
+      case 'kingdee':
+        return process.env.KINGDEE_API_URL || source.endpoint;
+      case 'weaver-oa':
+        return process.env.WEAVER_OA_URL || source.endpoint;
+      case 'tencent-meeting':
+        return process.env.TENCENT_MEETING_API_URL || source.endpoint;
+      default:
+        return source.endpoint;
+    }
   }
 
   private recordConnectorRun(
@@ -193,26 +506,29 @@ export class ConnectorManager {
     status: '成功' | '失败' | '沙箱验证',
     eventsFetched: number,
     latencyMs: number,
-    message: string
+    message: string,
+    overrideConnectionStatus?: Source['connectionStatus']
   ) {
+    const latest = this.db.getSources().find((s) => s.id === source.id) || source;
     const ts = nowTimestamp();
-    const synced = source.syncedEventCount + (status === '失败' ? 0 : eventsFetched);
-    const failed = source.failedEventCount + (status === '失败' ? 1 : 0);
+    const synced = latest.syncedEventCount + (status === '失败' ? 0 : eventsFetched);
+    const failed = latest.failedEventCount + (status === '失败' ? 1 : 0);
     const total = Math.max(synced + failed, 1);
     const rate = Number(((synced / total) * 100).toFixed(1));
-    const avgLatency = Math.round(((source.avgLatencyMs || 120) * 4 + latencyMs) / 5);
+    const avgLatency = Math.round(((latest.avgLatencyMs || 120) * 4 + latencyMs) / 5);
 
     this.db.upsertSource({
-      ...source,
+      ...latest,
+      connectionStatus: overrideConnectionStatus ?? latest.connectionStatus,
       lastSyncAt: ts,
       syncedEventCount: synced,
       failedEventCount: failed,
       syncSuccessRate: rate,
       avgLatencyMs: avgLatency,
       recentSyncLogs: [
-        { id: `sl-${Date.now()}`, timestamp: ts, status, eventsFetched, latencyMs, message },
-        ...source.recentSyncLogs,
-      ].slice(0, 20),
+        { id: `sl-${Date.now()}-${Math.floor(Math.random() * 100)}`, timestamp: ts, status, eventsFetched, latencyMs, message },
+        ...latest.recentSyncLogs,
+      ].slice(0, 25),
     });
   }
 }
@@ -305,7 +621,7 @@ export class WorkflowEngine {
             nodeLabel: node.label,
             nodeType: node.type,
             status: '成功',
-            durationMs: Date.now() - nStart + 5,
+            durationMs: Date.now() - nStart + 1,
             detail: `已加载源数据（字段数：${Object.keys(currentData).length}）`,
           });
         } else if (node.type === 'mapping') {
@@ -320,7 +636,7 @@ export class WorkflowEngine {
               nodeLabel: node.label,
               nodeType: node.type,
               status: '成功',
-              durationMs: Date.now() - nStart + 8,
+              durationMs: Date.now() - nStart + 1,
               detail: `完成 ${res.appliedRuleCount} 条字段映射转换${res.warnings.length ? `（告警：${res.warnings.join('；')}）` : ''}`,
             });
           } else {
@@ -329,7 +645,7 @@ export class WorkflowEngine {
               nodeLabel: node.label,
               nodeType: node.type,
               status: '跳过',
-              durationMs: 2,
+              durationMs: 1,
               detail: '未绑定源连接器映射规则，透传数据',
             });
           }
@@ -343,7 +659,7 @@ export class WorkflowEngine {
             nodeLabel: node.label,
             nodeType: node.type,
             status: '成功',
-            durationMs: 4,
+            durationMs: 1,
             detail: `条件判断 ${field}=${String(actual)} => ${matched ? '命中高优分支' : '走常规分支'}`,
           });
         } else if (node.type === 'approval') {
@@ -352,7 +668,7 @@ export class WorkflowEngine {
             nodeLabel: node.label,
             nodeType: node.type,
             status: '成功',
-            durationMs: 6,
+            durationMs: 1,
             detail: `校验审批策略（approverRole=${String(node.config.approverRole || 'DEPT_LEAD')}），已记录合规审批节点`,
           });
         } else if (node.type === 'action') {
@@ -371,7 +687,7 @@ export class WorkflowEngine {
               nodeLabel: node.label,
               nodeType: node.type,
               status: '成功',
-              durationMs: Date.now() - nStart + 12,
+              durationMs: Date.now() - nStart + 1,
               detail: ingested.deduplicated
                 ? `命中幂等键，复用已有信号 ${createdSignalId}`
                 : `已生成统一收件箱信号 ${createdSignalId}`,
@@ -383,7 +699,7 @@ export class WorkflowEngine {
             nodeLabel: node.label,
             nodeType: node.type,
             status: '成功',
-            durationMs: 3,
+            durationMs: 1,
             detail: `已注册异常重试与事务补偿兜底（maxRetries=${String(node.config.maxRetries || 3)}）`,
           });
         } else if (node.type === 'target') {
@@ -398,6 +714,9 @@ export class WorkflowEngine {
             actorName: params.actorName,
             simulateFailure: params.simulateTargetFailure,
           });
+          if (!wb.delivered) {
+            throw new Error(wb.message);
+          }
           nodeLogs.push({
             nodeId: node.id,
             nodeLabel: node.label,
@@ -418,7 +737,6 @@ export class WorkflowEngine {
           durationMs: Date.now() - nStart,
           detail: msg,
         });
-        // Check if workflow has exception compensation node
         const hasCompensation = wf.nodes.some((n) => n.type === 'exception');
         if (hasCompensation) {
           status = '已补偿';
@@ -427,7 +745,7 @@ export class WorkflowEngine {
             nodeLabel: '异常事务自动补偿回滚',
             nodeType: 'exception',
             status: '补偿',
-            durationMs: 10,
+            durationMs: 1,
             detail: `节点 ${node.label} 失败，已触发补偿回滚并留存审计与事务日志。`,
           });
         } else {

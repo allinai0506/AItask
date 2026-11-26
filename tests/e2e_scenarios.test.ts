@@ -291,8 +291,8 @@ describe('E2E Enterprise Scenarios (7 End-to-End Business Loops)', () => {
     if (!addr || typeof addr === 'string') throw new Error('Failed to bind test server');
     baseUrl = `http://127.0.0.1:${addr.port}`;
 
-    // Real server-side login for 3 distinct RBAC roles
-    const execLogin = await apiReq(baseUrl, 'POST', '/api/auth/login', undefined, { userId: 'usr-lin' });
+    // Real server-side login for 3 distinct RBAC roles (EXECUTIVE: usr-shen, DEPT_LEAD: usr-zhou, MEMBER: usr-he)
+    const execLogin = await apiReq(baseUrl, 'POST', '/api/auth/login', undefined, { userId: 'usr-shen' });
     assert.equal(execLogin.status, 200);
     execToken = String(execLogin.data.token);
 
@@ -439,7 +439,7 @@ describe('E2E Enterprise Scenarios (7 End-to-End Business Loops)', () => {
     // Run automated risk scanner with autoRemind=true
     const scanRes = await apiReq(baseUrl, 'POST', '/api/risks/scan', leadToken, { autoRemind: true });
     assert.equal(scanRes.status, 200);
-    assert.ok(Number(scanRes.data.totalActiveAlerts) >= 1);
+    assert.ok(Number(scanRes.data.totalActiveRisks) >= 1);
 
     // Trigger AI dynamic replanning to recover from failure
     const replanRes = await apiReq(baseUrl, 'POST', `/api/executions/${execId}/replan`, leadToken);
@@ -486,17 +486,15 @@ describe('E2E Enterprise Scenarios (7 End-to-End Business Loops)', () => {
     const wfSave = await apiReq(baseUrl, 'POST', '/api/workflows', execToken, {
       name: 'E2E 跨系统财务回写与补偿流',
       description: '接收用友单据 -> 字段映射 -> 写入 SAP -> 失败自动补偿',
+      status: '草稿',
       triggerType: 'webhook',
+      sourceConnectorId: 'src-yonyou',
+      targetConnectorId: 'src-sap',
       nodes: [
-        { id: 'n1', type: 'trigger', label: '用友 Webhook 触发', connectorCode: 'yonyou', config: {} },
-        { id: 'n2', type: 'transform', label: '字段映射校验', config: {} },
-        { id: 'n3', type: 'action', label: '写入 SAP 凭证', connectorCode: 'sap', config: {} },
-        { id: 'n4', type: 'compensation', label: '回滚本地状态并告警', config: {} },
-      ],
-      edges: [
-        { id: 'e1', from: 'n1', to: 'n2' },
-        { id: 'e2', from: 'n2', to: 'n3' },
-        { id: 'e3', from: 'n3', to: 'n4', condition: 'on_failure' },
+        { id: 'n1', type: 'trigger', label: '用友 Webhook 触发', config: {} },
+        { id: 'n2', type: 'mapping', label: '字段映射校验', config: {} },
+        { id: 'n3', type: 'exception', label: '异常重试与补偿', config: { maxRetries: 2 } },
+        { id: 'n4', type: 'target', label: '写入 SAP 凭证', config: { connectorId: 'src-sap', writebackStatus: '已同步' } },
       ],
     });
     assert.equal(wfSave.status, 201);
@@ -507,12 +505,12 @@ describe('E2E Enterprise Scenarios (7 End-to-End Business Loops)', () => {
     assert.equal(wfPub.data.status, '已发布');
 
     const wfRun = await apiReq(baseUrl, 'POST', `/api/workflows/${wfId}/run`, execToken, {
-      inputPayload: { billNo: 'YON-2026-009', amount: 88000 },
+      inputPayload: { billNo: 'YON-2026-009', billTitle: '对账异常', exceptionDesc: '税率差异', severityLevel: '1' },
       simulateTargetFailure: true,
     });
     assert.equal(wfRun.status, 200);
     assert.equal(wfRun.data.status, '已补偿');
-    assert.ok(wfRun.data.compensationNote);
+    assert.ok(wfRun.data.errorMessage);
 
     const txCheck = await apiReq(baseUrl, 'GET', '/api/transactions', execToken);
     assert.equal(txCheck.status, 200);
