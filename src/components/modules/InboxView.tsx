@@ -1,7 +1,7 @@
 import {
-  AlertTriangle,
-  ArrowRight,
+  AlertCircle,
   CheckCircle2,
+  FileUp,
   GitMerge,
   Link2,
   Plus,
@@ -12,10 +12,11 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
-import { Priority, SevenElementsDraft, SignalStatus } from '../../types/domain';
-import { PriorityText, SignalStatusText } from '../shared/StatusLabels';
+import { Priority, SevenElementsDraft, Signal, SignalStatus } from '../../types/domain';
+import { addDaysStr, getTodayStr } from '../../utils/metrics';
+import { PriorityBadge, SignalStatusBadge, SourceBadge } from '../shared/StatusLabels';
 
-const INBOX_TABS: ('全部' | SignalStatus)[] = [
+const STATUS_TABS: ('全部' | SignalStatus)[] = [
   '全部',
   '待 AI 处理',
   '待人工确认',
@@ -25,8 +26,6 @@ const INBOX_TABS: ('全部' | SignalStatus)[] = [
   '处理失败',
 ];
 
-type ActionMode = 'create' | 'link_task' | 'link_project' | 'merge' | 'ignore' | 'transfer';
-
 export function InboxView() {
   const {
     signals,
@@ -35,8 +34,10 @@ export function InboxView() {
     users,
     agents,
     selectedSignalId,
+    busyAction,
     navigate,
     runAiAnalysisOnSignal,
+    uploadMeetingMinutes,
     convertSignalToWorkItem,
     linkSignalToWorkItem,
     linkSignalToProject,
@@ -48,680 +49,794 @@ export function InboxView() {
 
   const [statusFilter, setStatusFilter] = useState<'全部' | SignalStatus>('全部');
   const [sourceFilter, setSourceFilter] = useState<string>('全部');
-  const [actionMode, setActionMode] = useState<ActionMode>('create');
-  const [showSubmitForm, setShowSubmitForm] = useState(false);
+  const [actionMode, setActionMode] = useState<
+    'create_task' | 'link_task' | 'link_project' | 'merge' | 'ignore' | 'transfer'
+  >('create_task');
 
-  // Manual signal submit state
+  const [activeDraftIndex, setActiveDraftIndex] = useState(0);
+  const [draft, setDraft] = useState<SevenElementsDraft>({
+    title: '',
+    objective: '',
+    ownerId: '',
+    assigneeType: 'human',
+    assigneeId: '',
+    startDate: getTodayStr(),
+    dueDate: '',
+    priority: 'P1',
+    acceptanceCriteria: '',
+    projectId: null,
+    missingFields: [],
+  });
+  const [targetWorkItemId, setTargetWorkItemId] = useState(workItems[0]?.id || '');
+  const [targetProjectId, setTargetProjectId] = useState(projects[0]?.id || '');
+  const [mergeTargetId, setMergeTargetId] = useState('');
+  const [ignoreReason, setIgnoreReason] = useState('');
+  const [reviewerId, setReviewerId] = useState(users[1]?.id || 'usr-lin');
+  const [transferNote, setTransferNote] = useState('');
+
+  // Manual intake / Meeting minutes upload modal
+  const [manualOpen, setManualOpen] = useState(false);
+  const [intakeTab, setIntakeTab] = useState<'minutes' | 'manual'>('minutes');
   const [manualTitle, setManualTitle] = useState('');
   const [manualContent, setManualContent] = useState('');
   const [manualPriority, setManualPriority] = useState<Priority>('P1');
-
-  // 7-elements draft editing state for Flow A
-  const [draft, setDraft] = useState<SevenElementsDraft | null>(null);
-  const [createProjectId, setCreateProjectId] = useState<string>('');
-  const [targetWorkItemId, setTargetWorkItemId] = useState<string>('');
-  const [targetProjectId, setTargetProjectId] = useState<string>('');
-  const [mergeTargetId, setMergeTargetId] = useState<string>('');
-  const [ignoreReason, setIgnoreReason] = useState<string>('');
-  const [reviewerId, setReviewerId] = useState<string>('usr-chen');
-  const [transferNote, setTransferNote] = useState<string>('');
-  const [formError, setFormError] = useState<string>('');
+  const [minutesSource, setMinutesSource] = useState<'腾讯会议' | '会议纪要'>('腾讯会议');
+  const [minutesFileName, setMinutesFileName] = useState('meeting-minutes.txt');
+  const [autoAnalyzeMinutes, setAutoAnalyzeMinutes] = useState(true);
 
   const filteredSignals = signals.filter((s) => {
-    if (statusFilter !== '全部' && s.status !== statusFilter) return false;
-    if (sourceFilter !== '全部' && s.sourceSystem !== sourceFilter) return false;
-    return true;
+    const matchStatus = statusFilter === '全部' || s.status === statusFilter;
+    const matchSource = sourceFilter === '全部' || s.sourceSystem === sourceFilter;
+    return matchStatus && matchSource;
   });
 
-  const activeSignal =
-    signals.find((s) => s.id === selectedSignalId) || filteredSignals[0] || signals[0] || null;
+  const selectedSignal: Signal | undefined =
+    signals.find((s) => s.id === selectedSignalId) || filteredSignals[0] || signals[0];
 
   useEffect(() => {
-    if (!activeSignal) return;
-    setFormError('');
-    if (activeSignal.sevenElementsDraft) {
-      setDraft({ ...activeSignal.sevenElementsDraft });
+    if (!selectedSignal) return;
+    setActiveDraftIndex(0);
+    const list = selectedSignal.extractedDrafts?.length
+      ? selectedSignal.extractedDrafts
+      : selectedSignal.sevenElementsDraft
+        ? [selectedSignal.sevenElementsDraft]
+        : [];
+    const primary = list[0];
+    if (primary) {
+      setDraft({
+        ...primary,
+        startDate: primary.startDate || '',
+        dueDate: primary.dueDate || '',
+        projectId: primary.projectId ?? selectedSignal.suggestedTargetProjectId ?? null,
+      });
     } else {
       setDraft({
-        title: activeSignal.title,
-        objective: activeSignal.summary,
-        ownerId: 'usr-lin',
+        title: selectedSignal.title,
+        objective: '',
+        ownerId: '',
         assigneeType: 'human',
-        assigneeId: 'usr-lin',
+        assigneeId: '',
+        startDate: '',
         dueDate: '',
-        priority: 'P1',
+        priority: 'P2',
         acceptanceCriteria: '',
-        missingFields: ['截止时间', '交付标准'],
+        projectId: selectedSignal.suggestedTargetProjectId || null,
+        missingFields: ['目标', '责任人', '开始时间', '截止时间', '交付标准', '关联项目'],
       });
     }
-    setCreateProjectId(activeSignal.suggestedTargetProjectId || '');
-    setTargetWorkItemId(activeSignal.suggestedTargetWorkItemId || workItems[0]?.id || '');
-    setTargetProjectId(activeSignal.suggestedTargetProjectId || projects[0]?.id || '');
-    setMergeTargetId(
-      activeSignal.duplicateOfSignalId ||
-        signals.find((s) => s.id !== activeSignal.id)?.id ||
-        ''
-    );
+    if (selectedSignal.suggestedTargetWorkItemId) {
+      setTargetWorkItemId(selectedSignal.suggestedTargetWorkItemId);
+    }
+    if (selectedSignal.suggestedTargetProjectId) {
+      setTargetProjectId(selectedSignal.suggestedTargetProjectId);
+    }
+    if (selectedSignal.duplicateOfSignalId) {
+      setMergeTargetId(selectedSignal.duplicateOfSignalId);
+    }
+    if (selectedSignal.aiSuggestedAction === '关联已有任务') setActionMode('link_task');
+    else if (selectedSignal.aiSuggestedAction === '合并重复信息') setActionMode('merge');
+    else if (selectedSignal.aiSuggestedAction === '无需处理') setActionMode('ignore');
+    else setActionMode('create_task');
+  }, [selectedSignal?.id, selectedSignal?.status, selectedSignal?.extractedDrafts?.length]);
 
-    if (activeSignal.aiSuggestedAction === '关联已有任务') setActionMode('link_task');
-    else if (activeSignal.aiSuggestedAction === '合并重复信息') setActionMode('merge');
-    else if (activeSignal.aiSuggestedAction === '无需处理') setActionMode('ignore');
-    else if (activeSignal.aiSuggestedAction === '转交人工判断') setActionMode('transfer');
-    else setActionMode('create');
-  }, [activeSignal?.id, activeSignal?.status]);
+  const handleSelectDraftTab = (idx: number) => {
+    setActiveDraftIndex(idx);
+    const d = selectedSignal?.extractedDrafts?.[idx];
+    if (d) setDraft({ ...d });
+  };
 
-  const handleConfirmCreateTask = () => {
-    if (!activeSignal || !draft) return;
-    if (!draft.title.trim() || !draft.objective.trim()) {
-      setFormError('请填写完整的任务标题与工作目标。');
-      return;
-    }
-    if (!draft.dueDate) {
-      setFormError('七要素核验未通过：请补全「截止时间」后再创建正式任务。');
-      return;
-    }
-    if (!draft.acceptanceCriteria.trim()) {
-      setFormError('七要素核验未通过：请补全「交付标准」，确保后续可客观验收。');
-      return;
-    }
-    setFormError('');
-    const created = convertSignalToWorkItem(activeSignal.id, draft, createProjectId || null);
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setMinutesFileName(file.name);
+    if (!manualTitle) setManualTitle(`会议纪要：${file.name.replace(/\.[^.]+$/, '')}`);
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') setManualContent(reader.result);
+    };
+    reader.readAsText(file, 'utf-8');
+  };
+
+  const missingCheck = () => {
+    const miss: string[] = [];
+    if (!draft.objective.trim()) miss.push('1.目标');
+    if (!draft.ownerId) miss.push('2.责任人');
+    if (!draft.startDate) miss.push('3.开始时间');
+    if (!draft.dueDate) miss.push('4.截止时间');
+    if (!draft.priority) miss.push('5.优先级');
+    if (!draft.acceptanceCriteria.trim()) miss.push('6.交付标准');
+    if (!draft.projectId) miss.push('7.关联项目');
+    return miss;
+  };
+  const liveMissing = missingCheck();
+  const dateConflict = Boolean(draft.startDate && draft.dueDate && draft.startDate > draft.dueDate);
+  const canConvert = liveMissing.length === 0 && !dateConflict && Boolean(draft.title.trim());
+
+  const handleConfirmConvert = async () => {
+    if (!selectedSignal || !canConvert) return;
+    const created = await convertSignalToWorkItem(selectedSignal.id, draft, draft.projectId);
     if (created) {
-      // Allow user to either stay or jump — we immediately show prominent link + allow click
+      navigate('workitems', { workItemId: created.id });
     }
   };
 
-  const handleManualSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!manualTitle.trim() || !manualContent.trim()) return;
-    submitManualSignal(manualTitle.trim(), manualContent.trim(), manualPriority);
-    setManualTitle('');
-    setManualContent('');
-    setShowSubmitForm(false);
-  };
-
-  const sourcesList = ['全部', '会议纪要', '钉钉', '企业微信', 'OA', 'ERP', 'CRM', '邮件', 'GitHub', '人工提交'];
+  const uniqueSources = Array.from(new Set(signals.map((s) => s.sourceSystem)));
+  const isAnalyzing = Boolean(selectedSignal && busyAction === `analyze:${selectedSignal.id}`);
 
   return (
-    <div className="space-y-5">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div className="space-y-4">
+      {/* Header & Controls */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900 tracking-tight">统一工作收件箱 Inbox</h1>
-          <p className="text-xs text-slate-500 mt-1">
-            原始业务信号不等于正式任务 · 经 AI 理解、查重、七要素核验后转化为可追踪 WorkItem
+          <h1 className="text-lg font-bold text-slate-900">统一工作收件箱 & 现场信息采集 Skill</h1>
+          <p className="text-xs text-slate-500 mt-0.5">
+            多源信号先经 FieldSight 采集 Skill 真实大模型提取多任务与严格七要素，人工核验齐全后方准转化为正式工作事项
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowSubmitForm(!showSubmitForm)}
-          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap self-start"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          人工提交信号
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setIntakeTab('minutes');
+              setManualOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md"
+          >
+            <FileUp className="w-3.5 h-3.5" />
+            <span>上传会议纪要 / 腾讯会议转写</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setIntakeTab('manual');
+              setManualOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-md"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>人工录入信号</span>
+          </button>
+        </div>
       </div>
 
-      {/* Manual Signal Form */}
-      {showSubmitForm && (
-        <form onSubmit={handleManualSubmit} className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
-          <div className="text-xs font-semibold text-slate-900">人工提交原始工作信号</div>
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-            <input
-              required
-              value={manualTitle}
-              onChange={(e) => setManualTitle(e.target.value)}
-              placeholder="信号标题（例如：客户现场反馈报表导出字段错位）"
-              className="md:col-span-3 px-3 py-2 text-xs border border-slate-300 rounded-md"
-            />
-            <select
-              value={manualPriority}
-              onChange={(e) => setManualPriority(e.target.value as Priority)}
-              className="px-2.5 py-2 text-xs border border-slate-300 rounded-md bg-white"
-            >
-              <option value="P0">P0 紧急</option>
-              <option value="P1">P1 高优</option>
-              <option value="P2">P2 常规</option>
-            </select>
-          </div>
-          <textarea
-            required
-            rows={2}
-            value={manualContent}
-            onChange={(e) => setManualContent(e.target.value)}
-            placeholder="输入原始背景、涉及客户或系统上下文..."
-            className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md"
-          />
-          <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setShowSubmitForm(false)} className="px-3 py-1.5 text-xs text-slate-600 border border-slate-200 rounded-md">
-              取消
-            </button>
-            <button type="submit" className="px-3.5 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md">
-              提交至收件箱
-            </button>
-          </div>
-        </form>
-      )}
-
-      {/* Filter Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
-          {INBOX_TABS.map((tab) => {
+      {/* Status Filter Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-lg px-4 py-2.5">
+        <div className="flex flex-wrap items-center gap-1">
+          {STATUS_TABS.map((tab) => {
             const count = tab === '全部' ? signals.length : signals.filter((s) => s.status === tab).length;
+            const active = statusFilter === tab;
             return (
               <button
                 key={tab}
                 type="button"
                 onClick={() => setStatusFilter(tab)}
-                className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                  statusFilter === tab ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                className={`px-2.5 py-1 text-xs rounded-md transition-colors ${
+                  active ? 'bg-slate-900 text-white font-medium' : 'text-slate-600 hover:bg-slate-100'
                 }`}
               >
-                {tab} <span className="font-mono text-[11px] text-slate-400 ml-0.5">{count}</span>
+                {tab} <span className="font-mono opacity-75 ml-0.5">{count}</span>
               </button>
             );
           })}
         </div>
-
         <select
-          aria-label="按来源系统筛选"
           value={sourceFilter}
           onChange={(e) => setSourceFilter(e.target.value)}
-          className="text-xs border border-slate-300 bg-white rounded-md px-2.5 py-1.5 text-slate-700"
+          className="text-xs bg-slate-50 border border-slate-200 rounded px-2.5 py-1 text-slate-700"
         >
-          {sourcesList.map((src) => (
+          <option value="全部">全部来源系统</option>
+          {uniqueSources.map((src) => (
             <option key={src} value={src}>
-              来源：{src}
+              {src}
             </option>
           ))}
         </select>
       </div>
 
-      {/* Master-Detail Split Layout */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      {/* Split Master-Detail */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
         {/* Left Signal List */}
-        <div className="lg:col-span-5 bg-white border border-slate-200 rounded-lg overflow-hidden divide-y divide-slate-100">
-          {filteredSignals.length === 0 ? (
-            <div className="p-10 text-center text-xs text-slate-400">当前筛选条件下暂无信号</div>
-          ) : (
-            filteredSignals.map((sig) => {
-              const isSelected = activeSignal?.id === sig.id;
+        <div className="xl:col-span-4 bg-white border border-slate-200 rounded-lg overflow-hidden">
+          <div className="px-4 py-2.5 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between text-xs text-slate-500">
+            <span>工作信号队列 ({filteredSignals.length})</span>
+            <span>保留原始外部 ID</span>
+          </div>
+          <div className="divide-y divide-slate-100 max-h-[720px] overflow-y-auto">
+            {filteredSignals.map((sig) => {
+              const active = selectedSignal?.id === sig.id;
               return (
-                <div
+                <button
                   key={sig.id}
+                  type="button"
                   onClick={() => navigate('inbox', { signalId: sig.id })}
-                  className={`p-4 cursor-pointer transition-colors ${
-                    isSelected ? 'bg-blue-50/70' : 'hover:bg-slate-50'
+                  className={`w-full text-left px-4 py-3 transition-colors ${
+                    active ? 'bg-blue-50/60' : 'hover:bg-slate-50'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 mb-1">
-                    <span className="font-mono truncate">
-                      {sig.sourceSystem} · {sig.sourceExternalId}
-                    </span>
-                    <span className="font-mono tabular-nums shrink-0">{sig.receivedAt.slice(5)}</span>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <SourceBadge source={sig.sourceSystem} />
+                      <span className="font-mono text-[11px] text-slate-400 truncate">{sig.sourceExternalId}</span>
+                    </div>
+                    <SignalStatusBadge status={sig.status} />
                   </div>
-                  <div className="text-sm font-medium text-slate-900 leading-snug mb-1.5">{sig.title}</div>
-                  <div className="text-xs text-slate-500 line-clamp-2 mb-2">{sig.summary}</div>
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <SignalStatusText status={sig.status} />
-                    <span className="text-[11px] text-slate-500 truncate max-w-[180px]">
-                      {sig.aiConfidence > 0 ? `AI 建议：${sig.aiSuggestedAction}` : '等待 AI 解析'}
-                    </span>
+                  <div className={`text-xs font-semibold line-clamp-1 ${active ? 'text-blue-900' : 'text-slate-900'}`}>
+                    {sig.title}
                   </div>
-                </div>
+                  <p className="text-[11px] text-slate-500 line-clamp-2 mt-1">{sig.summary}</p>
+                  <div className="flex items-center justify-between mt-2 text-[11px] text-slate-400">
+                    <span>{sig.aiRecognizedIntent}</span>
+                    <span className="font-mono tabular-nums">{sig.receivedAt.slice(5)}</span>
+                  </div>
+                </button>
               );
-            })
-          )}
+            })}
+          </div>
         </div>
 
-        {/* Right Signal Detail & Processing Workbench */}
-        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-lg overflow-hidden">
-          {!activeSignal ? (
-            <div className="p-12 text-center text-xs text-slate-400">请选择左侧信号查看原始信息与 AI 分析</div>
-          ) : (
-            <div className="divide-y divide-slate-200">
-              {/* Signal Metadata Header */}
-              <div className="p-5 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-                  <div className="flex items-center gap-2 font-mono">
-                    <span className="text-slate-800 font-semibold">{activeSignal.id}</span>
-                    <span>·</span>
-                    <span>来源系统：{activeSignal.sourceSystem}</span>
-                    <span>·</span>
-                    <span>原始 ID：{activeSignal.sourceExternalId}</span>
+        {/* Right Detail & Strict 7-Element Workbench */}
+        {selectedSignal ? (
+          <div className="xl:col-span-8 space-y-4">
+            {/* Raw Source & AI Reasoning Card */}
+            <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="font-mono font-semibold text-slate-500">{selectedSignal.id}</span>
+                    <SourceBadge source={selectedSignal.sourceSystem} />
+                    <span className="font-mono text-slate-500">原始 ID: {selectedSignal.sourceExternalId}</span>
+                    <SignalStatusBadge status={selectedSignal.status} />
                   </div>
-                  <SignalStatusText status={activeSignal.status} />
+                  <h2 className="text-base font-bold text-slate-900">{selectedSignal.title}</h2>
                 </div>
-                <h2 className="text-base font-semibold text-slate-900">{activeSignal.title}</h2>
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
-                  <span>接收时间：<span className="font-mono">{activeSignal.receivedAt}</span></span>
-                  <span>
-                    相关人员：
-                    {activeSignal.relatedUserIds
-                      .map((id) => users.find((u) => u.id === id)?.name || id)
-                      .join('、')}
+                <button
+                  type="button"
+                  disabled={isAnalyzing}
+                  onClick={() => void runAiAnalysisOnSignal(selectedSignal.id)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-300 rounded-md"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>{isAnalyzing ? 'FieldSight 真实大模型解析中...' : '调用现场采集 Skill 真实 AI 解析'}</span>
+                </button>
+              </div>
+
+              <div>
+                <div className="text-xs font-semibold text-slate-700 mb-1.5">原始业务信息（只读留痕）</div>
+                <div className="bg-slate-50 border border-slate-200 rounded-md p-3.5 text-xs text-slate-700 whitespace-pre-wrap leading-relaxed max-h-48 overflow-y-auto">
+                  {selectedSignal.rawContent}
+                </div>
+              </div>
+
+              <div className="bg-indigo-50/40 border border-indigo-200/80 rounded-md p-3.5 space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-indigo-900">
+                    FieldSight 现场信息采集 Skill 识别结论：{selectedSignal.aiRecognizedIntent}
+                  </span>
+                  <span className="font-mono text-indigo-700 tabular-nums">
+                    建议动作：{selectedSignal.aiSuggestedAction} · 置信度 {Math.round(selectedSignal.aiConfidence * 100)}%
                   </span>
                 </div>
-              </div>
-
-              {/* Raw Content (Original System Record) */}
-              <div className="p-5 space-y-2">
-                <div className="text-xs font-semibold text-slate-800">原始业务信息（保留原系统原文）</div>
-                <pre className="whitespace-pre-wrap font-sans text-xs text-slate-700 bg-slate-50 border border-slate-200/80 rounded-md p-3.5 leading-relaxed">
-                  {activeSignal.rawContent}
-                </pre>
-                {activeSignal.failureReason && (
-                  <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-md p-3 flex items-start gap-2">
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <div>解析异常：{activeSignal.failureReason}</div>
-                  </div>
+                <p className="text-xs text-slate-700 leading-relaxed">{selectedSignal.aiReasoning}</p>
+                {selectedSignal.convertedWorkItemId && (
+                  <button
+                    type="button"
+                    onClick={() => navigate('workitems', { workItemId: selectedSignal.convertedWorkItemId })}
+                    className="text-xs font-medium text-blue-700 hover:underline"
+                  >
+                    → 查看已转化正式任务 {selectedSignal.convertedWorkItemId}
+                  </button>
                 )}
               </div>
+            </div>
 
-              {/* AI Analysis Box */}
-              <div className="p-5 space-y-3 bg-slate-50/50">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
-                    <Sparkles className="w-3.5 h-3.5 text-blue-600" />
-                    AI 理解与判断结果
-                  </div>
-                  {activeSignal.status === '待 AI 处理' ? (
+            {/* 6 Disposal Modes */}
+            <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+              <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 pb-3">
+                {[
+                  { id: 'create_task', label: '1. 核验七要素并创建任务', icon: CheckCircle2 },
+                  { id: 'link_task', label: '2. 关联已有任务', icon: Link2 },
+                  { id: 'link_project', label: '3. 关联已有项目', icon: Link2 },
+                  { id: 'merge', label: '4. 合并重复信息', icon: GitMerge },
+                  { id: 'ignore', label: '5. 标记无需处理', icon: XCircle },
+                  { id: 'transfer', label: '6. 转交人工判断', icon: UserCheck },
+                ].map((m) => {
+                  const Icon = m.icon;
+                  const active = actionMode === m.id;
+                  return (
                     <button
+                      key={m.id}
                       type="button"
-                      onClick={() => runAiAnalysisOnSignal(activeSignal.id)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md"
+                      onClick={() => setActionMode(m.id as typeof actionMode)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-md transition-colors ${
+                        active ? 'bg-slate-900 text-white font-medium' : 'text-slate-600 hover:bg-slate-100'
+                      }`}
                     >
-                      <Sparkles className="w-3.5 h-3.5" />
-                      运行 AI 理解与七要素提取
+                      <Icon className="w-3.5 h-3.5" />
+                      <span>{m.label}</span>
                     </button>
-                  ) : (
-                    <span className="font-mono text-xs text-slate-500">
-                      置信度 {Math.round(activeSignal.aiConfidence * 100)}% · 建议：{activeSignal.aiSuggestedAction}
-                    </span>
-                  )}
-                </div>
-
-                <div className="text-xs text-slate-700 space-y-1">
-                  <div><span className="text-slate-500">识别意图：</span><span className="font-medium text-slate-900">{activeSignal.aiRecognizedIntent}</span></div>
-                  <div className="leading-relaxed"><span className="text-slate-500">判断理由：</span>{activeSignal.aiReasoning}</div>
-                </div>
-
-                {/* Already converted / linked quick jump */}
-                {activeSignal.convertedWorkItemId && (
-                  <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-md flex items-center justify-between gap-3">
-                    <div className="text-xs text-emerald-900 flex items-center gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
-                      <span>已转化为正式工作事项 <strong className="font-mono">{activeSignal.convertedWorkItemId}</strong></span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => navigate('workitems', { workItemId: activeSignal.convertedWorkItemId })}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md whitespace-nowrap"
-                    >
-                      进入任务详情并关联项目 <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                )}
-
-                {activeSignal.linkedWorkItemId && (
-                  <div className="p-3 bg-slate-100 border border-slate-200 rounded-md flex items-center justify-between gap-3">
-                    <div className="text-xs text-slate-700">
-                      已关联至已有任务 <strong className="font-mono text-slate-900">{activeSignal.linkedWorkItemId}</strong>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => navigate('workitems', { workItemId: activeSignal.linkedWorkItemId })}
-                      className="text-xs font-medium text-blue-600 hover:underline inline-flex items-center gap-1"
-                    >
-                      查看任务 <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                )}
+                  );
+                })}
               </div>
 
-              {/* 6 Handling Actions Workbench */}
-              {activeSignal.status !== '已转化为任务' && (
-                <div className="p-5 space-y-4">
-                  <div className="text-xs font-semibold text-slate-900">人工处置方式（6 种标准流转）</div>
-
-                  <div className="flex flex-wrap gap-1.5">
-                    {(
-                      [
-                        { id: 'create', label: '1. 创建新任务', icon: Plus },
-                        { id: 'link_task', label: '2. 关联已有任务', icon: Link2 },
-                        { id: 'link_project', label: '3. 关联已有项目', icon: Link2 },
-                        { id: 'merge', label: '4. 合并重复信息', icon: GitMerge },
-                        { id: 'ignore', label: '5. 无需处理', icon: XCircle },
-                        { id: 'transfer', label: '6. 转交人工判断', icon: UserCheck },
-                      ] as const
-                    ).map((m) => {
-                      const Icon = m.icon;
-                      return (
+              {actionMode === 'create_task' && (
+                <div className="space-y-3.5">
+                  {/* Multi-task extracted drafts switcher */}
+                  {selectedSignal.extractedDrafts && selectedSignal.extractedDrafts.length > 1 && (
+                    <div className="flex flex-wrap items-center gap-1.5 bg-blue-50/50 border border-blue-200 rounded-md p-2.5">
+                      <span className="text-xs font-semibold text-blue-900 mr-1">
+                        一次提取出 {selectedSignal.extractedDrafts.length} 条独立任务草案：
+                      </span>
+                      {selectedSignal.extractedDrafts.map((d, idx) => (
                         <button
-                          key={m.id}
+                          key={idx}
                           type="button"
-                          onClick={() => setActionMode(m.id)}
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
-                            actionMode === m.id
-                              ? 'bg-slate-900 text-white border-slate-900'
-                              : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
+                          onClick={() => handleSelectDraftTab(idx)}
+                          className={`px-2.5 py-1 text-xs rounded ${
+                            activeDraftIndex === idx
+                              ? 'bg-blue-600 text-white font-medium'
+                              : 'bg-white border border-blue-200 text-blue-800 hover:bg-blue-100'
                           }`}
                         >
-                          <Icon className="w-3.5 h-3.5" />
-                          {m.label}
+                          任务 #{idx + 1}：{d.title.slice(0, 14)}
                         </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* Mode 1: Create New Task with 7-Elements Verification (Flow A) */}
-                  {actionMode === 'create' && draft && (
-                    <div className="space-y-3.5 pt-2 border-t border-slate-100">
-                      {(!draft.dueDate || !draft.acceptanceCriteria.trim()) && (
-                        <div className="p-3 bg-amber-50 border border-amber-200 rounded-md text-xs text-amber-900 flex items-start gap-2">
-                          <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-                          <div>
-                            <strong>七要素完整性检查：</strong>检测到缺失字段（
-                            {[
-                              !draft.dueDate ? '截止时间' : null,
-                              !draft.acceptanceCriteria.trim() ? '交付标准' : null,
-                            ]
-                              .filter(Boolean)
-                              .join('、')}
-                            ）。请补充确认后再转化为正式任务。
-                          </div>
-                        </div>
-                      )}
-
-                      <div className="grid grid-cols-1 gap-3">
-                        <div>
-                          <label className="block text-[11px] font-medium text-slate-600 mb-1">① 任务标题</label>
-                          <input
-                            value={draft.title}
-                            onChange={(e) => setDraft({ ...draft, title: e.target.value })}
-                            className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-md"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-medium text-slate-600 mb-1">② 工作目标</label>
-                          <textarea
-                            rows={2}
-                            value={draft.objective}
-                            onChange={(e) => setDraft({ ...draft, objective: e.target.value })}
-                            className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-md"
-                          />
-                        </div>
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                          <div>
-                            <label className="block text-[11px] font-medium text-slate-600 mb-1">③ 负责人</label>
-                            <select
-                              value={draft.ownerId}
-                              onChange={(e) => setDraft({ ...draft, ownerId: e.target.value })}
-                              className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
-                            >
-                              {users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
-                            </select>
-                          </div>
-                          <div>
-                            <label className="block text-[11px] font-medium text-slate-600 mb-1">④ 执行者</label>
-                            <select
-                              value={`${draft.assigneeType}:${draft.assigneeId}`}
-                              onChange={(e) => {
-                                const [type, id] = e.target.value.split(':');
-                                setDraft({ ...draft, assigneeType: type as 'human' | 'agent', assigneeId: id });
-                              }}
-                              className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
-                            >
-                              <optgroup label="企业成员">
-                                {users.map((u) => <option key={u.id} value={`human:${u.id}`}>{u.name}</option>)}
-                              </optgroup>
-                              <optgroup label="AI Agent">
-                                {agents.map((a) => <option key={a.id} value={`agent:${a.id}`}>{a.name.split(' · ')[0]} (Agent)</option>)}
-                              </optgroup>
-                            </select>
-                          </div>
-                          <div>
-                            <label className={`block text-[11px] font-medium mb-1 ${!draft.dueDate ? 'text-amber-700 font-semibold' : 'text-slate-600'}`}>
-                              ⑤ 截止时间 {!draft.dueDate && '* 缺失'}
-                            </label>
-                            <input
-                              type="date"
-                              value={draft.dueDate}
-                              onChange={(e) => setDraft({ ...draft, dueDate: e.target.value })}
-                              className={`w-full px-2 py-1.5 text-xs border rounded-md font-mono ${
-                                !draft.dueDate ? 'border-amber-400 bg-amber-50/40' : 'border-slate-300'
-                              }`}
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[11px] font-medium text-slate-600 mb-1">⑥ 优先级</label>
-                            <select
-                              value={draft.priority}
-                              onChange={(e) => setDraft({ ...draft, priority: e.target.value as Priority })}
-                              className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
-                            >
-                              <option value="P0">P0 紧急</option>
-                              <option value="P1">P1 高优</option>
-                              <option value="P2">P2 常规</option>
-                              <option value="P3">P3 低优</option>
-                            </select>
-                          </div>
-                        </div>
-
-                        <div>
-                          <label className={`block text-[11px] font-medium mb-1 ${!draft.acceptanceCriteria.trim() ? 'text-amber-700 font-semibold' : 'text-slate-600'}`}>
-                            ⑦ 交付验收标准 {!draft.acceptanceCriteria.trim() && '* 缺失（请补充）'}
-                          </label>
-                          <textarea
-                            rows={2}
-                            value={draft.acceptanceCriteria}
-                            onChange={(e) => setDraft({ ...draft, acceptanceCriteria: e.target.value })}
-                            placeholder="例如：完成 ERP 冲红原单号字段透传，12 家华东样本客户月结回归核对零尾差并经财务部签收"
-                            className={`w-full px-3 py-1.5 text-xs border rounded-md ${
-                              !draft.acceptanceCriteria.trim() ? 'border-amber-400 bg-amber-50/40' : 'border-slate-300'
-                            }`}
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-[11px] font-medium text-slate-600 mb-1">预关联项目（也可创建后在任务详情页关联）</label>
-                          <select
-                            value={createProjectId}
-                            onChange={(e) => setCreateProjectId(e.target.value)}
-                            className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
-                          >
-                            <option value="">暂不关联项目（稍后在任务详情关联）</option>
-                            {projects.map((p) => (
-                              <option key={p.id} value={p.id}>
-                                {p.code} · {p.name}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      </div>
-
-                      {formError && <div className="text-xs text-red-700 font-medium">{formError}</div>}
-
-                      <div className="flex items-center justify-between pt-2">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDraft({
-                              ...draft,
-                              dueDate: draft.dueDate || '2026-12-01',
-                              acceptanceCriteria:
-                                draft.acceptanceCriteria ||
-                                'ERP 网关新增退货冲红原单号透传字段，12 家华东大客户 11 月对账样本回归核验零金额偏差并经财务部吴静确认。',
-                            })
-                          }
-                          className="text-xs text-blue-600 hover:underline"
-                        >
-                          一键填入推荐缺失项
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleConfirmCreateTask}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          确认创建正式任务
-                        </button>
-                      </div>
+                      ))}
                     </div>
                   )}
 
-                  {/* Mode 2: Link to existing WorkItem */}
-                  {actionMode === 'link_task' && (
-                    <div className="space-y-3 pt-2 border-t border-slate-100">
-                      <label className="block text-xs text-slate-600">选择要关联的已有工作事项（本信号将作为原始证据挂接，不重复建单）</label>
+                  {/* Strict 7-element completeness indicator */}
+                  {liveMissing.length > 0 || dateConflict ? (
+                    <div className="flex items-start gap-2 bg-amber-50 border border-amber-200 rounded-md p-3 text-xs text-amber-900">
+                      <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                      <div>
+                        <div className="font-semibold">
+                          严格七要素阻断提示：未补齐前禁止转化为正式可执行任务（系统绝不自动编造缺失项）
+                        </div>
+                        {liveMissing.length > 0 && (
+                          <div className="mt-1">当前缺失要素：{liveMissing.join('、')}</div>
+                        )}
+                        {dateConflict && <div className="mt-1 text-red-700">逻辑冲突：开始时间晚于截止时间</div>}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 rounded-md px-3 py-2 text-xs text-emerald-800">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>严格七要素（目标、责任人、开始时间、截止时间、优先级、交付标准、关联项目）全部核验通过，可转为正式任务。</span>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div className="md:col-span-2">
+                      <label className="block text-xs font-medium text-slate-700 mb-1">任务标题 *</label>
+                      <input
+                        value={draft.title}
+                        onChange={(e) => setDraft({ ...draft, title: e.target.value })}
+                        className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-md"
+                      />
+                    </div>
+                    <div className="md:col-span-2">
+                      <label className="block text-xs font-medium text-slate-700 mb-1">1. 目标 *</label>
+                      <textarea
+                        rows={2}
+                        value={draft.objective}
+                        onChange={(e) => setDraft({ ...draft, objective: e.target.value })}
+                        className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-md"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">2. 责任人 *</label>
                       <select
-                        value={targetWorkItemId}
-                        onChange={(e) => setTargetWorkItemId(e.target.value)}
-                        className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md bg-white"
+                        value={draft.ownerId}
+                        onChange={(e) => setDraft({ ...draft, ownerId: e.target.value, assigneeId: e.target.value })}
+                        className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
                       >
-                        {workItems.map((w) => (
-                          <option key={w.id} value={w.id}>
-                            {w.id} · [{w.status}] {w.title}
+                        <option value="">-- 原文未明确，请人工指定 --</option>
+                        {users.map((u) => (
+                          <option key={u.id} value={u.id}>
+                            {u.name} · {u.title}
                           </option>
                         ))}
                       </select>
-                      <button
-                        type="button"
-                        onClick={() => linkSignalToWorkItem(activeSignal.id, targetWorkItemId)}
-                        className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md"
-                      >
-                        确认关联并追加证据
-                      </button>
                     </div>
-                  )}
-
-                  {/* Mode 3: Link to existing Project */}
-                  {actionMode === 'link_project' && (
-                    <div className="space-y-3 pt-2 border-t border-slate-100">
-                      <label className="block text-xs text-slate-600">归档至已有项目作为上下文材料</label>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">7. 关联项目 *</label>
                       <select
-                        value={targetProjectId}
-                        onChange={(e) => setTargetProjectId(e.target.value)}
-                        className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md bg-white"
+                        value={draft.projectId || ''}
+                        onChange={(e) => setDraft({ ...draft, projectId: e.target.value || null })}
+                        className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
                       >
+                        <option value="">-- 请选择关联项目 --</option>
                         {projects.map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.code} · {p.name}
                           </option>
                         ))}
                       </select>
-                      <button
-                        type="button"
-                        onClick={() => linkSignalToProject(activeSignal.id, targetProjectId)}
-                        className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md"
-                      >
-                        确认关联至项目
-                      </button>
                     </div>
-                  )}
-
-                  {/* Mode 4: Merge duplicate Signal */}
-                  {actionMode === 'merge' && (
-                    <div className="space-y-3 pt-2 border-t border-slate-100">
-                      <label className="block text-xs text-slate-600">将本信号合并入主信号（保留外部系统 ID 追溯记录）</label>
-                      <select
-                        value={mergeTargetId}
-                        onChange={(e) => setMergeTargetId(e.target.value)}
-                        className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md bg-white"
-                      >
-                        {signals
-                          .filter((s) => s.id !== activeSignal.id)
-                          .map((s) => (
-                            <option key={s.id} value={s.id}>
-                              {s.id} · [{s.sourceSystem}] {s.title}
-                            </option>
-                          ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => mergeDuplicateSignal(activeSignal.id, mergeTargetId)}
-                        className="px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-md"
-                      >
-                        确认合并重复信息
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Mode 5: Ignore */}
-                  {actionMode === 'ignore' && (
-                    <div className="space-y-3 pt-2 border-t border-slate-100">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">3. 开始时间 *</label>
                       <input
-                        value={ignoreReason}
-                        onChange={(e) => setIgnoreReason(e.target.value)}
-                        placeholder="请输入无需处理的理由（例如：属于纯知会类公告，无业务动作）"
-                        className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md"
+                        type="date"
+                        value={draft.startDate}
+                        onChange={(e) => setDraft({ ...draft, startDate: e.target.value })}
+                        className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md font-mono"
                       />
-                      <button
-                        type="button"
-                        onClick={() => ignoreSignal(activeSignal.id, ignoreReason)}
-                        className="px-4 py-2 text-xs font-medium text-white bg-slate-700 hover:bg-slate-800 rounded-md"
-                      >
-                        标记为无需处理
-                      </button>
                     </div>
-                  )}
-
-                  {/* Mode 6: Transfer to Human */}
-                  {actionMode === 'transfer' && (
-                    <div className="space-y-3 pt-2 border-t border-slate-100">
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <select
-                          value={reviewerId}
-                          onChange={(e) => setReviewerId(e.target.value)}
-                          className="px-3 py-2 text-xs border border-slate-300 rounded-md bg-white"
-                        >
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">4. 截止时间 *</label>
+                      <input
+                        type="date"
+                        value={draft.dueDate}
+                        onChange={(e) => setDraft({ ...draft, dueDate: e.target.value })}
+                        className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">5. 优先级 *</label>
+                      <select
+                        value={draft.priority}
+                        onChange={(e) => setDraft({ ...draft, priority: e.target.value as Priority })}
+                        className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
+                      >
+                        <option value="P0">P0 紧急</option>
+                        <option value="P1">P1 高优</option>
+                        <option value="P2">P2 常规</option>
+                        <option value="P3">P3 低优</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">执行者（可选人或 Agent）</label>
+                      <select
+                        value={`${draft.assigneeType}:${draft.assigneeId}`}
+                        onChange={(e) => {
+                          const [t, id] = e.target.value.split(':');
+                          setDraft({ ...draft, assigneeType: t as 'human' | 'agent', assigneeId: id });
+                        }}
+                        className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
+                      >
+                        <optgroup label="企业成员">
                           {users.map((u) => (
-                            <option key={u.id} value={u.id}>
-                              转交：{u.name} · {u.title}
+                            <option key={u.id} value={`human:${u.id}`}>
+                              {u.name} ({u.title})
                             </option>
                           ))}
-                        </select>
-                        <input
-                          value={transferNote}
-                          onChange={(e) => setTransferNote(e.target.value)}
-                          placeholder="研判说明或建议..."
-                          className="px-3 py-2 text-xs border border-slate-300 rounded-md"
-                        />
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => transferSignalToHuman(activeSignal.id, reviewerId, transferNote)}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md"
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                        确认转交人工判断
-                      </button>
+                        </optgroup>
+                        <optgroup label="AI Agent">
+                          {agents.map((a) => (
+                            <option key={a.id} value={`agent:${a.id}`}>
+                              {a.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      </select>
                     </div>
-                  )}
+                    <div className="md:col-span-2">
+                      <label className="block text-xs font-medium text-slate-700 mb-1">6. 交付标准 *</label>
+                      <textarea
+                        rows={2}
+                        value={draft.acceptanceCriteria}
+                        onChange={(e) => setDraft({ ...draft, acceptanceCriteria: e.target.value })}
+                        placeholder="原文未提及则留空，请人工明确可验收交付标准"
+                        className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-md"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-2">
+                    <div className="flex items-center gap-2 text-xs text-slate-500">
+                      <PriorityBadge priority={draft.priority} />
+                      <span>将保留原系统来源 {selectedSignal.sourceSystem} ({selectedSignal.sourceExternalId})</span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!canConvert}
+                      onClick={() => void handleConfirmConvert()}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 rounded-md"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>确认七要素并创建正式任务</span>
+                    </button>
+                  </div>
                 </div>
               )}
 
-              {/* Processing History */}
-              <div className="p-5 space-y-2.5 bg-slate-50/40">
-                <div className="text-xs font-semibold text-slate-800">信号处理历史（完整留痕）</div>
-                <div className="space-y-2">
-                  {activeSignal.processingHistory.map((h) => (
-                    <div key={h.id} className="text-xs flex items-start gap-3">
-                      <span className="font-mono text-[11px] text-slate-400 shrink-0">{h.timestamp.slice(5)}</span>
-                      <div className="min-w-0">
-                        <span className="font-medium text-slate-800">{h.actor}</span>
-                        <span className="mx-1.5 text-slate-300">·</span>
-                        <span className="text-slate-700 font-medium">{h.action}</span>
-                        <div className="text-slate-500 mt-0.5">{h.detail}</div>
-                      </div>
-                    </div>
-                  ))}
+              {actionMode === 'link_task' && (
+                <div className="space-y-3">
+                  <select
+                    value={targetWorkItemId}
+                    onChange={(e) => setTargetWorkItemId(e.target.value)}
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md bg-white"
+                  >
+                    {workItems.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.id} · {w.title} ({w.status})
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => void linkSignalToWorkItem(selectedSignal.id, targetWorkItemId)}
+                    className="px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-md"
+                  >
+                    关联并挂接为只读证据
+                  </button>
                 </div>
+              )}
+
+              {actionMode === 'link_project' && (
+                <div className="space-y-3">
+                  <select
+                    value={targetProjectId}
+                    onChange={(e) => setTargetProjectId(e.target.value)}
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md bg-white"
+                  >
+                    {projects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.code} · {p.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => void linkSignalToProject(selectedSignal.id, targetProjectId)}
+                    className="px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-md"
+                  >
+                    归档关联至项目
+                  </button>
+                </div>
+              )}
+
+              {actionMode === 'merge' && (
+                <div className="space-y-3">
+                  <select
+                    value={mergeTargetId}
+                    onChange={(e) => setMergeTargetId(e.target.value)}
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md bg-white"
+                  >
+                    <option value="">选择要并入的主信号...</option>
+                    {signals
+                      .filter((s) => s.id !== selectedSignal.id)
+                      .map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.id} · {s.title}
+                        </option>
+                      ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!mergeTargetId}
+                    onClick={() => void mergeDuplicateSignal(selectedSignal.id, mergeTargetId)}
+                    className="px-4 py-2 text-xs font-medium text-white bg-slate-900 disabled:bg-slate-300 rounded-md"
+                  >
+                    确认合并重复信号
+                  </button>
+                </div>
+              )}
+
+              {actionMode === 'ignore' && (
+                <div className="space-y-3">
+                  <input
+                    value={ignoreReason}
+                    onChange={(e) => setIgnoreReason(e.target.value)}
+                    placeholder="填写无需转化为正式任务的原因..."
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void ignoreSignal(selectedSignal.id, ignoreReason)}
+                    className="px-4 py-2 text-xs font-medium text-white bg-slate-700 hover:bg-slate-800 rounded-md"
+                  >
+                    标记无需处理
+                  </button>
+                </div>
+              )}
+
+              {actionMode === 'transfer' && (
+                <div className="space-y-3">
+                  <select
+                    value={reviewerId}
+                    onChange={(e) => setReviewerId(e.target.value)}
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md bg-white"
+                  >
+                    {users.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.name} · {u.title}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    value={transferNote}
+                    onChange={(e) => setTransferNote(e.target.value)}
+                    placeholder="填写研判说明..."
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void transferSignalToHuman(selectedSignal.id, reviewerId, transferNote)}
+                    className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md"
+                  >
+                    转交人工判断
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Processing History */}
+            <div className="bg-white border border-slate-200 rounded-lg p-5">
+              <div className="text-xs font-semibold text-slate-800 mb-3">信号处理与审计轨迹</div>
+              <div className="space-y-2.5">
+                {selectedSignal.processingHistory.map((h) => (
+                  <div key={h.id} className="flex items-start gap-3 text-xs">
+                    <span className="font-mono text-slate-400 shrink-0 tabular-nums">{h.timestamp}</span>
+                    <span className="font-medium text-slate-800 shrink-0">{h.actor}</span>
+                    <span className="text-slate-600">
+                      <strong className="text-slate-900">{h.action}</strong>：{h.detail}
+                    </span>
+                  </div>
+                ))}
               </div>
             </div>
-          )}
-        </div>
+          </div>
+        ) : null}
       </div>
+
+      {/* Upload Meeting Minutes / Manual Signal Modal */}
+      {manualOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/40 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-lg w-full max-w-xl shadow-xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIntakeTab('minutes')}
+                  className={`px-3 py-1 text-xs rounded-md font-medium ${
+                    intakeTab === 'minutes' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  会议纪要文件 / 腾讯会议转写上传
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIntakeTab('manual')}
+                  className={`px-3 py-1 text-xs rounded-md font-medium ${
+                    intakeTab === 'manual' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  人工录入信号
+                </button>
+              </div>
+              <button type="button" onClick={() => setManualOpen(false)} className="text-slate-400 hover:text-slate-800">
+                ✕
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3.5">
+              {intakeTab === 'minutes' && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">纪要来源</label>
+                    <select
+                      value={minutesSource}
+                      onChange={(e) => setMinutesSource(e.target.value as '腾讯会议' | '会议纪要')}
+                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
+                    >
+                      <option value="腾讯会议">腾讯会议云转写</option>
+                      <option value="会议纪要">线下会议纪要文件</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">导入 .txt / .md 文件</label>
+                    <input
+                      type="file"
+                      accept=".txt,.md,.csv,.log"
+                      onChange={handleFileChange}
+                      className="w-full text-xs text-slate-600"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">主题标题 *</label>
+                <input
+                  value={manualTitle}
+                  onChange={(e) => setManualTitle(e.target.value)}
+                  placeholder="例如：Q4 华东交付周会纪要（含 3 项行动项）"
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-medium text-slate-700">原始纪要 / 转写正文 *</label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setManualTitle('Q4 供应链对账专项评审会纪要');
+                      setManualContent(
+                        `会议时间：${getTodayStr()}\n参会人：林致远、赵凯、宋雪、孙悦\n决议事项：\n1. 赵凯负责在 ${addDaysStr(3)} 前完成用友 ERP 导出网关超时限流改造，交付标准为 50 并发压测零 504 错误，关联项目 PRJ-101，优先级 P0。\n2. 宋雪负责梳理华东区 12 家大客户 11 月尾差清单（截止日期与交付标准待财务经理复核确认）。\n3. 孙悦在 ${addDaysStr(5)} 前完成等保三级多租户隔离回归用例验收。`
+                      );
+                    }}
+                    className="text-[11px] text-blue-600 hover:underline"
+                  >
+                    填充含多任务与缺失项的真实示例纪要
+                  </button>
+                </div>
+                <textarea
+                  rows={6}
+                  value={manualContent}
+                  onChange={(e) => setManualContent(e.target.value)}
+                  placeholder="粘贴腾讯会议转写全文或线下会议纪要，FieldSight 采集 Skill 将真实提取多条任务并严格标识缺失要素..."
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md"
+                />
+              </div>
+
+              {intakeTab === 'minutes' && (
+                <label className="flex items-center gap-2 text-xs text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={autoAnalyzeMinutes}
+                    onChange={(e) => setAutoAnalyzeMinutes(e.target.checked)}
+                  />
+                  <span>上传后立即调用 FieldSight 现场信息采集 Skill 执行真实 AI 多任务提取</span>
+                </label>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setManualOpen(false)}
+                  className="px-3.5 py-2 text-xs text-slate-600 border border-slate-200 rounded-md"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  disabled={busyAction === 'upload-minutes' || !manualTitle.trim() || !manualContent.trim()}
+                  onClick={async () => {
+                    if (intakeTab === 'minutes') {
+                      await uploadMeetingMinutes({
+                        fileName: minutesFileName,
+                        title: manualTitle.trim(),
+                        content: manualContent.trim(),
+                        sourceSystem: minutesSource,
+                        autoAnalyze: autoAnalyzeMinutes,
+                      });
+                    } else {
+                      await submitManualSignal(manualTitle.trim(), manualContent.trim(), manualPriority);
+                    }
+                    setManualTitle('');
+                    setManualContent('');
+                    setManualOpen(false);
+                  }}
+                  className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 rounded-md"
+                >
+                  {busyAction === 'upload-minutes' ? 'AI 解析中...' : '提交采集'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

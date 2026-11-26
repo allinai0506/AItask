@@ -1,395 +1,584 @@
 import {
   AlertTriangle,
-  ArrowRight,
   Bot,
   CheckCircle2,
+  GitBranch,
   Pause,
   Play,
-  RotateCcw,
+  RefreshCw,
+  ShieldAlert,
+  Sparkles,
   UserCheck,
+  Users,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { simulatedHAFlowRuntime } from '../../runtime/haflowRuntime';
-import { useAppStore } from '../../store/useAppStore';
-
-const PIPELINE_STAGES = [
-  '1. 接收任务',
-  '2. 分析任务',
-  '3. 判断拆解',
-  '4. 生成子任务',
-  '5. 推荐执行者',
-  '6. 审批与授权',
-  '7. 受控执行',
-  '8. 反馈与验收',
-];
+import { useState } from 'react';
+import { DynamicPlanDraft, useAppStore } from '../../store/useAppStore';
+import { AssigneeRecommendationResult } from '../../types/domain';
+import { AgentStatusBadge, PriorityBadge } from '../shared/StatusLabels';
 
 export function AgentsView() {
   const {
     agents,
     workItems,
     executions,
-    departments,
-    currentUserId,
-    navigate,
+    users,
+    busyAction,
+    llmStatus,
+    generateDynamicPlanForWorkItem,
+    recommendAssigneesForWorkItem,
     startAgentExecution,
     advanceExecutionStep,
+    failExecutionStep,
+    replanFailedExecution,
     pauseExecution,
     resumeExecution,
     retryExecution,
     humanTakeoverExecution,
+    navigate,
   } = useAppStore();
 
-  const dispatchableTasks = workItems.filter((w) => w.status !== '已完成' && w.status !== '已取消');
-  const [selectedTaskId, setSelectedTaskId] = useState<string>(dispatchableTasks[2]?.id || dispatchableTasks[0]?.id || '');
-  const [selectedAgentId, setSelectedAgentId] = useState<string>('agt-exec');
-  const [planPreview, setPlanPreview] = useState<ReturnType<typeof simulatedHAFlowRuntime.generateExecutionPlan> | null>(null);
+  const dispatchableWorkItems = workItems.filter(
+    (w) => w.status === '待开始' || w.status === '进行中' || w.status === '阻塞'
+  );
+  const [selectedWorkItemId, setSelectedWorkItemId] = useState(dispatchableWorkItems[0]?.id || workItems[0]?.id || '');
+  const [selectedAgentId, setSelectedAgentId] = useState('agt-exec');
+  const [planPreview, setPlanPreview] = useState<DynamicPlanDraft | null>(null);
+  const [recommendation, setRecommendation] = useState<AssigneeRecommendationResult | null>(null);
+  const [selectedExecId, setSelectedExecId] = useState(executions[0]?.id || '');
+  const [takeoverUserId, setTakeoverUserId] = useState(users[1]?.id || 'usr-lin');
 
-  const runningExec = executions.find((e) => e.status === '执行中');
+  const masterAgent = agents.find((a) => a.tier === 'master');
+  const skillAgents = agents.filter((a) => a.tier === 'skill');
+  const specialistAgents = agents.filter((a) => a.tier !== 'master' && a.tier !== 'skill');
+  const activeExec = executions.find((e) => e.id === selectedExecId) || executions[0];
 
-  useEffect(() => {
-    if (!runningExec) return;
-    const timer = setTimeout(() => {
-      advanceExecutionStep(runningExec.id);
-    }, 1500);
-    return () => clearTimeout(timer);
-  }, [runningExec?.id, runningExec?.progressPercent, advanceExecutionStep]);
-
-  const handleGeneratePlan = () => {
-    const wi = workItems.find((w) => w.id === selectedTaskId);
-    const ag = agents.find((a) => a.id === selectedAgentId);
-    if (!wi || !ag) return;
-    setPlanPreview(simulatedHAFlowRuntime.generateExecutionPlan(wi, ag));
+  const handleGeneratePlan = async () => {
+    if (!selectedWorkItemId) return;
+    const plan = await generateDynamicPlanForWorkItem(selectedWorkItemId);
+    if (plan) setPlanPreview(plan);
   };
 
-  const handleLaunch = () => {
-    if (!planPreview || !selectedTaskId) return;
-    startAgentExecution(selectedTaskId, selectedAgentId, planPreview);
-    setPlanPreview(null);
+  const handleMatchAssignee = async () => {
+    if (!selectedWorkItemId) return;
+    const rec = await recommendAssigneesForWorkItem(selectedWorkItemId);
+    if (rec) setRecommendation(rec);
+  };
+
+  const handleAuthorizeAndStart = async () => {
+    if (!selectedWorkItemId || !planPreview) return;
+    const created = await startAgentExecution(selectedWorkItemId, selectedAgentId, planPreview);
+    if (created) {
+      setSelectedExecId(created.id);
+      setPlanPreview(null);
+    }
+  };
+
+  const updatePlanNodeTitle = (idx: number, title: string) => {
+    if (!planPreview) return;
+    const nodes = planPreview.planNodes.map((n, i) => (i === idx ? { ...n, title } : n));
+    setPlanPreview({ ...planPreview, planNodes: nodes, proposedSubtasks: nodes.map((n) => n.title) });
+  };
+
+  const updatePlanNodeMode = (idx: number, mode: 'serial' | 'parallel' | 'conditional') => {
+    if (!planPreview) return;
+    const nodes = planPreview.planNodes.map((n, i) => (i === idx ? { ...n, executionMode: mode } : n));
+    setPlanPreview({ ...planPreview, planNodes: nodes });
   };
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-semibold text-slate-900 tracking-tight">AI Agent 调度中心</h1>
-        <p className="text-xs text-slate-500 mt-1">
-          7 类企业级协同 Agent · 严格遵循「先拆解计划 → 高风险人工授权 → 过程可观察 → 交付人工验收」治理闭环
-        </p>
+    <div className="space-y-5">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div>
+          <h1 className="text-lg font-bold text-slate-900">Master Agent & Skill 调度中心</h1>
+          <p className="text-xs text-slate-500 mt-0.5">
+            全局调度主 Agent 统筹两大核心 Skill（现场信息采集 / 任务调度推进）与 7 类专业 Agent，支持真实 LLM 动态 DAG 拆解、算法选人与失败重规划
+          </p>
+        </div>
+        {llmStatus && (
+          <div
+            className={`px-3 py-1.5 rounded-md border text-xs ${
+              llmStatus.configured
+                ? 'bg-emerald-50/70 border-emerald-200 text-emerald-800'
+                : 'bg-amber-50 border-amber-200 text-amber-800'
+            }`}
+          >
+            模型引擎：{llmStatus.model}（{llmStatus.configured ? '服务端已就绪' : '待配置服务端密钥'}）
+          </div>
+        )}
       </div>
 
-      {/* 8-Stage Orchestration Pipeline Header */}
-      <section className="bg-white border border-slate-200 rounded-lg p-4">
-        <div className="text-xs font-semibold text-slate-900 mb-3">标准 Agent 调度流程（HAFlow Runtime 编排规范）</div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
-          {PIPELINE_STAGES.map((stage, idx) => (
-            <div
-              key={stage}
-              className={`px-2.5 py-2 rounded border text-[11px] font-medium text-center ${
-                idx === 5
-                  ? 'bg-amber-50 border-amber-200 text-amber-900'
-                  : idx === 6
-                    ? 'bg-indigo-50 border-indigo-200 text-indigo-900'
-                    : 'bg-slate-50 border-slate-200 text-slate-700'
-              }`}
-            >
-              {stage}
+      {/* Tier 1 & Tier 2: Master Agent + 2 Core Skill Agents */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        {[masterAgent, ...skillAgents].filter(Boolean).map((ag) => (
+          <div key={ag!.id} className="bg-white border border-slate-200 rounded-lg p-4 space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="text-[11px] font-mono text-indigo-600 font-semibold">
+                  {ag!.tier === 'master' ? 'MASTER ORCHESTRATOR' : 'CORE SKILL AGENT'} · {ag!.code}
+                </div>
+                <div className="text-sm font-bold text-slate-900 mt-0.5">{ag!.name}</div>
+              </div>
+              <AgentStatusBadge status={ag!.status} />
             </div>
-          ))}
-        </div>
-      </section>
+            <p className="text-xs text-slate-600 leading-relaxed">{ag!.responsibility}</p>
+            <div className="pt-2 border-t border-slate-100 text-[11px] text-slate-500 space-y-1">
+              <div>
+                <span className="text-slate-400">输入边界：</span>
+                {ag!.inputBoundary || '标准化业务上下文'}
+              </div>
+              <div>
+                <span className="text-slate-400">输出边界：</span>
+                {ag!.outputBoundary || '结构化可审计产物'}
+              </div>
+              <div className="flex items-center justify-between pt-1 font-mono tabular-nums text-slate-600">
+                <span>累计调度：{ag!.totalExecutions} 次</span>
+                <span>成功率：{Math.round((ag!.successCount / Math.max(ag!.totalExecutions, 1)) * 100)}%</span>
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
 
-      {/* Interactive Dispatch Studio */}
-      <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* Interactive Dynamic DAG Planning + Smart Assignee Matching Workbench */}
+      <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 pb-3 border-b border-slate-100">
           <div>
-            <h2 className="text-sm font-semibold text-slate-900">交互式 Agent 任务调度台</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              选择任意未完成工作事项，由拆解/调度 Agent 生成子任务与执行计划，经人工确认授权后实时模拟执行
+            <h2 className="text-sm font-bold text-slate-900">任务调度推进 Skill — 动态 DAG 拆解与智能匹配工作台</h2>
+            <p className="text-xs text-slate-500">
+              严禁固定模板：先核验任务严格七要素，再由真实大模型生成含串行/并行/条件分支的 DAG 计划，并由人工审核修改后授权启动
             </p>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-          <div className="md:col-span-6">
-            <label className="block text-[11px] font-medium text-slate-600 mb-1">选择待调度工作事项</label>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
+          <div className="lg:col-span-5">
+            <label className="block text-xs font-medium text-slate-700 mb-1">选择待调度工作事项</label>
             <select
-              value={selectedTaskId}
+              value={selectedWorkItemId}
               onChange={(e) => {
-                setSelectedTaskId(e.target.value);
+                setSelectedWorkItemId(e.target.value);
                 setPlanPreview(null);
+                setRecommendation(null);
               }}
               className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md bg-white"
             >
-              {dispatchableTasks.map((w) => (
+              {dispatchableWorkItems.map((w) => (
                 <option key={w.id} value={w.id}>
-                  {w.id} · [{w.status}] {w.title}
+                  {w.id} [{w.priority}/{w.status}] {w.title}
                 </option>
               ))}
             </select>
           </div>
-          <div className="md:col-span-4">
-            <label className="block text-[11px] font-medium text-slate-600 mb-1">推荐 / 指派 Agent</label>
+          <div className="lg:col-span-3">
+            <label className="block text-xs font-medium text-slate-700 mb-1">执行 Agent 角色</label>
             <select
               value={selectedAgentId}
-              onChange={(e) => {
-                setSelectedAgentId(e.target.value);
-                setPlanPreview(null);
-              }}
+              onChange={(e) => setSelectedAgentId(e.target.value)}
               className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md bg-white"
             >
-              {agents.map((a) => (
+              {specialistAgents.map((a) => (
                 <option key={a.id} value={a.id}>
-                  {a.name} ({a.role})
+                  {a.name}
                 </option>
               ))}
             </select>
           </div>
-          <div className="md:col-span-2">
+          <div className="lg:col-span-4 flex items-center gap-2">
             <button
               type="button"
-              onClick={handleGeneratePlan}
-              className="w-full px-3 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-md whitespace-nowrap"
+              onClick={() => void handleMatchAssignee()}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md"
             >
-              生成拆解与计划
+              <Users className="w-3.5 h-3.5" />
+              <span>智能选人推荐</span>
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(busyAction)}
+              onClick={() => void handleGeneratePlan()}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-300 rounded-md"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>{busyAction?.startsWith('plan:') ? 'AI 拆解中...' : 'AI 动态 DAG 拆解'}</span>
             </button>
           </div>
         </div>
 
-        {/* Plan Preview & Approval Gate */}
+        {/* Smart Assignee Match Panel */}
+        {recommendation && (
+          <div className="border border-slate-200 rounded-md p-4 bg-slate-50/70 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <div className="text-xs font-semibold text-slate-900">
+                智能责任人匹配算法评估结果（识别所需技能：{recommendation.requiredSkillsDetected.join('、') || '综合能力'}）
+              </div>
+              {!recommendation.suitable && (
+                <span className="text-xs font-semibold text-red-600">无合适人员（拒绝随机派单）</span>
+              )}
+            </div>
+            {!recommendation.suitable ? (
+              <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded p-2.5">
+                {recommendation.noSuitableReason}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                {recommendation.candidates.slice(0, 3).map((c, idx) => (
+                  <div key={c.userId} className="bg-white border border-slate-200 rounded p-3 text-xs space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-slate-900">
+                        #{idx + 1} {c.userName}
+                      </span>
+                      <span className="font-mono font-bold text-blue-700 tabular-nums">{c.totalScore} 分</span>
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {c.title} · {c.departmentName} · 负载 {c.currentLoadPercent}%
+                    </div>
+                    <div className="text-[11px] text-slate-600 leading-relaxed">{c.reasons.join('；')}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Editable DAG Execution Plan Preview */}
         {planPreview && (
-          <div className="border-t border-slate-200 pt-4 space-y-3">
-            <div className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded p-3">
-              <strong>拆解与执行方案：</strong>
-              {planPreview.planSummary}
+          <div className="border border-indigo-200 bg-indigo-50/30 rounded-lg p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-bold text-indigo-950">
+                  动态拆解计划草案（人工可编辑节点后再授权启动）
+                </div>
+                <p className="text-xs text-slate-700 mt-0.5">{planPreview.planSummary}</p>
+              </div>
+              {planPreview.modelUsed && (
+                <span className="font-mono text-[11px] text-indigo-700">模型：{planPreview.modelUsed}</span>
+              )}
             </div>
 
             {planPreview.highRiskWarning && (
-              <div className="p-3 bg-amber-50 border border-amber-200 rounded text-xs text-amber-950 flex items-start gap-2">
-                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-                <div>
-                  <strong>高风险操作授权闸门：</strong>
-                  {planPreview.highRiskWarning}
-                </div>
+              <div className="flex items-center gap-2 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded px-3 py-2">
+                <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>高风险授权边界提示：{planPreview.highRiskWarning}</span>
               </div>
             )}
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <div className="text-[11px] font-semibold text-slate-600">生成子任务清单</div>
-                {planPreview.proposedSubtasks.map((st, idx) => (
-                  <div key={idx} className="text-xs text-slate-800 bg-slate-50 px-3 py-2 rounded border border-slate-200/70">
-                    0{idx + 1}. {st}
+            <div className="space-y-2">
+              {planPreview.planNodes.map((node, idx) => (
+                <div key={node.id} className="bg-white border border-slate-200 rounded-md p-3 space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2 justify-between">
+                    <div className="flex items-center gap-2 flex-1 min-w-[220px]">
+                      <span className="font-mono text-slate-400">{node.id}</span>
+                      <input
+                        value={node.title}
+                        onChange={(e) => updatePlanNodeTitle(idx, e.target.value)}
+                        className="flex-1 px-2 py-1 text-xs font-semibold text-slate-900 border border-slate-200 rounded"
+                      />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <GitBranch className="w-3.5 h-3.5 text-slate-400" />
+                      <select
+                        value={node.executionMode}
+                        onChange={(e) =>
+                          updatePlanNodeMode(idx, e.target.value as 'serial' | 'parallel' | 'conditional')
+                        }
+                        className="text-[11px] border border-slate-200 rounded px-2 py-1 bg-slate-50"
+                      >
+                        <option value="serial">串行 (serial)</option>
+                        <option value="parallel">并行 (parallel)</option>
+                        <option value="conditional">条件分支 (conditional)</option>
+                      </select>
+                      <span className="font-mono text-[11px] text-slate-500">
+                        {node.startDate} ~ {node.dueDate}
+                      </span>
+                    </div>
                   </div>
-                ))}
-              </div>
-              <div className="space-y-1.5">
-                <div className="text-[11px] font-semibold text-slate-600">预期交付产物</div>
-                {planPreview.deliverablePreview.map((d, idx) => (
-                  <div key={idx} className="text-xs text-slate-800 bg-slate-50 px-3 py-2 rounded border border-slate-200/70">
-                    <div className="font-medium">{d.title}</div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">{d.summary}</div>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px] text-slate-600">
+                    <div>
+                      <strong className="text-slate-700">目标：</strong>
+                      {node.objective}
+                    </div>
+                    <div>
+                      <strong className="text-slate-700">预期产出：</strong>
+                      {node.expectedOutputs}
+                    </div>
+                    <div>
+                      <strong className="text-slate-700">验收标准：</strong>
+                      {node.acceptanceCriteria}
+                    </div>
                   </div>
-                ))}
-              </div>
+                  {node.prerequisites.length > 0 && (
+                    <div className="text-[11px] text-slate-400 font-mono">
+                      前置依赖：{node.prerequisites.join(', ')}
+                      {node.conditionExpr ? ` ｜ 分支条件：${node.conditionExpr}` : ''}
+                    </div>
+                  )}
+                </div>
+              ))}
             </div>
 
-            <div className="flex justify-end gap-2">
+            <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => setPlanPreview(null)}
-                className="px-3 py-1.5 text-xs text-slate-600 border border-slate-200 rounded-md"
+                className="px-3 py-1.5 text-xs text-slate-600 border border-slate-200 bg-white rounded-md"
               >
-                取消
+                取消草案
               </button>
               <button
                 type="button"
-                onClick={handleLaunch}
+                onClick={() => void handleAuthorizeAndStart()}
                 className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md"
               >
                 <Play className="w-3.5 h-3.5" />
-                批准授权并启动模拟执行
+                <span>审批批准计划并启动执行</span>
               </button>
             </div>
           </div>
         )}
-      </section>
+      </div>
 
-      {/* Active & Recent Executions */}
-      <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-slate-900">实时执行队列与轨迹 ({executions.length})</h2>
-          <span className="text-xs text-slate-500">点击任务编号进入详情页查看完整日志与验收交付物</span>
-        </div>
-        <div className="divide-y divide-slate-100">
-          {executions.map((ex) => {
-            const wi = workItems.find((w) => w.id === ex.workItemId);
-            const ag = agents.find((a) => a.id === ex.agentId);
-            return (
-              <div key={ex.id} className="p-4 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2 text-xs text-slate-500">
-                      <span className="font-mono font-semibold text-slate-800">{ex.id}</span>
-                      <span>·</span>
-                      <span className="text-indigo-700 font-medium">{ag?.name}</span>
-                      <span>·</span>
-                      <button
-                        type="button"
-                        onClick={() => navigate('workitems', { workItemId: ex.workItemId })}
-                        className="font-mono text-blue-600 hover:underline"
-                      >
-                        {ex.workItemId}
-                      </button>
-                    </div>
-                    <div className="text-sm font-medium text-slate-900 mt-0.5 truncate">{wi?.title || ex.workItemId}</div>
-                    <div className="text-xs text-slate-500 mt-0.5">当前步骤：{ex.currentStepTitle}</div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+      {/* Live Execution Observability & Intervention Console */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+        <div className="xl:col-span-4 bg-white border border-slate-200 rounded-lg overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/60 text-xs font-semibold text-slate-700">
+            执行批次台账 ({executions.length})
+          </div>
+          <div className="divide-y divide-slate-100 max-h-[520px] overflow-y-auto">
+            {executions.map((ex) => {
+              const wi = workItems.find((w) => w.id === ex.workItemId);
+              const active = activeExec?.id === ex.id;
+              return (
+                <button
+                  key={ex.id}
+                  type="button"
+                  onClick={() => setSelectedExecId(ex.id)}
+                  className={`w-full text-left px-4 py-3 transition-colors ${
+                    active ? 'bg-blue-50/60' : 'hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="flex items-center justify-between text-xs font-mono mb-1">
+                    <span className="font-semibold text-slate-700">{ex.id}</span>
                     <span
-                      className={`font-mono text-xs font-medium ${
+                      className={
                         ex.status === '失败'
-                          ? 'text-red-700'
-                          : ex.status === '待验收' || ex.status === '已完成'
-                            ? 'text-emerald-700'
-                            : 'text-indigo-700'
-                      }`}
+                          ? 'text-red-600 font-semibold'
+                          : ex.status === '已完成' || ex.status === '待验收'
+                            ? 'text-emerald-700 font-semibold'
+                            : 'text-blue-600 font-semibold'
+                      }
                     >
                       {ex.status} · {ex.progressPercent}%
                     </span>
-
-                    {ex.status === '执行中' && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => advanceExecutionStep(ex.id)}
-                          className="px-2.5 py-1 text-xs font-medium text-white bg-blue-600 rounded"
-                        >
-                          推进
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => pauseExecution(ex.id)}
-                          className="px-2.5 py-1 text-xs text-slate-700 bg-slate-100 rounded inline-flex items-center gap-1"
-                        >
-                          <Pause className="w-3 h-3" /> 暂停
-                        </button>
-                      </>
-                    )}
-                    {ex.status === '已暂停' && (
-                      <button
-                        type="button"
-                        onClick={() => resumeExecution(ex.id)}
-                        className="px-2.5 py-1 text-xs text-white bg-blue-600 rounded"
-                      >
-                        恢复
-                      </button>
-                    )}
-                    {ex.status === '失败' && (
-                      <button
-                        type="button"
-                        onClick={() => retryExecution(ex.id)}
-                        className="px-2.5 py-1 text-xs text-white bg-blue-600 rounded inline-flex items-center gap-1"
-                      >
-                        <RotateCcw className="w-3 h-3" /> 重试
-                      </button>
-                    )}
-                    {(ex.status === '失败' || ex.status === '执行中') && (
-                      <button
-                        type="button"
-                        onClick={() => humanTakeoverExecution(ex.id, currentUserId, '从调度中心人工接管')}
-                        className="px-2.5 py-1 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded inline-flex items-center gap-1"
-                      >
-                        <UserCheck className="w-3 h-3" /> 人工接管
-                      </button>
-                    )}
-                    {ex.status === '待验收' && (
-                      <button
-                        type="button"
-                        onClick={() => navigate('workitems', { workItemId: ex.workItemId })}
-                        className="px-3 py-1 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded inline-flex items-center gap-1"
-                      >
-                        <CheckCircle2 className="w-3 h-3" /> 进入任务验收
-                      </button>
-                    )}
                   </div>
-                </div>
-
-                <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                  <div
-                    className={`h-full rounded-full ${
-                      ex.status === '失败' ? 'bg-red-600' : ex.status === '待验收' || ex.status === '已完成' ? 'bg-emerald-600' : 'bg-indigo-600'
-                    }`}
-                    style={{ width: `${ex.progressPercent}%` }}
-                  />
-                </div>
-              </div>
-            );
-          })}
+                  <div className="text-xs font-medium text-slate-900 line-clamp-1">
+                    {wi ? `${wi.id} ${wi.title}` : ex.workItemId}
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-1 line-clamp-1">{ex.currentStepTitle}</div>
+                </button>
+              );
+            })}
+          </div>
         </div>
-      </section>
 
-      {/* 7 Enterprise Agent Directory */}
-      <section className="space-y-3">
-        <h2 className="text-sm font-semibold text-slate-900">企业 Agent 角色目录 (7)</h2>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {agents.map((ag) => {
-            const successRate =
-              ag.totalExecutions === 0 ? 100 : ((ag.successCount / ag.totalExecutions) * 100).toFixed(1);
-            const dept = departments.find((d) => d.id === ag.departmentId);
-            return (
-              <div key={ag.id} className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col justify-between space-y-3">
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Bot className="w-4 h-4 text-indigo-600 shrink-0" />
-                      <span className="text-sm font-semibold text-slate-900 truncate">{ag.name}</span>
-                    </div>
-                    <span
-                      className={`text-xs font-medium shrink-0 ${
-                        ag.status === '异常'
-                          ? 'text-red-700'
-                          : ag.status === '运行中'
-                            ? 'text-blue-700'
-                            : ag.status === '等待审批'
-                              ? 'text-amber-700'
-                              : 'text-slate-500'
-                      }`}
+        {activeExec && (
+          <div className="xl:col-span-8 bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
+              <div>
+                <div className="flex items-center gap-2 text-xs font-mono">
+                  <span className="font-bold text-slate-900">{activeExec.id}</span>
+                  <button
+                    type="button"
+                    onClick={() => navigate('workitems', { workItemId: activeExec.workItemId })}
+                    className="text-blue-600 hover:underline"
+                  >
+                    关联任务 {activeExec.workItemId}
+                  </button>
+                  <span className="text-slate-500">进度 {activeExec.progressPercent}%</span>
+                  {(activeExec.replanCount || 0) > 0 && (
+                    <span className="text-indigo-600">已动态重规划 {activeExec.replanCount} 次</span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-600 mt-1">{activeExec.planSummary}</p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {activeExec.status === '执行中' && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={busyAction === `advance:${activeExec.id}`}
+                      onClick={() => void advanceExecutionStep(activeExec.id)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md"
                     >
-                      {ag.status}
-                    </span>
-                  </div>
-                  <div className="text-[11px] font-mono text-slate-400">
-                    {ag.code} · {ag.role} · 归属 {dept?.name}
-                  </div>
-                  <p className="text-xs text-slate-600 leading-relaxed">{ag.responsibility}</p>
-                  <div className="text-[11px] text-slate-500">
-                    能力：{ag.capabilities.join(' · ')}
-                  </div>
-                </div>
-
-                <div className="pt-3 border-t border-slate-100 space-y-1.5 text-xs">
-                  <div className="flex items-center justify-between font-mono tabular-nums text-slate-600">
-                    <span>执行 {ag.totalExecutions} 次</span>
-                    <span className="text-emerald-700 font-medium">成功率 {successRate}%</span>
-                  </div>
-                  <div className="flex items-center justify-between text-[11px] text-slate-400">
-                    <span>最近执行 {ag.lastExecutedAt.slice(5)}</span>
-                    {ag.currentWorkItemId && (
-                      <button
-                        type="button"
-                        onClick={() => navigate('workitems', { workItemId: ag.currentWorkItemId })}
-                        className="text-blue-600 hover:underline inline-flex items-center gap-0.5 font-mono"
-                      >
-                        {ag.currentWorkItemId} <ArrowRight className="w-3 h-3" />
-                      </button>
-                    )}
-                  </div>
-                </div>
+                      <Play className="w-3.5 h-3.5" />
+                      <span>推进当前步骤</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void pauseExecution(activeExec.id, '人工暂停核验')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50"
+                    >
+                      <Pause className="w-3.5 h-3.5" />
+                      <span>暂停</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void failExecutionStep(activeExec.id, '外部 ERP 对账网关返回 504 超时')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-red-700 border border-red-200 bg-red-50/50 rounded-md hover:bg-red-50"
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      <span>注入步骤失败测试</span>
+                    </button>
+                  </>
+                )}
+                {activeExec.status === '已暂停' && (
+                  <button
+                    type="button"
+                    onClick={() => void resumeExecution(activeExec.id)}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-emerald-600 rounded-md"
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    <span>恢复执行</span>
+                  </button>
+                )}
+                {activeExec.status === '失败' && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={busyAction === `replan:${activeExec.id}`}
+                      onClick={() => void replanFailedExecution(activeExec.id)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-md"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>{busyAction === `replan:${activeExec.id}` ? 'AI 重规划中...' : 'AI 失败动态重规划'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void retryExecution(activeExec.id)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-slate-700 border border-slate-300 rounded-md"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>重试原步骤</span>
+                    </button>
+                  </>
+                )}
               </div>
-            );
-          })}
+            </div>
+
+            {activeExec.failureReason && (
+              <div className="bg-red-50 border border-red-200 rounded-md p-3 text-xs text-red-800">
+                <strong>异常中断原因：</strong>
+                {activeExec.failureReason}
+              </div>
+            )}
+
+            {/* Step-by-Step Trace */}
+            <div className="space-y-2">
+              {activeExec.steps.map((st) => (
+                <div
+                  key={st.id}
+                  className="border border-slate-200 rounded-md p-3 flex items-start justify-between gap-3 text-xs"
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-slate-400">#{st.stepOrder}</span>
+                      <span className="font-semibold text-slate-900">{st.title}</span>
+                      {st.executionMode && (
+                        <span className="font-mono text-[10px] text-indigo-600">{st.executionMode}</span>
+                      )}
+                    </div>
+                    <p className="text-slate-600">{st.logDetail}</p>
+                    {st.outputSnippet && <p className="text-emerald-700 font-mono text-[11px]">{st.outputSnippet}</p>}
+                  </div>
+                  <div className="text-right shrink-0 font-mono text-[11px]">
+                    <div
+                      className={
+                        st.status === '已完成'
+                          ? 'text-emerald-700 font-semibold'
+                          : st.status === '失败'
+                            ? 'text-red-600 font-semibold'
+                            : st.status === '执行中'
+                              ? 'text-blue-600 font-semibold'
+                              : 'text-slate-400'
+                      }
+                    >
+                      {st.status}
+                    </div>
+                    <div className="text-slate-400 mt-0.5">{st.timestamp}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {activeExec.resultSummary && (
+              <div className="bg-emerald-50/60 border border-emerald-200 rounded-md p-3.5 space-y-2 text-xs">
+                <div className="font-semibold text-emerald-900 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                  <span>执行结果总结与交付产物（待人类终审验收）</span>
+                </div>
+                <p className="text-slate-700 leading-relaxed">{activeExec.resultSummary}</p>
+              </div>
+            )}
+
+            {/* Human Takeover Strip */}
+            {(activeExec.status === '执行中' || activeExec.status === '失败' || activeExec.status === '已暂停') && (
+              <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100 text-xs">
+                <UserCheck className="w-4 h-4 text-slate-500" />
+                <span className="text-slate-600">人工接管：</span>
+                <select
+                  value={takeoverUserId}
+                  onChange={(e) => setTakeoverUserId(e.target.value)}
+                  className="px-2 py-1 border border-slate-300 rounded bg-white text-xs"
+                >
+                  {users.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.name} ({u.title})
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => void humanTakeoverExecution(activeExec.id, takeoverUserId, '由人工接管并继续推进交付')}
+                  className="px-3 py-1 text-xs font-medium text-slate-800 border border-slate-300 hover:bg-slate-100 rounded"
+                >
+                  确认接管此任务
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* 7 Specialist Agents Registry */}
+      <div className="bg-white border border-slate-200 rounded-lg p-5">
+        <div className="text-sm font-bold text-slate-900 mb-3 flex items-center gap-2">
+          <Bot className="w-4 h-4 text-indigo-600" />
+          <span>7 类专业协同 Agent 职责与权限边界</span>
         </div>
-      </section>
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+          {specialistAgents.map((ag) => (
+            <div key={ag.id} className="border border-slate-200 rounded-md p-3.5 space-y-2 text-xs">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="font-semibold text-slate-900">{ag.name}</div>
+                  <div className="text-[11px] font-mono text-slate-400">{ag.code}</div>
+                </div>
+                <AgentStatusBadge status={ag.status} />
+              </div>
+              <p className="text-[11px] text-slate-600 leading-relaxed line-clamp-3">{ag.responsibility}</p>
+              <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1 border-t border-slate-100 font-mono">
+                <span>高风险审批：{ag.requiresApprovalForHighRisk ? '强制' : '免审'}</span>
+                <span>{ag.totalExecutions} 次</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Keep PriorityBadge reference clean */}
+      <span className="hidden">
+        <PriorityBadge priority="P1" />
+      </span>
     </div>
   );
 }

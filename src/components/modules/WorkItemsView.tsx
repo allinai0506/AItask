@@ -20,8 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { simulatedHAFlowRuntime } from '../../runtime/haflowRuntime';
-import { useAppStore } from '../../store/useAppStore';
+import { DynamicPlanDraft, useAppStore } from '../../store/useAppStore';
 import { Priority, WorkItemStatus } from '../../types/domain';
 import { isOverdue } from '../../utils/metrics';
 import { AssigneeDisplay, PriorityText, WorkItemStatusText } from '../shared/StatusLabels';
@@ -69,6 +68,8 @@ export function WorkItemsView() {
     resumeExecution,
     retryExecution,
     humanTakeoverExecution,
+    generateDynamicPlanForWorkItem,
+    busyAction,
   } = useAppStore();
 
   const [search, setSearch] = useState('');
@@ -78,11 +79,11 @@ export function WorkItemsView() {
   const [newDepTarget, setNewDepTarget] = useState('');
   const [acceptNote, setAcceptNote] = useState('');
 
-  // Flow C: Agent orchestration planner inside Task Detail
+  // Dynamic DAG Agent orchestration planner inside Task Detail (Real LLM)
   const [showAgentPlanner, setShowAgentPlanner] = useState(false);
   const [chosenAgentId, setChosenAgentId] = useState('agt-exec');
-  const [plannedPreview, setPlannedPreview] = useState<ReturnType<typeof simulatedHAFlowRuntime.generateExecutionPlan> | null>(null);
-  const [autoRunActive, setAutoRunActive] = useState(true);
+  const [plannedPreview, setPlannedPreview] = useState<DynamicPlanDraft | null>(null);
+  const [autoRunActive, setAutoRunActive] = useState(false);
 
   const selectedWi = workItems.find((w) => w.id === selectedWorkItemId) || null;
   const wiExecutions = selectedWi ? executions.filter((e) => e.workItemId === selectedWi.id) : [];
@@ -116,19 +117,21 @@ export function WorkItemsView() {
     const blockedBy = dependencies.filter((d) => d.toWorkItemId === selectedWi.id);
     const blocking = dependencies.filter((d) => d.fromWorkItemId === selectedWi.id);
 
-    const handlePreparePlan = () => {
-      const ag = agents.find((a) => a.id === chosenAgentId) || agents[4];
-      const plan = simulatedHAFlowRuntime.generateExecutionPlan(selectedWi, ag);
-      setPlannedPreview(plan);
-      setShowAgentPlanner(true);
+    const handlePreparePlan = async () => {
+      const plan = await generateDynamicPlanForWorkItem(selectedWi.id);
+      if (plan) {
+        setPlannedPreview(plan);
+        setShowAgentPlanner(true);
+      }
     };
 
-    const handleConfirmStartAgent = () => {
+    const handleConfirmStartAgent = async () => {
       if (!plannedPreview) return;
-      startAgentExecution(selectedWi.id, chosenAgentId, plannedPreview);
-      setShowAgentPlanner(false);
-      setPlannedPreview(null);
-      setAutoRunActive(true);
+      const created = await startAgentExecution(selectedWi.id, chosenAgentId, plannedPreview);
+      if (created) {
+        setShowAgentPlanner(false);
+        setPlannedPreview(null);
+      }
     };
 
     return (
@@ -154,11 +157,12 @@ export function WorkItemsView() {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={handlePreparePlan}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-md whitespace-nowrap"
+              disabled={busyAction === `plan:${selectedWi.id}`}
+              onClick={() => void handlePreparePlan()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-300 rounded-md whitespace-nowrap"
             >
               <Bot className="w-3.5 h-3.5" />
-              选择 Agent 拆解并执行
+              {busyAction === `plan:${selectedWi.id}` ? 'FlowPilot AI 动态拆解中...' : 'AI 动态拆解并启动执行'}
             </button>
             <button
               type="button"
@@ -235,12 +239,7 @@ export function WorkItemsView() {
                     <label className="block text-[11px] text-slate-500 mb-1">选择调度 Agent</label>
                     <select
                       value={chosenAgentId}
-                      onChange={(e) => {
-                        const nextId = e.target.value;
-                        setChosenAgentId(nextId);
-                        const ag = agents.find((a) => a.id === nextId) || agents[4];
-                        setPlannedPreview(simulatedHAFlowRuntime.generateExecutionPlan(selectedWi, ag));
-                      }}
+                      onChange={(e) => setChosenAgentId(e.target.value)}
                       className="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-md bg-white"
                     >
                       {agents.map((a) => (
@@ -251,8 +250,8 @@ export function WorkItemsView() {
                     </select>
                   </div>
                   <div className="text-xs text-slate-600 flex items-end pb-1">
-                    计划步骤数：<strong className="font-mono mx-1">{plannedPreview.steps.length}</strong> 步 · 预计产出{' '}
-                    <strong className="font-mono mx-1">{plannedPreview.deliverablePreview.length}</strong> 份可验收交付物
+                    动态 DAG 节点数：<strong className="font-mono mx-1">{plannedPreview.planNodes.length}</strong> 步
+                    {plannedPreview.modelUsed && <span className="font-mono text-indigo-700 ml-2">({plannedPreview.modelUsed})</span>}
                   </div>
                 </div>
 
@@ -272,13 +271,15 @@ export function WorkItemsView() {
                 )}
 
                 <div className="space-y-2">
-                  <div className="text-xs font-semibold text-slate-800">AI 自动拆解的子任务与执行步骤</div>
-                  {plannedPreview.steps.map((st) => (
+                  <div className="text-xs font-semibold text-slate-800">AI 动态拆解的子任务与 DAG 依赖步骤</div>
+                  {plannedPreview.planNodes.map((st, idx) => (
                     <div key={st.id} className="p-2.5 border border-slate-200 rounded text-xs flex items-start justify-between gap-3">
                       <div>
-                        <span className="font-mono text-slate-400 mr-2">0{st.stepOrder}.</span>
+                        <span className="font-mono text-slate-400 mr-2">0{idx + 1}. [{st.executionMode}]</span>
                         <span className="font-medium text-slate-900">{st.title}</span>
-                        <div className="text-[11px] text-slate-500 mt-0.5">{st.logDetail}</div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          目标：{st.objective} ｜ 预期产出：{st.expectedOutputs} ｜ 排期：{st.startDate} ~ {st.dueDate}
+                        </div>
                       </div>
                       {st.isHighRisk && <span className="text-[11px] text-amber-700 font-medium shrink-0">需人工授权</span>}
                     </div>

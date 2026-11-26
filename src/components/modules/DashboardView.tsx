@@ -1,680 +1,701 @@
-import { ArrowRight, Bot, CheckCircle2, Clock, Compass, Inbox, ShieldAlert } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Bot,
+  Building2,
+  CheckCircle2,
+  Clock,
+  Gauge,
+  Sparkles,
+  Target,
+  User as UserIcon,
+  Users,
+} from 'lucide-react';
 import { useState } from 'react';
-import { TODAY_STR } from '../../data/seedOrgAndSources';
 import { useAppStore } from '../../store/useAppStore';
 import {
   getCrossDeptCollaboration,
   getDepartmentStats,
+  getFrequentIssueDistribution,
   getProjectProgress,
+  getStrategicDeviationTasks,
+  getTodayStr,
   getUserWorkload,
   isApproaching,
   isDueToday,
   isOverdue,
 } from '../../utils/metrics';
-import { AssigneeDisplay, PriorityText, WorkItemStatusText } from '../shared/StatusLabels';
+import { PriorityBadge, StatusBadge } from '../shared/StatusLabels';
 
-type DashboardTab = 'personal' | 'department' | 'enterprise';
+type DashboardTab = 'personal' | 'department' | 'strategic' | 'diagnostics';
 
 export function DashboardView() {
   const {
     organization,
     departments,
     users,
-    agents,
     workItems,
     projects,
     executions,
     approvals,
-    signals,
-    discoveries,
     riskAlerts,
+    dependencies,
     currentUserId,
+    personalSummaries,
+    busyAction,
+    generatePersonalSummaryWithAI,
     navigate,
   } = useAppStore();
 
-  const currentUser = users.find((u) => u.id === currentUserId) || users[1];
   const [tab, setTab] = useState<DashboardTab>('personal');
-  const [selectedDeptId, setSelectedDeptId] = useState<string>(currentUser.departmentId);
+  const todayStr = getTodayStr();
+  const currentUser = users.find((u) => u.id === currentUserId) || users[0];
+  const [selectedDeptId, setSelectedDeptId] = useState(currentUser?.departmentId || 'dept-prod');
+  const personalReport = personalSummaries[currentUserId];
 
+  // 1. Personal metrics
+  const myItems = workItems.filter(
+    (w) =>
+      w.status !== '已取消' &&
+      (w.ownerId === currentUserId || (w.assigneeType === 'human' && w.assigneeId === currentUserId))
+  );
+  const myActive = myItems.filter((w) => w.status !== '已完成');
+  const myDueToday = myActive.filter((w) => isDueToday(w, todayStr));
+  const myApproaching = myActive.filter((w) => isApproaching(w, todayStr));
+  const myOverdue = myActive.filter((w) => isOverdue(w, todayStr));
+  const myAgentRunning = workItems.filter(
+    (w) => w.ownerId === currentUserId && w.assigneeType === 'agent' && (w.status === '进行中' || w.status === '待验收')
+  );
+  const myPendingApprovals = approvals.filter((a) => a.status === '待审批' && a.approverId === currentUserId);
+  const myRecentCompleted = myItems.filter((w) => w.status === '已完成');
+  const myWorkload = currentUser ? getUserWorkload(currentUser, workItems) : null;
+
+  // 2. Department metrics
+  const activeDept = departments.find((d) => d.id === selectedDeptId) || departments[0];
+  const deptStats = getDepartmentStats(activeDept, workItems, users, executions);
+  const deptMembers = users.filter((u) => u.departmentId === activeDept.id);
+  const deptProjects = projects.filter((p) => p.departmentId === activeDept.id);
+  const deptBlockedItems = workItems.filter(
+    (w) => w.departmentId === activeDept.id && (w.status === '阻塞' || isOverdue(w, todayStr))
+  );
+
+  // 3. Enterprise Strategic metrics
   const validItems = workItems.filter((w) => w.status !== '已取消');
-  const myItems = validItems.filter(
-    (w) => w.ownerId === currentUser.id || (w.assigneeType === 'human' && w.assigneeId === currentUser.id)
-  );
-  const myTodo = myItems.filter((w) => w.status !== '已完成');
-  const myToday = myItems.filter((w) => isDueToday(w));
-  const myApproaching = myItems.filter((w) => isApproaching(w));
-  const myOverdue = validItems.filter((w) => isOverdue(w));
-  const myRecentDone = validItems.filter((w) => w.status === '已完成').slice(0, 5);
-  const activeAgentExecs = executions.filter((e) => e.status === '执行中' || e.status === '待验收');
-  const pendingApprovals = approvals.filter((a) => a.status === '待审批');
-
-  const selectedDept = departments.find((d) => d.id === selectedDeptId) || departments[1];
-  const deptStats = getDepartmentStats(selectedDept, workItems, users, executions);
-  const deptMembers = users.filter((u) => u.departmentId === selectedDept.id);
-  const deptProjects = projects.filter(
-    (p) => p.departmentId === selectedDept.id || workItems.some((w) => w.projectId === p.id && w.departmentId === selectedDept.id)
-  );
-  const deptBlocked = validItems.filter((w) => w.departmentId === selectedDept.id && (w.status === '阻塞' || isOverdue(w)));
-
   const totalCompleted = validItems.filter((w) => w.status === '已完成').length;
-  const totalCompletionRate = validItems.length === 0 ? 0 : Math.round((totalCompleted / validItems.length) * 100);
-  const totalActive = validItems.filter((w) => w.status !== '已完成').length;
-  const totalOverdue = validItems.filter((w) => isOverdue(w)).length;
-  const totalOverdueRate = totalActive === 0 ? 0 : Math.round((totalOverdue / totalActive) * 100);
+  const totalOverdue = validItems.filter((w) => isOverdue(w, todayStr)).length;
+  const activeRisks = riskAlerts.filter((r) => r.status !== '已缓解');
+  const deviationTasks = getStrategicDeviationTasks(workItems, projects);
   const crossDept = getCrossDeptCollaboration(projects, workItems, departments);
 
+  // 4. Org Value Diagnostics
+  const personalRanking = users
+    .map((u) => ({
+      user: u,
+      deptName: departments.find((d) => d.id === u.departmentId)?.name || u.departmentId,
+      wl: getUserWorkload(u, workItems),
+    }))
+    .sort((a, b) => b.wl.valueContributionScore - a.wl.valueContributionScore);
+
+  const deptRanking = departments
+    .map((d) => ({
+      dept: d,
+      stats: getDepartmentStats(d, workItems, users, executions),
+    }))
+    .sort((a, b) => b.stats.efficiencyIndex - a.stats.efficiencyIndex);
+
+  const frequentIssues = getFrequentIssueDistribution(riskAlerts);
+  const crossDeptBottlenecks = dependencies
+    .filter((d) => d.type === 'blocks')
+    .map((d) => {
+      const from = workItems.find((w) => w.id === d.fromWorkItemId);
+      const to = workItems.find((w) => w.id === d.toWorkItemId);
+      if (!from || !to || from.status === '已完成') return null;
+      return { dep: d, from, to };
+    })
+    .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
   return (
-    <div className="space-y-6">
-      {/* Header & Role View Switcher */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div className="space-y-5">
+      {/* Header & 4 Dashboard Switcher */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900 tracking-tight">
-            {tab === 'personal'
-              ? `${currentUser.name}的工作台`
-              : tab === 'department'
-                ? `${selectedDept.name} · 部门工作台`
-                : `${organization.name} · 企业管理驾驶舱`}
-          </h1>
-          <p className="text-xs text-slate-500 mt-1">
-            基准日期 <span className="font-mono">{TODAY_STR}</span> · 所有统计均实时聚合自统一 WorkItem 数据模型
+          <h1 className="text-lg font-bold text-slate-900">四大管理看板 Dashboard</h1>
+          <p className="text-xs text-slate-500 mt-0.5">
+            实时服务端日期 <span className="font-mono">{todayStr}</span> · 员工个人 / 部门管理 / 企业战略 / 组织价值诊断均直连统一 SQLite 数据模型
           </p>
         </div>
 
-        <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg self-start">
-          {(
-            [
-              { id: 'personal', label: '个人工作台' },
-              { id: 'department', label: '部门工作台' },
-              { id: 'enterprise', label: '企业驾驶舱' },
-            ] as const
-          ).map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setTab(t.id)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                tab === t.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
+        <div className="inline-flex flex-wrap bg-white border border-slate-200 rounded-md p-1 gap-1 self-start">
+          {[
+            { id: 'personal', label: '1. 员工个人看板', icon: UserIcon },
+            { id: 'department', label: '2. 部门管理看板', icon: Users },
+            { id: 'strategic', label: '3. 企业战略看板', icon: Target },
+            { id: 'diagnostics', label: '4. 组织价值诊断看板', icon: Gauge },
+          ].map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id as DashboardTab)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded transition-colors ${
+                  active ? 'bg-slate-900 text-white font-medium' : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      {/* Quick Closed-Loop Workflow Banner (Compact, functional shortcuts for all 5 flows) */}
-      <div className="bg-white border border-slate-200 rounded-lg p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="text-xs text-slate-600">
-            <span className="font-semibold text-slate-900">AI 工作闭环待办入口</span>
-            <span className="mx-2 text-slate-300">·</span>
-            <span>
-              收件箱待处理 <strong className="font-mono text-slate-900">{signals.filter((s) => s.status === '待 AI 处理' || s.status === '待人工确认').length}</strong> 条
-            </span>
-            <span className="mx-2 text-slate-300">·</span>
-            <span>
-              AI 主动发现待评估 <strong className="font-mono text-slate-900">{discoveries.filter((d) => d.status === '待评估').length}</strong> 项
-            </span>
-            <span className="mx-2 text-slate-300">·</span>
-            <span>
-              待处置风险 <strong className="font-mono text-red-700">{riskAlerts.filter((r) => r.status !== '已缓解').length}</strong> 项
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => navigate('inbox', { signalId: 'SIG-2026-091' })}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md whitespace-nowrap"
-            >
-              <Inbox className="w-3.5 h-3.5" />
-              处理会议纪要信号
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate('discovery', { discoveryId: 'DISC-301' })}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md whitespace-nowrap"
-            >
-              <Compass className="w-3.5 h-3.5" />
-              审核 AI 立项发现
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate('risks', { riskId: 'RISK-401' })}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 rounded-md whitespace-nowrap"
-            >
-              <ShieldAlert className="w-3.5 h-3.5" />
-              处置延期与阻塞
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* ==================== PERSONAL WORKSPACE ==================== */}
+      {/* ================= 1. PERSONAL DASHBOARD ================= */}
       {tab === 'personal' && (
-        <div className="space-y-6">
-          {/* 4-column KPI strip */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-white border border-slate-200 rounded-lg p-4">
-              <div className="text-xs text-slate-500">我的待办 / 今日到期</div>
-              <div className="mt-2 flex items-baseline gap-2">
-                <span className="text-2xl font-semibold font-mono tabular-nums text-slate-900">{myTodo.length}</span>
-                <span className="text-xs text-amber-700 font-mono">今日 {myToday.length} · 即将到期 {myApproaching.length}</span>
+        <div className="space-y-5">
+          <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
+            {[
+              { label: '我的活跃待办', value: myActive.length, sub: `总负荷 ${myWorkload?.loadPercent ?? 0}%`, tone: 'text-slate-900' },
+              { label: '今日到期', value: myDueToday.length, sub: '需今日闭环', tone: 'text-blue-700' },
+              { label: '即将到期 (3天)', value: myApproaching.length, sub: '提前排期', tone: 'text-amber-700' },
+              { label: '已延期任务', value: myOverdue.length, sub: '需立即处置', tone: myOverdue.length > 0 ? 'text-red-600' : 'text-slate-900' },
+              { label: 'Agent 协同执行', value: myAgentRunning.length, sub: '可随时干预', tone: 'text-indigo-700' },
+              { label: '待我审批验收', value: myPendingApprovals.length, sub: '授权与终审', tone: 'text-emerald-700' },
+            ].map((k) => (
+              <div key={k.label} className="bg-white border border-slate-200 rounded-lg p-4">
+                <div className="text-xs text-slate-500">{k.label}</div>
+                <div className={`text-2xl font-bold font-mono tabular-nums mt-1 ${k.tone}`}>{k.value}</div>
+                <div className="text-[11px] text-slate-400 mt-1">{k.sub}</div>
               </div>
-            </div>
-            <div className="bg-white border border-slate-200 rounded-lg p-4">
-              <div className="text-xs text-slate-500">全局已延期任务</div>
-              <div className="mt-2 flex items-baseline gap-2">
-                <span className="text-2xl font-semibold font-mono tabular-nums text-red-700">{myOverdue.length}</span>
-                <button
-                  type="button"
-                  onClick={() => navigate('risks')}
-                  className="text-xs text-red-600 hover:underline"
-                >
-                  前往风险中心
-                </button>
-              </div>
-            </div>
-            <div className="bg-white border border-slate-200 rounded-lg p-4">
-              <div className="text-xs text-slate-500">Agent 正在执行 / 待验收</div>
-              <div className="mt-2 flex items-baseline gap-2">
-                <span className="text-2xl font-semibold font-mono tabular-nums text-indigo-700">{activeAgentExecs.length}</span>
-                <button
-                  type="button"
-                  onClick={() => navigate('agents')}
-                  className="text-xs text-indigo-600 hover:underline"
-                >
-                  查看执行轨迹
-                </button>
-              </div>
-            </div>
-            <div className="bg-white border border-slate-200 rounded-lg p-4">
-              <div className="text-xs text-slate-500">等待我审批与验收</div>
-              <div className="mt-2 flex items-baseline gap-2">
-                <span className="text-2xl font-semibold font-mono tabular-nums text-blue-700">{pendingApprovals.length}</span>
-                <span className="text-xs text-slate-500">含立项 / 验收 / 授权</span>
-              </div>
-            </div>
+            ))}
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            {/* Left 2 cols: My Tasks + Overdue / Approaching */}
-            <div className="lg:col-span-2 space-y-6">
-              <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-                <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-                  <h2 className="text-sm font-semibold text-slate-900">我的待办与重点推进任务</h2>
-                  <button
-                    type="button"
-                    onClick={() => navigate('workitems', { filterOwnerId: currentUser.id })}
-                    className="text-xs text-blue-600 hover:text-blue-800 inline-flex items-center gap-1"
-                  >
-                    查看全部 <ArrowRight className="w-3 h-3" />
-                  </button>
-                </div>
-                <div className="divide-y divide-slate-100">
-                  {myTodo.length === 0 ? (
-                    <div className="p-8 text-center text-xs text-slate-500">当前视角下暂无待办任务</div>
-                  ) : (
-                    myTodo.map((wi) => (
-                      <div
-                        key={wi.id}
-                        onClick={() => navigate('workitems', { workItemId: wi.id })}
-                        className="px-4 py-3 hover:bg-slate-50 cursor-pointer flex items-center justify-between gap-4 transition-colors"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2 text-xs text-slate-500 mb-0.5">
-                            <span className="font-mono text-slate-600">{wi.id}</span>
-                            <span>·</span>
-                            <PriorityText priority={wi.priority} />
-                            <span>·</span>
-                            <span>来源 {wi.sourceSystem} ({wi.sourceExternalId})</span>
-                          </div>
-                          <div className="text-sm font-medium text-slate-900 truncate">{wi.title}</div>
-                        </div>
-                        <div className="flex items-center gap-4 shrink-0">
-                          <AssigneeDisplay
-                            assigneeType={wi.assigneeType}
-                            assigneeId={wi.assigneeId}
-                            users={users}
-                            agents={agents}
-                          />
-                          <WorkItemStatusText status={wi.status} />
-                          <span
-                            className={`font-mono text-xs tabular-nums ${
-                              isOverdue(wi) ? 'text-red-700 font-semibold' : isDueToday(wi) ? 'text-amber-700 font-medium' : 'text-slate-500'
-                            }`}
-                          >
-                            {wi.dueDate}
-                          </span>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </section>
-
-              {/* Agent Executing Tasks */}
-              <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-                <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-                  <h2 className="text-sm font-semibold text-slate-900">Agent 正在执行与待验收任务</h2>
-                  <button
-                    type="button"
-                    onClick={() => navigate('agents')}
-                    className="text-xs text-blue-600 hover:text-blue-800 inline-flex items-center gap-1"
-                  >
-                    进入调度中心 <ArrowRight className="w-3 h-3" />
-                  </button>
-                </div>
-                <div className="divide-y divide-slate-100">
-                  {activeAgentExecs.map((ex) => {
-                    const wi = workItems.find((w) => w.id === ex.workItemId);
-                    const ag = agents.find((a) => a.id === ex.agentId);
-                    return (
-                      <div
-                        key={ex.id}
-                        onClick={() => navigate('workitems', { workItemId: ex.workItemId })}
-                        className="px-4 py-3 hover:bg-slate-50 cursor-pointer flex items-center justify-between gap-4"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2 text-xs text-slate-500 mb-0.5">
-                            <Bot className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-                            <span className="font-medium text-indigo-700">{ag?.name}</span>
-                            <span>·</span>
-                            <span className="font-mono">{ex.id}</span>
-                          </div>
-                          <div className="text-sm font-medium text-slate-900 truncate">{wi?.title || ex.workItemId}</div>
-                          <div className="text-xs text-slate-500 mt-0.5 truncate">当前步骤：{ex.currentStepTitle}</div>
-                        </div>
-                        <div className="w-32 shrink-0 text-right">
-                          <div className="text-xs font-mono tabular-nums text-slate-700 mb-1">
-                            {ex.status} · {ex.progressPercent}%
-                          </div>
-                          <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                            <div
-                              className={`h-full rounded-full ${ex.status === '待验收' ? 'bg-indigo-600' : 'bg-blue-600'}`}
-                              style={{ width: `${ex.progressPercent}%` }}
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
+          {/* AI Personal Work Summary & Value Ledger */}
+          <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  AI 个人工作总结与价值台账 — {currentUser?.name}（{currentUser?.title}）
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  基于库内真实任务完成记录、按期交付率与业务价值分类，由真实大模型实时提炼个人工作价值报告
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={busyAction === 'personal-summary'}
+                onClick={() => void generatePersonalSummaryWithAI(currentUserId)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-300 rounded-md"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{busyAction === 'personal-summary' ? 'AI 汇总中...' : '生成 AI 个人工作总结'}</span>
+              </button>
             </div>
 
-            {/* Right Col: Pending Approvals + Recently Completed */}
-            <div className="space-y-6">
-              <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-                <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-                  <h2 className="text-sm font-semibold text-slate-900">等待我审批与验收</h2>
-                  <span className="font-mono text-xs text-slate-500">{pendingApprovals.length} 项</span>
+            {personalReport ? (
+              <div className="space-y-3 pt-2 border-t border-slate-100">
+                <div className="bg-indigo-50/40 border border-indigo-200/80 rounded-md p-3.5 text-xs text-slate-800 leading-relaxed">
+                  <div className="flex items-center justify-between mb-1 text-[11px] text-indigo-700 font-mono">
+                    <span>生成时间：{personalReport.generatedAt}</span>
+                    <span>模型：{personalReport.llmModel}</span>
+                  </div>
+                  {personalReport.summaryText}
                 </div>
-                <div className="divide-y divide-slate-100">
-                  {pendingApprovals.length === 0 ? (
-                    <div className="p-6 text-center text-xs text-slate-500">所有待审批事项已处理完毕</div>
-                  ) : (
-                    pendingApprovals.map((ap) => (
-                      <div key={ap.id} className="p-4 space-y-2">
-                        <div className="text-xs text-slate-500 flex items-center justify-between">
-                          <span>
-                            {ap.targetType === 'work_acceptance'
-                              ? '交付验收终审'
-                              : ap.targetType === 'discovery'
-                                ? 'AI 发现立项审批'
-                                : 'Agent 高风险授权'}
-                          </span>
-                          <span className="font-mono">{ap.createdAt.slice(5)}</span>
-                        </div>
-                        <div className="text-sm font-medium text-slate-900 leading-snug">{ap.title}</div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                  <div className="border border-slate-200 rounded-md p-3">
+                    <div className="font-semibold text-emerald-800 mb-1.5">核心交付亮点</div>
+                    <ul className="space-y-1 text-slate-600 list-disc pl-4">
+                      {personalReport.highlights.map((h, i) => (
+                        <li key={i}>{h}</li>
+                      ))}
+                    </ul>
+                  </div>
+                  <div className="border border-slate-200 rounded-md p-3">
+                    <div className="font-semibold text-amber-800 mb-1.5">当前阻塞与风险</div>
+                    <ul className="space-y-1 text-slate-600 list-disc pl-4">
+                      {personalReport.risksAndBlockers.map((h, i) => (
+                        <li key={i}>{h}</li>
+                      ))}
+                    </ul>
+                  </div>
+                  <div className="border border-slate-200 rounded-md p-3">
+                    <div className="font-semibold text-blue-800 mb-1.5">下阶段重点建议</div>
+                    <ul className="space-y-1 text-slate-600 list-disc pl-4">
+                      {personalReport.nextPriorities.map((h, i) => (
+                        <li key={i}>{h}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+                {personalReport.valueLedger.length > 0 && (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs text-left border-t border-slate-100">
+                      <thead className="text-slate-500 border-b border-slate-200">
+                        <tr>
+                          <th className="py-2">业务价值维度</th>
+                          <th className="py-2 text-right">已完成任务</th>
+                          <th className="py-2 text-right">投入工作点数</th>
+                          <th className="py-2 text-right">按期交付率</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
+                        {personalReport.valueLedger.map((row) => (
+                          <tr key={row.category}>
+                            <td className="py-2 font-sans font-medium text-slate-800">{row.category}</td>
+                            <td className="py-2 text-right">{row.completedCount}</td>
+                            <td className="py-2 text-right">{row.effortPoints} pt</td>
+                            <td className="py-2 text-right text-emerald-700">{row.onTimeRate}%</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-md px-3.5 py-3">
+                点击右上角「生成 AI 个人工作总结」，系统将基于当前库内 {myItems.length} 项个人关联工作事项调用服务端大模型输出可追溯价值总结。
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+            <div className="xl:col-span-7 bg-white border border-slate-200 rounded-lg overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-900">我的待办工作事项 ({myActive.length})</span>
+                <button
+                  type="button"
+                  onClick={() => navigate('workitems', { filterOwnerId: currentUserId })}
+                  className="text-xs text-blue-600 hover:underline inline-flex items-center gap-1"
+                >
+                  全部任务 <ArrowRight className="w-3 h-3" />
+                </button>
+              </div>
+              <div className="divide-y divide-slate-100">
+                {myActive.slice(0, 8).map((wi) => (
+                  <button
+                    key={wi.id}
+                    type="button"
+                    onClick={() => navigate('workitems', { workItemId: wi.id })}
+                    className="w-full text-left px-4 py-3 hover:bg-slate-50 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 text-xs">
+                        <span className="font-mono text-slate-400">{wi.id}</span>
+                        <PriorityBadge priority={wi.priority} />
+                        <span className="font-medium text-slate-900 truncate">{wi.title}</span>
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-1">
+                        {wi.startDate} ~ {wi.dueDate} · 价值：{wi.businessValueCategory}
+                      </div>
+                    </div>
+                    <StatusBadge status={wi.status} />
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="xl:col-span-5 space-y-4">
+              <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+                <div className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 text-amber-600" />
+                  <span>等待我审批与验收 ({myPendingApprovals.length})</span>
+                </div>
+                {myPendingApprovals.length === 0 ? (
+                  <div className="text-xs text-slate-400">当前无待审批事项</div>
+                ) : (
+                  <div className="space-y-2">
+                    {myPendingApprovals.map((ap) => (
+                      <div key={ap.id} className="border border-slate-200 rounded p-2.5 text-xs flex items-center justify-between gap-2">
+                        <span className="font-medium text-slate-800 line-clamp-1">{ap.title}</span>
                         <button
                           type="button"
-                          onClick={() => {
-                            if (ap.targetType === 'discovery') navigate('discovery', { discoveryId: ap.targetId });
-                            else navigate('workitems', { workItemId: ap.targetId });
-                          }}
-                          className="text-xs font-medium text-blue-600 hover:text-blue-800 inline-flex items-center gap-1"
+                          onClick={() =>
+                            navigate(
+                              ap.targetType === 'discovery'
+                                ? 'discovery'
+                                : ap.targetType === 'agent_plan'
+                                  ? 'agents'
+                                  : 'workitems',
+                              ap.targetType === 'work_acceptance' ? { workItemId: ap.targetId } : undefined
+                            )
+                          }
+                          className="text-blue-600 hover:underline shrink-0"
                         >
-                          前往审核处理 <ArrowRight className="w-3 h-3" />
+                          去处理
                         </button>
                       </div>
-                    ))
-                  )}
-                </div>
-              </section>
+                    ))}
+                  </div>
+                )}
+              </div>
 
-              <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-                <div className="px-4 py-3 border-b border-slate-200">
-                  <h2 className="text-sm font-semibold text-slate-900">最近完成与已验收工作</h2>
+              <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-2.5">
+                <div className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>近期已完成交付 ({myRecentCompleted.length})</span>
                 </div>
-                <div className="divide-y divide-slate-100">
-                  {myRecentDone.map((wi) => (
-                    <div
-                      key={wi.id}
-                      onClick={() => navigate('workitems', { workItemId: wi.id })}
-                      className="px-4 py-3 hover:bg-slate-50 cursor-pointer"
-                    >
-                      <div className="flex items-center gap-1.5 text-xs text-emerald-700 mb-0.5">
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span className="font-mono">{wi.id}</span>
-                        <span className="text-slate-400">· 验收于 {wi.completedAt || TODAY_STR}</span>
-                      </div>
-                      <div className="text-xs font-medium text-slate-800 line-clamp-1">{wi.title}</div>
-                    </div>
-                  ))}
-                </div>
-              </section>
+                {myRecentCompleted.slice(0, 4).map((wi) => (
+                  <div key={wi.id} className="text-xs flex items-center justify-between text-slate-600">
+                    <span className="truncate">{wi.title}</span>
+                    <span className="font-mono text-[11px] text-slate-400 shrink-0 ml-2">
+                      {wi.completedAt || todayStr}
+                    </span>
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
         </div>
       )}
 
-      {/* ==================== DEPARTMENT WORKSPACE (Flow E) ==================== */}
+      {/* ================= 2. DEPARTMENT DASHBOARD ================= */}
       {tab === 'department' && (
-        <div className="space-y-6">
-          <div className="flex flex-wrap items-center gap-2">
-            {departments.map((d) => (
-              <button
-                key={d.id}
-                type="button"
-                onClick={() => setSelectedDeptId(d.id)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
-                  selectedDeptId === d.id
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
-                }`}
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-lg px-4 py-3">
+            <div className="flex items-center gap-2">
+              <Building2 className="w-4 h-4 text-slate-500" />
+              <span className="text-xs font-semibold text-slate-800">选择观察部门：</span>
+              <select
+                value={activeDept.id}
+                onChange={(e) => setSelectedDeptId(e.target.value)}
+                className="text-xs border border-slate-300 rounded px-2.5 py-1 bg-white font-medium"
               >
-                {d.name}
-              </button>
+                {departments.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name} ({d.code})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <span className="text-xs text-slate-500">{activeDept.description}</span>
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
+            {[
+              { label: '部门任务总量', value: deptStats.total },
+              { label: '任务完成率', value: `${deptStats.completionRate}%` },
+              { label: '活跃延期率', value: `${deptStats.overdueRate}%` },
+              { label: '阻塞任务数', value: deptStats.blocked },
+              { label: 'Agent 协同数', value: deptStats.agentCount },
+              { label: '部门效能指数', value: deptStats.efficiencyIndex },
+            ].map((k) => (
+              <div key={k.label} className="bg-white border border-slate-200 rounded-lg p-4">
+                <div className="text-xs text-slate-500">{k.label}</div>
+                <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">{k.value}</div>
+              </div>
             ))}
           </div>
 
-          <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
-            <div className="bg-white border border-slate-200 rounded-lg p-4">
-              <div className="text-xs text-slate-500">部门任务总量</div>
-              <div className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-slate-900">{deptStats.total}</div>
-              <div className="text-[11px] text-slate-400 mt-1">进行中 {deptStats.active} · 已完成 {deptStats.completed}</div>
-            </div>
-            <div className="bg-white border border-slate-200 rounded-lg p-4">
-              <div className="text-xs text-slate-500">任务完成率</div>
-              <div className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-emerald-700">{deptStats.completionRate}%</div>
-              <div className="text-[11px] text-slate-400 mt-1">口径：已完成 ÷ 非取消任务</div>
-            </div>
-            <div className="bg-white border border-slate-200 rounded-lg p-4">
-              <div className="text-xs text-slate-500">部门延期率</div>
-              <div className={`mt-1.5 text-2xl font-semibold font-mono tabular-nums ${deptStats.overdueRate > 0 ? 'text-red-700' : 'text-slate-900'}`}>
-                {deptStats.overdueRate}%
-              </div>
-              <div className="text-[11px] text-slate-400 mt-1">已延期 {deptStats.overdue} 项</div>
-            </div>
-            <div className="bg-white border border-slate-200 rounded-lg p-4">
-              <div className="text-xs text-slate-500">阻塞任务数</div>
-              <div className={`mt-1.5 text-2xl font-semibold font-mono tabular-nums ${deptStats.blocked > 0 ? 'text-red-700' : 'text-slate-900'}`}>
-                {deptStats.blocked}
-              </div>
-              <div className="text-[11px] text-slate-400 mt-1">点击右侧列表可下钻处置</div>
-            </div>
-            <div className="bg-white border border-slate-200 rounded-lg p-4">
-              <div className="text-xs text-slate-500">Agent 协同执行</div>
-              <div className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-indigo-700">{deptStats.agentCount}</div>
-              <div className="text-[11px] text-slate-400 mt-1">累计执行批次 {deptStats.executionCount}</div>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Member Workload Drill-down */}
-            <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-              <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-                <div>
-                  <h2 className="text-sm font-semibold text-slate-900">部门成员任务负载（点击下钻任务）</h2>
-                  <p className="text-[11px] text-slate-500">按复杂度加权点数 ÷ 周标准容量计算，避免按条数片面衡量</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => navigate('workitems', { filterDeptId: selectedDept.id, filterOwnerId: null })}
-                  className="text-xs text-blue-600 hover:underline whitespace-nowrap"
-                >
-                  查看部门全部任务
-                </button>
-              </div>
-              <div className="divide-y divide-slate-100">
-                {deptMembers.map((member) => {
-                  const wl = getUserWorkload(member, workItems);
-                  const barWidth = Math.min(wl.loadPercent, 100);
-                  const over = wl.loadPercent > 90;
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+            <div className="xl:col-span-6 bg-white border border-slate-200 rounded-lg p-5 space-y-3">
+              <h3 className="text-xs font-bold text-slate-900">部门成员负载与技能分布</h3>
+              <div className="space-y-3">
+                {deptMembers.map((m) => {
+                  const wl = getUserWorkload(m, workItems);
                   return (
-                    <div
-                      key={member.id}
-                      onClick={() => navigate('workitems', { filterOwnerId: member.id, filterDeptId: null })}
-                      className="px-4 py-3.5 hover:bg-slate-50 cursor-pointer transition-colors"
-                    >
-                      <div className="flex items-center justify-between text-xs mb-1.5">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className="w-6 h-6 rounded text-[11px] font-medium text-white inline-flex items-center justify-center"
-                            style={{ backgroundColor: member.avatarColor }}
-                          >
-                            {member.initials}
-                          </span>
-                          <span className="font-medium text-slate-900">{member.name}</span>
-                          <span className="text-slate-400">· {member.title}</span>
-                        </div>
-                        <div className="font-mono tabular-nums text-slate-600">
-                          活跃 {wl.activeCount} 项 · {wl.activePoints}/{member.weeklyCapacityPoints} pt ·{' '}
-                          <span className={over ? 'text-red-700 font-semibold' : 'text-slate-900 font-medium'}>
-                            {wl.loadPercent}%
-                          </span>
-                        </div>
+                    <div key={m.id} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-medium text-slate-800">
+                          {m.name} · <span className="text-slate-500">{m.title}</span>
+                        </span>
+                        <span
+                          className={`font-mono tabular-nums ${
+                            wl.loadPercent >= 100 ? 'text-red-600 font-bold' : 'text-slate-600'
+                          }`}
+                        >
+                          {wl.activePoints}/{m.weeklyCapacityPoints} pt ({wl.loadPercent}%)
+                        </span>
                       </div>
                       <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
                         <div
-                          className={`h-full rounded-full ${over ? 'bg-red-600' : wl.loadPercent > 70 ? 'bg-amber-500' : 'bg-blue-600'}`}
-                          style={{ width: `${barWidth}%` }}
+                          className={`h-full ${wl.loadPercent >= 100 ? 'bg-red-500' : wl.loadPercent >= 80 ? 'bg-amber-500' : 'bg-blue-600'}`}
+                          style={{ width: `${Math.min(100, wl.loadPercent)}%` }}
                         />
                       </div>
                     </div>
                   );
                 })}
               </div>
-            </section>
+            </div>
 
-            {/* Department Projects & Blocked Tasks */}
-            <div className="space-y-6">
-              <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-                <div className="px-4 py-3 border-b border-slate-200">
-                  <h2 className="text-sm font-semibold text-slate-900">关联项目进度（点击进入项目详情）</h2>
-                </div>
-                <div className="divide-y divide-slate-100">
-                  {deptProjects.map((prj) => {
-                    const prog = getProjectProgress(prj.id, workItems);
-                    return (
-                      <div
-                        key={prj.id}
-                        onClick={() => navigate('projects', { projectId: prj.id })}
-                        className="px-4 py-3 hover:bg-slate-50 cursor-pointer"
+            <div className="xl:col-span-6 bg-white border border-slate-200 rounded-lg p-5 space-y-3">
+              <h3 className="text-xs font-bold text-slate-900">部门阻塞与延期任务 ({deptBlockedItems.length})</h3>
+              <div className="space-y-2">
+                {deptBlockedItems.length === 0 ? (
+                  <div className="text-xs text-slate-400">本部门当前无阻塞或延期任务</div>
+                ) : (
+                  deptBlockedItems.map((wi) => (
+                    <button
+                      key={wi.id}
+                      type="button"
+                      onClick={() => navigate('workitems', { workItemId: wi.id })}
+                      className="w-full text-left border border-slate-200 rounded p-3 hover:bg-slate-50 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <span className="font-medium text-slate-900 truncate">
+                        {wi.id} · {wi.title}
+                      </span>
+                      <StatusBadge status={wi.status} />
+                    </button>
+                  ))
+                )}
+              </div>
+              <div className="pt-2 border-t border-slate-100">
+                <div className="text-xs font-semibold text-slate-700 mb-2">关联项目进度</div>
+                {deptProjects.map((p) => {
+                  const prog = getProjectProgress(p.id, workItems);
+                  return (
+                    <div key={p.id} className="flex items-center justify-between text-xs py-1">
+                      <button
+                        type="button"
+                        onClick={() => navigate('projects', { projectId: p.id })}
+                        className="text-blue-700 hover:underline truncate"
                       >
-                        <div className="flex items-center justify-between gap-3 mb-1.5">
-                          <div className="text-sm font-medium text-slate-900 truncate">
-                            <span className="font-mono text-xs text-slate-500 mr-2">{prj.code}</span>
-                            {prj.name}
-                          </div>
-                          <span className="font-mono text-xs tabular-nums text-slate-700 shrink-0">
-                            {prog.completed}/{prog.total} ({prog.percent}%)
-                          </span>
-                        </div>
-                        <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                          <div
-                            className={`h-full rounded-full ${prj.status === '有风险' ? 'bg-amber-500' : 'bg-blue-600'}`}
-                            style={{ width: `${prog.percent}%` }}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
-
-              <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-                <div className="px-4 py-3 border-b border-slate-200">
-                  <h2 className="text-sm font-semibold text-slate-900">部门阻塞与延期关注事项</h2>
-                </div>
-                <div className="divide-y divide-slate-100">
-                  {deptBlocked.length === 0 ? (
-                    <div className="p-6 text-center text-xs text-slate-500">当前部门无阻塞或延期任务</div>
-                  ) : (
-                    deptBlocked.map((wi) => (
-                      <div
-                        key={wi.id}
-                        onClick={() => navigate('workitems', { workItemId: wi.id })}
-                        className="px-4 py-3 hover:bg-slate-50 cursor-pointer flex items-center justify-between gap-3"
-                      >
-                        <div className="min-w-0">
-                          <div className="text-xs font-mono text-slate-500">
-                            {wi.id} · 截止 {wi.dueDate}
-                          </div>
-                          <div className="text-sm font-medium text-slate-900 truncate">{wi.title}</div>
-                        </div>
-                        <WorkItemStatusText status={wi.status} />
-                      </div>
-                    ))
-                  )}
-                </div>
-              </section>
+                        {p.code} {p.name}
+                      </button>
+                      <span className="font-mono tabular-nums text-slate-600">{prog.percent}%</span>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           </div>
         </div>
       )}
 
-      {/* ==================== ENTERPRISE EXECUTIVE COCKPIT ==================== */}
-      {tab === 'enterprise' && (
-        <div className="space-y-6">
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-white border border-slate-200 rounded-lg p-4">
-              <div className="text-xs text-slate-500">企业有效工作事项</div>
-              <div className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-slate-900">{validItems.length}</div>
-              <div className="text-[11px] text-slate-400 mt-1">已完成 {totalCompleted} · 活跃 {totalActive}</div>
-            </div>
-            <div className="bg-white border border-slate-200 rounded-lg p-4">
-              <div className="text-xs text-slate-500">企业整体完成率</div>
-              <div className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-emerald-700">{totalCompletionRate}%</div>
-              <div className="text-[11px] text-slate-400 mt-1">统一 WorkItem 实时口径</div>
-            </div>
-            <div className="bg-white border border-slate-200 rounded-lg p-4">
-              <div className="text-xs text-slate-500">活跃任务延期率</div>
-              <div className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-red-700">{totalOverdueRate}%</div>
-              <div className="text-[11px] text-slate-400 mt-1">延期 {totalOverdue} 项 · 风险告警 {riskAlerts.filter((r) => r.status !== '已缓解').length} 项</div>
-            </div>
-            <div className="bg-white border border-slate-200 rounded-lg p-4">
-              <div className="text-xs text-slate-500">活跃专项项目</div>
-              <div className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-blue-700">{projects.length}</div>
-              <div className="text-[11px] text-slate-400 mt-1">覆盖 3 项 Q4 战略目标</div>
-            </div>
+      {/* ================= 3. ENTERPRISE STRATEGIC DASHBOARD ================= */}
+      {tab === 'strategic' && (
+        <div className="space-y-5">
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+            {[
+              { label: '全企业活跃工作', value: validItems.length - totalCompleted },
+              { label: '全企业完成率', value: `${Math.round((totalCompleted / Math.max(validItems.length, 1)) * 100)}%` },
+              { label: '已延期高风险项', value: totalOverdue },
+              { label: '战略偏离/受阻任务', value: deviationTasks.length },
+              { label: '活跃风控预警', value: activeRisks.length },
+            ].map((k) => (
+              <div key={k.label} className="bg-white border border-slate-200 rounded-lg p-4">
+                <div className="text-xs text-slate-500">{k.label}</div>
+                <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">{k.value}</div>
+              </div>
+            ))}
           </div>
 
-          {/* Strategic Goals Alignment */}
-          <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-200">
-              <h2 className="text-sm font-semibold text-slate-900">Q4 战略目标关联与项目进度</h2>
-            </div>
-            <div className="divide-y divide-slate-100">
-              {organization.strategicGoals.map((sg) => {
-                const linkedProjects = projects.filter((p) => p.strategicGoalId === sg.id);
-                const linkedItems = validItems.filter((w) => linkedProjects.some((p) => p.id === w.projectId));
-                const doneCount = linkedItems.filter((w) => w.status === '已完成').length;
-                const pct = linkedItems.length === 0 ? 0 : Math.round((doneCount / linkedItems.length) * 100);
+          {/* Strategic Goals Progress */}
+          <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
+            <h3 className="text-sm font-bold text-slate-900">企业年度/季度战略目标落地追踪</h3>
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+              {organization.strategicGoals.map((goal) => {
+                const linkedProjects = projects.filter((p) => p.strategicGoalId === goal.id);
+                const linkedItems = validItems.filter(
+                  (w) => w.projectId && linkedProjects.some((p) => p.id === w.projectId)
+                );
+                const done = linkedItems.filter((w) => w.status === '已完成').length;
+                const pct = linkedItems.length === 0 ? 0 : Math.round((done / linkedItems.length) * 100);
                 return (
-                  <div key={sg.id} className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                    <div className="space-y-1 flex-1">
-                      <div className="text-xs text-slate-500">
-                        {sg.quarter} · 牵头部门 {departments.find((d) => d.id === sg.ownerDeptId)?.name} · 关联项目 {linkedProjects.length} 个
-                      </div>
-                      <div className="text-sm font-semibold text-slate-900">{sg.title}</div>
-                      <div className="text-xs text-slate-500">目标衡量：{sg.targetMetric}</div>
-                    </div>
-                    <div className="lg:w-64 shrink-0">
+                  <div key={goal.id} className="border border-slate-200 rounded-md p-4 space-y-2">
+                    <div className="text-[11px] font-mono text-blue-700">{goal.quarter}</div>
+                    <div className="text-xs font-bold text-slate-900">{goal.title}</div>
+                    <div className="text-[11px] text-slate-500">目标指标：{goal.targetMetric}</div>
+                    <div className="pt-1">
                       <div className="flex justify-between text-xs font-mono tabular-nums mb-1">
-                        <span className="text-slate-600">关联任务 {doneCount}/{linkedItems.length}</span>
-                        <span className="font-semibold text-slate-900">{pct}%</span>
+                        <span>支撑项目 {linkedProjects.length} 个 / 任务 {linkedItems.length} 项</span>
+                        <span className="font-bold text-slate-900">{pct}%</span>
                       </div>
                       <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
-                        <div className="h-full bg-blue-600 rounded-full" style={{ width: `${pct}%` }} />
+                        <div className="h-full bg-blue-600" style={{ width: `${pct}%` }} />
                       </div>
                     </div>
                   </div>
                 );
               })}
             </div>
-          </section>
+          </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* All Departments Status Table */}
-            <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-              <div className="px-4 py-3 border-b border-slate-200">
-                <h2 className="text-sm font-semibold text-slate-900">各部门工作状态总览（点击下钻）</h2>
-              </div>
+          {/* Strategic Deviation Tasks */}
+          <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-red-600" />
+                <span>战略偏离与高优受阻任务识别 ({deviationTasks.length})</span>
+              </h3>
+              <span className="text-[11px] text-slate-500">判定规则：未关联战略项目的进行中任务 ∪ 阻塞/延期的 P0/P1 核心任务</span>
+            </div>
+            <div className="divide-y divide-slate-100">
+              {deviationTasks.map((w) => (
+                <div key={w.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="font-mono text-slate-400">{w.id}</span>
+                    <PriorityBadge priority={w.priority} />
+                    <button
+                      type="button"
+                      onClick={() => navigate('workitems', { workItemId: w.id })}
+                      className="font-medium text-slate-900 hover:text-blue-700 truncate"
+                    >
+                      {w.title}
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] text-red-600">
+                      {!w.projectId ? '未关联战略项目' : w.status === '阻塞' ? '战略核心任务阻塞' : '战略核心任务已延期'}
+                    </span>
+                    <StatusBadge status={w.status} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Cross-department collaboration */}
+          <div className="bg-white border border-slate-200 rounded-lg p-5">
+            <h3 className="text-sm font-bold text-slate-900 mb-3">跨部门协同项目全景</h3>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {crossDept.map((row) => (
+                <div key={row.project.id} className="border border-slate-200 rounded-md p-3.5 text-xs space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <button
+                      type="button"
+                      onClick={() => navigate('projects', { projectId: row.project.id })}
+                      className="font-bold text-slate-900 hover:text-blue-700"
+                    >
+                      {row.project.code} · {row.project.name}
+                    </button>
+                    <span className="font-mono font-bold text-blue-700 tabular-nums">{row.progress.percent}%</span>
+                  </div>
+                  <div className="text-slate-500">协同部门（{row.deptCount}）：{row.involvedDepartments.join(' / ')}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= 4. ORGANIZATIONAL VALUE DIAGNOSTICS DASHBOARD ================= */}
+      {tab === 'diagnostics' && (
+        <div className="space-y-5">
+          {/* Transparent Metric Formula Notice */}
+          <div className="bg-white border border-slate-200 rounded-lg p-4 text-xs text-slate-600 space-y-1">
+            <div className="font-bold text-slate-900">组织价值诊断透明口径（所有指标均可下钻至原始任务与证据）</div>
+            <div>• 个人价值贡献指数 = 已完成工作量点数 × 1.4 + 按期交付率 × 0.3 + 高复杂度完成数 × 10</div>
+            <div>• 部门效能指数 = 部门任务完成率 × 55% + (100 - 活跃延期率) × 30% + min(Agent协同任务数 × 10, 15)</div>
+          </div>
+
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+            {/* Personal Value Contribution Ranking */}
+            <div className="xl:col-span-7 bg-white border border-slate-200 rounded-lg p-5">
+              <h3 className="text-sm font-bold text-slate-900 mb-3">个人价值贡献排行（点击可下钻成员任务）</h3>
               <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
-                      <th className="py-2.5 px-4">部门</th>
-                      <th className="py-2.5 px-3 text-right">任务数</th>
-                      <th className="py-2.5 px-3 text-right">完成率</th>
-                      <th className="py-2.5 px-3 text-right">延期 / 阻塞</th>
-                      <th className="py-2.5 px-4 text-right">Agent 协同</th>
+                <table className="w-full text-xs text-left">
+                  <thead className="text-slate-500 border-b border-slate-200">
+                    <tr>
+                      <th className="py-2">排名</th>
+                      <th className="py-2">成员 / 部门</th>
+                      <th className="py-2 text-right">完成点数</th>
+                      <th className="py-2 text-right">按期率</th>
+                      <th className="py-2 text-right">Agent 协同</th>
+                      <th className="py-2 text-right">价值贡献指数</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 text-xs">
-                    {departments.map((d) => {
-                      const st = getDepartmentStats(d, workItems, users, executions);
-                      return (
-                        <tr
-                          key={d.id}
-                          onClick={() => {
-                            setSelectedDeptId(d.id);
-                            setTab('department');
-                          }}
-                          className="hover:bg-slate-50 cursor-pointer"
-                        >
-                          <td className="py-2.5 px-4 font-medium text-slate-900">{d.name}</td>
-                          <td className="py-2.5 px-3 text-right font-mono tabular-nums">{st.total}</td>
-                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-700">{st.completionRate}%</td>
-                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-red-700">
-                            {st.overdue} / {st.blocked}
-                          </td>
-                          <td className="py-2.5 px-4 text-right font-mono tabular-nums text-indigo-700">{st.agentCount}</td>
-                        </tr>
-                      );
-                    })}
+                  <tbody className="divide-y divide-slate-100">
+                    {personalRanking.slice(0, 8).map((row, idx) => (
+                      <tr
+                        key={row.user.id}
+                        onClick={() => navigate('workitems', { filterOwnerId: row.user.id })}
+                        className="hover:bg-slate-50 cursor-pointer"
+                      >
+                        <td className="py-2 font-mono text-slate-400">#{idx + 1}</td>
+                        <td className="py-2">
+                          <span className="font-semibold text-slate-900">{row.user.name}</span>
+                          <span className="text-slate-500 ml-1.5">{row.deptName}</span>
+                        </td>
+                        <td className="py-2 text-right font-mono tabular-nums">{row.wl.completedPoints} pt</td>
+                        <td className="py-2 text-right font-mono tabular-nums text-emerald-700">{row.wl.onTimeRate}%</td>
+                        <td className="py-2 text-right font-mono tabular-nums text-indigo-700">{row.wl.agentCollabRate}%</td>
+                        <td className="py-2 text-right font-mono font-bold tabular-nums text-blue-700">
+                          {row.wl.valueContributionScore}
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
-            </section>
+            </div>
 
-            {/* Cross-department Collaboration */}
-            <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-              <div className="px-4 py-3 border-b border-slate-200">
-                <h2 className="text-sm font-semibold text-slate-900">跨部门协同项目矩阵</h2>
-              </div>
-              <div className="divide-y divide-slate-100">
-                {crossDept.map(({ project, involvedDepartments, progress }) => (
-                  <div
-                    key={project.id}
-                    onClick={() => navigate('projects', { projectId: project.id })}
-                    className="px-4 py-3 hover:bg-slate-50 cursor-pointer flex items-center justify-between gap-4"
+            {/* Department Efficiency Ranking */}
+            <div className="xl:col-span-5 bg-white border border-slate-200 rounded-lg p-5 space-y-3">
+              <h3 className="text-sm font-bold text-slate-900">部门综合效能排行</h3>
+              <div className="space-y-3">
+                {deptRanking.map((row, idx) => (
+                  <button
+                    key={row.dept.id}
+                    type="button"
+                    onClick={() => navigate('workitems', { filterDeptId: row.dept.id })}
+                    className="w-full text-left space-y-1 hover:opacity-80"
                   >
-                    <div className="min-w-0">
-                      <div className="text-sm font-medium text-slate-900 truncate">{project.name}</div>
-                      <div className="text-xs text-slate-500 mt-0.5">
-                        协同部门（{involvedDepartments.length}）：{involvedDepartments.join(' · ') || '待拆解'}
-                      </div>
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-slate-900">
+                        #{idx + 1} {row.dept.name}
+                      </span>
+                      <span className="font-mono tabular-nums text-slate-600">
+                        完成 {row.stats.completionRate}% · 延期 {row.stats.overdueRate}% ·{' '}
+                        <strong className="text-blue-700">效能 {row.stats.efficiencyIndex}</strong>
+                      </span>
                     </div>
-                    <div className="text-right shrink-0 font-mono text-xs tabular-nums">
-                      <div className="text-slate-900 font-medium">{progress.percent}%</div>
-                      <div className={project.status === '有风险' ? 'text-amber-700' : 'text-slate-400'}>{project.status}</div>
+                    <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
+                      <div className="h-full bg-indigo-600" style={{ width: `${row.stats.efficiencyIndex}%` }} />
                     </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+            {/* Frequent Issues Distribution */}
+            <div className="xl:col-span-5 bg-white border border-slate-200 rounded-lg p-5 space-y-3">
+              <h3 className="text-sm font-bold text-slate-900">高频问题与风险分布</h3>
+              <div className="space-y-2.5">
+                {frequentIssues.map((item) => (
+                  <div key={item.type} className="flex items-center justify-between text-xs border-b border-slate-100 pb-2">
+                    <span className="font-medium text-slate-800">{item.type}</span>
+                    <span className="font-mono tabular-nums text-slate-600">
+                      累计 {item.total} 起 · <span className="text-red-600 font-semibold">活跃 {item.active}</span>
+                    </span>
                   </div>
                 ))}
               </div>
-            </section>
+            </div>
+
+            {/* Organizational Collaboration Bottlenecks */}
+            <div className="xl:col-span-7 bg-white border border-slate-200 rounded-lg p-5 space-y-3">
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <Bot className="w-4 h-4 text-red-600" />
+                <span>组织跨部门协作阻塞瓶颈 ({crossDeptBottlenecks.length})</span>
+              </h3>
+              <div className="space-y-2">
+                {crossDeptBottlenecks.map(({ dep, from, to }) => (
+                  <div key={dep.id} className="border border-slate-200 rounded-md p-3 text-xs space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-slate-900">
+                        阻塞源 {from.id} ({from.status}) → 受阻任务 {to.id} ({to.status})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => navigate('workitems', { workItemId: from.id })}
+                        className="text-blue-600 hover:underline"
+                      >
+                        定位阻塞源
+                      </button>
+                    </div>
+                    <div className="text-slate-600">
+                      {from.title} → {to.title}
+                    </div>
+                    {dep.note && <div className="text-[11px] text-amber-700">瓶颈说明：{dep.note}</div>}
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
         </div>
       )}

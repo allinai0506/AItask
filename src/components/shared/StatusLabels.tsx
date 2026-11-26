@@ -94,3 +94,38 @@ export function AssigneeDisplay({
     </span>
   );
 }
+
+export const PriorityBadge = PriorityText;
+export const StatusBadge = WorkItemStatusText;
+export const SignalStatusBadge = SignalStatusText;
+
+export function SourceBadge({ source }: { source: string }) {
+  return (
+    <span className="font-mono text-[11px] font-medium text-slate-600 whitespace-nowrap shrink-0">
+      [{source}]
+    </span>
+  );
+}
+
+export function AgentStatusBadge({ status }: { status: Agent['status'] }) {
+  const cls =
+    status === '运行中'
+      ? 'text-blue-700 font-semibold'
+      : status === '异常'
+        ? 'text-red-600 font-semibold'
+        : status === '等待审批'
+          ? 'text-amber-700 font-medium'
+          : 'text-slate-500';
+  return <span className={`font-mono text-[11px] whitespace-nowrap shrink-0 ${cls}`}>{status}</span>;
+}
+
+export function SeverityBadge({ severity }: { severity: '高' | '中' | '低' }) {
+  const cls =
+    severity === '高'
+      ? 'text-red-700 font-bold'
+      : severity === '中'
+        ? 'text-amber-700 font-semibold'
+        : 'text-slate-500 font-medium';
+  return <span className={`font-mono text-xs whitespace-nowrap shrink-0 ${cls}`}>{severity}风险</span>;
+}
+

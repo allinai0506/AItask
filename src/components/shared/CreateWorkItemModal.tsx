@@ -1,7 +1,9 @@
-import { X } from 'lucide-react';
+import { Sparkles, X } from 'lucide-react';
 import { useState } from 'react';
+import { apiRequest } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
-import { Priority, WorkItem } from '../../types/domain';
+import { AssigneeRecommendationResult, Priority, WorkItem } from '../../types/domain';
+import { addDaysStr, getTodayStr } from '../../utils/metrics';
 
 export function CreateWorkItemModal({
   open,
@@ -18,44 +20,87 @@ export function CreateWorkItemModal({
   const [ownerId, setOwnerId] = useState(currentUserId);
   const [assigneeType, setAssigneeType] = useState<'human' | 'agent'>('human');
   const [assigneeId, setAssigneeId] = useState(currentUserId);
-  const [dueDate, setDueDate] = useState('2026-12-02');
+  const [startDate, setStartDate] = useState(getTodayStr());
+  const [dueDate, setDueDate] = useState(addDaysStr(5));
   const [priority, setPriority] = useState<Priority>('P1');
   const [acceptanceCriteria, setAcceptanceCriteria] = useState('');
-  const [projectId, setProjectId] = useState<string>(defaultProjectId || '');
+  const [projectId, setProjectId] = useState<string>(defaultProjectId || projects[0]?.id || '');
   const [complexity, setComplexity] = useState<WorkItem['complexity']>('中');
+  const [requiredSkillsText, setRequiredSkillsText] = useState('');
+  const [recommendation, setRecommendation] = useState<AssigneeRecommendationResult | null>(null);
+  const [matchingBusy, setMatchingBusy] = useState(false);
 
   if (!open) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const dateInvalid = Boolean(startDate && dueDate && startDate > dueDate);
+
+  const handleSmartRecommend = async () => {
+    setMatchingBusy(true);
+    try {
+      const skills = requiredSkillsText
+        .split(/[,，、\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const res = await apiRequest<AssigneeRecommendationResult>('/assignees/recommend', {
+        method: 'POST',
+        body: {
+          title,
+          objective,
+          requiredSkills: skills.length ? skills : undefined,
+          projectId: projectId || null,
+          estimatedEffortPoints: complexity === '高' ? 8 : complexity === '中' ? 5 : 3,
+        },
+      });
+      setRecommendation(res);
+      if (res.suitable && res.recommendedUserId) {
+        setOwnerId(res.recommendedUserId);
+        if (assigneeType === 'human') setAssigneeId(res.recommendedUserId);
+      }
+    } finally {
+      setMatchingBusy(false);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || !objective.trim()) return;
-    const created = createWorkItem({
+    if (!title.trim() || !objective.trim() || dateInvalid) return;
+    const skills = requiredSkillsText
+      .split(/[,，、\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const created = await createWorkItem({
       title: title.trim(),
       objective: objective.trim(),
       ownerId,
       assigneeType,
       assigneeId,
+      startDate,
       dueDate,
       priority,
-      acceptanceCriteria: acceptanceCriteria.trim() || '按期完成交付并经负责人验收通过。',
+      acceptanceCriteria: acceptanceCriteria.trim(),
       projectId: projectId || null,
       complexity,
+      requiredSkills: skills,
       effortPoints: complexity === '高' ? 8 : complexity === '中' ? 5 : 3,
     });
+    if (!created) return;
     setTitle('');
     setObjective('');
     setAcceptanceCriteria('');
+    setRecommendation(null);
     onClose();
     navigate('workitems', { workItemId: created.id });
   };
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/40 flex items-center justify-center p-4">
-      <div className="bg-white border border-slate-200 rounded-lg w-full max-w-xl shadow-xl overflow-hidden">
+      <div className="bg-white border border-slate-200 rounded-lg w-full max-w-2xl shadow-xl overflow-hidden">
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200">
           <div>
-            <h2 className="text-sm font-semibold text-slate-900">新建正式工作事项 (WorkItem)</h2>
-            <p className="text-xs text-slate-500 mt-0.5">请明确目标、责任主体、截止时间与可核验交付标准</p>
+            <h2 className="text-sm font-semibold text-slate-900">新建正式工作事项（严格七要素校验）</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              严格校验七要素：目标、责任人、开始时间、截止时间、优先级、交付标准、关联项目
+            </p>
           </div>
           <button
             type="button"
@@ -67,34 +112,100 @@ export function CreateWorkItemModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-4 max-h-[80vh] overflow-y-auto">
+        <form onSubmit={handleSubmit} className="p-5 space-y-4 max-h-[82vh] overflow-y-auto">
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">任务标题 *</label>
             <input
               required
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="例如：补齐华东大客户 ERP 对账冲红字段映射"
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+              placeholder="例如：完成华东大客户用友 ERP 对账冲红接口映射与回归"
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">预期工作目标 *</label>
+            <label className="block text-xs font-medium text-slate-700 mb-1">1. 目标 *</label>
             <textarea
               required
               rows={2}
               value={objective}
               onChange={(e) => setObjective(e.target.value)}
-              placeholder="说明该工作事项要达成的具体业务结果..."
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+              placeholder="明确可衡量的业务结果，禁止留空或填写“待定”"
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
             />
           </div>
 
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label className="text-xs font-medium text-slate-700">所需能力标签（用于智能匹配责任人）</label>
+              <button
+                type="button"
+                disabled={matchingBusy}
+                onClick={() => void handleSmartRecommend()}
+                className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-800"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{matchingBusy ? '计算评分中...' : '算法智能匹配责任人'}</span>
+              </button>
+            </div>
+            <input
+              value={requiredSkillsText}
+              onChange={(e) => setRequiredSkillsText(e.target.value)}
+              placeholder="如：财务对账、用友ERP、API网关（留空则按标题目标自动识别）"
+              className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-md"
+            />
+          </div>
+
+          {recommendation && (
+            <div
+              className={`p-3 rounded-md border text-xs space-y-2 ${
+                recommendation.suitable
+                  ? 'bg-blue-50/50 border-blue-200 text-slate-800'
+                  : 'bg-red-50 border-red-200 text-red-800'
+              }`}
+            >
+              {recommendation.suitable ? (
+                <>
+                  <div className="font-semibold text-blue-800">
+                    算法推荐候选排序（综合技能、职责、历史按期率、负载、部门与项目归属）：
+                  </div>
+                  <div className="space-y-1.5">
+                    {recommendation.candidates.slice(0, 3).map((c) => (
+                      <div key={c.userId} className="flex items-center justify-between bg-white px-2.5 py-1.5 rounded border border-slate-200">
+                        <div>
+                          <span className="font-semibold text-slate-900">{c.userName}</span>
+                          <span className="text-slate-500 ml-1.5">{c.title} · {c.departmentName}</span>
+                          <div className="text-[11px] text-slate-500 mt-0.5">{c.reasons.join(' ｜ ')}</div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-mono font-semibold text-blue-700 tabular-nums">{c.totalScore} 分</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOwnerId(c.userId);
+                              if (assigneeType === 'human') setAssigneeId(c.userId);
+                            }}
+                            className="px-2 py-1 text-[11px] bg-slate-900 text-white rounded"
+                          >
+                            选用
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <div className="font-medium">{recommendation.noSuitableReason}</div>
+              )}
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">责任负责人（人）</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">2. 责任人 *</label>
               <select
+                required
                 value={ownerId}
                 onChange={(e) => setOwnerId(e.target.value)}
                 className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-md bg-white"
@@ -104,6 +215,64 @@ export function CreateWorkItemModal({
                     {u.name} · {u.title}
                   </option>
                 ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">7. 关联项目 *</label>
+              <select
+                required
+                value={projectId}
+                onChange={(e) => setProjectId(e.target.value)}
+                className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-md bg-white"
+              >
+                <option value="">请选择关联项目（正式任务必填）</option>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.code} · {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">3. 开始时间 *</label>
+              <input
+                type="date"
+                required
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value)}
+                className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-md font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">4. 截止时间 *</label>
+              <input
+                type="date"
+                required
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+                className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-md font-mono"
+              />
+            </div>
+          </div>
+          {dateInvalid && (
+            <div className="text-xs text-red-600 font-medium">逻辑校验失败：开始时间不能晚于截止时间。</div>
+          )}
+
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">5. 优先级 *</label>
+              <select
+                value={priority}
+                onChange={(e) => setPriority(e.target.value as Priority)}
+                className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-md bg-white"
+              >
+                <option value="P0">P0 紧急</option>
+                <option value="P1">P1 高优</option>
+                <option value="P2">P2 常规</option>
+                <option value="P3">P3 低优</option>
               </select>
             </div>
             <div>
@@ -117,7 +286,7 @@ export function CreateWorkItemModal({
                   }}
                   className={`flex-1 py-2 text-xs font-medium ${assigneeType === 'human' ? 'bg-slate-900 text-white' : 'bg-white text-slate-600'}`}
                 >
-                  企业成员
+                  成员
                 </button>
                 <button
                   type="button"
@@ -127,75 +296,9 @@ export function CreateWorkItemModal({
                   }}
                   className={`flex-1 py-2 text-xs font-medium ${assigneeType === 'agent' ? 'bg-indigo-600 text-white' : 'bg-white text-slate-600'}`}
                 >
-                  AI Agent
+                  Agent
                 </button>
               </div>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                具体执行者（{assigneeType === 'agent' ? 'Agent' : '人员'}）
-              </label>
-              <select
-                value={assigneeId}
-                onChange={(e) => setAssigneeId(e.target.value)}
-                className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-md bg-white"
-              >
-                {assigneeType === 'human'
-                  ? users.map((u) => (
-                      <option key={u.id} value={u.id}>
-                        {u.name} ({u.title})
-                      </option>
-                    ))
-                  : agents.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name}
-                      </option>
-                    ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">关联项目</label>
-              <select
-                value={projectId}
-                onChange={(e) => setProjectId(e.target.value)}
-                className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-md bg-white"
-              >
-                <option value="">暂不关联项目</option>
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.code} · {p.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-3 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">截止时间</label>
-              <input
-                type="date"
-                required
-                value={dueDate}
-                onChange={(e) => setDueDate(e.target.value)}
-                className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-md font-mono"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">优先级</label>
-              <select
-                value={priority}
-                onChange={(e) => setPriority(e.target.value as Priority)}
-                className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-md bg-white"
-              >
-                <option value="P0">P0 紧急</option>
-                <option value="P1">P1 高优</option>
-                <option value="P2">P2 常规</option>
-                <option value="P3">P3 低优</option>
-              </select>
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">复杂度</label>
@@ -212,13 +315,35 @@ export function CreateWorkItemModal({
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">交付验收标准</label>
+            <label className="block text-xs font-medium text-slate-700 mb-1">执行主体选择</label>
+            <select
+              value={assigneeId}
+              onChange={(e) => setAssigneeId(e.target.value)}
+              className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-md bg-white"
+            >
+              {assigneeType === 'human'
+                ? users.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.name} ({u.title})
+                    </option>
+                  ))
+                : agents.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name}
+                    </option>
+                  ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">6. 交付标准 *</label>
             <textarea
+              required
               rows={2}
               value={acceptanceCriteria}
               onChange={(e) => setAcceptanceCriteria(e.target.value)}
-              placeholder="明确可验证的验收条件（例如：压测 P99 ≤ 2s、12 家客户核对零差异）"
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+              placeholder="明确可核验的验收条件（例如：回归测试通过率 100%，12 家客户核对零差异）"
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
             />
           </div>
 
@@ -232,9 +357,10 @@ export function CreateWorkItemModal({
             </button>
             <button
               type="submit"
-              className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md transition-colors"
+              disabled={dateInvalid}
+              className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 rounded-md transition-colors"
             >
-              创建工作事项
+              通过七要素校验并创建
             </button>
           </div>
         </form>

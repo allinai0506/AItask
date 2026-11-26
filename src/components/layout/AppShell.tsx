@@ -9,14 +9,17 @@ import {
   Inbox,
   LayoutDashboard,
   Menu,
+  Monitor,
   Plug,
   Plus,
   RotateCcw,
+  ScanLine,
+  Smartphone,
   X,
 } from 'lucide-react';
 import { ReactNode, useEffect, useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
-import { NavModule } from '../../types/domain';
+import { NavModule, ViewportMode } from '../../types/domain';
 import { CreateWorkItemModal } from '../shared/CreateWorkItemModal';
 
 const NAV_GROUPS: {
@@ -26,8 +29,8 @@ const NAV_GROUPS: {
   {
     label: '工作与信号入口',
     items: [
-      { id: 'dashboard', label: '工作台', icon: LayoutDashboard },
-      { id: 'inbox', label: '统一收件箱', icon: Inbox },
+      { id: 'dashboard', label: '四大管理看板', icon: LayoutDashboard },
+      { id: 'inbox', label: '统一收件箱 & 采集', icon: Inbox },
       { id: 'discovery', label: 'AI 工作发现', icon: Compass },
     ],
   },
@@ -36,63 +39,77 @@ const NAV_GROUPS: {
     items: [
       { id: 'projects', label: '项目管理', icon: Briefcase },
       { id: 'workitems', label: '任务管理', icon: CheckSquare },
-      { id: 'agents', label: 'Agent 调度中心', icon: Bot },
-      { id: 'risks', label: '执行跟踪与风险', icon: Activity },
+      { id: 'agents', label: 'Agent 与 Skill 调度', icon: Bot },
+      { id: 'risks', label: '自动风控与催办', icon: Activity },
     ],
   },
   {
     label: '价值与企业治理',
     items: [
-      { id: 'analytics', label: '结果与价值分析', icon: BarChart3 },
-      { id: 'integrations', label: '系统集成中心', icon: Plug },
-      { id: 'organization', label: '组织与权限', icon: Building2 },
+      { id: 'analytics', label: '组织价值诊断', icon: BarChart3 },
+      { id: 'integrations', label: '连接器与低代码流', icon: Plug },
+      { id: 'organization', label: '组织、RBAC 与审计', icon: Building2 },
     ],
   },
 ];
 
 const MODULE_TITLES: Record<NavModule, string> = {
-  dashboard: '工作台 Dashboard',
-  inbox: '统一工作收件箱 Inbox',
+  dashboard: '四大管理看板 Dashboard',
+  inbox: '统一收件箱 & 现场信息采集',
   discovery: 'AI 工作发现中心',
   projects: '企业项目管理',
   workitems: '工作事项 Work Items',
-  agents: 'AI Agent 调度中心',
-  risks: '执行跟踪与风险中心',
-  analytics: '结果分析与工作价值',
-  integrations: '企业系统集成中心',
-  organization: '组织架构与权限治理',
+  agents: 'Master Agent & Skill 调度中心',
+  risks: '自动风控与跟进催办闭环',
+  analytics: '组织价值诊断与结果分析',
+  integrations: '企业连接器、映射与低代码编排',
+  organization: '组织架构、服务端 RBAC 与审计',
 };
+
+const VIEWPORT_OPTIONS: { id: ViewportMode; label: string; icon: typeof Monitor }[] = [
+  { id: 'pc', label: 'PC 桌面', icon: Monitor },
+  { id: 'mobile', label: '移动端', icon: Smartphone },
+  { id: 'pda', label: '工业 PDA', icon: ScanLine },
+];
 
 export function AppShell({ children }: { children: ReactNode }) {
   const {
     activeModule,
+    viewportMode,
+    setViewportMode,
     navigate,
     signals,
     discoveries,
     riskAlerts,
+    workItems,
     users,
     currentUserId,
+    currentRole,
     setCurrentUser,
     selectedWorkItemId,
     selectedProjectId,
     toastMessage,
     clearToast,
     resetDemoData,
+    updateWorkItem,
+    submitManualSignal,
+    permissions,
   } = useAppStore();
 
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [pdaNote, setPdaNote] = useState('');
 
   const pendingInboxCount = signals.filter(
     (s) => s.status === '待 AI 处理' || s.status === '待人工确认'
   ).length;
   const pendingDiscoveryCount = discoveries.filter((d) => d.status === '待评估').length;
   const activeRiskCount = riskAlerts.filter((r) => r.status !== '已缓解').length;
-  const currentUser = users.find((u) => u.id === currentUserId) || users[1];
+  const currentUser = users.find((u) => u.id === currentUserId) || users[0];
 
   useEffect(() => {
     if (!toastMessage) return;
-    const timer = setTimeout(() => clearToast(), 3800);
+    const timer = setTimeout(() => clearToast(), 4200);
     return () => clearTimeout(timer);
   }, [toastMessage, clearToast]);
 
@@ -109,6 +126,113 @@ export function AppShell({ children }: { children: ReactNode }) {
     if (activeModule === 'projects' && selectedProjectId) parts.push(selectedProjectId);
     return parts;
   };
+
+  // Dedicated Industrial PDA Field Operation Mode (High-Contrast, Large Touch Targets, Live SQLite Sync)
+  if (viewportMode === 'pda') {
+    const myFieldTasks = workItems.filter(
+      (w) =>
+        w.status !== '已完成' &&
+        w.status !== '已取消' &&
+        (w.ownerId === currentUserId || (w.assigneeType === 'human' && w.assigneeId === currentUserId))
+    );
+    return (
+      <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center p-3">
+        <div className="w-full max-w-[420px] bg-slate-900 border border-slate-700 rounded-xl overflow-hidden flex flex-col min-h-[760px]">
+          <header className="px-4 py-3 bg-slate-950 border-b border-slate-700 flex items-center justify-between">
+            <div>
+              <div className="text-sm font-bold tracking-tight text-amber-400">HAFlow · 工业 PDA 现场端</div>
+              <div className="text-[11px] text-slate-300">
+                操作员：{currentUser?.name}（{currentRole?.name || '成员'}）
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setViewportMode('pc')}
+              className="px-3 py-2 text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-md text-white"
+            >
+              返回 PC 端
+            </button>
+          </header>
+
+          <div className="p-4 space-y-4 flex-1 overflow-y-auto">
+            <div className="bg-slate-800/80 border border-slate-700 rounded-lg p-3.5 space-y-2.5">
+              <div className="text-xs font-semibold text-amber-300">现场异常快速上报（直连统一收件箱）</div>
+              <input
+                value={pdaNote}
+                onChange={(e) => setPdaNote(e.target.value)}
+                placeholder="输入扫码单号、产线异常或现场巡检记录..."
+                className="w-full px-3 py-3 text-sm bg-slate-950 border border-slate-600 rounded-md text-white placeholder:text-slate-400"
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!pdaNote.trim()) return;
+                  await submitManualSignal(`PDA现场上报：${pdaNote.slice(0, 24)}`, pdaNote.trim(), 'P1', '人工提交');
+                  setPdaNote('');
+                }}
+                className="w-full py-3 text-sm font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-md"
+              >
+                一键采集至收件箱
+              </button>
+            </div>
+
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between text-xs text-slate-300">
+                <span className="font-semibold">我的现场待执行任务（{myFieldTasks.length}）</span>
+                <span className="font-mono text-amber-400">实时同步中</span>
+              </div>
+              {myFieldTasks.map((wi) => (
+                <div key={wi.id} className="bg-slate-800 border border-slate-700 rounded-lg p-3.5 space-y-2">
+                  <div className="flex items-center justify-between text-xs font-mono">
+                    <span className="text-amber-300 font-bold">{wi.id} · {wi.priority}</span>
+                    <span className="text-slate-300">截止 {wi.dueDate}</span>
+                  </div>
+                  <div className="text-sm font-semibold text-white leading-snug">{wi.title}</div>
+                  <div className="text-xs text-slate-300">当前状态：{wi.status}</div>
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    {wi.status === '待开始' && (
+                      <button
+                        type="button"
+                        onClick={() => void updateWorkItem(wi.id, { status: '进行中' }, 'PDA 现场扫码开工')}
+                        className="py-2.5 text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white rounded-md"
+                      >
+                        开工执行
+                      </button>
+                    )}
+                    {wi.status === '进行中' && (
+                      <button
+                        type="button"
+                        onClick={() => void updateWorkItem(wi.id, { status: '待验收' }, 'PDA 现场完工提交验收')}
+                        className="py-2.5 text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded-md"
+                      >
+                        完工提验
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void updateWorkItem(wi.id, { status: '阻塞' }, 'PDA 现场上报阻塞')}
+                      className="py-2.5 text-xs font-bold bg-red-600/90 hover:bg-red-500 text-white rounded-md"
+                    >
+                      上报阻塞
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {toastMessage && (
+          <div className="fixed bottom-4 inset-x-4 max-w-[400px] mx-auto bg-amber-400 text-slate-950 px-4 py-3 rounded-lg font-semibold text-xs flex items-center justify-between gap-3">
+            <span>{toastMessage.text}</span>
+            <button type="button" onClick={clearToast}>
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   const renderNav = () => (
     <div className="flex flex-col h-full bg-white border-r border-slate-200">
@@ -133,9 +257,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
         {NAV_GROUPS.map((group) => (
           <div key={group.label}>
-            <div className="px-2.5 mb-1.5 text-[11px] font-medium text-slate-400">
-              {group.label}
-            </div>
+            <div className="px-2.5 mb-1.5 text-[11px] font-medium text-slate-400">{group.label}</div>
             <div className="space-y-0.5">
               {group.items.map((item) => {
                 const Icon = item.icon;
@@ -181,10 +303,12 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       <div className="p-3 border-t border-slate-200 space-y-2.5 shrink-0 bg-slate-50/60">
         <div className="px-2">
-          <label className="block text-[11px] text-slate-400 mb-1">当前视角成员</label>
+          <label className="block text-[11px] text-slate-400 mb-1">
+            服务端认证身份 · {currentRole?.name || '加载中'}
+          </label>
           <select
             value={currentUserId}
-            onChange={(e) => setCurrentUser(e.target.value)}
+            onChange={(e) => void setCurrentUser(e.target.value)}
             className="w-full text-xs text-slate-800 bg-white border border-slate-200 rounded px-2 py-1.5 font-medium"
           >
             {users.map((u) => (
@@ -196,15 +320,17 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
         <div className="flex items-center justify-between px-2 pt-1">
           <span className="text-[11px] text-slate-400 truncate">{currentUser?.email}</span>
-          <button
-            type="button"
-            onClick={resetDemoData}
-            title="重置为初始模拟数据集"
-            className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-900 whitespace-nowrap shrink-0"
-          >
-            <RotateCcw className="w-3 h-3" />
-            <span>重置数据</span>
-          </button>
+          {permissions.includes('org:manage') && (
+            <button
+              type="button"
+              onClick={() => void resetDemoData()}
+              title="重置服务端 SQLite 基准数据"
+              className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-900 whitespace-nowrap shrink-0"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>重置库</span>
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -212,27 +338,28 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   return (
     <div className="min-h-screen flex bg-[#F8F9FB] text-slate-900">
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:block w-[240px] shrink-0 sticky top-0 h-screen">
+      <aside className={`${viewportMode === 'mobile' ? 'hidden' : 'hidden lg:block'} w-[240px] shrink-0 sticky top-0 h-screen`}>
         {renderNav()}
       </aside>
 
-      {/* Mobile Drawer */}
       {mobileNavOpen && (
-        <div className="fixed inset-0 z-40 lg:hidden flex">
+        <div className="fixed inset-0 z-40 flex">
           <div className="w-[248px] h-full shadow-xl">{renderNav()}</div>
           <div className="flex-1 bg-slate-950/30" onClick={() => setMobileNavOpen(false)} />
         </div>
       )}
 
-      {/* Main Content Viewport */}
-      <div className="flex-1 min-w-0 flex flex-col">
-        <header className="h-14 bg-white border-b border-slate-200 px-4 lg:px-6 flex items-center justify-between gap-4 sticky top-0 z-20 shrink-0">
+      <div
+        className={`flex-1 min-w-0 flex flex-col ${
+          viewportMode === 'mobile' ? 'max-w-[430px] mx-auto border-x border-slate-200 bg-[#F8F9FB] shadow-sm' : ''
+        }`}
+      >
+        <header className="h-14 bg-white border-b border-slate-200 px-4 lg:px-6 flex items-center justify-between gap-3 sticky top-0 z-20 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
-              className="lg:hidden p-1.5 text-slate-600 hover:text-slate-900 rounded hover:bg-slate-100"
+              className={`${viewportMode === 'mobile' ? 'inline-flex' : 'lg:hidden'} p-1.5 text-slate-600 hover:text-slate-900 rounded hover:bg-slate-100`}
               aria-label="打开菜单"
             >
               <Menu className="w-4 h-4" />
@@ -260,7 +387,28 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            {/* PC / Mobile / Industrial PDA Switcher */}
+            <div className="hidden sm:flex items-center border border-slate-200 rounded-md overflow-hidden bg-slate-50">
+              {VIEWPORT_OPTIONS.map((opt) => {
+                const Icon = opt.icon;
+                const active = viewportMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setViewportMode(opt.id)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                      active ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Icon className="w-3 h-3" />
+                    <span>{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
             <button
               type="button"
               onClick={() => setCreateModalOpen(true)}
@@ -272,12 +420,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
         </header>
 
-        <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">
-          {children}
-        </main>
+        <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">{children}</main>
       </div>
 
-      {/* Toast Notification */}
       {toastMessage && (
         <div className="fixed bottom-5 right-5 z-50 max-w-md bg-slate-900 text-white px-4 py-3 rounded-lg shadow-lg border border-slate-700 flex items-center justify-between gap-4">
           <span className="text-xs leading-relaxed">{toastMessage.text}</span>

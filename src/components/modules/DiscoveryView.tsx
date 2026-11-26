@@ -7,6 +7,7 @@ import {
   FileSearch,
   Link2,
   ShieldAlert,
+  Sparkles,
   XCircle,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -27,6 +28,8 @@ export function DiscoveryView() {
     approveDiscoveryCreateTask,
     approveDiscoveryLinkExisting,
     ignoreDiscovery,
+    synthesizeDiscoveriesWithAI,
+    busyAction,
   } = useAppStore();
 
   const [statusFilter, setStatusFilter] = useState<'全部' | '待评估' | '已批准' | '已忽略'>('全部');
@@ -70,19 +73,30 @@ export function DiscoveryView() {
           </p>
         </div>
 
-        <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg self-start">
-          {(['全部', '待评估', '已批准', '已忽略'] as const).map((tab) => (
-            <button
-              key={tab}
-              type="button"
-              onClick={() => setStatusFilter(tab)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap ${
-                statusFilter === tab ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {tab}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2 self-start">
+          <button
+            type="button"
+            disabled={busyAction === 'synthesize-discoveries'}
+            onClick={() => void synthesizeDiscoveriesWithAI()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-300 rounded-md whitespace-nowrap"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>{busyAction === 'synthesize-discoveries' ? '主 Agent 实时聚类中...' : 'AI 实时聚类新发现'}</span>
+          </button>
+          <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+            {(['全部', '待评估', '已批准', '已忽略'] as const).map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => setStatusFilter(tab)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap ${
+                  statusFilter === tab ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {tab}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 

@@ -11,7 +11,7 @@ import {
 import { useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import { Priority, Project, WorkItemStatus } from '../../types/domain';
-import { getProjectProgress, isOverdue } from '../../utils/metrics';
+import { addDaysStr, getProjectProgress, getTodayStr, isOverdue } from '../../utils/metrics';
 import { AssigneeDisplay, PriorityText, WorkItemStatusText } from '../shared/StatusLabels';
 
 type ProjectViewMode = 'list' | 'kanban' | 'timeline';
@@ -44,19 +44,20 @@ export function ProjectsView() {
 
   const selectedProject = projects.find((p) => p.id === selectedProjectId) || null;
 
-  const handleCreateProject = (e: React.FormEvent) => {
+  const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newName.trim() || !newObj.trim()) return;
-    const p = createProject({
+    const p = await createProject({
       name: newName.trim(),
       objective: newObj.trim(),
       ownerId: newOwner,
       departmentId: newDept,
-      startDate: '2026-11-25',
-      endDate: '2026-12-20',
+      startDate: getTodayStr(),
+      endDate: addDaysStr(25),
       priority: newPriority,
       strategicGoalId: organization.strategicGoals[0].id,
     });
+    if (!p) return;
     setNewName('');
     setNewObj('');
     setShowCreate(false);
@@ -525,14 +526,15 @@ export function ProjectsView() {
       {viewMode === 'timeline' && (
         <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
           <div className="flex items-center justify-between text-xs text-slate-500 border-b border-slate-200 pb-3">
-            <span className="font-semibold text-slate-900">Q4 项目排期时间轴（2026-10 ~ 2026-12）</span>
-            <span className="font-mono">当前基准日：2026-11-25</span>
+            <span className="font-semibold text-slate-900">企业项目排期时间轴</span>
+            <span className="font-mono">当前服务端基准日：{getTodayStr()}</span>
           </div>
           <div className="space-y-4">
             {projects.map((p) => {
               const prog = getProjectProgress(p.id, workItems);
-              const startDay = Math.max(0, Math.min(80, Math.round((new Date(p.startDate).getTime() - new Date('2026-10-01').getTime()) / 86400000)));
-              const endDay = Math.max(startDay + 10, Math.min(92, Math.round((new Date(p.endDate).getTime() - new Date('2026-10-01').getTime()) / 86400000)));
+              const baseAnchor = new Date(`${addDaysStr(-45)}T00:00:00Z`).getTime();
+              const startDay = Math.max(0, Math.min(80, Math.round((new Date(p.startDate).getTime() - baseAnchor) / 86400000)));
+              const endDay = Math.max(startDay + 10, Math.min(92, Math.round((new Date(p.endDate).getTime() - baseAnchor) / 86400000)));
               const leftPct = (startDay / 92) * 100;
               const widthPct = ((endDay - startDay) / 92) * 100;
               return (
@@ -551,8 +553,7 @@ export function ProjectsView() {
                     </div>
                   </div>
                   <div className="lg:col-span-8 relative h-7 bg-slate-100 rounded overflow-hidden">
-                    {/* Today marker ~ Nov 25 is day 55 / 92 = 60% */}
-                    <div className="absolute top-0 bottom-0 left-[60%] w-px bg-red-400 z-10" title="今日 2026-11-25" />
+                    <div className="absolute top-0 bottom-0 left-[49%] w-px bg-red-400 z-10" title={`今日 ${getTodayStr()}`} />
                     <div
                       className={`absolute top-1 bottom-1 rounded px-2 flex items-center text-[11px] font-mono text-white ${
                         p.status === '有风险' ? 'bg-amber-600' : 'bg-blue-600'

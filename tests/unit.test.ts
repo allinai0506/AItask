@@ -1,0 +1,304 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { HAFlowDatabase } from '../server/db/database';
+import { shiftDate, todayIso } from '../server/db/seedBootstrap';
+import { SecurityService } from '../server/security/auditAndRbac';
+import { executeFieldMapping, TransactionManager } from '../server/connectors/mappingAndTransaction';
+import { recommendAssignees } from '../server/skills/assigneeMatcher';
+import { validateSevenElements } from '../server/skills/sevenElements';
+import { FieldMapping } from '../src/types/domain';
+
+describe('Unit Tests - Strict Seven Elements Validation (REQ-003)', () => {
+  const db = new HAFlowDatabase(':memory:');
+  const users = db.getUsers();
+  const projects = db.getProjects();
+  const today = todayIso();
+  const nextWeek = shiftDate(7);
+
+  it('passes when all 7 required elements are complete, valid, and consistent', () => {
+    const res = validateSevenElements(
+      {
+        objective: '完成用友 ERP 应收结算单批量导出异步化改造',
+        ownerId: users[0].id,
+        startDate: today,
+        dueDate: nextWeek,
+        priority: 'P0',
+        acceptanceCriteria: '5000 条单据导出耗时 < 8 秒且零 504 报错，附压测报告',
+        projectId: projects[0].id,
+      },
+      { users, projects }
+    );
+    assert.equal(res.valid, true);
+    assert.deepEqual(res.missingFields, []);
+    assert.deepEqual(res.uncertainFields, []);
+    assert.deepEqual(res.validationErrors, []);
+  });
+
+  it('blocks missing elements and explicitly enumerates missing fields', () => {
+    const res = validateSevenElements(
+      {
+        objective: '优化对账导出',
+        ownerId: '',
+        startDate: '',
+        dueDate: '',
+        priority: 'P1',
+        acceptanceCriteria: '',
+        projectId: null,
+      },
+      { users, projects }
+    );
+    assert.equal(res.valid, false);
+    assert.ok(res.missingFields.includes('责任人'));
+    assert.ok(res.missingFields.includes('开始时间'));
+    assert.ok(res.missingFields.includes('截止时间'));
+    assert.ok(res.missingFields.includes('交付标准'));
+    assert.ok(res.missingFields.includes('关联项目'));
+  });
+
+  it('detects uncertain placeholder markers (待定/TBD/未知) and refuses silent acceptance', () => {
+    const res = validateSevenElements(
+      {
+        objective: '待定：跟进客户需求',
+        ownerId: users[0].id,
+        startDate: today,
+        dueDate: nextWeek,
+        priority: 'P1',
+        acceptanceCriteria: 'TBD 后续确认',
+        projectId: projects[0].id,
+      },
+      { users, projects }
+    );
+    assert.equal(res.valid, false);
+    assert.ok(res.uncertainFields.includes('目标'));
+    assert.ok(res.uncertainFields.includes('交付标准'));
+  });
+
+  it('rejects inverted date range (startDate > dueDate) and nonexistent owner/project', () => {
+    const res = validateSevenElements(
+      {
+        objective: '完成安全日志留存配置',
+        ownerId: 'usr-not-exist',
+        startDate: shiftDate(10),
+        dueDate: shiftDate(2),
+        priority: 'P0',
+        acceptanceCriteria: '180 天留存策略生效并完成巡检',
+        projectId: 'PRJ-999',
+      },
+      { users, projects }
+    );
+    assert.equal(res.valid, false);
+    assert.ok(res.validationErrors.some((e) => e.includes('开始时间') && e.includes('截止时间')));
+    assert.ok(res.validationErrors.some((e) => e.includes('usr-not-exist')));
+    assert.ok(res.validationErrors.some((e) => e.includes('PRJ-999')));
+  });
+});
+
+describe('Unit Tests - Smart Assignee Matching Algorithm (REQ-006)', () => {
+  const db = new HAFlowDatabase(':memory:');
+  const users = db.getUsers();
+  const departments = db.getDepartments();
+  const projects = db.getProjects();
+  const workItems = db.getWorkItems();
+
+  it('ranks domain-matched available engineers/finance specialists at the top with score breakdown', () => {
+    const res = recommendAssignees({
+      title: '用友 ERP 应收财务对账差异核销',
+      objective: '核对 11 月应收结算单与用友凭证差异，输出核销清单',
+      requiredSkills: ['财务对账', '用友ERP'],
+      departmentId: 'dept-fin',
+      projectId: projects[0].id,
+      estimatedEffortPoints: 5,
+      users,
+      departments,
+      projects,
+      workItems,
+    });
+    assert.equal(res.suitable, true);
+    assert.ok(res.recommendedUserId);
+    assert.ok(res.candidates.length >= 2);
+    const top = res.candidates[0];
+    assert.ok(top.totalScore >= 48);
+    assert.ok(top.matchedSkills.includes('财务对账'));
+    assert.ok(top.breakdown.skillScore > 0);
+    assert.ok(top.reasons.length >= 2);
+  });
+
+  it('explicitly returns suitable=false ("无合适人员") when required specialty skill has zero matches', () => {
+    const res = recommendAssignees({
+      title: '芯片光刻机 EUV 真空腔体量子控制固件开发',
+      objective: '使用 FPGA Verilog 编写亚纳米激光干涉仪闭环控制代码',
+      requiredSkills: ['EUV光刻机光学', 'FPGA量子控制'],
+      estimatedEffortPoints: 8,
+      users,
+      departments,
+      projects,
+      workItems,
+    });
+    assert.equal(res.suitable, false);
+    assert.equal(res.recommendedUserId, null);
+    assert.ok(res.noSuitableReason?.includes('无合适人员'));
+    assert.ok(res.noSuitableReason?.includes('拒绝随机派单'));
+  });
+});
+
+describe('Unit Tests - Data Mapping & Transformation Engine (REQ-013)', () => {
+  const rules: FieldMapping[] = [
+    {
+      externalField: 'ticket.id',
+      internalField: 'sourceExternalId',
+      transformNote: '提取外部单号',
+      targetType: 'string',
+      required: true,
+      onError: 'fail',
+    },
+    {
+      externalField: 'ticket.priorityCode',
+      internalField: 'priority',
+      transformNote: '枚举映射',
+      targetType: 'string',
+      enumMap: { HIGH: 'P0', MEDIUM: 'P1', LOW: 'P2' },
+      defaultValue: 'P2',
+      onError: 'default',
+    },
+    {
+      externalField: 'ticket.amount',
+      internalField: 'amount',
+      transformNote: '金额转数值',
+      targetType: 'number',
+      onError: 'fail',
+    },
+    {
+      externalField: 'ticket.dueAt',
+      internalField: 'dueDate',
+      transformNote: '时间转 ISO 日期',
+      targetType: 'date',
+      onError: 'fail',
+    },
+    {
+      externalField: 'ticket.tags',
+      internalField: 'tags',
+      transformNote: '逗号转数组',
+      targetType: 'array',
+    },
+  ];
+
+  it('transforms nested JSON, enumMap, date, number, and array types cleanly', () => {
+    const res = executeFieldMapping(
+      {
+        ticket: {
+          id: 'ERP-2026-881',
+          priorityCode: 'HIGH',
+          amount: '128500.5',
+          dueAt: '2026-12-05T10:30:00Z',
+          tags: '对账,财务,加急',
+        },
+      },
+      rules
+    );
+    assert.equal(res.success, true);
+    assert.equal(res.mapped.sourceExternalId, 'ERP-2026-881');
+    assert.equal(res.mapped.priority, 'P0');
+    assert.equal(res.mapped.amount, 128500.5);
+    assert.equal(res.mapped.dueDate, '2026-12-05');
+    assert.deepEqual(res.mapped.tags, ['对账', '财务', '加急']);
+  });
+
+  it('reports explicit errors when required fields are missing or type cast fails', () => {
+    const res = executeFieldMapping(
+      {
+        ticket: {
+          priorityCode: 'UNKNOWN',
+          amount: 'not-a-number',
+          dueAt: 'invalid-date',
+        },
+      },
+      rules
+    );
+    assert.equal(res.success, false);
+    assert.ok(res.errors.some((e) => e.includes('ticket.id')));
+    assert.ok(res.errors.some((e) => e.includes('ticket.amount')));
+    assert.ok(res.errors.some((e) => e.includes('ticket.dueAt')));
+    // UNKNOWN fell back to default P2 with warning
+    assert.equal(res.mapped.priority, 'P2');
+    assert.ok(res.warnings.length >= 1);
+  });
+});
+
+describe('Unit Tests - Cross-System Transaction Idempotency & Compensation (REQ-015)', () => {
+  const db = new HAFlowDatabase(':memory:');
+  const security = new SecurityService(db);
+  const txManager = new TransactionManager(db, security);
+
+  it('deduplicates repeated calls with the same idempotencyKey', async () => {
+    let execCount = 0;
+    const key = 'idem-unit-dedup-001';
+    const first = await txManager.executeIdempotent({
+      idempotencyKey: key,
+      operation: 'SYNC_ERP_TICKET',
+      sourceSystem: '用友ERP',
+      targetSystem: 'HAFlow',
+      entityType: 'Signal',
+      entityId: 'ERP-001',
+      action: async () => {
+        execCount += 1;
+        return { accepted: true, count: execCount };
+      },
+      actorId: 'usr-lin',
+      actorName: '林致远',
+    });
+    const second = await txManager.executeIdempotent({
+      idempotencyKey: key,
+      operation: 'SYNC_ERP_TICKET',
+      sourceSystem: '用友ERP',
+      targetSystem: 'HAFlow',
+      entityType: 'Signal',
+      entityId: 'ERP-001',
+      action: async () => {
+        execCount += 1;
+        return { accepted: true, count: execCount };
+      },
+      actorId: 'usr-lin',
+      actorName: '林致远',
+    });
+
+    assert.equal(execCount, 1);
+    assert.equal(first.deduplicated, false);
+    assert.equal(second.deduplicated, true);
+    assert.deepEqual(second.result, first.result);
+  });
+
+  it('retries failed action and triggers automatic compensation rollback when retries are exhausted', async () => {
+    let attempts = 0;
+    let compensated = false;
+    await assert.rejects(
+      async () => {
+        await txManager.executeIdempotent({
+          idempotencyKey: 'idem-unit-comp-002',
+          operation: 'WRITEBACK_SAP',
+          sourceSystem: 'HAFlow',
+          targetSystem: 'SAP',
+          entityType: 'WorkItem',
+          entityId: 'WI-1001',
+          maxRetries: 1,
+          action: async () => {
+            attempts += 1;
+            throw new Error('SAP OData 504 Gateway Timeout');
+          },
+          compensate: async (err) => {
+            compensated = true;
+            return `已自动回滚本地状态并标记待人工补推（原因：${err.message}）`;
+          },
+          actorId: 'usr-lin',
+          actorName: '林致远',
+        });
+      },
+      /504 Gateway Timeout/
+    );
+
+    assert.equal(attempts, 2); // initial + 1 retry
+    assert.equal(compensated, true);
+    const consistency = txManager.checkConsistency();
+    assert.ok(consistency.compensatedCount >= 1);
+    assert.equal(consistency.orphanSignals, 0);
+  });
+});
