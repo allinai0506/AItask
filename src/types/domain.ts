@@ -431,7 +431,7 @@ export interface Evidence {
 
 export interface Approval {
   id: string;
-  targetType: 'discovery' | 'agent_plan' | 'work_acceptance';
+  targetType: 'discovery' | 'agent_plan' | 'work_acceptance' | 'workflow_approval';
   targetId: string;
   title: string;
   requesterType: 'human' | 'agent';
@@ -585,15 +585,26 @@ export interface AssigneeRecommendationResult {
   candidates: AssigneeCandidate[];
 }
 
-export type WorkflowNodeType =
-  | 'trigger'
-  | 'source'
-  | 'mapping'
-  | 'condition'
-  | 'approval'
-  | 'action'
-  | 'exception'
-  | 'target';
+export const WORKFLOW_NODE_TYPES = [
+  'trigger',
+  'source',
+  'mapping',
+  'condition',
+  'approval',
+  'action',
+  'exception',
+  'target',
+] as const;
+
+export type WorkflowNodeType = (typeof WORKFLOW_NODE_TYPES)[number];
+
+export type WorkflowEdgeBranch =
+  | 'default'
+  | 'true'
+  | 'false'
+  | 'on_error'
+  | 'approved'
+  | 'rejected';
 
 export interface WorkflowNode {
   id: string;
@@ -602,39 +613,53 @@ export interface WorkflowNode {
   config: Record<string, unknown>;
 }
 
+export interface WorkflowEdge {
+  id: string;
+  source: string;
+  target: string;
+  branch: WorkflowEdgeBranch;
+  label?: string;
+}
+
 export interface WorkflowDefinition {
   id: string;
   name: string;
   description: string;
-  status: '草稿' | '已发布' | '已停用';
+  status: '草稿' | '已发布' | '已暂停' | '已停用';
   triggerType: 'webhook' | 'schedule' | 'event' | 'manual';
   sourceConnectorId: string;
   targetConnectorId: string;
   nodes: WorkflowNode[];
+  edges: WorkflowEdge[];
   version: number;
   updatedAt: string;
   createdBy: string;
+}
+
+export interface WorkflowRunNodeLog {
+  nodeId: string;
+  nodeLabel: string;
+  nodeType: WorkflowNodeType;
+  status: '成功' | '跳过' | '失败' | '补偿' | '等待审批' | '已驳回';
+  durationMs: number;
+  detail: string;
 }
 
 export interface WorkflowRun {
   id: string;
   workflowId: string;
   workflowName: string;
-  status: '成功' | '失败' | '已补偿';
+  status: '成功' | '失败' | '已补偿' | '等待审批' | '已驳回';
   startedAt: string;
   completedAt: string;
   durationMs: number;
   idempotencyKey: string;
   inputPayload: Record<string, unknown>;
   outputPayload?: Record<string, unknown>;
-  nodeLogs: {
-    nodeId: string;
-    nodeLabel: string;
-    nodeType: WorkflowNodeType;
-    status: '成功' | '跳过' | '失败' | '补偿';
-    durationMs: number;
-    detail: string;
-  }[];
+  nodeLogs: WorkflowRunNodeLog[];
+  pendingNodeId?: string;
+  pendingApprovalId?: string;
+  compensationSummary?: string;
   errorMessage?: string;
 }
 

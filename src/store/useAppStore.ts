@@ -258,7 +258,10 @@ export interface AppState {
   ingestConnectorWebhook: (connectorCode: string, payload: Record<string, unknown>) => Promise<void>;
   saveWorkflow: (wf: Omit<WorkflowDefinition, 'id' | 'version' | 'updatedAt'> & { id?: string }) => Promise<WorkflowDefinition | null>;
   publishWorkflow: (workflowId: string) => Promise<void>;
+  pauseWorkflow: (workflowId: string) => Promise<void>;
+  resumeWorkflow: (workflowId: string) => Promise<void>;
   runWorkflow: (workflowId: string, inputPayload: Record<string, unknown>, simulateTargetFailure?: boolean) => Promise<WorkflowRun | null>;
+  decideWorkflowApproval: (runId: string, approved: boolean, comment?: string) => Promise<WorkflowRun | null>;
 
   // Analytics Personal Summary
   generatePersonalSummaryWithAI: (userId?: string) => Promise<PersonalSummaryReport | null>;
@@ -983,6 +986,26 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
   },
 
+  pauseWorkflow: async (workflowId) => {
+    try {
+      await apiRequest(`/workflows/${workflowId}/pause`, { method: 'POST' });
+      await get().refreshBootstrap();
+      get().showToast(`流程 ${workflowId} 已暂停运行`, 'info');
+    } catch (err) {
+      get().showToast(errText(err), 'warning');
+    }
+  },
+
+  resumeWorkflow: async (workflowId) => {
+    try {
+      await apiRequest(`/workflows/${workflowId}/resume`, { method: 'POST' });
+      await get().refreshBootstrap();
+      get().showToast(`流程 ${workflowId} 已恢复发布`, 'success');
+    } catch (err) {
+      get().showToast(errText(err), 'warning');
+    }
+  },
+
   runWorkflow: async (workflowId, inputPayload, simulateTargetFailure = false) => {
     try {
       const run = await apiRequest<WorkflowRun>(`/workflows/${workflowId}/run`, {
@@ -990,7 +1013,28 @@ export const useAppStore = create<AppState>()((set, get) => ({
         body: { inputPayload, simulateTargetFailure },
       });
       await get().refreshBootstrap();
-      get().showToast(`流程运行完成 (${run.id})：状态 ${run.status}`, run.status === '成功' ? 'success' : 'warning');
+      const tone = run.status === '成功' ? 'success' : run.status === '等待审批' ? 'info' : 'warning';
+      get().showToast(`流程运行记录 (${run.id})：状态 ${run.status}`, tone);
+      return run;
+    } catch (err) {
+      get().showToast(errText(err), 'warning');
+      return null;
+    }
+  },
+
+  decideWorkflowApproval: async (runId, approved, comment) => {
+    try {
+      const run = await apiRequest<WorkflowRun>(`/workflow-runs/${runId}/approve`, {
+        method: 'POST',
+        body: { approved, comment },
+      });
+      await get().refreshBootstrap();
+      get().showToast(
+        approved
+          ? `已批准工作流 ${runId}，后续执行结果：${run.status}`
+          : `已驳回工作流 ${runId}，流程状态：${run.status}`,
+        run.status === '成功' ? 'success' : 'info'
+      );
       return run;
     } catch (err) {
       get().showToast(errText(err), 'warning');

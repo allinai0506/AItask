@@ -612,6 +612,7 @@ export class HAFlowDatabase {
         sourceConnectorId: String(r.source_connector_id),
         targetConnectorId: String(r.target_connector_id),
         nodes: parseJson(r.nodes_json, []),
+        edges: parseJson(r.edges_json, []),
         version: Number(r.version),
         updatedAt: String(r.updated_at),
         createdBy: String(r.created_by),
@@ -636,8 +637,19 @@ export class HAFlowDatabase {
       inputPayload: parseJson(r.input_payload_json, {}),
       outputPayload: parseJson(r.output_payload_json, undefined),
       nodeLogs: parseJson(r.node_logs_json, []),
+      pendingNodeId: r.pending_node_id ? String(r.pending_node_id) : undefined,
+      pendingApprovalId: r.pending_approval_id ? String(r.pending_approval_id) : undefined,
+      compensationSummary: r.compensation_summary ? String(r.compensation_summary) : undefined,
       errorMessage: r.error_message ? String(r.error_message) : undefined,
     }));
+  }
+
+  public getWorkflowRunContext(runId: string): Record<string, unknown> | null {
+    const r = this.db.prepare('SELECT context_json FROM workflow_runs WHERE id = ?').get(runId) as
+      | { context_json?: string | null }
+      | undefined;
+    if (!r?.context_json) return null;
+    return parseJson<Record<string, unknown> | null>(r.context_json, null);
   }
 
   public getTransactions(limit = 50): TransactionRecord[] {
@@ -1021,8 +1033,8 @@ export class HAFlowDatabase {
     this.db
       .prepare(
         `INSERT OR REPLACE INTO workflows
-        (id, name, description, status, trigger_type, source_connector_id, target_connector_id, nodes_json, version, updated_at, created_by)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        (id, name, description, status, trigger_type, source_connector_id, target_connector_id, nodes_json, edges_json, version, updated_at, created_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         wf.id,
@@ -1033,19 +1045,21 @@ export class HAFlowDatabase {
         wf.sourceConnectorId,
         wf.targetConnectorId,
         JSON.stringify(wf.nodes),
+        JSON.stringify(wf.edges || []),
         wf.version,
         wf.updatedAt,
         wf.createdBy
       );
   }
 
-  public insertWorkflowRun(run: WorkflowRun) {
+  public insertWorkflowRun(run: WorkflowRun, context?: Record<string, unknown>) {
     this.db
       .prepare(
-        `INSERT INTO workflow_runs
+        `INSERT OR REPLACE INTO workflow_runs
         (id, workflow_id, workflow_name, status, started_at, completed_at, duration_ms, idempotency_key,
-         input_payload_json, output_payload_json, node_logs_json, error_message)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         input_payload_json, output_payload_json, node_logs_json, pending_node_id, pending_approval_id,
+         context_json, compensation_summary, error_message)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         run.id,
@@ -1059,6 +1073,10 @@ export class HAFlowDatabase {
         JSON.stringify(run.inputPayload),
         run.outputPayload ? JSON.stringify(run.outputPayload) : null,
         JSON.stringify(run.nodeLogs),
+        run.pendingNodeId ?? null,
+        run.pendingApprovalId ?? null,
+        context ? JSON.stringify(context) : null,
+        run.compensationSummary ?? null,
         run.errorMessage ?? null
       );
   }

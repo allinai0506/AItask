@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   GitBranch,
   Layers,
+  PauseCircle,
   Play,
   Plug,
   Plus,
@@ -13,11 +14,20 @@ import {
   Send,
   ShieldAlert,
   Trash2,
+  XCircle,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { apiRequest } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
-import { ConnectorProtocol, WorkflowDefinition, WorkflowNode, WorkflowNodeType } from '../../types/domain';
+import {
+  ConnectorProtocol,
+  WORKFLOW_NODE_TYPES,
+  WorkflowDefinition,
+  WorkflowEdge,
+  WorkflowEdgeBranch,
+  WorkflowNode,
+  WorkflowNodeType,
+} from '../../types/domain';
 
 interface ConnectorDiagnostic {
   id: string;
@@ -52,6 +62,15 @@ const NODE_TYPE_LABELS: Record<WorkflowNodeType, string> = {
   target: '目标系统回写',
 };
 
+const BRANCH_LABELS: Record<WorkflowEdgeBranch, string> = {
+  default: '默认流转 (default)',
+  true: '条件成立 (true)',
+  false: '条件不成立 (false)',
+  approved: '审批通过 (approved)',
+  rejected: '审批驳回 (rejected)',
+  on_error: '异常补偿 (on_error)',
+};
+
 const PROTOCOLS: ConnectorProtocol[] = [
   'REST API',
   'Web Service (SOAP)',
@@ -73,7 +92,10 @@ export function IntegrationsView() {
     ingestConnectorWebhook,
     saveWorkflow,
     publishWorkflow,
+    pauseWorkflow,
+    resumeWorkflow,
     runWorkflow,
+    decideWorkflowApproval,
   } = useAppStore();
 
   const [tab, setTab] = useState<IntegrationTab>('connectors');
@@ -127,12 +149,16 @@ export function IntegrationsView() {
   const [editingWf, setEditingWf] = useState<WorkflowDefinition | null>(null);
   const [newNodeType, setNewNodeType] = useState<WorkflowNodeType>('action');
   const [newNodeLabel, setNewNodeLabel] = useState('');
+  const [newEdgeSource, setNewEdgeSource] = useState('');
+  const [newEdgeTarget, setNewEdgeTarget] = useState('');
+  const [newEdgeBranch, setNewEdgeBranch] = useState<WorkflowEdgeBranch>('default');
+  const [newEdgeLabel, setNewEdgeLabel] = useState('');
   const [wfTestPayload, setWfTestPayload] = useState(
     JSON.stringify(
       {
         billNo: 'ERP-WF-TEST-01',
         billTitle: '低代码测试：ERP 结算差异自动建单',
-        exceptionDesc: '测试低代码编排流程入站映射、条件判断与回写补偿',
+        exceptionDesc: '测试低代码编排流程入站映射、条件判断、人工审批与回写补偿',
         severityLevel: '1',
       },
       null,
@@ -146,23 +172,65 @@ export function IntegrationsView() {
     if (!currentWf) return null;
     if (!editingWf) {
       const copy = structuredClone(currentWf);
+      copy.edges = copy.edges || [];
       setEditingWf(copy);
       return copy;
     }
     return editingWf;
   };
 
+  const defaultConfigForType = (type: WorkflowNodeType, wf: WorkflowDefinition): Record<string, unknown> => {
+    switch (type) {
+      case 'condition':
+        return { field: 'priority', operator: 'in', value: ['P0', 'P1'] };
+      case 'approval':
+        return { approverRole: 'DEPT_LEAD' };
+      case 'action':
+        return { actionType: 'create_signal' };
+      case 'exception':
+        return { maxRetries: 2, compensationAction: 'rollback_all' };
+      case 'target':
+        return { connectorId: wf.targetConnectorId || 'src-dingtalk', writebackStatus: '已同步' };
+      case 'mapping':
+        return { useConnectorMapping: true };
+      case 'source':
+        return { connectorId: wf.sourceConnectorId || 'src-yonyou' };
+      default:
+        return {};
+    }
+  };
+
   const handleAddNode = () => {
     const wf = ensureEditCopy();
     if (!wf) return;
     const node: WorkflowNode = {
-      id: `n-${Date.now()}`,
+      id: `n-${Date.now().toString().slice(-5)}`,
       type: newNodeType,
       label: newNodeLabel.trim() || `${NODE_TYPE_LABELS[newNodeType]}节点`,
-      config: newNodeType === 'exception' ? { maxRetries: 3, compensateOnFail: true } : {},
+      config: defaultConfigForType(newNodeType, wf),
     };
-    setEditingWf({ ...wf, nodes: [...wf.nodes, node] });
+    const nextNodes = [...wf.nodes, node];
+    const nextEdges = [...(wf.edges || [])];
+    const prevMain = [...wf.nodes].reverse().find((n) => n.type !== 'exception');
+    if (prevMain) {
+      nextEdges.push({
+        id: `e-${Date.now().toString().slice(-5)}`,
+        source: prevMain.id,
+        target: node.id,
+        branch: newNodeType === 'exception' ? 'on_error' : 'default',
+      });
+    }
+    setEditingWf({ ...wf, nodes: nextNodes, edges: nextEdges });
     setNewNodeLabel('');
+  };
+
+  const handleUpdateNodeConfig = (nodeId: string, patch: Record<string, unknown>) => {
+    const wf = ensureEditCopy();
+    if (!wf) return;
+    setEditingWf({
+      ...wf,
+      nodes: wf.nodes.map((n) => (n.id === nodeId ? { ...n, config: { ...n.config, ...patch } } : n)),
+    });
   };
 
   const handleMoveNode = (idx: number, dir: -1 | 1) => {
@@ -178,7 +246,32 @@ export function IntegrationsView() {
   const handleRemoveNode = (idx: number) => {
     const wf = ensureEditCopy();
     if (!wf) return;
-    setEditingWf({ ...wf, nodes: wf.nodes.filter((_, i) => i !== idx) });
+    const removed = wf.nodes[idx];
+    setEditingWf({
+      ...wf,
+      nodes: wf.nodes.filter((_, i) => i !== idx),
+      edges: (wf.edges || []).filter((e) => e.source !== removed.id && e.target !== removed.id),
+    });
+  };
+
+  const handleAddEdge = () => {
+    const wf = ensureEditCopy();
+    if (!wf || !newEdgeSource || !newEdgeTarget || newEdgeSource === newEdgeTarget) return;
+    const edge: WorkflowEdge = {
+      id: `e-${Date.now().toString().slice(-5)}`,
+      source: newEdgeSource,
+      target: newEdgeTarget,
+      branch: newEdgeBranch,
+      label: newEdgeLabel.trim() || undefined,
+    };
+    setEditingWf({ ...wf, edges: [...(wf.edges || []), edge] });
+    setNewEdgeLabel('');
+  };
+
+  const handleRemoveEdge = (edgeId: string) => {
+    const wf = ensureEditCopy();
+    if (!wf) return;
+    setEditingWf({ ...wf, edges: (wf.edges || []).filter((e) => e.id !== edgeId) });
   };
 
   const handleSaveWf = async () => {
@@ -449,11 +542,34 @@ export function IntegrationsView() {
                       updatedAt: '',
                       createdBy: '',
                       nodes: [
-                        { id: 'n-new-1', type: 'trigger', label: 'Webhook 触发器', config: {} },
+                        { id: 'n-new-1', type: 'trigger', label: 'Webhook 触发器', config: { eventType: 'custom.event' } },
                         { id: 'n-new-2', type: 'mapping', label: '字段映射与校验', config: { useConnectorMapping: true } },
-                        { id: 'n-new-3', type: 'action', label: '写入统一收件箱', config: { actionType: 'create_signal' } },
-                        { id: 'n-new-4', type: 'exception', label: '异常重试与补偿', config: { maxRetries: 3 } },
-                        { id: 'n-new-5', type: 'target', label: '目标系统状态回写', config: { connectorId: 'src-dingtalk' } },
+                        {
+                          id: 'n-new-3',
+                          type: 'condition',
+                          label: '优先级条件判断',
+                          config: { field: 'priority', operator: 'in', value: ['P0', 'P1'] },
+                        },
+                        { id: 'n-new-4', type: 'action', label: '写入统一收件箱', config: { actionType: 'create_signal' } },
+                        {
+                          id: 'n-new-5',
+                          type: 'target',
+                          label: '目标系统状态回写',
+                          config: { connectorId: 'src-dingtalk', writebackStatus: '已同步' },
+                        },
+                        {
+                          id: 'n-new-6',
+                          type: 'exception',
+                          label: '失败自动回滚补偿',
+                          config: { maxRetries: 2, compensationAction: 'rollback_all' },
+                        },
+                      ],
+                      edges: [
+                        { id: 'e-new-1', source: 'n-new-1', target: 'n-new-2', branch: 'default' },
+                        { id: 'e-new-2', source: 'n-new-2', target: 'n-new-3', branch: 'default' },
+                        { id: 'e-new-3', source: 'n-new-3', target: 'n-new-4', branch: 'true', label: '高优执行' },
+                        { id: 'e-new-4', source: 'n-new-4', target: 'n-new-5', branch: 'default' },
+                        { id: 'e-new-5', source: 'n-new-5', target: 'n-new-6', branch: 'on_error', label: '失败补偿' },
                       ],
                     })
                   }
@@ -477,12 +593,22 @@ export function IntegrationsView() {
                   >
                     <div className="flex items-center justify-between mb-1">
                       <span className="font-mono text-slate-500">{wf.id} · v{wf.version}</span>
-                      <span className={wf.status === '已发布' ? 'text-emerald-700 font-semibold' : 'text-amber-700'}>
+                      <span
+                        className={
+                          wf.status === '已发布'
+                            ? 'text-emerald-700 font-semibold'
+                            : wf.status === '已暂停'
+                              ? 'text-slate-600 font-semibold'
+                              : 'text-amber-700'
+                        }
+                      >
                         {wf.status}
                       </span>
                     </div>
                     <div className="font-bold text-slate-900">{wf.name}</div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">{wf.nodes.length} 个编排节点</div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      {wf.nodes.length} 个节点 · {(wf.edges || []).length} 条连线
+                    </div>
                   </button>
                 ))}
               </div>
@@ -490,30 +616,60 @@ export function IntegrationsView() {
 
             {/* Recent Workflow Runs */}
             <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-2.5">
-              <div className="text-xs font-bold text-slate-900">流程运行日志 ({workflowRuns.length})</div>
+              <div className="text-xs font-bold text-slate-900">流程运行日志与人工审批 ({workflowRuns.length})</div>
               {workflowRuns.length === 0 ? (
                 <div className="text-xs text-slate-400">尚未运行流程，请在右侧点击「运行流程」测试</div>
               ) : (
-                <div className="space-y-2 max-h-64 overflow-y-auto">
+                <div className="space-y-2.5 max-h-[420px] overflow-y-auto">
                   {workflowRuns.map((r) => (
-                    <div key={r.id} className="border border-slate-200 rounded p-2.5 text-xs space-y-1">
+                    <div key={r.id} className="border border-slate-200 rounded p-2.5 text-xs space-y-1.5">
                       <div className="flex items-center justify-between font-mono text-[11px]">
                         <span className="font-semibold text-slate-800">{r.id}</span>
                         <span
                           className={
                             r.status === '成功'
                               ? 'text-emerald-700 font-semibold'
-                              : r.status === '已补偿'
-                                ? 'text-amber-700 font-semibold'
-                                : 'text-red-600 font-semibold'
+                              : r.status === '等待审批'
+                                ? 'text-blue-700 font-semibold'
+                                : r.status === '已补偿'
+                                  ? 'text-amber-700 font-semibold'
+                                  : 'text-red-600 font-semibold'
                           }
                         >
                           {r.status} ({r.durationMs}ms)
                         </span>
                       </div>
-                      <div className="text-[11px] text-slate-600">
+                      <div className="text-[11px] text-slate-600 leading-relaxed">
                         {r.nodeLogs.map((nl) => `${nl.nodeLabel}[${nl.status}]`).join(' → ')}
                       </div>
+                      {r.errorMessage && (
+                        <div className="text-[11px] text-red-600 bg-red-50/70 border border-red-100 rounded px-2 py-1">
+                          异常：{r.errorMessage}
+                        </div>
+                      )}
+                      {r.compensationSummary && (
+                        <div className="text-[11px] text-amber-800 bg-amber-50/70 border border-amber-200 rounded px-2 py-1">
+                          补偿执行：{r.compensationSummary}
+                        </div>
+                      )}
+                      {r.status === '等待审批' && (
+                        <div className="flex items-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => void decideWorkflowApproval(r.id, true, '控制台复核批准继续执行')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-white bg-emerald-600 hover:bg-emerald-700 rounded"
+                          >
+                            <CheckCircle2 className="w-3 h-3" /> 批准并继续
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void decideWorkflowApproval(r.id, false, '控制台人工复核驳回')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded"
+                          >
+                            <XCircle className="w-3 h-3" /> 驳回
+                          </button>
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -570,7 +726,7 @@ export function IntegrationsView() {
                     </span>
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => void handleSaveWf()}
@@ -578,58 +734,200 @@ export function IntegrationsView() {
                   >
                     <Save className="w-3.5 h-3.5" /> 保存
                   </button>
-                  {currentWf.id && (
+                  {currentWf.id && currentWf.status !== '已发布' && (
                     <button
                       type="button"
-                      onClick={() => void publishWorkflow(currentWf.id)}
+                      onClick={() =>
+                        void (currentWf.status === '已暂停'
+                          ? resumeWorkflow(currentWf.id)
+                          : publishWorkflow(currentWf.id))
+                      }
                       className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-700 rounded-md"
                     >
-                      <CheckCircle2 className="w-3.5 h-3.5" /> 发布上线
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {currentWf.status === '已暂停' ? '恢复发布' : '发布上线'}
+                    </button>
+                  )}
+                  {currentWf.id && currentWf.status === '已发布' && (
+                    <button
+                      type="button"
+                      onClick={() => void pauseWorkflow(currentWf.id)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-md"
+                    >
+                      <PauseCircle className="w-3.5 h-3.5" /> 暂停流程
                     </button>
                   )}
                 </div>
               </div>
 
-              {/* Visual Node Canvas */}
+              {/* Visual Node Canvas with Per-Node Parameter Editor */}
               <div className="space-y-2">
+                <div className="text-xs font-semibold text-slate-700">
+                  编排节点与参数配置（严格按统一节点类型校验）
+                </div>
                 {currentWf.nodes.map((node, idx) => (
                   <div
                     key={node.id}
-                    className="border border-slate-200 rounded-md p-3 flex items-center justify-between gap-3 bg-slate-50/40"
+                    className="border border-slate-200 rounded-md p-3 space-y-2 bg-slate-50/40"
                   >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <span className="font-mono text-xs text-slate-400 w-5">{idx + 1}.</span>
-                      <span className="text-[11px] font-mono font-semibold text-indigo-700 shrink-0">
-                        [{NODE_TYPE_LABELS[node.type]}]
-                      </span>
-                      <span className="text-xs font-semibold text-slate-900 truncate">{node.label}</span>
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="font-mono text-[11px] text-slate-400">{node.id}</span>
+                        <span className="text-[11px] font-mono font-semibold text-indigo-700 shrink-0">
+                          [{NODE_TYPE_LABELS[node.type]}]
+                        </span>
+                        <span className="text-xs font-semibold text-slate-900 truncate">{node.label}</span>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleMoveNode(idx, -1)}
+                          className="p-1 text-slate-500 hover:text-slate-900"
+                          title="上移节点"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleMoveNode(idx, 1)}
+                          className="p-1 text-slate-500 hover:text-slate-900"
+                          title="下移节点"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveNode(idx)}
+                          className="p-1 text-slate-400 hover:text-red-600"
+                          title="删除节点"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => handleMoveNode(idx, -1)}
-                        className="p-1 text-slate-500 hover:text-slate-900"
-                        title="上移节点"
-                      >
-                        <ArrowUp className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleMoveNode(idx, 1)}
-                        className="p-1 text-slate-500 hover:text-slate-900"
-                        title="下移节点"
-                      >
-                        <ArrowDown className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveNode(idx)}
-                        className="p-1 text-slate-400 hover:text-red-600"
-                        title="删除节点"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
+
+                    {/* Type-specific structured config editors */}
+                    {node.type === 'condition' && (
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px] pt-1">
+                        <input
+                          value={String(node.config.field || '')}
+                          onChange={(e) => handleUpdateNodeConfig(node.id, { field: e.target.value })}
+                          placeholder="字段名 (如 priority)"
+                          className="border border-slate-200 rounded px-2 py-1 bg-white font-mono"
+                        />
+                        <select
+                          value={String(node.config.operator || 'eq')}
+                          onChange={(e) => handleUpdateNodeConfig(node.id, { operator: e.target.value })}
+                          className="border border-slate-200 rounded px-2 py-1 bg-white font-mono"
+                        >
+                          {['eq', 'neq', 'in', 'not_in', 'gt', 'gte', 'lt', 'lte', 'contains', 'exists'].map((op) => (
+                            <option key={op} value={op}>
+                              运算符: {op}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          value={
+                            Array.isArray(node.config.value)
+                              ? node.config.value.join(',')
+                              : String(node.config.value ?? '')
+                          }
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            const op = String(node.config.operator || 'eq');
+                            const parsedVal =
+                              op === 'in' || op === 'not_in'
+                                ? raw.split(',').map((s) => s.trim()).filter(Boolean)
+                                : raw;
+                            handleUpdateNodeConfig(node.id, { value: parsedVal });
+                          }}
+                          placeholder="比较值 (in 用逗号分隔)"
+                          className="border border-slate-200 rounded px-2 py-1 bg-white font-mono"
+                        />
+                      </div>
+                    )}
+
+                    {node.type === 'approval' && (
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] pt-1">
+                        <span className="text-slate-500">审批要求角色：</span>
+                        <select
+                          value={String(node.config.approverRole || 'DEPT_LEAD')}
+                          onChange={(e) => handleUpdateNodeConfig(node.id, { approverRole: e.target.value })}
+                          className="border border-slate-200 rounded px-2 py-1 bg-white font-mono"
+                        >
+                          <option value="DEPT_LEAD">DEPT_LEAD (部门负责人)</option>
+                          <option value="EXECUTIVE">EXECUTIVE (企业管理者)</option>
+                          <option value="INTEGRATION_ADMIN">INTEGRATION_ADMIN (集成管理员)</option>
+                        </select>
+                        <span className="text-slate-400">运行至此节点将挂起并生成真实审批单</span>
+                      </div>
+                    )}
+
+                    {node.type === 'action' && (
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] pt-1">
+                        <span className="text-slate-500">执行动作：</span>
+                        <select
+                          value={String(node.config.actionType || 'create_signal')}
+                          onChange={(e) => handleUpdateNodeConfig(node.id, { actionType: e.target.value })}
+                          className="border border-slate-200 rounded px-2 py-1 bg-white font-mono"
+                        >
+                          <option value="create_signal">create_signal (写入收件箱信号)</option>
+                          <option value="send_message">send_message (调用连接器发消息)</option>
+                          <option value="tag_context">tag_context (写入分支业务标记)</option>
+                        </select>
+                      </div>
+                    )}
+
+                    {node.type === 'exception' && (
+                      <div className="flex flex-wrap items-center gap-3 text-[11px] pt-1">
+                        <label className="flex items-center gap-1 text-slate-600">
+                          最大重试:
+                          <input
+                            type="number"
+                            min={0}
+                            max={5}
+                            value={Number(node.config.maxRetries ?? 2)}
+                            onChange={(e) => handleUpdateNodeConfig(node.id, { maxRetries: Number(e.target.value) })}
+                            className="w-14 border border-slate-200 rounded px-1.5 py-0.5 bg-white font-mono"
+                          />
+                        </label>
+                        <label className="flex items-center gap-1 text-slate-600">
+                          真实补偿动作:
+                          <select
+                            value={String(node.config.compensationAction || 'rollback_all')}
+                            onChange={(e) => handleUpdateNodeConfig(node.id, { compensationAction: e.target.value })}
+                            className="border border-slate-200 rounded px-2 py-0.5 bg-white font-mono"
+                          >
+                            <option value="rollback_all">rollback_all (回滚信号+记补偿事务)</option>
+                            <option value="rollback_signal">rollback_signal (回滚本流程新建信号)</option>
+                            <option value="create_risk_alert">create_risk_alert (生成风控告警+记事务)</option>
+                          </select>
+                        </label>
+                      </div>
+                    )}
+
+                    {node.type === 'target' && (
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] pt-1">
+                        <span className="text-slate-500">目标连接器：</span>
+                        <select
+                          value={String(node.config.connectorId || currentWf.targetConnectorId)}
+                          onChange={(e) => handleUpdateNodeConfig(node.id, { connectorId: e.target.value })}
+                          className="border border-slate-200 rounded px-2 py-0.5 bg-white"
+                        >
+                          {sources.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          value={String(node.config.writebackStatus || '已同步')}
+                          onChange={(e) => handleUpdateNodeConfig(node.id, { writebackStatus: e.target.value })}
+                          placeholder="回写状态值"
+                          className="border border-slate-200 rounded px-2 py-0.5 bg-white"
+                        />
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -641,9 +939,9 @@ export function IntegrationsView() {
                   onChange={(e) => setNewNodeType(e.target.value as WorkflowNodeType)}
                   className="text-xs border border-slate-300 rounded px-2 py-1.5 bg-white"
                 >
-                  {Object.entries(NODE_TYPE_LABELS).map(([k, v]) => (
+                  {WORKFLOW_NODE_TYPES.map((k) => (
                     <option key={k} value={k}>
-                      {v}
+                      {NODE_TYPE_LABELS[k]}
                     </option>
                   ))}
                 </select>
@@ -662,10 +960,95 @@ export function IntegrationsView() {
                 </button>
               </div>
 
+              {/* Explicit Edge & Branch Relationship Editor */}
+              <div className="border-t border-slate-200 pt-4 space-y-2.5">
+                <div className="text-xs font-semibold text-slate-800">
+                  节点关系与分支连线定义 ({(currentWf.edges || []).length} 条边)
+                </div>
+                <div className="space-y-1.5">
+                  {(currentWf.edges || []).map((edge) => {
+                    const srcNode = currentWf.nodes.find((n) => n.id === edge.source);
+                    const tgtNode = currentWf.nodes.find((n) => n.id === edge.target);
+                    return (
+                      <div
+                        key={edge.id}
+                        className="flex items-center justify-between gap-2 text-xs border border-slate-200 rounded px-3 py-1.5 bg-white"
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+                          <span className="font-semibold text-slate-800">
+                            {srcNode?.label || edge.source}
+                          </span>
+                          <span className="text-indigo-700 font-semibold">
+                            —[{edge.branch}{edge.label ? `: ${edge.label}` : ''}]→
+                          </span>
+                          <span className="font-semibold text-slate-800">
+                            {tgtNode?.label || edge.target}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveEdge(edge.id)}
+                          className="text-slate-400 hover:text-red-600 p-0.5"
+                          title="删除连线"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-2 text-xs">
+                  <select
+                    value={newEdgeSource}
+                    onChange={(e) => setNewEdgeSource(e.target.value)}
+                    className="border border-slate-300 rounded px-2 py-1.5 bg-white"
+                  >
+                    <option value="">选择起点节点...</option>
+                    {currentWf.nodes.map((n) => (
+                      <option key={n.id} value={n.id}>
+                        {n.id}: {n.label}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={newEdgeBranch}
+                    onChange={(e) => setNewEdgeBranch(e.target.value as WorkflowEdgeBranch)}
+                    className="border border-slate-300 rounded px-2 py-1.5 bg-white"
+                  >
+                    {(Object.keys(BRANCH_LABELS) as WorkflowEdgeBranch[]).map((b) => (
+                      <option key={b} value={b}>
+                        {BRANCH_LABELS[b]}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={newEdgeTarget}
+                    onChange={(e) => setNewEdgeTarget(e.target.value)}
+                    className="border border-slate-300 rounded px-2 py-1.5 bg-white"
+                  >
+                    <option value="">选择终点节点...</option>
+                    {currentWf.nodes.map((n) => (
+                      <option key={n.id} value={n.id}>
+                        {n.id}: {n.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={handleAddEdge}
+                    className="inline-flex items-center justify-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> 添加连线
+                  </button>
+                </div>
+              </div>
+
               {/* Execute Workflow Test Bench */}
               {currentWf.id && (
                 <div className="border-t border-slate-200 pt-4 space-y-2.5">
-                  <div className="text-xs font-semibold text-slate-800">流程在线试运行与异常补偿验证</div>
+                  <div className="text-xs font-semibold text-slate-800">
+                    流程在线试运行与异常补偿验证（外部连接器返回 delivered=false 时将如实判定失败或触发补偿）
+                  </div>
                   <textarea
                     rows={4}
                     value={wfTestPayload}
@@ -675,6 +1058,7 @@ export function IntegrationsView() {
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
+                      disabled={currentWf.status === '已暂停'}
                       onClick={() => {
                         try {
                           void runWorkflow(currentWf.id, JSON.parse(wfTestPayload), false);
@@ -682,12 +1066,13 @@ export function IntegrationsView() {
                           // handled
                         }
                       }}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 rounded-md"
                     >
-                      <Play className="w-3.5 h-3.5" /> 正常运行流程
+                      <Play className="w-3.5 h-3.5" /> 运行流程
                     </button>
                     <button
                       type="button"
+                      disabled={currentWf.status === '已暂停'}
                       onClick={() => {
                         try {
                           void runWorkflow(currentWf.id, JSON.parse(wfTestPayload), true);
@@ -695,9 +1080,9 @@ export function IntegrationsView() {
                           // handled
                         }
                       }}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-md"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-300 hover:bg-amber-100 disabled:opacity-50 rounded-md"
                     >
-                      <ShieldAlert className="w-3.5 h-3.5" /> 模拟目标故障并验证补偿回滚
+                      <ShieldAlert className="w-3.5 h-3.5" /> 模拟目标故障并验证真实回滚补偿
                     </button>
                   </div>
                 </div>

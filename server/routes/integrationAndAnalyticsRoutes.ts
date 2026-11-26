@@ -260,6 +260,34 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
   );
 
   router.post(
+    '/workflows/:id/pause',
+    security.requireAuth,
+    security.requirePermission('workflow:manage'),
+    (req, res) => {
+      try {
+        const wf = workflowEngine.pauseWorkflow(req.params.id, req.auth!.user.id, req.auth!.user.name);
+        res.json(wf);
+      } catch (err) {
+        handleRouteError(err, res);
+      }
+    }
+  );
+
+  router.post(
+    '/workflows/:id/resume',
+    security.requireAuth,
+    security.requirePermission('workflow:manage'),
+    (req, res) => {
+      try {
+        const wf = workflowEngine.resumeWorkflow(req.params.id, req.auth!.user.id, req.auth!.user.name);
+        res.json(wf);
+      } catch (err) {
+        handleRouteError(err, res);
+      }
+    }
+  );
+
+  router.post(
     '/workflows/:id/run',
     security.requireAuth,
     security.requirePermission('workflow:manage'),
@@ -279,6 +307,24 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
       }
     }
   );
+
+  router.post('/workflow-runs/:runId/approve', security.requireAuth, async (req, res) => {
+    try {
+      const approved = Boolean(req.body?.approved);
+      const comment = typeof req.body?.comment === 'string' ? req.body.comment : undefined;
+      const run = await workflowEngine.resolveWorkflowApproval({
+        runId: req.params.runId,
+        approved,
+        comment,
+        actorId: req.auth!.user.id,
+        actorName: req.auth!.user.name,
+        actorRoleCode: req.auth!.role.code,
+      });
+      res.json(run);
+    } catch (err) {
+      handleRouteError(err, res);
+    }
+  });
 
   // ---- Cross-System Transactions & Consistency ----
   router.get('/transactions', security.requireAuth, (_req, res) => {

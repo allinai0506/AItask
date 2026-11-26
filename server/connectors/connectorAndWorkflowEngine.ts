@@ -1,4 +1,15 @@
-import { Signal, Source, WorkflowDefinition, WorkflowRun } from '../../src/types/domain';
+import {
+  Approval,
+  RiskAlert,
+  Signal,
+  Source,
+  TransactionRecord,
+  WorkflowDefinition,
+  WorkflowEdge,
+  WorkflowNode,
+  WorkflowRun,
+  WorkflowRunNodeLog,
+} from '../../src/types/domain';
 import { HAFlowDatabase } from '../db/database';
 import { nowTimestamp } from '../db/seedBootstrap';
 import { SecurityService } from '../security/auditAndRbac';
@@ -12,6 +23,7 @@ import {
 } from './adapters/types';
 import { executeFieldMapping, TransactionManager } from './mappingAndTransaction';
 import { evaluateOutboundUrlPolicy, OutboundUrlPolicyResult } from './urlPolicy';
+import { evaluateConditionConfig, validateWorkflowDefinition } from './workflowValidator';
 
 export class WebhookSignatureError extends Error {
   public readonly statusCode = 401;
@@ -533,6 +545,20 @@ export class ConnectorManager {
   }
 }
 
+interface WorkflowExecutionContext {
+  currentData: Record<string, unknown>;
+  sideEffects: {
+    createdSignalId?: string;
+    createdRiskAlertIds: string[];
+  };
+  visitedNodeIds: string[];
+  startedMs: number;
+  idempotencyKey: string;
+  simulateTargetFailure: boolean;
+  initiatorId: string;
+  initiatorName: string;
+}
+
 export class WorkflowEngine {
   constructor(
     private readonly db: HAFlowDatabase,
@@ -541,15 +567,33 @@ export class WorkflowEngine {
   ) {}
 
   public saveWorkflow(
-    input: Omit<WorkflowDefinition, 'id' | 'version' | 'updatedAt'> & { id?: string },
+    input: Omit<WorkflowDefinition, 'id' | 'version' | 'updatedAt' | 'edges'> & {
+      id?: string;
+      edges?: WorkflowEdge[];
+    },
     actorId: string,
     actorName: string
   ): WorkflowDefinition {
+    const validation = validateWorkflowDefinition(
+      {
+        name: input.name,
+        sourceConnectorId: input.sourceConnectorId,
+        targetConnectorId: input.targetConnectorId,
+        nodes: input.nodes,
+        edges: input.edges || [],
+      },
+      this.db.getSources()
+    );
+    if (!validation.valid) {
+      throw new Error(`工作流配置校验失败：${validation.errors.join('；')}`);
+    }
+
     const existing = input.id ? this.db.getWorkflows().find((w) => w.id === input.id) : undefined;
     const id = existing?.id || `WF-${String(this.db.getWorkflows().length + 1).padStart(3, '0')}`;
     const wf: WorkflowDefinition = {
       ...input,
       id,
+      edges: validation.normalizedEdges,
       version: existing ? existing.version + 1 : 1,
       updatedAt: nowTimestamp(),
       createdBy: existing?.createdBy || actorId,
@@ -564,7 +608,7 @@ export class WorkflowEngine {
       entityId: wf.id,
       action: existing ? '更新低代码集成流程' : '创建低代码集成流程',
       result: '成功',
-      detail: `流程「${wf.name}」保存为 v${wf.version}，包含 ${wf.nodes.length} 个编排节点。`,
+      detail: `流程「${wf.name}」保存为 v${wf.version}，包含 ${wf.nodes.length} 个编排节点、${wf.edges.length} 条关系连线。`,
     });
     return wf;
   }
@@ -572,9 +616,18 @@ export class WorkflowEngine {
   public publishWorkflow(workflowId: string, actorId: string, actorName: string): WorkflowDefinition {
     const wf = this.db.getWorkflows().find((w) => w.id === workflowId);
     if (!wf) throw new Error(`未找到流程 ${workflowId}`);
-    if (wf.nodes.length === 0) throw new Error('流程节点为空，无法发布');
 
-    const updated: WorkflowDefinition = { ...wf, status: '已发布', updatedAt: nowTimestamp() };
+    const validation = validateWorkflowDefinition(wf, this.db.getSources());
+    if (!validation.valid) {
+      throw new Error(`流程校验未通过，无法发布：${validation.errors.join('；')}`);
+    }
+
+    const updated: WorkflowDefinition = {
+      ...wf,
+      edges: validation.normalizedEdges,
+      status: '已发布',
+      updatedAt: nowTimestamp(),
+    };
     this.db.upsertWorkflow(updated);
     this.security.recordAudit({
       actorType: 'human',
@@ -585,7 +638,57 @@ export class WorkflowEngine {
       entityId: wf.id,
       action: '发布低代码集成流程',
       result: '成功',
-      detail: `流程「${wf.name}」(v${wf.version}) 已发布上线。`,
+      detail: `流程「${wf.name}」(v${wf.version}) 已通过图谱与参数校验并发布上线。`,
+    });
+    return updated;
+  }
+
+  public pauseWorkflow(workflowId: string, actorId: string, actorName: string): WorkflowDefinition {
+    const wf = this.db.getWorkflows().find((w) => w.id === workflowId);
+    if (!wf) throw new Error(`未找到流程 ${workflowId}`);
+
+    const updated: WorkflowDefinition = { ...wf, status: '已暂停', updatedAt: nowTimestamp() };
+    this.db.upsertWorkflow(updated);
+    this.security.recordAudit({
+      actorType: 'human',
+      actorId,
+      actorName,
+      category: '系统集成',
+      entityType: 'Workflow',
+      entityId: wf.id,
+      action: '暂停低代码集成流程',
+      result: '成功',
+      detail: `流程「${wf.name}」(v${wf.version}) 已暂停，禁止触发新的运行实例。`,
+    });
+    return updated;
+  }
+
+  public resumeWorkflow(workflowId: string, actorId: string, actorName: string): WorkflowDefinition {
+    const wf = this.db.getWorkflows().find((w) => w.id === workflowId);
+    if (!wf) throw new Error(`未找到流程 ${workflowId}`);
+
+    const validation = validateWorkflowDefinition(wf, this.db.getSources());
+    if (!validation.valid) {
+      throw new Error(`流程校验未通过，无法恢复发布：${validation.errors.join('；')}`);
+    }
+
+    const updated: WorkflowDefinition = {
+      ...wf,
+      edges: validation.normalizedEdges,
+      status: '已发布',
+      updatedAt: nowTimestamp(),
+    };
+    this.db.upsertWorkflow(updated);
+    this.security.recordAudit({
+      actorType: 'human',
+      actorId,
+      actorName,
+      category: '系统集成',
+      entityType: 'Workflow',
+      entityId: wf.id,
+      action: '恢复低代码集成流程',
+      result: '成功',
+      detail: `流程「${wf.name}」(v${wf.version}) 已恢复为已发布状态。`,
     });
     return updated;
   }
@@ -600,47 +703,306 @@ export class WorkflowEngine {
   }): Promise<WorkflowRun> {
     const wf = this.db.getWorkflows().find((w) => w.id === params.workflowId);
     if (!wf) throw new Error(`未找到流程 ${params.workflowId}`);
+    if (wf.status === '已暂停' || wf.status === '已停用') {
+      throw new Error(`流程「${wf.name}」当前状态为「${wf.status}」，已禁止运行，请先恢复发布`);
+    }
 
+    const validation = validateWorkflowDefinition(wf, this.db.getSources());
+    if (!validation.valid) {
+      throw new Error(`工作流定义校验失败，无法运行：${validation.errors.join('；')}`);
+    }
+
+    const normalizedWf: WorkflowDefinition = { ...wf, edges: validation.normalizedEdges };
+    const triggerNode = normalizedWf.nodes.find((n) => n.type === 'trigger');
+    if (!triggerNode) {
+      throw new Error('工作流缺少触发器入口节点 (type="trigger")');
+    }
+
+    const runId = `WFR-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 90 + 10)}`;
     const startedMs = Date.now();
     const startedAt = nowTimestamp();
     const idemKey = params.idempotencyKey || `wfrun:${wf.id}:${Date.now()}`;
-    const nodeLogs: WorkflowRun['nodeLogs'] = [];
-    let currentData: Record<string, unknown> = { ...params.inputPayload };
-    let createdSignalId: string | undefined;
-    let status: WorkflowRun['status'] = '成功';
-    let errorMessage: string | undefined;
 
+    const ctx: WorkflowExecutionContext = {
+      currentData: { ...params.inputPayload },
+      sideEffects: { createdRiskAlertIds: [] },
+      visitedNodeIds: [],
+      startedMs,
+      idempotencyKey: idemKey,
+      simulateTargetFailure: Boolean(params.simulateTargetFailure),
+      initiatorId: params.actorId,
+      initiatorName: params.actorName,
+    };
+
+    const run: WorkflowRun = {
+      id: runId,
+      workflowId: normalizedWf.id,
+      workflowName: normalizedWf.name,
+      status: '成功',
+      startedAt,
+      completedAt: startedAt,
+      durationMs: 0,
+      idempotencyKey: idemKey,
+      inputPayload: params.inputPayload,
+      outputPayload: ctx.currentData,
+      nodeLogs: [],
+    };
+
+    return this.executeGraphFromNode({
+      wf: normalizedWf,
+      run,
+      ctx,
+      startNodeId: triggerNode.id,
+      actorId: params.actorId,
+      actorName: params.actorName,
+      auditAction: `运行低代码流程 (${run.id})`,
+    });
+  }
+
+  public async resolveWorkflowApproval(params: {
+    runId: string;
+    approved: boolean;
+    comment?: string;
+    actorId: string;
+    actorName: string;
+    actorRoleCode: string;
+  }): Promise<WorkflowRun> {
+    const existingRun = this.db.getWorkflowRuns(200).find((r) => r.id === params.runId);
+    if (!existingRun) {
+      throw new Error(`未找到工作流运行记录 ${params.runId}`);
+    }
+    if (existingRun.status !== '等待审批' || !existingRun.pendingNodeId) {
+      throw new Error(`工作流运行记录 ${params.runId} 当前状态为「${existingRun.status}」，不处于待审批挂起状态`);
+    }
+
+    const wf = this.db.getWorkflows().find((w) => w.id === existingRun.workflowId);
+    if (!wf) {
+      throw new Error(`未找到关联工作流 ${existingRun.workflowId}`);
+    }
+    const validation = validateWorkflowDefinition(wf, this.db.getSources());
+    const normalizedWf: WorkflowDefinition = { ...wf, edges: validation.normalizedEdges };
+
+    const approvalNode = normalizedWf.nodes.find((n) => n.id === existingRun.pendingNodeId);
+    if (!approvalNode) {
+      throw new Error(`未找到挂起的审批节点 ${existingRun.pendingNodeId}`);
+    }
+
+    const requiredRole = String(approvalNode.config.approverRole || 'DEPT_LEAD');
+    const designatedApproverId = approvalNode.config.approverId ? String(approvalNode.config.approverId) : undefined;
+    const isAuthorized =
+      params.actorRoleCode === 'EXECUTIVE' ||
+      params.actorRoleCode === requiredRole ||
+      (designatedApproverId !== undefined && params.actorId === designatedApproverId);
+
+    if (!isAuthorized) {
+      this.security.recordAudit({
+        actorType: 'human',
+        actorId: params.actorId,
+        actorName: params.actorName,
+        category: '审批验收',
+        entityType: 'Workflow',
+        entityId: wf.id,
+        action: `工作流审批越权拦截 (${existingRun.id})`,
+        result: '拒绝',
+        detail: `审批节点「${approvalNode.label}」要求角色 ${requiredRole}，当前角色 ${params.actorRoleCode} 无权审批。`,
+      });
+      throw new Error(`权限不足：审批节点「${approvalNode.label}」要求角色 ${requiredRole} 或企业管理者权限`);
+    }
+
+    // Update persisted Approval entity in SQLite
+    const approvalId = existingRun.pendingApprovalId;
+    if (approvalId) {
+      const existingAp = this.db.getApprovals().find((a) => a.id === approvalId);
+      if (existingAp) {
+        this.db.upsertApproval({
+          ...existingAp,
+          approverId: params.actorId,
+          status: params.approved ? '已批准' : '已驳回',
+          decidedAt: nowTimestamp(),
+          comment: params.comment || (params.approved ? '批准继续执行' : '审批驳回'),
+        });
+      }
+    }
+
+    const savedCtx = this.db.getWorkflowRunContext(existingRun.id) as unknown as WorkflowExecutionContext | null;
+    const ctx: WorkflowExecutionContext = savedCtx || {
+      currentData: { ...(existingRun.outputPayload || existingRun.inputPayload) },
+      sideEffects: { createdRiskAlertIds: [] },
+      visitedNodeIds: existingRun.nodeLogs.map((l) => l.nodeId),
+      startedMs: Date.now(),
+      idempotencyKey: existingRun.idempotencyKey,
+      simulateTargetFailure: false,
+      initiatorId: params.actorId,
+      initiatorName: params.actorName,
+    };
+
+    const run: WorkflowRun = {
+      ...existingRun,
+      nodeLogs: [...existingRun.nodeLogs],
+      pendingNodeId: undefined,
+      pendingApprovalId: undefined,
+    };
+
+    const outgoing = normalizedWf.edges.filter((e) => e.source === approvalNode.id);
+
+    if (!params.approved) {
+      run.nodeLogs.push({
+        nodeId: approvalNode.id,
+        nodeLabel: approvalNode.label,
+        nodeType: 'approval',
+        status: '已驳回',
+        durationMs: 1,
+        detail: `审批人 ${params.actorName} 驳回申请：${params.comment || '审批未通过'}`,
+      });
+      ctx.currentData.approvalDecision = 'rejected';
+      ctx.currentData.approvalComment = params.comment || '';
+
+      const rejectedEdge = outgoing.find((e) => e.branch === 'rejected');
+      if (rejectedEdge) {
+        return this.executeGraphFromNode({
+          wf: normalizedWf,
+          run,
+          ctx,
+          startNodeId: rejectedEdge.target,
+          actorId: params.actorId,
+          actorName: params.actorName,
+          auditAction: `驳回工作流审批并执行驳回分支 (${run.id})`,
+          finalStatusOverride: '已驳回',
+        });
+      }
+
+      run.status = '已驳回';
+      run.completedAt = nowTimestamp();
+      run.durationMs = Math.max(1, Date.now() - ctx.startedMs);
+      run.outputPayload = ctx.currentData;
+      this.db.insertWorkflowRun(run, undefined);
+      this.security.recordAudit({
+        actorType: 'human',
+        actorId: params.actorId,
+        actorName: params.actorName,
+        category: '审批验收',
+        entityType: 'Workflow',
+        entityId: wf.id,
+        action: `驳回工作流审批 (${run.id})`,
+        result: '成功',
+        detail: `审批人 ${params.actorName} 驳回了「${wf.name}」的节点「${approvalNode.label}」，流程终止为已驳回。`,
+      });
+      return run;
+    }
+
+    // Approved -> resume along 'approved' or 'default' edge
+    run.nodeLogs.push({
+      nodeId: approvalNode.id,
+      nodeLabel: approvalNode.label,
+      nodeType: 'approval',
+      status: '成功',
+      durationMs: 1,
+      detail: `审批人 ${params.actorName} 已批准：${params.comment || '同意继续执行'}`,
+    });
+    ctx.currentData.approvalDecision = 'approved';
+    ctx.currentData.approvedBy = params.actorId;
+    ctx.currentData.approvalComment = params.comment || '';
+
+    const approvedEdge =
+      outgoing.find((e) => e.branch === 'approved') || outgoing.find((e) => e.branch === 'default');
+
+    if (!approvedEdge) {
+      run.status = '成功';
+      run.completedAt = nowTimestamp();
+      run.durationMs = Math.max(1, Date.now() - ctx.startedMs);
+      run.outputPayload = ctx.currentData;
+      this.db.insertWorkflowRun(run, undefined);
+      this.security.recordAudit({
+        actorType: 'human',
+        actorId: params.actorId,
+        actorName: params.actorName,
+        category: '审批验收',
+        entityType: 'Workflow',
+        entityId: wf.id,
+        action: `批准工作流审批 (${run.id})`,
+        result: '成功',
+        detail: `审批人 ${params.actorName} 批准后无后续节点，流程顺利结束。`,
+      });
+      return run;
+    }
+
+    return this.executeGraphFromNode({
+      wf: normalizedWf,
+      run,
+      ctx,
+      startNodeId: approvedEdge.target,
+      actorId: params.actorId,
+      actorName: params.actorName,
+      auditAction: `批准并恢复运行工作流 (${run.id})`,
+    });
+  }
+
+  private async executeGraphFromNode(params: {
+    wf: WorkflowDefinition;
+    run: WorkflowRun;
+    ctx: WorkflowExecutionContext;
+    startNodeId: string;
+    actorId: string;
+    actorName: string;
+    auditAction: string;
+    finalStatusOverride?: WorkflowRun['status'];
+  }): Promise<WorkflowRun> {
+    const { wf, run, ctx } = params;
+    const nodeMap = new Map<string, WorkflowNode>(wf.nodes.map((n) => [n.id, n]));
     const sourceConn = this.db.getSources().find((s) => s.id === wf.sourceConnectorId);
 
-    for (const node of wf.nodes) {
+    const maxSteps = Math.max(wf.nodes.length * 2, 20);
+    let stepCount = 0;
+    let currentNodeId: string | null = params.startNodeId;
+    let finalStatus: WorkflowRun['status'] = params.finalStatusOverride || '成功';
+
+    while (currentNodeId && stepCount < maxSteps) {
+      stepCount += 1;
+      const node = nodeMap.get(currentNodeId);
+      if (!node) break;
+
+      if (ctx.visitedNodeIds.includes(node.id)) {
+        run.errorMessage = `检测到运行时环路，节点 ${node.id} 被重复访问`;
+        finalStatus = '失败';
+        break;
+      }
+      ctx.visitedNodeIds.push(node.id);
+
+      const outgoing = wf.edges.filter((e) => e.source === node.id);
       const nStart = Date.now();
+
       try {
         if (node.type === 'trigger' || node.type === 'source') {
-          nodeLogs.push({
+          if (node.type === 'source' && node.config.connectorId) {
+            const bound = this.db.getSources().find((s) => s.id === String(node.config.connectorId));
+            if (bound) ctx.currentData._sourceConnectorName = bound.name;
+          }
+          run.nodeLogs.push({
             nodeId: node.id,
             nodeLabel: node.label,
             nodeType: node.type,
             status: '成功',
-            durationMs: Date.now() - nStart + 1,
-            detail: `已加载源数据（字段数：${Object.keys(currentData).length}）`,
+            durationMs: Math.max(1, Date.now() - nStart),
+            detail: `已加载源数据（字段数：${Object.keys(ctx.currentData).length}）`,
           });
+          currentNodeId = outgoing.find((e) => e.branch === 'default')?.target ?? null;
         } else if (node.type === 'mapping') {
           if (sourceConn) {
-            const res = executeFieldMapping(currentData, sourceConn.fieldMappings);
+            const res = executeFieldMapping(ctx.currentData, sourceConn.fieldMappings);
             if (!res.success) {
               throw new Error(res.errors.join('；'));
             }
-            currentData = { ...currentData, ...res.mapped };
-            nodeLogs.push({
+            ctx.currentData = { ...ctx.currentData, ...res.mapped };
+            run.nodeLogs.push({
               nodeId: node.id,
               nodeLabel: node.label,
               nodeType: node.type,
               status: '成功',
-              durationMs: Date.now() - nStart + 1,
+              durationMs: Math.max(1, Date.now() - nStart),
               detail: `完成 ${res.appliedRuleCount} 条字段映射转换${res.warnings.length ? `（告警：${res.warnings.join('；')}）` : ''}`,
             });
           } else {
-            nodeLogs.push({
+            run.nodeLogs.push({
               nodeId: node.id,
               nodeLabel: node.label,
               nodeType: node.type,
@@ -649,75 +1011,194 @@ export class WorkflowEngine {
               detail: '未绑定源连接器映射规则，透传数据',
             });
           }
+          currentNodeId = outgoing.find((e) => e.branch === 'default')?.target ?? null;
         } else if (node.type === 'condition') {
-          const field = String(node.config.field || 'priority');
-          const expected = node.config.value;
-          const actual = currentData[field];
-          const matched = Array.isArray(expected) ? expected.includes(actual) : actual === expected || expected === undefined;
-          nodeLogs.push({
+          const evalRes = evaluateConditionConfig(node.config, ctx.currentData);
+          run.nodeLogs.push({
             nodeId: node.id,
             nodeLabel: node.label,
             nodeType: node.type,
             status: '成功',
-            durationMs: 1,
-            detail: `条件判断 ${field}=${String(actual)} => ${matched ? '命中高优分支' : '走常规分支'}`,
+            durationMs: Math.max(1, Date.now() - nStart),
+            detail: evalRes.summary,
           });
+
+          const chosenBranch = evalRes.matched ? 'true' : 'false';
+          const untakenBranch = evalRes.matched ? 'false' : 'true';
+          const chosenEdge =
+            outgoing.find((e) => e.branch === chosenBranch) ||
+            (evalRes.matched ? outgoing.find((e) => e.branch === 'default') : undefined);
+
+          // Explicitly record immediate untaken branch targets as skipped for observability
+          for (const skippedEdge of outgoing.filter((e) => e.branch === untakenBranch)) {
+            const skippedNode = nodeMap.get(skippedEdge.target);
+            if (skippedNode) {
+              run.nodeLogs.push({
+                nodeId: skippedNode.id,
+                nodeLabel: skippedNode.label,
+                nodeType: skippedNode.type,
+                status: '跳过',
+                durationMs: 0,
+                detail: `条件分支判定走 ${chosenBranch.toUpperCase()}，已跳过 ${untakenBranch.toUpperCase()} 分支节点`,
+              });
+            }
+          }
+
+          currentNodeId = chosenEdge?.target ?? null;
         } else if (node.type === 'approval') {
-          nodeLogs.push({
+          const approverRole = String(node.config.approverRole || 'DEPT_LEAD');
+          const designatedApproverId = node.config.approverId
+            ? String(node.config.approverId)
+            : this.pickApproverUserId(approverRole);
+          const approvalId = `AP-WF-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 90 + 10)}`;
+
+          const approvalRecord: Approval = {
+            id: approvalId,
+            targetType: 'workflow_approval',
+            targetId: run.id,
+            title: `工作流人工审批：${wf.name} · ${node.label}`,
+            requesterType: 'human',
+            requesterId: ctx.initiatorId,
+            approverId: designatedApproverId,
+            status: '待审批',
+            createdAt: nowTimestamp(),
+            comment: `要求角色：${approverRole}`,
+          };
+          this.db.upsertApproval(approvalRecord);
+
+          run.nodeLogs.push({
             nodeId: node.id,
             nodeLabel: node.label,
-            nodeType: node.type,
-            status: '成功',
-            durationMs: 1,
-            detail: `校验审批策略（approverRole=${String(node.config.approverRole || 'DEPT_LEAD')}），已记录合规审批节点`,
+            nodeType: 'approval',
+            status: '等待审批',
+            durationMs: Math.max(1, Date.now() - nStart),
+            detail: `已挂起等待真实人工审批（审批单 ${approvalId}，要求角色 ${approverRole}）`,
           });
+
+          run.status = '等待审批';
+          run.pendingNodeId = node.id;
+          run.pendingApprovalId = approvalId;
+          run.completedAt = nowTimestamp();
+          run.durationMs = Math.max(1, Date.now() - ctx.startedMs);
+          run.outputPayload = ctx.currentData;
+
+          this.db.insertWorkflowRun(run, ctx as unknown as Record<string, unknown>);
+          this.security.recordAudit({
+            actorType: 'human',
+            actorId: params.actorId,
+            actorName: params.actorName,
+            category: '审批验收',
+            entityType: 'Workflow',
+            entityId: wf.id,
+            action: `工作流挂起等待审批 (${run.id})`,
+            result: '成功',
+            detail: `流程「${wf.name}」执行至节点「${node.label}」挂起，生成审批单 ${approvalId}（要求角色 ${approverRole}）。`,
+          });
+          return run;
         } else if (node.type === 'action') {
-          if (sourceConn) {
+          const actionType = String(node.config.actionType || 'create_signal');
+          if (actionType === 'create_signal') {
+            if (!sourceConn) {
+              throw new Error('动作节点 create_signal 需要绑定有效的源连接器');
+            }
             const ingested = await this.connectorManager.ingestWebhook({
               connectorCode: sourceConn.code || sourceConn.id,
-              payload: params.inputPayload,
-              idempotencyKey: `${idemKey}:ingest`,
+              payload: run.inputPayload,
+              idempotencyKey: `${ctx.idempotencyKey}:ingest:${node.id}`,
               actorId: params.actorId,
               actorName: params.actorName,
             });
-            createdSignalId = ingested.signal.id;
-            currentData.createdSignalId = createdSignalId;
-            nodeLogs.push({
+            ctx.currentData.createdSignalId = ingested.signal.id;
+            if (!ingested.deduplicated) {
+              ctx.sideEffects.createdSignalId = ingested.signal.id;
+            }
+            run.nodeLogs.push({
               nodeId: node.id,
               nodeLabel: node.label,
               nodeType: node.type,
               status: '成功',
-              durationMs: Date.now() - nStart + 1,
+              durationMs: Math.max(1, Date.now() - nStart),
               detail: ingested.deduplicated
-                ? `命中幂等键，复用已有信号 ${createdSignalId}`
-                : `已生成统一收件箱信号 ${createdSignalId}`,
+                ? `命中幂等键，复用已有信号 ${ingested.signal.id}`
+                : `已写入收件箱生成信号 ${ingested.signal.id}`,
             });
+          } else if (actionType === 'send_message') {
+            const connId = String(node.config.connectorId || wf.targetConnectorId);
+            const msgRes = await this.connectorManager.sendOutboundMessage({
+              connectorId: connId,
+              entityId:
+                ctx.sideEffects.createdSignalId || String(ctx.currentData.sourceExternalId || wf.id),
+              title: String(ctx.currentData.title || wf.name),
+              status: String(node.config.messageStatus || '工作流通知'),
+              summary: String(node.config.messageTemplate || ctx.currentData.rawContent || wf.name),
+              idempotencyKey: `${ctx.idempotencyKey}:msg:${node.id}`,
+              actorId: params.actorId,
+              actorName: params.actorName,
+              simulateFailure: ctx.simulateTargetFailure,
+            });
+            if (!msgRes.delivered) {
+              throw new Error(msgRes.message);
+            }
+            run.nodeLogs.push({
+              nodeId: node.id,
+              nodeLabel: node.label,
+              nodeType: node.type,
+              status: '成功',
+              durationMs: msgRes.latencyMs,
+              detail: msgRes.message,
+            });
+          } else if (actionType === 'tag_context') {
+            const tags =
+              node.config.tags && typeof node.config.tags === 'object'
+                ? (node.config.tags as Record<string, unknown>)
+                : { [String(node.config.tagKey || 'workflowTag')]: node.config.tagValue ?? node.label };
+            ctx.currentData = { ...ctx.currentData, ...tags };
+            run.nodeLogs.push({
+              nodeId: node.id,
+              nodeLabel: node.label,
+              nodeType: node.type,
+              status: '成功',
+              durationMs: Math.max(1, Date.now() - nStart),
+              detail: `已写入分支业务标记：${JSON.stringify(tags)}`,
+            });
+          } else {
+            throw new Error(`不支持的动作类型：${actionType}`);
           }
+          currentNodeId = outgoing.find((e) => e.branch === 'default')?.target ?? null;
         } else if (node.type === 'exception') {
-          nodeLogs.push({
+          run.nodeLogs.push({
             nodeId: node.id,
             nodeLabel: node.label,
             nodeType: node.type,
-            status: '成功',
-            durationMs: 1,
-            detail: `已注册异常重试与事务补偿兜底（maxRetries=${String(node.config.maxRetries || 3)}）`,
+            status: '跳过',
+            durationMs: 0,
+            detail: '异常补偿节点仅在关联节点发生失败时通过 on_error 边触发',
           });
+          currentNodeId = outgoing.find((e) => e.branch === 'default')?.target ?? null;
         } else if (node.type === 'target') {
           const targetId = String(node.config.connectorId || wf.targetConnectorId);
           const wb = await this.connectorManager.writebackStatus({
             connectorId: targetId,
-            entityId: createdSignalId || String(currentData.sourceExternalId || wf.id),
+            entityId:
+              ctx.sideEffects.createdSignalId || String(ctx.currentData.sourceExternalId || wf.id),
             status: String(node.config.writebackStatus || '已同步'),
-            summary: String(currentData.title || wf.name),
-            idempotencyKey: `${idemKey}:target`,
+            summary: String(ctx.currentData.title || wf.name),
+            idempotencyKey: `${ctx.idempotencyKey}:target:${node.id}`,
             actorId: params.actorId,
             actorName: params.actorName,
-            simulateFailure: params.simulateTargetFailure,
+            simulateFailure: ctx.simulateTargetFailure,
           });
+          // STRICT: delivered=false MUST NEVER mark the workflow run as '成功'
           if (!wb.delivered) {
             throw new Error(wb.message);
           }
-          nodeLogs.push({
+          ctx.currentData.targetWriteback = {
+            connectorId: wb.connectorId,
+            mode: wb.mode,
+            externalReceiptId: wb.externalReceiptId,
+            delivered: wb.delivered,
+          };
+          run.nodeLogs.push({
             nodeId: node.id,
             nodeLabel: node.label,
             nodeType: node.type,
@@ -725,51 +1206,53 @@ export class WorkflowEngine {
             durationMs: wb.latencyMs,
             detail: wb.message,
           });
+          currentNodeId = outgoing.find((e) => e.branch === 'default')?.target ?? null;
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        errorMessage = msg;
-        nodeLogs.push({
+        run.errorMessage = msg;
+        run.nodeLogs.push({
           nodeId: node.id,
           nodeLabel: node.label,
           nodeType: node.type,
           status: '失败',
-          durationMs: Date.now() - nStart,
+          durationMs: Math.max(1, Date.now() - nStart),
           detail: msg,
         });
-        const hasCompensation = wf.nodes.some((n) => n.type === 'exception');
-        if (hasCompensation) {
-          status = '已补偿';
-          nodeLogs.push({
-            nodeId: 'compensate',
-            nodeLabel: '异常事务自动补偿回滚',
-            nodeType: 'exception',
-            status: '补偿',
-            durationMs: 1,
-            detail: `节点 ${node.label} 失败，已触发补偿回滚并留存审计与事务日志。`,
+
+        // Locate explicit on_error edge from failing node first, then workflow-level exception node
+        const directErrEdge = outgoing.find((e) => e.branch === 'on_error');
+        const directErrNode = directErrEdge ? nodeMap.get(directErrEdge.target) : undefined;
+        const fallbackErrNode = wf.nodes.find((n) => n.type === 'exception');
+        const exceptionNode =
+          directErrNode && directErrNode.type === 'exception' ? directErrNode : fallbackErrNode;
+
+        if (exceptionNode) {
+          const comp = this.executeRealCompensation({
+            wf,
+            run,
+            ctx,
+            failedNode: node,
+            exceptionNode,
+            errorMessage: msg,
+            actorId: params.actorId,
+            actorName: params.actorName,
           });
+          run.compensationSummary = comp.summary;
+          run.nodeLogs.push(comp.log);
+          finalStatus = comp.success ? '已补偿' : '失败';
         } else {
-          status = '失败';
+          finalStatus = '失败';
         }
         break;
       }
     }
 
-    const run: WorkflowRun = {
-      id: `WFR-${Date.now().toString().slice(-6)}`,
-      workflowId: wf.id,
-      workflowName: wf.name,
-      status,
-      startedAt,
-      completedAt: nowTimestamp(),
-      durationMs: Date.now() - startedMs,
-      idempotencyKey: idemKey,
-      inputPayload: params.inputPayload,
-      outputPayload: currentData,
-      nodeLogs,
-      errorMessage,
-    };
-    this.db.insertWorkflowRun(run);
+    run.status = finalStatus;
+    run.completedAt = nowTimestamp();
+    run.durationMs = Math.max(1, Date.now() - ctx.startedMs);
+    run.outputPayload = ctx.currentData;
+    this.db.insertWorkflowRun(run, undefined);
 
     this.security.recordAudit({
       actorType: 'human',
@@ -778,11 +1261,162 @@ export class WorkflowEngine {
       category: '系统集成',
       entityType: 'Workflow',
       entityId: wf.id,
-      action: `运行低代码流程 (${run.id})`,
-      result: status === '成功' ? '成功' : '失败',
-      detail: `流程「${wf.name}」执行结果：${status}，耗时 ${run.durationMs}ms${errorMessage ? `，异常：${errorMessage}` : ''}。`,
+      action: params.auditAction,
+      result: finalStatus === '成功' ? '成功' : '失败',
+      detail: `流程「${wf.name}」执行结果：${finalStatus}，耗时 ${run.durationMs}ms${
+        run.errorMessage ? `，异常：${run.errorMessage}` : ''
+      }${run.compensationSummary ? `，补偿：${run.compensationSummary}` : ''}。`,
     });
 
     return run;
+  }
+
+  private executeRealCompensation(params: {
+    wf: WorkflowDefinition;
+    run: WorkflowRun;
+    ctx: WorkflowExecutionContext;
+    failedNode: WorkflowNode;
+    exceptionNode: WorkflowNode;
+    errorMessage: string;
+    actorId: string;
+    actorName: string;
+  }): { success: boolean; summary: string; log: WorkflowRunNodeLog } {
+    const { wf, run, ctx, failedNode, exceptionNode, errorMessage } = params;
+    const compStart = Date.now();
+    const compAction = String(exceptionNode.config.compensationAction || 'rollback_all');
+
+    try {
+      if (exceptionNode.config.simulateCompensationFailure === true) {
+        throw new Error('模拟补偿回滚执行失败（目标回滚接口不可用）');
+      }
+
+      const actionsExecuted: string[] = [];
+      const ts = nowTimestamp();
+
+      // 1. Real database rollback of Signal created earlier in this workflow run
+      if (
+        (compAction === 'rollback_signal' || compAction === 'rollback_all') &&
+        ctx.sideEffects.createdSignalId
+      ) {
+        const createdSig = this.db.getSignals().find((s) => s.id === ctx.sideEffects.createdSignalId);
+        if (createdSig) {
+          this.db.upsertSignal({
+            ...createdSig,
+            status: '已忽略',
+            failureReason: `工作流 ${wf.id} (${run.id}) 在节点「${failedNode.label}」失败，已执行自动补偿回滚：${errorMessage}`,
+            processingHistory: [
+              ...createdSig.processingHistory,
+              {
+                id: `sph-comp-${Date.now()}`,
+                timestamp: ts,
+                actor: `WorkflowEngine (${wf.id})`,
+                action: '异常补偿回滚',
+                detail: `因下游节点「${failedNode.label}」失败，已自动撤销该信号并标记为已忽略。`,
+              },
+            ],
+          });
+          actionsExecuted.push(`已回滚并作废本流程新建信号 ${createdSig.id}（状态更新为已忽略）`);
+        }
+      }
+
+      // 2. Real RiskAlert creation when configured
+      if (compAction === 'create_risk_alert' || exceptionNode.config.createRiskAlert === true) {
+        const alertId = `RSK-WF-${Date.now().toString().slice(-6)}`;
+        const linkedWorkItemId =
+          String(ctx.currentData.workItemId || '') || this.db.getWorkItems()[0]?.id || 'WI-WORKFLOW';
+        const alert: RiskAlert = {
+          id: alertId,
+          workItemId: linkedWorkItemId,
+          riskType: '执行失败',
+          severity: '高',
+          title: `工作流「${wf.name}」执行失败并触发补偿`,
+          reason: `节点「${failedNode.label}」失败：${errorMessage}`,
+          aiSuggestion: '请核查目标连接器凭据/网络白名单并人工确认补偿结果后重跑。',
+          detectedAt: ts,
+          status: '待处理',
+          actionsTaken: [],
+        };
+        this.db.upsertRiskAlert(alert);
+        ctx.sideEffects.createdRiskAlertIds.push(alertId);
+        actionsExecuted.push(`已生成高优异常告警 ${alertId}`);
+      }
+
+      // 3. Real persisted TransactionRecord documenting rollback in transaction_journal
+      const txId = `TX-COMP-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 90 + 10)}`;
+      const rolledEntityId = ctx.sideEffects.createdSignalId || run.id;
+      const summaryText =
+        actionsExecuted.length > 0
+          ? `${actionsExecuted.join('；')}；已写入补偿事务流水 ${txId}`
+          : `节点「${failedNode.label}」失败前未产生待撤销的本地写入，已登记补偿事务流水 ${txId} 以阻断脏状态`;
+
+      const txRecord: TransactionRecord = {
+        id: txId,
+        idempotencyKey: `${ctx.idempotencyKey}:compensate:${exceptionNode.id}`,
+        operation: `workflow.${wf.id}.compensate`,
+        sourceSystem: wf.name,
+        targetSystem: failedNode.label,
+        entityType: ctx.sideEffects.createdSignalId ? 'Signal' : 'WorkflowRun',
+        entityId: rolledEntityId,
+        status: '已补偿回滚',
+        retryCount: Number(exceptionNode.config.maxRetries ?? 2),
+        maxRetries: Number(exceptionNode.config.maxRetries ?? 2),
+        compensationAction: summaryText,
+        errorDetail: errorMessage,
+        createdAt: ts,
+        updatedAt: ts,
+      };
+      this.db.upsertTransaction(txRecord);
+
+      this.security.recordAudit({
+        actorType: 'system',
+        actorId: params.actorId,
+        actorName: params.actorName,
+        category: '异常告警',
+        entityType: 'Workflow',
+        entityId: wf.id,
+        action: `工作流执行真实补偿回滚 (${run.id})`,
+        result: '成功',
+        detail: summaryText,
+        sourceRef: txId,
+      });
+
+      return {
+        success: true,
+        summary: summaryText,
+        log: {
+          nodeId: exceptionNode.id,
+          nodeLabel: exceptionNode.label,
+          nodeType: 'exception',
+          status: '补偿',
+          durationMs: Math.max(1, Date.now() - compStart),
+          detail: summaryText,
+        },
+      };
+    } catch (compErr) {
+      const compMsg = compErr instanceof Error ? compErr.message : String(compErr);
+      return {
+        success: false,
+        summary: `补偿回滚失败：${compMsg}`,
+        log: {
+          nodeId: exceptionNode.id,
+          nodeLabel: exceptionNode.label,
+          nodeType: 'exception',
+          status: '失败',
+          durationMs: Math.max(1, Date.now() - compStart),
+          detail: `补偿动作执行失败：${compMsg}`,
+        },
+      };
+    }
+  }
+
+  private pickApproverUserId(approverRole: string): string {
+    const roles = this.db.getRoles();
+    const matchedRole = roles.find((r) => r.code === approverRole);
+    const users = this.db.getUsers();
+    if (matchedRole) {
+      const candidate = users.find((u) => u.roleId === matchedRole.id);
+      if (candidate) return candidate.id;
+    }
+    return users.find((u) => u.id === 'usr-shen')?.id || users[0]?.id || 'usr-shen';
   }
 }
