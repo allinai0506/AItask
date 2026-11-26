@@ -1,0 +1,193 @@
+import { GoogleGenAI, Schema } from '@google/genai';
+
+export interface LLMCallOptions {
+  systemInstruction: string;
+  userPrompt: string;
+  responseSchema?: Schema;
+  jsonMode?: boolean;
+}
+
+export interface LLMCallResult<T> {
+  data: T;
+  model: string;
+  provider: 'gemini' | 'openai_compatible';
+  latencyMs: number;
+}
+
+export class LLMConfigurationError extends Error {
+  public readonly statusCode = 503;
+  constructor(message: string) {
+    super(message);
+    this.name = 'LLMConfigurationError';
+  }
+}
+
+export class LLMInvocationError extends Error {
+  public readonly statusCode = 502;
+  constructor(message: string) {
+    super(message);
+    this.name = 'LLMInvocationError';
+  }
+}
+
+export interface LLMProviderStatus {
+  provider: 'gemini' | 'openai_compatible';
+  model: string;
+  configured: boolean;
+  privateMode: boolean;
+  message: string;
+}
+
+export class EnterpriseLLMClient {
+  public getStatus(): LLMProviderStatus {
+    const provider = (process.env.LLM_PROVIDER || 'gemini') as 'gemini' | 'openai_compatible';
+    if (provider === 'openai_compatible') {
+      const configured = Boolean(process.env.LLM_BASE_URL && process.env.LLM_MODEL);
+      return {
+        provider: 'openai_compatible',
+        model: process.env.LLM_MODEL || '未配置私有模型',
+        configured,
+        privateMode: true,
+        message: configured
+          ? `已接入私有化/OpenAI兼容模型端点 (${process.env.LLM_MODEL})`
+          : 'LLM_PROVIDER=openai_compatible 但未配置 LLM_BASE_URL 或 LLM_MODEL',
+      };
+    }
+
+    const model = process.env.LLM_MODEL || 'gemini-4-hydrogen';
+    const configured = Boolean(process.env.GEMINI_API_KEY);
+    return {
+      provider: 'gemini',
+      model,
+      configured,
+      privateMode: false,
+      message: configured
+        ? `已配置服务端 Gemini 模型 (${model})`
+        : '服务端未配置 GEMINI_API_KEY，请在运行环境 Secrets 中配置后启用真实 AI 能力',
+    };
+  }
+
+  public async generateJson<T>(options: LLMCallOptions): Promise<LLMCallResult<T>> {
+    const status = this.getStatus();
+    if (!status.configured) {
+      throw new LLMConfigurationError(status.message);
+    }
+
+    const started = Date.now();
+    let lastError: unknown;
+    const maxAttempts = 2;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        if (status.provider === 'openai_compatible') {
+          const parsed = await this.callOpenAICompatible<T>(options, status.model);
+          return {
+            data: parsed,
+            model: status.model,
+            provider: 'openai_compatible',
+            latencyMs: Date.now() - started,
+          };
+        }
+
+        const parsed = await this.callGemini<T>(options, status.model);
+        return {
+          data: parsed,
+          model: status.model,
+          provider: 'gemini',
+          latencyMs: Date.now() - started,
+        };
+      } catch (err) {
+        lastError = err;
+        if (attempt < maxAttempts) {
+          await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
+        }
+      }
+    }
+
+    const errMsg = lastError instanceof Error ? lastError.message : String(lastError);
+    throw new LLMInvocationError(`大模型调用失败（严禁伪造结果）：${errMsg}`);
+  }
+
+  private async callGemini<T>(options: LLMCallOptions, model: string): Promise<T> {
+    const ai = new GoogleGenAI({
+      apiKey: process.env.GEMINI_API_KEY,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+
+    const config: Record<string, unknown> = {
+      systemInstruction: options.systemInstruction,
+      responseMimeType: 'application/json',
+    };
+    if (options.responseSchema) {
+      config.responseSchema = options.responseSchema;
+    }
+
+    const response = await ai.models.generateContent({
+      model,
+      contents: options.userPrompt,
+      config,
+    });
+
+    const rawText = response.text;
+    if (!rawText) {
+      throw new Error('模型返回空内容');
+    }
+
+    return this.safeParseJson<T>(rawText);
+  }
+
+  private async callOpenAICompatible<T>(options: LLMCallOptions, model: string): Promise<T> {
+    const baseUrl = (process.env.LLM_BASE_URL || '').replace(/\/$/, '');
+    const apiKey = process.env.LLM_API_KEY || 'local-private-key';
+
+    const resp = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: `${options.systemInstruction}\n严格输出合法 JSON，不要包含 Markdown 代码块。` },
+          { role: 'user', content: options.userPrompt },
+        ],
+      }),
+    });
+
+    if (!resp.ok) {
+      const body = await resp.text().catch(() => '');
+      throw new Error(`私有模型接口返回 HTTP ${resp.status}: ${body.slice(0, 200)}`);
+    }
+
+    const payload = (await resp.json()) as {
+      choices?: { message?: { content?: string } }[];
+    };
+    const content = payload.choices?.[0]?.message?.content;
+    if (!content) {
+      throw new Error('私有模型返回空响应');
+    }
+    return this.safeParseJson<T>(content);
+  }
+
+  private safeParseJson<T>(raw: string): T {
+    const trimmed = raw.trim();
+    const cleaned = trimmed
+      .replace(/^```json\s*/i, '')
+      .replace(/^```\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+    try {
+      return JSON.parse(cleaned) as T;
+    } catch (e) {
+      throw new Error(`模型输出非合法 JSON: ${(e as Error).message}`);
+    }
+  }
+}
+
+export const defaultLLMClient = new EnterpriseLLMClient();

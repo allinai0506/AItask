@@ -1,0 +1,685 @@
+// ============================================================================
+// HAFlow Unified Enterprise Domain Model (Upgraded Enterprise Full-Stack Schema)
+// ============================================================================
+
+export type WorkItemStatus =
+  | '待确认'
+  | '待开始'
+  | '进行中'
+  | '等待协作'
+  | '阻塞'
+  | '待验收'
+  | '已完成'
+  | '已取消';
+
+export type Priority = 'P0' | 'P1' | 'P2' | 'P3';
+
+export type SourceSystem =
+  | '钉钉'
+  | '飞书'
+  | '企业微信'
+  | 'SAP'
+  | '用友'
+  | '金蝶'
+  | '泛微OA'
+  | 'OA'
+  | 'ERP'
+  | 'CRM'
+  | '邮件'
+  | '会议纪要'
+  | 'GitHub'
+  | '腾讯会议'
+  | '人工提交';
+
+export type ConnectorProtocol =
+  | 'REST API'
+  | 'Web Service (SOAP)'
+  | 'JDBC'
+  | '非侵入式 UI 适配'
+  | 'Webhook'
+  | '文件上传';
+
+export type SignalStatus =
+  | '待 AI 处理'
+  | '待人工确认'
+  | '已转化为任务'
+  | '已关联现有任务'
+  | '已忽略'
+  | '处理失败';
+
+export type AgentRoleType =
+  | '全局调度主 Agent'
+  | '现场信息采集 Skill Agent'
+  | '任务调度推进 Skill Agent'
+  | '信息采集 Agent'
+  | '任务分析 Agent'
+  | '任务拆解 Agent'
+  | '调度 Agent'
+  | '执行 Agent'
+  | '跟进 Agent'
+  | '验收 Agent';
+
+export type RiskType =
+  | '即将延期'
+  | '已经延期'
+  | '执行失败'
+  | '长时间无进展'
+  | '依赖任务阻塞'
+  | '缺少负责人'
+  | '缺少交付标准'
+  | '前置条件未满足'
+  | '交付物缺失'
+  | '验收被退回'
+  | '成员负载异常';
+
+export type ViewportMode = 'pc' | 'mobile' | 'pda';
+
+export interface Organization {
+  id: string;
+  name: string;
+  code: string;
+  industry: string;
+  strategicGoals: {
+    id: string;
+    title: string;
+    quarter: string;
+    ownerDeptId: string;
+    targetMetric: string;
+  }[];
+}
+
+export interface Department {
+  id: string;
+  organizationId: string;
+  name: string;
+  code: string;
+  managerId: string;
+  description: string;
+  capacityHoursPerWeek: number;
+}
+
+export interface Role {
+  id: string;
+  name: string;
+  code: string;
+  permissions: string[];
+  canApproveHighRiskAgent: boolean;
+  canApproveDiscovery: boolean;
+  description: string;
+}
+
+export interface User {
+  id: string;
+  name: string;
+  email: string;
+  title: string;
+  departmentId: string;
+  roleId: string;
+  initials: string;
+  avatarColor: string;
+  weeklyCapacityPoints: number;
+  availableHoursPerWeek?: number;
+  skills?: string[];
+  responsibilities?: string[];
+  historicalOnTimeRate?: number;
+  historicalCompletedCount?: number;
+  active: boolean;
+}
+
+export interface Agent {
+  id: string;
+  name: string;
+  code: string;
+  role: AgentRoleType;
+  tier?: 'master' | 'skill' | 'specialist';
+  departmentId: string;
+  responsibility: string;
+  capabilities: string[];
+  status: '运行中' | '空闲' | '等待审批' | '异常';
+  currentWorkItemId: string | null;
+  totalExecutions: number;
+  successCount: number;
+  lastExecutedAt: string;
+  requiresApprovalForHighRisk: boolean;
+  allowedActions: string[];
+  inputBoundary?: string;
+  outputBoundary?: string;
+}
+
+export interface FieldMapping {
+  externalField: string;
+  externalType: string;
+  internalField: string;
+  transformRule: string;
+  targetType?: 'string' | 'number' | 'boolean' | 'date' | 'array';
+  defaultValue?: string;
+  required?: boolean;
+  enumMap?: Record<string, string>;
+  onError?: 'fail' | 'default' | 'skip';
+}
+
+export interface Source {
+  id: string;
+  code?: string;
+  name: SourceSystem;
+  vendor: string;
+  protocol?: ConnectorProtocol;
+  connectionStatus: '已连接' | '同步异常' | '待配置' | '待配置外部凭据';
+  externalEnvReady?: boolean;
+  requiredEnvVars?: string[];
+  integrationMode: string;
+  endpoint: string;
+  lastSyncAt: string;
+  syncSuccessRate: number;
+  avgLatencyMs?: number;
+  syncedEventCount: number;
+  failedEventCount: number;
+  syncIntervalMinutes: number;
+  supportsWriteback?: boolean;
+  fieldMappings: FieldMapping[];
+  recentSyncLogs: {
+    id: string;
+    timestamp: string;
+    status: '成功' | '失败' | '沙箱验证';
+    eventsFetched: number;
+    latencyMs?: number;
+    message: string;
+  }[];
+}
+
+// Strict 7 Elements (目标, 责任人, 开始时间, 截止时间, 优先级, 交付标准, 关联项目)
+// Plus title & assignee metadata
+export interface SevenElementsDraft {
+  title: string;
+  objective: string;
+  ownerId: string;
+  assigneeType: 'human' | 'agent';
+  assigneeId: string;
+  startDate: string;
+  dueDate: string;
+  priority: Priority;
+  acceptanceCriteria: string;
+  projectId: string | null;
+  missingFields: string[];
+  uncertainFields?: string[];
+  validationErrors?: string[];
+}
+
+export interface SignalProcessingRecord {
+  id: string;
+  timestamp: string;
+  actor: string;
+  action: string;
+  detail: string;
+}
+
+export interface Signal {
+  id: string;
+  sourceId: string;
+  sourceSystem: SourceSystem;
+  sourceExternalId: string;
+  title: string;
+  rawContent: string;
+  summary: string;
+  receivedAt: string;
+  relatedUserIds: string[];
+  status: SignalStatus;
+  aiRecognizedIntent: string;
+  aiConfidence: number;
+  aiReasoning: string;
+  aiSuggestedAction:
+    | '创建新任务'
+    | '关联已有任务'
+    | '关联已有项目'
+    | '合并重复信息'
+    | '无需处理'
+    | '转交人工判断';
+  suggestedTargetWorkItemId?: string;
+  suggestedTargetProjectId?: string;
+  duplicateOfSignalId?: string;
+  sevenElementsDraft?: SevenElementsDraft;
+  extractedDrafts?: SevenElementsDraft[];
+  convertedWorkItemId?: string;
+  linkedWorkItemId?: string;
+  linkedProjectId?: string;
+  mergedIntoSignalId?: string;
+  assignedReviewerId?: string;
+  failureReason?: string;
+  processingHistory: SignalProcessingRecord[];
+}
+
+export interface WorkItemSubtask {
+  id: string;
+  title: string;
+  objective?: string;
+  inputs?: string;
+  expectedOutputs?: string;
+  startDate?: string;
+  dueDate?: string;
+  prerequisites?: string[];
+  acceptanceCriteria?: string;
+  executionMode?: 'serial' | 'parallel' | 'conditional';
+  conditionExpr?: string;
+  done: boolean;
+  status?: '待开始' | '进行中' | '已完成' | '阻塞';
+  assigneeType: 'human' | 'agent';
+  assigneeId: string;
+}
+
+export interface WorkItemComment {
+  id: string;
+  authorType: 'human' | 'agent';
+  authorId: string;
+  content: string;
+  createdAt: string;
+}
+
+export interface WorkItemAttachment {
+  id: string;
+  name: string;
+  size: string;
+  type: string;
+  uploadedAt: string;
+  uploadedBy: string;
+}
+
+export interface WorkItem {
+  id: string;
+  title: string;
+  description: string;
+  sourceSystem: SourceSystem;
+  sourceExternalId: string;
+  sourceSignalId?: string;
+  objective: string;
+  ownerId: string;
+  assigneeType: 'human' | 'agent';
+  assigneeId: string;
+  departmentId: string;
+  startDate: string;
+  dueDate: string;
+  completedAt?: string;
+  priority: Priority;
+  acceptanceCriteria: string;
+  projectId: string | null;
+  status: WorkItemStatus;
+  complexity: '低' | '中' | '高';
+  effortPoints: number;
+  businessValueCategory: '营收增长' | '客户留存' | '研发效能' | '合规风控' | '成本优化';
+  requiredSkills?: string[];
+  subtasks: WorkItemSubtask[];
+  comments: WorkItemComment[];
+  attachments: WorkItemAttachment[];
+  evidenceIds: string[];
+  acceptanceNote?: string;
+  acceptedBy?: string;
+  acceptedAt?: string;
+  lastUpdatedAt: string;
+}
+
+export interface Project {
+  id: string;
+  code: string;
+  name: string;
+  objective: string;
+  ownerId: string;
+  departmentId: string;
+  memberIds: string[];
+  startDate: string;
+  endDate: string;
+  status: '规划中' | '进行中' | '有风险' | '已完成';
+  priority: Priority;
+  strategicGoalId: string;
+  riskSummary: string;
+  deliverables: {
+    id: string;
+    title: string;
+    status: '未开始' | '编写中' | '已交付';
+    ownerId: string;
+  }[];
+  originDiscoveryId?: string;
+}
+
+export interface TaskDependency {
+  id: string;
+  fromWorkItemId: string;
+  toWorkItemId: string;
+  type: 'blocks' | 'relates_to';
+  note?: string;
+}
+
+export interface ExecutionStep {
+  id: string;
+  executionId: string;
+  stepOrder: number;
+  title: string;
+  executionMode?: 'serial' | 'parallel' | 'conditional';
+  conditionExpr?: string;
+  dependsOnStepIds?: string[];
+  status: '待执行' | '执行中' | '已完成' | '失败' | '已暂停' | '已跳过';
+  timestamp: string;
+  durationMs: number;
+  logDetail: string;
+  outputSnippet?: string;
+  isHighRisk?: boolean;
+}
+
+export interface ExecutionPlanNode {
+  id: string;
+  title: string;
+  objective: string;
+  inputs: string;
+  expectedOutputs: string;
+  assigneeType: 'human' | 'agent';
+  assigneeId: string;
+  startDate: string;
+  dueDate: string;
+  prerequisites: string[];
+  acceptanceCriteria: string;
+  executionMode: 'serial' | 'parallel' | 'conditional';
+  conditionExpr?: string;
+  isHighRisk?: boolean;
+}
+
+export interface Execution {
+  id: string;
+  workItemId: string;
+  agentId: string;
+  status: '待审批' | '执行中' | '已暂停' | '待验收' | '已完成' | '失败' | '已人工接管';
+  planSummary: string;
+  proposedSubtasks: string[];
+  planNodes?: ExecutionPlanNode[];
+  highRiskWarning?: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  startedAt: string;
+  completedAt?: string;
+  progressPercent: number;
+  currentStepTitle: string;
+  steps: ExecutionStep[];
+  resultSummary?: string;
+  deliverableArtifacts?: {
+    id: string;
+    title: string;
+    format: string;
+    summary: string;
+  }[];
+  retryCount: number;
+  replanCount?: number;
+  failureReason?: string;
+  humanInterventions: {
+    id: string;
+    timestamp: string;
+    userId: string;
+    action: string;
+    note: string;
+  }[];
+}
+
+export interface Evidence {
+  id: string;
+  type: '原始信号' | '执行产物' | '验收记录' | '会议纪要' | '系统日志';
+  title: string;
+  summary: string;
+  sourceSystem: SourceSystem | 'HAFlow Agent';
+  sourceExternalId: string;
+  createdAt: string;
+  createdBy: string;
+  relatedWorkItemId?: string;
+  relatedProjectId?: string;
+  relatedDiscoveryId?: string;
+}
+
+export interface Approval {
+  id: string;
+  targetType: 'discovery' | 'agent_plan' | 'work_acceptance';
+  targetId: string;
+  title: string;
+  requesterType: 'human' | 'agent';
+  requesterId: string;
+  approverId: string;
+  status: '待审批' | '已批准' | '已驳回';
+  createdAt: string;
+  decidedAt?: string;
+  comment?: string;
+}
+
+export interface AuditEvent {
+  id: string;
+  timestamp: string;
+  actorType: 'human' | 'agent' | 'system';
+  actorId: string;
+  actorName: string;
+  category?:
+    | '任务创建'
+    | '任务编辑'
+    | '任务拆解'
+    | '任务派发'
+    | 'Agent执行'
+    | '催办升级'
+    | '审批验收'
+    | '系统集成'
+    | '权限变更'
+    | '异常告警';
+  entityType: 'Signal' | 'WorkItem' | 'Project' | 'Execution' | 'Discovery' | 'Risk' | 'Source' | 'Workflow' | 'Auth' | 'Transaction';
+  entityId: string;
+  action: string;
+  result?: '成功' | '拒绝' | '失败';
+  detail: string;
+  sourceRef?: string;
+}
+
+export interface MetricDefinition {
+  id: string;
+  scope: 'personal' | 'department' | 'enterprise';
+  category: '工作投入' | '执行过程' | '交付结果' | '业务价值';
+  name: string;
+  formula: string;
+  unit: string;
+  caveat: string;
+}
+
+export interface WorkDiscovery {
+  id: string;
+  category:
+    | '潜在专项项目'
+    | '重复问题聚簇'
+    | '关联需求发现'
+    | '未解决问题识别'
+    | '依赖与阻塞风险';
+  title: string;
+  problemSummary: string;
+  relatedSignalIds: string[];
+  relatedWorkItemIds: string[];
+  evidenceSummary: string;
+  aiReasoning: string;
+  suggestedActionType: '创建项目' | '创建任务' | '关联现有工作';
+  suggestedActionLabel: string;
+  suggestedProjectDraft?: {
+    name: string;
+    code: string;
+    objective: string;
+    departmentId: string;
+    ownerId: string;
+    priority: Priority;
+    subtasks: {
+      title: string;
+      objective: string;
+      departmentId: string;
+      ownerId: string;
+      assigneeType: 'human' | 'agent';
+      assigneeId: string;
+      startDate?: string;
+      dueDate: string;
+      acceptanceCriteria: string;
+    }[];
+  };
+  suggestedWorkItemDraft?: {
+    title: string;
+    objective: string;
+    departmentId: string;
+    ownerId: string;
+    assigneeType: 'human' | 'agent';
+    assigneeId: string;
+    startDate?: string;
+    dueDate: string;
+    priority: Priority;
+    acceptanceCriteria: string;
+    projectId?: string | null;
+  };
+  impactScope: string;
+  priority: Priority;
+  confidence: number;
+  hasCounterEvidence: boolean;
+  counterEvidenceDetail?: string;
+  status: '待评估' | '已批准' | '已忽略';
+  createdAt: string;
+  createdProjectId?: string;
+  createdWorkItemId?: string;
+  decisionNote?: string;
+}
+
+export interface RiskAlert {
+  id: string;
+  workItemId: string;
+  executionId?: string;
+  riskType: RiskType;
+  severity: '高' | '中' | '低';
+  title: string;
+  reason: string;
+  aiSuggestion: string;
+  detectedAt: string;
+  status: '待处理' | '处理中' | '已缓解';
+  actionsTaken: {
+    id: string;
+    timestamp: string;
+    actorName: string;
+    actionType: '催办' | '升级通知' | '重新分配' | 'Agent重试' | '暂停执行' | '人工接管' | '补齐标准' | '重规划';
+    note: string;
+  }[];
+}
+
+export interface AssigneeCandidate {
+  userId: string;
+  userName: string;
+  title: string;
+  departmentName: string;
+  totalScore: number;
+  breakdown: {
+    skillScore: number;
+    responsibilityScore: number;
+    historicalScore: number;
+    workloadScore: number;
+    affinityScore: number;
+  };
+  currentLoadPercent: number;
+  availableHours: number;
+  matchedSkills: string[];
+  reasons: string[];
+}
+
+export interface AssigneeRecommendationResult {
+  suitable: boolean;
+  recommendedUserId: string | null;
+  noSuitableReason?: string;
+  requiredSkillsDetected: string[];
+  candidates: AssigneeCandidate[];
+}
+
+export type WorkflowNodeType =
+  | 'trigger'
+  | 'source'
+  | 'mapping'
+  | 'condition'
+  | 'approval'
+  | 'action'
+  | 'exception'
+  | 'target';
+
+export interface WorkflowNode {
+  id: string;
+  type: WorkflowNodeType;
+  label: string;
+  config: Record<string, unknown>;
+}
+
+export interface WorkflowDefinition {
+  id: string;
+  name: string;
+  description: string;
+  status: '草稿' | '已发布' | '已停用';
+  triggerType: 'webhook' | 'schedule' | 'event' | 'manual';
+  sourceConnectorId: string;
+  targetConnectorId: string;
+  nodes: WorkflowNode[];
+  version: number;
+  updatedAt: string;
+  createdBy: string;
+}
+
+export interface WorkflowRun {
+  id: string;
+  workflowId: string;
+  workflowName: string;
+  status: '成功' | '失败' | '已补偿';
+  startedAt: string;
+  completedAt: string;
+  durationMs: number;
+  idempotencyKey: string;
+  inputPayload: Record<string, unknown>;
+  outputPayload?: Record<string, unknown>;
+  nodeLogs: {
+    nodeId: string;
+    nodeLabel: string;
+    nodeType: WorkflowNodeType;
+    status: '成功' | '跳过' | '失败' | '补偿';
+    durationMs: number;
+    detail: string;
+  }[];
+  errorMessage?: string;
+}
+
+export interface TransactionRecord {
+  id: string;
+  idempotencyKey: string;
+  operation: string;
+  sourceSystem: string;
+  targetSystem: string;
+  entityType: string;
+  entityId: string;
+  status: '已完成' | '重试中' | '失败' | '已补偿回滚';
+  retryCount: number;
+  maxRetries: number;
+  compensationAction?: string;
+  errorDetail?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PersonalSummaryReport {
+  userId: string;
+  generatedAt: string;
+  periodLabel: string;
+  summaryText: string;
+  highlights: string[];
+  risksAndBlockers: string[];
+  nextPriorities: string[];
+  valueLedger: {
+    category: string;
+    completedCount: number;
+    effortPoints: number;
+    onTimeRate: number;
+  }[];
+  llmModel: string;
+}
+
+export type NavModule =
+  | 'dashboard'
+  | 'inbox'
+  | 'discovery'
+  | 'projects'
+  | 'workitems'
+  | 'agents'
+  | 'risks'
+  | 'analytics'
+  | 'integrations'
+  | 'organization';

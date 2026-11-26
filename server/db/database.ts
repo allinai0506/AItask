@@ -1,0 +1,1104 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import {
+  Agent,
+  Approval,
+  AuditEvent,
+  Department,
+  Evidence,
+  Execution,
+  MetricDefinition,
+  Organization,
+  Project,
+  RiskAlert,
+  Role,
+  Signal,
+  Source,
+  TaskDependency,
+  TransactionRecord,
+  User,
+  WorkDiscovery,
+  WorkItem,
+  WorkflowDefinition,
+  WorkflowRun,
+} from '../../src/types/domain';
+import { buildRebasedSeedBundle, nowTimestamp } from './seedBootstrap';
+
+function parseJson<T>(raw: unknown, fallback: T): T {
+  if (typeof raw !== 'string' || !raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export class HAFlowDatabase {
+  public readonly db: DatabaseSync;
+  public readonly dbPath: string;
+
+  constructor(dbPath?: string) {
+    this.dbPath = dbPath || process.env.DB_PATH || path.resolve(process.cwd(), 'data', 'haflow.sqlite');
+    if (this.dbPath !== ':memory:') {
+      fs.mkdirSync(path.dirname(this.dbPath), { recursive: true });
+    }
+    this.db = new DatabaseSync(this.dbPath);
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+    this.runMigrations();
+    this.ensureSeeded();
+  }
+
+  public close() {
+    this.db.close();
+  }
+
+  private runMigrations() {
+    const migrationsDir = path.resolve(process.cwd(), 'db', 'migrations');
+    if (!fs.existsSync(migrationsDir)) return;
+    this.db.exec(
+      'CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL);'
+    );
+    const appliedRows = this.db.prepare('SELECT version FROM schema_migrations').all() as { version: string }[];
+    const applied = new Set(appliedRows.map((r) => r.version));
+    const files = fs
+      .readdirSync(migrationsDir)
+      .filter((f) => f.endsWith('.sql'))
+      .sort();
+
+    for (const file of files) {
+      if (applied.has(file)) continue;
+      const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
+      this.db.exec('BEGIN');
+      try {
+        this.db.exec(sql);
+        this.db
+          .prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
+          .run(file, nowTimestamp());
+        this.db.exec('COMMIT');
+      } catch (err) {
+        this.db.exec('ROLLBACK');
+        throw err;
+      }
+    }
+  }
+
+  private ensureSeeded() {
+    const row = this.db.prepare('SELECT COUNT(*) as cnt FROM organizations').get() as { cnt: number };
+    if (row.cnt === 0) {
+      this.seedDatabase();
+    }
+  }
+
+  public resetToSeedData() {
+    const tables = [
+      'workflow_runs',
+      'workflows',
+      'idempotency_keys',
+      'transaction_journal',
+      'audit_logs',
+      'metric_definitions',
+      'risk_alerts',
+      'discoveries',
+      'approvals',
+      'evidence',
+      'executions',
+      'task_dependencies',
+      'work_items',
+      'signals',
+      'projects',
+      'sources',
+      'agents',
+      'users',
+      'roles',
+      'departments',
+      'organizations',
+    ];
+    this.db.exec('BEGIN');
+    try {
+      for (const t of tables) {
+        this.db.exec(`DELETE FROM ${t}`);
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    this.seedDatabase();
+  }
+
+  private seedDatabase() {
+    const bundle = buildRebasedSeedBundle();
+    this.db.exec('BEGIN');
+    try {
+      this.db
+        .prepare(
+          'INSERT INTO organizations (id, name, code, industry, strategic_goals_json) VALUES (?, ?, ?, ?, ?)'
+        )
+        .run(
+          bundle.organization.id,
+          bundle.organization.name,
+          bundle.organization.code,
+          bundle.organization.industry,
+          JSON.stringify(bundle.organization.strategicGoals)
+        );
+
+      const insDept = this.db.prepare(
+        'INSERT INTO departments (id, organization_id, name, code, manager_id, description, capacity_hours_per_week) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      );
+      for (const d of bundle.departments) {
+        insDept.run(d.id, d.organizationId, d.name, d.code, d.managerId, d.description, d.capacityHoursPerWeek);
+      }
+
+      const insRole = this.db.prepare(
+        'INSERT INTO roles (id, name, code, permissions_json, can_approve_high_risk_agent, can_approve_discovery, description) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      );
+      for (const r of bundle.roles) {
+        insRole.run(
+          r.id,
+          r.name,
+          r.code,
+          JSON.stringify(r.permissions),
+          r.canApproveHighRiskAgent ? 1 : 0,
+          r.canApproveDiscovery ? 1 : 0,
+          r.description
+        );
+      }
+
+      const insUser = this.db.prepare(
+        `INSERT INTO users (id, name, email, password_hash, title, department_id, role_id, initials, avatar_color,
+          weekly_capacity_points, available_hours_per_week, skills_json, responsibilities_json,
+          historical_on_time_rate, historical_completed_count, active)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const u of bundle.users) {
+        insUser.run(
+          u.id,
+          u.name,
+          u.email,
+          u.passwordHash,
+          u.title,
+          u.departmentId,
+          u.roleId,
+          u.initials,
+          u.avatarColor,
+          u.weeklyCapacityPoints,
+          u.availableHoursPerWeek ?? 36,
+          JSON.stringify(u.skills ?? []),
+          JSON.stringify(u.responsibilities ?? []),
+          u.historicalOnTimeRate ?? 92,
+          u.historicalCompletedCount ?? 20,
+          u.active ? 1 : 0
+        );
+      }
+
+      for (const a of bundle.agents) this.upsertAgent(a);
+      for (const s of bundle.sources) this.upsertSource(s);
+      for (const p of bundle.projects) this.upsertProject(p);
+      for (const sig of bundle.signals) this.upsertSignal(sig);
+      for (const wi of bundle.workItems) this.upsertWorkItem(wi);
+      for (const dep of bundle.dependencies) this.upsertDependency(dep);
+      for (const ex of bundle.executions) this.upsertExecution(ex);
+      for (const ev of bundle.evidence) this.upsertEvidence(ev);
+      for (const ap of bundle.approvals) this.upsertApproval(ap);
+      for (const d of bundle.discoveries) this.upsertDiscovery(d);
+      for (const r of bundle.riskAlerts) this.upsertRiskAlert(r);
+      for (const m of bundle.metricDefinitions) {
+        this.db
+          .prepare(
+            'INSERT INTO metric_definitions (id, scope, category, name, formula, unit, caveat) VALUES (?, ?, ?, ?, ?, ?, ?)'
+          )
+          .run(m.id, m.scope, m.category, m.name, m.formula, m.unit, m.caveat);
+      }
+      for (const ev of bundle.events) this.insertAuditLog(ev);
+      for (const wf of bundle.workflows) this.upsertWorkflow(wf);
+
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // ---- Readers ----
+
+  public getOrganization(): Organization {
+    const r = this.db.prepare('SELECT * FROM organizations LIMIT 1').get() as Record<string, unknown>;
+    return {
+      id: String(r.id),
+      name: String(r.name),
+      code: String(r.code),
+      industry: String(r.industry),
+      strategicGoals: parseJson(r.strategic_goals_json, []),
+    };
+  }
+
+  public getDepartments(): Department[] {
+    return (this.db.prepare('SELECT * FROM departments ORDER BY id').all() as Record<string, unknown>[]).map((r) => ({
+      id: String(r.id),
+      organizationId: String(r.organization_id),
+      name: String(r.name),
+      code: String(r.code),
+      managerId: String(r.manager_id),
+      description: String(r.description),
+      capacityHoursPerWeek: Number(r.capacity_hours_per_week),
+    }));
+  }
+
+  public getRoles(): Role[] {
+    return (this.db.prepare('SELECT * FROM roles ORDER BY id').all() as Record<string, unknown>[]).map((r) => ({
+      id: String(r.id),
+      name: String(r.name),
+      code: String(r.code),
+      permissions: parseJson(r.permissions_json, []),
+      canApproveHighRiskAgent: Boolean(r.can_approve_high_risk_agent),
+      canApproveDiscovery: Boolean(r.can_approve_discovery),
+      description: String(r.description),
+    }));
+  }
+
+  public getUsers(): User[] {
+    return (this.db.prepare('SELECT * FROM users ORDER BY id').all() as Record<string, unknown>[]).map((r) => ({
+      id: String(r.id),
+      name: String(r.name),
+      email: String(r.email),
+      title: String(r.title),
+      departmentId: String(r.department_id),
+      roleId: String(r.role_id),
+      initials: String(r.initials),
+      avatarColor: String(r.avatar_color),
+      weeklyCapacityPoints: Number(r.weekly_capacity_points),
+      availableHoursPerWeek: Number(r.available_hours_per_week),
+      skills: parseJson(r.skills_json, []),
+      responsibilities: parseJson(r.responsibilities_json, []),
+      historicalOnTimeRate: Number(r.historical_on_time_rate),
+      historicalCompletedCount: Number(r.historical_completed_count),
+      active: Boolean(r.active),
+    }));
+  }
+
+  public getUserWithPasswordByIdOrEmail(identifier: string): (User & { passwordHash: string }) | null {
+    const r = this.db
+      .prepare('SELECT * FROM users WHERE id = ? OR lower(email) = lower(?) LIMIT 1')
+      .get(identifier, identifier) as Record<string, unknown> | undefined;
+    if (!r) return null;
+    return {
+      id: String(r.id),
+      name: String(r.name),
+      email: String(r.email),
+      passwordHash: String(r.password_hash),
+      title: String(r.title),
+      departmentId: String(r.department_id),
+      roleId: String(r.role_id),
+      initials: String(r.initials),
+      avatarColor: String(r.avatar_color),
+      weeklyCapacityPoints: Number(r.weekly_capacity_points),
+      availableHoursPerWeek: Number(r.available_hours_per_week),
+      skills: parseJson(r.skills_json, []),
+      responsibilities: parseJson(r.responsibilities_json, []),
+      historicalOnTimeRate: Number(r.historical_on_time_rate),
+      historicalCompletedCount: Number(r.historical_completed_count),
+      active: Boolean(r.active),
+    };
+  }
+
+  public getAgents(): Agent[] {
+    return (this.db.prepare('SELECT * FROM agents ORDER BY tier DESC, code ASC').all() as Record<string, unknown>[]).map(
+      (r) => ({
+        id: String(r.id),
+        name: String(r.name),
+        code: String(r.code),
+        role: r.role as Agent['role'],
+        tier: (r.tier as Agent['tier']) || 'specialist',
+        departmentId: String(r.department_id),
+        responsibility: String(r.responsibility),
+        capabilities: parseJson(r.capabilities_json, []),
+        status: r.status as Agent['status'],
+        currentWorkItemId: r.current_work_item_id ? String(r.current_work_item_id) : null,
+        totalExecutions: Number(r.total_executions),
+        successCount: Number(r.success_count),
+        lastExecutedAt: String(r.last_executed_at),
+        requiresApprovalForHighRisk: Boolean(r.requires_approval_for_high_risk),
+        allowedActions: parseJson(r.allowed_actions_json, []),
+        inputBoundary: String(r.input_boundary || ''),
+        outputBoundary: String(r.output_boundary || ''),
+      })
+    );
+  }
+
+  public getSources(): Source[] {
+    return (this.db.prepare('SELECT * FROM sources ORDER BY id').all() as Record<string, unknown>[]).map((r) => {
+      const reqEnv = parseJson<string[]>(r.required_env_vars_json, []);
+      const envReady = reqEnv.length === 0 || reqEnv.some((k) => Boolean(process.env[k]));
+      return {
+        id: String(r.id),
+        code: String(r.code),
+        name: r.name as Source['name'],
+        vendor: String(r.vendor),
+        protocol: r.protocol as Source['protocol'],
+        connectionStatus: r.connection_status as Source['connectionStatus'],
+        externalEnvReady: envReady,
+        requiredEnvVars: reqEnv,
+        integrationMode: String(r.integration_mode),
+        endpoint: String(r.endpoint),
+        lastSyncAt: String(r.last_sync_at),
+        syncSuccessRate: Number(r.sync_success_rate),
+        avgLatencyMs: Number(r.avg_latency_ms),
+        syncedEventCount: Number(r.synced_event_count),
+        failedEventCount: Number(r.failed_event_count),
+        syncIntervalMinutes: Number(r.sync_interval_minutes),
+        supportsWriteback: Boolean(r.supports_writeback),
+        fieldMappings: parseJson(r.field_mappings_json, []),
+        recentSyncLogs: parseJson(r.recent_sync_logs_json, []),
+      };
+    });
+  }
+
+  public getProjects(): Project[] {
+    return (this.db.prepare('SELECT * FROM projects ORDER BY id DESC').all() as Record<string, unknown>[]).map((r) => ({
+      id: String(r.id),
+      code: String(r.code),
+      name: String(r.name),
+      objective: String(r.objective),
+      ownerId: String(r.owner_id),
+      departmentId: String(r.department_id),
+      memberIds: parseJson(r.member_ids_json, []),
+      startDate: String(r.start_date),
+      endDate: String(r.end_date),
+      status: r.status as Project['status'],
+      priority: r.priority as Project['priority'],
+      strategicGoalId: String(r.strategic_goal_id),
+      riskSummary: String(r.risk_summary),
+      deliverables: parseJson(r.deliverables_json, []),
+      originDiscoveryId: r.origin_discovery_id ? String(r.origin_discovery_id) : undefined,
+    }));
+  }
+
+  public getSignals(): Signal[] {
+    return (this.db.prepare('SELECT * FROM signals ORDER BY received_at DESC, id DESC').all() as Record<string, unknown>[]).map(
+      (r) => ({
+        id: String(r.id),
+        sourceId: String(r.source_id),
+        sourceSystem: r.source_system as Signal['sourceSystem'],
+        sourceExternalId: String(r.source_external_id),
+        title: String(r.title),
+        rawContent: String(r.raw_content),
+        summary: String(r.summary),
+        receivedAt: String(r.received_at),
+        relatedUserIds: parseJson(r.related_user_ids_json, []),
+        status: r.status as Signal['status'],
+        aiRecognizedIntent: String(r.ai_recognized_intent),
+        aiConfidence: Number(r.ai_confidence),
+        aiReasoning: String(r.ai_reasoning),
+        aiSuggestedAction: r.ai_suggested_action as Signal['aiSuggestedAction'],
+        suggestedTargetWorkItemId: r.suggested_target_work_item_id ? String(r.suggested_target_work_item_id) : undefined,
+        suggestedTargetProjectId: r.suggested_target_project_id ? String(r.suggested_target_project_id) : undefined,
+        duplicateOfSignalId: r.duplicate_of_signal_id ? String(r.duplicate_of_signal_id) : undefined,
+        sevenElementsDraft: parseJson(r.seven_elements_draft_json, undefined),
+        extractedDrafts: parseJson(r.extracted_drafts_json, undefined),
+        convertedWorkItemId: r.converted_work_item_id ? String(r.converted_work_item_id) : undefined,
+        linkedWorkItemId: r.linked_work_item_id ? String(r.linked_work_item_id) : undefined,
+        linkedProjectId: r.linked_project_id ? String(r.linked_project_id) : undefined,
+        mergedIntoSignalId: r.merged_into_signal_id ? String(r.merged_into_signal_id) : undefined,
+        assignedReviewerId: r.assigned_reviewer_id ? String(r.assigned_reviewer_id) : undefined,
+        failureReason: r.failure_reason ? String(r.failure_reason) : undefined,
+        processingHistory: parseJson(r.processing_history_json, []),
+      })
+    );
+  }
+
+  public getWorkItems(): WorkItem[] {
+    return (this.db.prepare('SELECT * FROM work_items ORDER BY last_updated_at DESC, id DESC').all() as Record<string, unknown>[]).map(
+      (r) => ({
+        id: String(r.id),
+        title: String(r.title),
+        description: String(r.description),
+        sourceSystem: r.source_system as WorkItem['sourceSystem'],
+        sourceExternalId: String(r.source_external_id),
+        sourceSignalId: r.source_signal_id ? String(r.source_signal_id) : undefined,
+        objective: String(r.objective),
+        ownerId: String(r.owner_id),
+        assigneeType: r.assignee_type as WorkItem['assigneeType'],
+        assigneeId: String(r.assignee_id),
+        departmentId: String(r.department_id),
+        startDate: String(r.start_date),
+        dueDate: String(r.due_date),
+        completedAt: r.completed_at ? String(r.completed_at) : undefined,
+        priority: r.priority as WorkItem['priority'],
+        acceptanceCriteria: String(r.acceptance_criteria),
+        projectId: r.project_id ? String(r.project_id) : null,
+        status: r.status as WorkItem['status'],
+        complexity: r.complexity as WorkItem['complexity'],
+        effortPoints: Number(r.effort_points),
+        businessValueCategory: r.business_value_category as WorkItem['businessValueCategory'],
+        requiredSkills: parseJson(r.required_skills_json, []),
+        subtasks: parseJson(r.subtasks_json, []),
+        comments: parseJson(r.comments_json, []),
+        attachments: parseJson(r.attachments_json, []),
+        evidenceIds: parseJson(r.evidence_ids_json, []),
+        acceptanceNote: r.acceptance_note ? String(r.acceptance_note) : undefined,
+        acceptedBy: r.accepted_by ? String(r.accepted_by) : undefined,
+        acceptedAt: r.accepted_at ? String(r.accepted_at) : undefined,
+        lastUpdatedAt: String(r.last_updated_at),
+      })
+    );
+  }
+
+  public getDependencies(): TaskDependency[] {
+    return (this.db.prepare('SELECT * FROM task_dependencies').all() as Record<string, unknown>[]).map((r) => ({
+      id: String(r.id),
+      fromWorkItemId: String(r.from_work_item_id),
+      toWorkItemId: String(r.to_work_item_id),
+      type: r.type as TaskDependency['type'],
+      note: r.note ? String(r.note) : undefined,
+    }));
+  }
+
+  public getExecutions(): Execution[] {
+    return (this.db.prepare('SELECT * FROM executions ORDER BY started_at DESC, id DESC').all() as Record<string, unknown>[]).map(
+      (r) => ({
+        id: String(r.id),
+        workItemId: String(r.work_item_id),
+        agentId: String(r.agent_id),
+        status: r.status as Execution['status'],
+        planSummary: String(r.plan_summary),
+        proposedSubtasks: parseJson(r.proposed_subtasks_json, []),
+        planNodes: parseJson(r.plan_nodes_json, []),
+        highRiskWarning: r.high_risk_warning ? String(r.high_risk_warning) : undefined,
+        approvedBy: r.approved_by ? String(r.approved_by) : undefined,
+        approvedAt: r.approved_at ? String(r.approved_at) : undefined,
+        startedAt: String(r.started_at),
+        completedAt: r.completed_at ? String(r.completed_at) : undefined,
+        progressPercent: Number(r.progress_percent),
+        currentStepTitle: String(r.current_step_title),
+        steps: parseJson(r.steps_json, []),
+        resultSummary: r.result_summary ? String(r.result_summary) : undefined,
+        deliverableArtifacts: parseJson(r.deliverable_artifacts_json, []),
+        retryCount: Number(r.retry_count),
+        replanCount: Number(r.replan_count || 0),
+        failureReason: r.failure_reason ? String(r.failure_reason) : undefined,
+        humanInterventions: parseJson(r.human_interventions_json, []),
+      })
+    );
+  }
+
+  public getEvidence(): Evidence[] {
+    return (this.db.prepare('SELECT * FROM evidence ORDER BY created_at DESC, id DESC').all() as Record<string, unknown>[]).map(
+      (r) => ({
+        id: String(r.id),
+        type: r.type as Evidence['type'],
+        title: String(r.title),
+        summary: String(r.summary),
+        sourceSystem: r.source_system as Evidence['sourceSystem'],
+        sourceExternalId: String(r.source_external_id),
+        createdAt: String(r.created_at),
+        createdBy: String(r.created_by),
+        relatedWorkItemId: r.related_work_item_id ? String(r.related_work_item_id) : undefined,
+        relatedProjectId: r.related_project_id ? String(r.related_project_id) : undefined,
+        relatedDiscoveryId: r.related_discovery_id ? String(r.related_discovery_id) : undefined,
+      })
+    );
+  }
+
+  public getApprovals(): Approval[] {
+    return (this.db.prepare('SELECT * FROM approvals ORDER BY created_at DESC, id DESC').all() as Record<string, unknown>[]).map(
+      (r) => ({
+        id: String(r.id),
+        targetType: r.target_type as Approval['targetType'],
+        targetId: String(r.target_id),
+        title: String(r.title),
+        requesterType: r.requester_type as Approval['requesterType'],
+        requesterId: String(r.requester_id),
+        approverId: String(r.approver_id),
+        status: r.status as Approval['status'],
+        createdAt: String(r.created_at),
+        decidedAt: r.decided_at ? String(r.decided_at) : undefined,
+        comment: r.comment ? String(r.comment) : undefined,
+      })
+    );
+  }
+
+  public getDiscoveries(): WorkDiscovery[] {
+    return (this.db.prepare('SELECT * FROM discoveries ORDER BY created_at DESC, id DESC').all() as Record<string, unknown>[]).map(
+      (r) => ({
+        id: String(r.id),
+        category: r.category as WorkDiscovery['category'],
+        title: String(r.title),
+        problemSummary: String(r.problem_summary),
+        relatedSignalIds: parseJson(r.related_signal_ids_json, []),
+        relatedWorkItemIds: parseJson(r.related_work_item_ids_json, []),
+        evidenceSummary: String(r.evidence_summary),
+        aiReasoning: String(r.ai_reasoning),
+        suggestedActionType: r.suggested_action_type as WorkDiscovery['suggestedActionType'],
+        suggestedActionLabel: String(r.suggested_action_label),
+        suggestedProjectDraft: parseJson(r.suggested_project_draft_json, undefined),
+        suggestedWorkItemDraft: parseJson(r.suggested_work_item_draft_json, undefined),
+        impactScope: String(r.impact_scope),
+        priority: r.priority as WorkDiscovery['priority'],
+        confidence: Number(r.confidence),
+        hasCounterEvidence: Boolean(r.has_counter_evidence),
+        counterEvidenceDetail: r.counter_evidence_detail ? String(r.counter_evidence_detail) : undefined,
+        status: r.status as WorkDiscovery['status'],
+        createdAt: String(r.created_at),
+        createdProjectId: r.created_project_id ? String(r.created_project_id) : undefined,
+        createdWorkItemId: r.created_work_item_id ? String(r.created_work_item_id) : undefined,
+        decisionNote: r.decision_note ? String(r.decision_note) : undefined,
+      })
+    );
+  }
+
+  public getRiskAlerts(): RiskAlert[] {
+    return (this.db.prepare('SELECT * FROM risk_alerts ORDER BY detected_at DESC, id DESC').all() as Record<string, unknown>[]).map(
+      (r) => ({
+        id: String(r.id),
+        workItemId: String(r.work_item_id),
+        executionId: r.execution_id ? String(r.execution_id) : undefined,
+        riskType: r.risk_type as RiskAlert['riskType'],
+        severity: r.severity as RiskAlert['severity'],
+        title: String(r.title),
+        reason: String(r.reason),
+        aiSuggestion: String(r.ai_suggestion),
+        detectedAt: String(r.detected_at),
+        status: r.status as RiskAlert['status'],
+        actionsTaken: parseJson(r.actions_taken_json, []),
+      })
+    );
+  }
+
+  public getMetricDefinitions(): MetricDefinition[] {
+    return (this.db.prepare('SELECT * FROM metric_definitions').all() as Record<string, unknown>[]).map((r) => ({
+      id: String(r.id),
+      scope: r.scope as MetricDefinition['scope'],
+      category: r.category as MetricDefinition['category'],
+      name: String(r.name),
+      formula: String(r.formula),
+      unit: String(r.unit),
+      caveat: String(r.caveat),
+    }));
+  }
+
+  public getAuditLogs(limit = 150, category?: string): AuditEvent[] {
+    const rows = category
+      ? (this.db
+          .prepare('SELECT * FROM audit_logs WHERE category = ? ORDER BY timestamp DESC, id DESC LIMIT ?')
+          .all(category, limit) as Record<string, unknown>[])
+      : (this.db
+          .prepare('SELECT * FROM audit_logs ORDER BY timestamp DESC, id DESC LIMIT ?')
+          .all(limit) as Record<string, unknown>[]);
+    return rows.map((r) => ({
+      id: String(r.id),
+      timestamp: String(r.timestamp),
+      actorType: r.actor_type as AuditEvent['actorType'],
+      actorId: String(r.actor_id),
+      actorName: String(r.actor_name),
+      category: r.category as AuditEvent['category'],
+      entityType: r.entity_type as AuditEvent['entityType'],
+      entityId: String(r.entity_id),
+      action: String(r.action),
+      result: r.result as AuditEvent['result'],
+      detail: String(r.detail),
+      sourceRef: r.source_ref ? String(r.source_ref) : undefined,
+    }));
+  }
+
+  public getWorkflows(): WorkflowDefinition[] {
+    return (this.db.prepare('SELECT * FROM workflows ORDER BY updated_at DESC').all() as Record<string, unknown>[]).map(
+      (r) => ({
+        id: String(r.id),
+        name: String(r.name),
+        description: String(r.description),
+        status: r.status as WorkflowDefinition['status'],
+        triggerType: r.trigger_type as WorkflowDefinition['triggerType'],
+        sourceConnectorId: String(r.source_connector_id),
+        targetConnectorId: String(r.target_connector_id),
+        nodes: parseJson(r.nodes_json, []),
+        version: Number(r.version),
+        updatedAt: String(r.updated_at),
+        createdBy: String(r.created_by),
+      })
+    );
+  }
+
+  public getWorkflowRuns(limit = 50): WorkflowRun[] {
+    return (
+      this.db
+        .prepare('SELECT * FROM workflow_runs ORDER BY started_at DESC, id DESC LIMIT ?')
+        .all(limit) as Record<string, unknown>[]
+    ).map((r) => ({
+      id: String(r.id),
+      workflowId: String(r.workflow_id),
+      workflowName: String(r.workflow_name),
+      status: r.status as WorkflowRun['status'],
+      startedAt: String(r.started_at),
+      completedAt: String(r.completed_at),
+      durationMs: Number(r.duration_ms),
+      idempotencyKey: String(r.idempotency_key),
+      inputPayload: parseJson(r.input_payload_json, {}),
+      outputPayload: parseJson(r.output_payload_json, undefined),
+      nodeLogs: parseJson(r.node_logs_json, []),
+      errorMessage: r.error_message ? String(r.error_message) : undefined,
+    }));
+  }
+
+  public getTransactions(limit = 50): TransactionRecord[] {
+    return (
+      this.db
+        .prepare('SELECT * FROM transaction_journal ORDER BY created_at DESC, id DESC LIMIT ?')
+        .all(limit) as Record<string, unknown>[]
+    ).map((r) => ({
+      id: String(r.id),
+      idempotencyKey: String(r.idempotency_key),
+      operation: String(r.operation),
+      sourceSystem: String(r.source_system),
+      targetSystem: String(r.target_system),
+      entityType: String(r.entity_type),
+      entityId: String(r.entity_id),
+      status: r.status as TransactionRecord['status'],
+      retryCount: Number(r.retry_count),
+      maxRetries: Number(r.max_retries),
+      compensationAction: r.compensation_action ? String(r.compensation_action) : undefined,
+      errorDetail: r.error_detail ? String(r.error_detail) : undefined,
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    }));
+  }
+
+  // ---- Writers ----
+
+  public upsertAgent(a: Agent) {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO agents
+        (id, name, code, role, tier, department_id, responsibility, capabilities_json, status, current_work_item_id,
+         total_executions, success_count, last_executed_at, requires_approval_for_high_risk, allowed_actions_json,
+         input_boundary, output_boundary)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        a.id,
+        a.name,
+        a.code,
+        a.role,
+        a.tier || 'specialist',
+        a.departmentId,
+        a.responsibility,
+        JSON.stringify(a.capabilities),
+        a.status,
+        a.currentWorkItemId,
+        a.totalExecutions,
+        a.successCount,
+        a.lastExecutedAt,
+        a.requiresApprovalForHighRisk ? 1 : 0,
+        JSON.stringify(a.allowedActions),
+        a.inputBoundary || '',
+        a.outputBoundary || ''
+      );
+  }
+
+  public upsertSource(s: Source) {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO sources
+        (id, code, name, vendor, protocol, connection_status, required_env_vars_json, integration_mode, endpoint,
+         last_sync_at, sync_success_rate, avg_latency_ms, synced_event_count, failed_event_count, sync_interval_minutes,
+         supports_writeback, field_mappings_json, recent_sync_logs_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        s.id,
+        s.code || s.id,
+        s.name,
+        s.vendor,
+        s.protocol || 'REST API',
+        s.connectionStatus,
+        JSON.stringify(s.requiredEnvVars ?? []),
+        s.integrationMode,
+        s.endpoint,
+        s.lastSyncAt,
+        s.syncSuccessRate,
+        s.avgLatencyMs ?? 120,
+        s.syncedEventCount,
+        s.failedEventCount,
+        s.syncIntervalMinutes,
+        s.supportsWriteback === false ? 0 : 1,
+        JSON.stringify(s.fieldMappings),
+        JSON.stringify(s.recentSyncLogs)
+      );
+  }
+
+  public upsertProject(p: Project) {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO projects
+        (id, code, name, objective, owner_id, department_id, member_ids_json, start_date, end_date,
+         status, priority, strategic_goal_id, risk_summary, deliverables_json, origin_discovery_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        p.id,
+        p.code,
+        p.name,
+        p.objective,
+        p.ownerId,
+        p.departmentId,
+        JSON.stringify(p.memberIds),
+        p.startDate,
+        p.endDate,
+        p.status,
+        p.priority,
+        p.strategicGoalId,
+        p.riskSummary,
+        JSON.stringify(p.deliverables),
+        p.originDiscoveryId ?? null
+      );
+  }
+
+  public upsertSignal(s: Signal) {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO signals
+        (id, source_id, source_system, source_external_id, title, raw_content, summary, received_at, related_user_ids_json,
+         status, ai_recognized_intent, ai_confidence, ai_reasoning, ai_suggested_action, suggested_target_work_item_id,
+         suggested_target_project_id, duplicate_of_signal_id, seven_elements_draft_json, extracted_drafts_json,
+         converted_work_item_id, linked_work_item_id, linked_project_id, merged_into_signal_id, assigned_reviewer_id,
+         failure_reason, processing_history_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        s.id,
+        s.sourceId,
+        s.sourceSystem,
+        s.sourceExternalId,
+        s.title,
+        s.rawContent,
+        s.summary,
+        s.receivedAt,
+        JSON.stringify(s.relatedUserIds),
+        s.status,
+        s.aiRecognizedIntent,
+        s.aiConfidence,
+        s.aiReasoning,
+        s.aiSuggestedAction,
+        s.suggestedTargetWorkItemId ?? null,
+        s.suggestedTargetProjectId ?? null,
+        s.duplicateOfSignalId ?? null,
+        s.sevenElementsDraft ? JSON.stringify(s.sevenElementsDraft) : null,
+        s.extractedDrafts ? JSON.stringify(s.extractedDrafts) : null,
+        s.convertedWorkItemId ?? null,
+        s.linkedWorkItemId ?? null,
+        s.linkedProjectId ?? null,
+        s.mergedIntoSignalId ?? null,
+        s.assignedReviewerId ?? null,
+        s.failureReason ?? null,
+        JSON.stringify(s.processingHistory)
+      );
+  }
+
+  public upsertWorkItem(w: WorkItem) {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO work_items
+        (id, title, description, source_system, source_external_id, source_signal_id, objective, owner_id,
+         assignee_type, assignee_id, department_id, start_date, due_date, completed_at, priority,
+         acceptance_criteria, project_id, status, complexity, effort_points, business_value_category,
+         required_skills_json, subtasks_json, comments_json, attachments_json, evidence_ids_json,
+         acceptance_note, accepted_by, accepted_at, last_updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        w.id,
+        w.title,
+        w.description,
+        w.sourceSystem,
+        w.sourceExternalId,
+        w.sourceSignalId ?? null,
+        w.objective,
+        w.ownerId,
+        w.assigneeType,
+        w.assigneeId,
+        w.departmentId,
+        w.startDate,
+        w.dueDate,
+        w.completedAt ?? null,
+        w.priority,
+        w.acceptanceCriteria,
+        w.projectId ?? null,
+        w.status,
+        w.complexity,
+        w.effortPoints,
+        w.businessValueCategory,
+        JSON.stringify(w.requiredSkills ?? []),
+        JSON.stringify(w.subtasks),
+        JSON.stringify(w.comments),
+        JSON.stringify(w.attachments),
+        JSON.stringify(w.evidenceIds),
+        w.acceptanceNote ?? null,
+        w.acceptedBy ?? null,
+        w.acceptedAt ?? null,
+        w.lastUpdatedAt
+      );
+  }
+
+  public deleteWorkItem(id: string) {
+    this.db.prepare('DELETE FROM work_items WHERE id = ?').run(id);
+    this.db.prepare('DELETE FROM task_dependencies WHERE from_work_item_id = ? OR to_work_item_id = ?').run(id, id);
+    this.db.prepare('DELETE FROM risk_alerts WHERE work_item_id = ?').run(id);
+  }
+
+  public upsertDependency(dep: TaskDependency) {
+    this.db
+      .prepare('INSERT OR REPLACE INTO task_dependencies (id, from_work_item_id, to_work_item_id, type, note) VALUES (?, ?, ?, ?, ?)')
+      .run(dep.id, dep.fromWorkItemId, dep.toWorkItemId, dep.type, dep.note ?? null);
+  }
+
+  public deleteDependency(id: string) {
+    this.db.prepare('DELETE FROM task_dependencies WHERE id = ?').run(id);
+  }
+
+  public upsertExecution(ex: Execution) {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO executions
+        (id, work_item_id, agent_id, status, plan_summary, proposed_subtasks_json, plan_nodes_json,
+         high_risk_warning, approved_by, approved_at, started_at, completed_at, progress_percent,
+         current_step_title, steps_json, result_summary, deliverable_artifacts_json, retry_count,
+         replan_count, failure_reason, human_interventions_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        ex.id,
+        ex.workItemId,
+        ex.agentId,
+        ex.status,
+        ex.planSummary,
+        JSON.stringify(ex.proposedSubtasks),
+        JSON.stringify(ex.planNodes ?? []),
+        ex.highRiskWarning ?? null,
+        ex.approvedBy ?? null,
+        ex.approvedAt ?? null,
+        ex.startedAt,
+        ex.completedAt ?? null,
+        ex.progressPercent,
+        ex.currentStepTitle,
+        JSON.stringify(ex.steps),
+        ex.resultSummary ?? null,
+        JSON.stringify(ex.deliverableArtifacts ?? []),
+        ex.retryCount,
+        ex.replanCount ?? 0,
+        ex.failureReason ?? null,
+        JSON.stringify(ex.humanInterventions)
+      );
+  }
+
+  public upsertEvidence(ev: Evidence) {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO evidence
+        (id, type, title, summary, source_system, source_external_id, created_at, created_by,
+         related_work_item_id, related_project_id, related_discovery_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        ev.id,
+        ev.type,
+        ev.title,
+        ev.summary,
+        ev.sourceSystem,
+        ev.sourceExternalId,
+        ev.createdAt,
+        ev.createdBy,
+        ev.relatedWorkItemId ?? null,
+        ev.relatedProjectId ?? null,
+        ev.relatedDiscoveryId ?? null
+      );
+  }
+
+  public upsertApproval(ap: Approval) {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO approvals
+        (id, target_type, target_id, title, requester_type, requester_id, approver_id, status, created_at, decided_at, comment)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        ap.id,
+        ap.targetType,
+        ap.targetId,
+        ap.title,
+        ap.requesterType,
+        ap.requesterId,
+        ap.approverId,
+        ap.status,
+        ap.createdAt,
+        ap.decidedAt ?? null,
+        ap.comment ?? null
+      );
+  }
+
+  public upsertDiscovery(d: WorkDiscovery) {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO discoveries
+        (id, category, title, problem_summary, related_signal_ids_json, related_work_item_ids_json,
+         evidence_summary, ai_reasoning, suggested_action_type, suggested_action_label,
+         suggested_project_draft_json, suggested_work_item_draft_json, impact_scope, priority,
+         confidence, has_counter_evidence, counter_evidence_detail, status, created_at,
+         created_project_id, created_work_item_id, decision_note)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        d.id,
+        d.category,
+        d.title,
+        d.problemSummary,
+        JSON.stringify(d.relatedSignalIds),
+        JSON.stringify(d.relatedWorkItemIds),
+        d.evidenceSummary,
+        d.aiReasoning,
+        d.suggestedActionType,
+        d.suggestedActionLabel,
+        d.suggestedProjectDraft ? JSON.stringify(d.suggestedProjectDraft) : null,
+        d.suggestedWorkItemDraft ? JSON.stringify(d.suggestedWorkItemDraft) : null,
+        d.impactScope,
+        d.priority,
+        d.confidence,
+        d.hasCounterEvidence ? 1 : 0,
+        d.counterEvidenceDetail ?? null,
+        d.status,
+        d.createdAt,
+        d.createdProjectId ?? null,
+        d.createdWorkItemId ?? null,
+        d.decisionNote ?? null
+      );
+  }
+
+  public upsertRiskAlert(r: RiskAlert) {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO risk_alerts
+        (id, work_item_id, execution_id, risk_type, severity, title, reason, ai_suggestion, detected_at, status, actions_taken_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        r.id,
+        r.workItemId,
+        r.executionId ?? null,
+        r.riskType,
+        r.severity,
+        r.title,
+        r.reason,
+        r.aiSuggestion,
+        r.detectedAt,
+        r.status,
+        JSON.stringify(r.actionsTaken)
+      );
+  }
+
+  public insertAuditLog(ev: AuditEvent) {
+    this.db
+      .prepare(
+        `INSERT INTO audit_logs
+        (id, timestamp, actor_type, actor_id, actor_name, category, entity_type, entity_id, action, result, detail, source_ref)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        ev.id,
+        ev.timestamp,
+        ev.actorType,
+        ev.actorId,
+        ev.actorName,
+        ev.category || '任务编辑',
+        ev.entityType,
+        ev.entityId,
+        ev.action,
+        ev.result || '成功',
+        ev.detail,
+        ev.sourceRef ?? null
+      );
+  }
+
+  public upsertWorkflow(wf: WorkflowDefinition) {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO workflows
+        (id, name, description, status, trigger_type, source_connector_id, target_connector_id, nodes_json, version, updated_at, created_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        wf.id,
+        wf.name,
+        wf.description,
+        wf.status,
+        wf.triggerType,
+        wf.sourceConnectorId,
+        wf.targetConnectorId,
+        JSON.stringify(wf.nodes),
+        wf.version,
+        wf.updatedAt,
+        wf.createdBy
+      );
+  }
+
+  public insertWorkflowRun(run: WorkflowRun) {
+    this.db
+      .prepare(
+        `INSERT INTO workflow_runs
+        (id, workflow_id, workflow_name, status, started_at, completed_at, duration_ms, idempotency_key,
+         input_payload_json, output_payload_json, node_logs_json, error_message)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        run.id,
+        run.workflowId,
+        run.workflowName,
+        run.status,
+        run.startedAt,
+        run.completedAt,
+        run.durationMs,
+        run.idempotencyKey,
+        JSON.stringify(run.inputPayload),
+        run.outputPayload ? JSON.stringify(run.outputPayload) : null,
+        JSON.stringify(run.nodeLogs),
+        run.errorMessage ?? null
+      );
+  }
+
+  public upsertTransaction(tx: TransactionRecord) {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO transaction_journal
+        (id, idempotency_key, operation, source_system, target_system, entity_type, entity_id,
+         status, retry_count, max_retries, compensation_action, error_detail, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        tx.id,
+        tx.idempotencyKey,
+        tx.operation,
+        tx.sourceSystem,
+        tx.targetSystem,
+        tx.entityType,
+        tx.entityId,
+        tx.status,
+        tx.retryCount,
+        tx.maxRetries,
+        tx.compensationAction ?? null,
+        tx.errorDetail ?? null,
+        tx.createdAt,
+        tx.updatedAt
+      );
+  }
+
+  public getIdempotencyRecord(key: string): { responseJson: string } | null {
+    const r = this.db.prepare('SELECT response_json FROM idempotency_keys WHERE key = ?').get(key) as
+      | { response_json: string }
+      | undefined;
+    return r ? { responseJson: r.response_json } : null;
+  }
+
+  public saveIdempotencyRecord(key: string, operation: string, response: unknown) {
+    this.db
+      .prepare('INSERT OR IGNORE INTO idempotency_keys (key, operation, response_json, created_at) VALUES (?, ?, ?, ?)')
+      .run(key, operation, JSON.stringify(response), nowTimestamp());
+  }
+}

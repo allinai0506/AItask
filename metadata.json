@@ -1,0 +1,6 @@
+{
+  "name": "HAFlow — AI Native 企业任务中枢",
+  "description": "连接企业业务系统，通过 AI 主动发现工作、理解工作、组织任务并协调人与 Agent 协作执行的企业任务中枢原型。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
