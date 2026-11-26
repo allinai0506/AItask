@@ -238,11 +238,11 @@ export interface AppState {
   humanTakeoverExecution: (executionId: string, newHumanUserId: string, note: string) => Promise<void>;
 
   // Risks
-  scanRisksAutomated: (autoRemind: boolean) => Promise<void>;
+  scanRisksAutomated: (autoRemind: boolean, connectorId?: string) => Promise<void>;
   handleRiskAction: (
     riskId: string,
     actionType: RiskAlert['actionsTaken'][number]['actionType'],
-    payload: { note: string; newAssigneeId?: string; acceptanceCriteria?: string }
+    payload: { note: string; newAssigneeId?: string; acceptanceCriteria?: string; connectorId?: string }
   ) => Promise<void>;
 
   // Connectors, Mapping, Workflows
@@ -877,18 +877,25 @@ export const useAppStore = create<AppState>()((set, get) => ({
   },
 
   // ---- Risks ----
-  scanRisksAutomated: async (autoRemind) => {
+  scanRisksAutomated: async (autoRemind, connectorId) => {
     set({ busyAction: 'risk-scan' });
     try {
       const res = await apiRequest<{
         scannedWorkItems: number;
         newlyDetectedCount: number;
         autoActionsExecuted: string[];
-      }>('/risks/scan', { method: 'POST', body: { autoRemind } });
+        notificationsDispatched?: Array<{ deliveryStatus: string }>;
+        skippedDuplicateCount?: number;
+      }>('/risks/scan', { method: 'POST', body: { autoRemind, connectorId } });
       await get().refreshBootstrap();
+      const dispatched = res.notificationsDispatched || [];
+      const okCnt = dispatched.filter((n) => n.deliveryStatus === '发送成功').length;
+      const cfgCnt = dispatched.filter((n) => n.deliveryStatus === '待配置连接器').length;
+      const failCnt = dispatched.filter((n) => n.deliveryStatus === '发送失败').length;
+      const skipCnt = res.skippedDuplicateCount || 0;
       get().showToast(
-        `巡检 ${res.scannedWorkItems} 项任务：新发现 ${res.newlyDetectedCount} 条风险，自动触发 ${res.autoActionsExecuted.length} 次催办/升级`,
-        'success'
+        `巡检 ${res.scannedWorkItems} 项任务：新发现 ${res.newlyDetectedCount} 条风险；催办/升级送达 ${okCnt}、待配置 ${cfgCnt}、失败 ${failCnt}、防重跳过 ${skipCnt}`,
+        failCnt > 0 || cfgCnt > 0 ? 'warning' : 'success'
       );
     } catch (err) {
       get().showToast(errText(err), 'warning');
@@ -899,12 +906,20 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
   handleRiskAction: async (riskId, actionType, payload) => {
     try {
-      await apiRequest(`/risks/${riskId}/action`, {
+      const updated = await apiRequest<RiskAlert>(`/risks/${riskId}/action`, {
         method: 'POST',
         body: { actionType, ...payload },
       });
       await get().refreshBootstrap();
-      get().showToast(`已完成风险干预「${actionType}」并写入服务端审计日志`, 'success');
+      const last = updated.actionsTaken[updated.actionsTaken.length - 1];
+      const statusSuffix = last?.deliveryStatus ? `（${last.deliveryStatus}）` : '';
+      const tone =
+        last?.deliveryStatus === '发送失败' || last?.deliveryStatus === '待配置连接器'
+          ? 'warning'
+          : last?.deliveryStatus === '已跳过(防重)'
+            ? 'info'
+            : 'success';
+      get().showToast(`风险干预「${actionType}」已记录${statusSuffix}`, tone);
     } catch (err) {
       get().showToast(errText(err), 'warning');
     }

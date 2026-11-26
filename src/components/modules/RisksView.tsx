@@ -19,6 +19,7 @@ export function RisksView() {
     riskAlerts,
     workItems,
     users,
+    sources,
     selectedRiskId,
     busyAction,
     navigate,
@@ -30,6 +31,8 @@ export function RisksView() {
   const [note, setNote] = useState('');
   const [newAssigneeId, setNewAssigneeId] = useState(users[1]?.id || 'usr-lin');
   const [newCriteria, setNewCriteria] = useState('');
+  const messagingSources = sources.filter((s) => ['src-dingtalk', 'src-feishu', 'src-wecom'].includes(s.id));
+  const [notifyConnectorId, setNotifyConnectorId] = useState(messagingSources[0]?.id || 'src-dingtalk');
 
   const filtered = riskAlerts.filter((r) => statusFilter === '全部' || r.status === statusFilter);
   const selected = riskAlerts.find((r) => r.id === selectedRiskId) || filtered[0] || riskAlerts[0];
@@ -44,18 +47,30 @@ export function RisksView() {
         <div>
           <h1 className="text-lg font-bold text-slate-900">自动化跟进与风险闭环中心</h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            自动识别 7 类异常（延期、阻塞、失败、前置未满足、交付物缺失、验收退回、负载异常）并执行催办、升级、智能重派与接管闭环
+            自动识别 7 类异常（延期、阻塞、执行失败、前置依赖、交付物缺失、验收退回、成员过载），真实调用通知连接器催办升级并防重留痕
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={notifyConnectorId}
+            onChange={(e) => setNotifyConnectorId(e.target.value)}
+            className="px-2.5 py-2 text-xs border border-slate-300 rounded-md bg-white"
+            title="选择催办与升级通知连接器"
+          >
+            {(messagingSources.length > 0 ? messagingSources : sources).map((s) => (
+              <option key={s.id} value={s.id}>
+                通知通道：{s.name} ({s.connectionStatus})
+              </option>
+            ))}
+          </select>
           <button
             type="button"
             disabled={busyAction === 'risk-scan'}
-            onClick={() => void scanRisksAutomated(true)}
+            onClick={() => void scanRisksAutomated(true, notifyConnectorId)}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-red-600 hover:bg-red-700 disabled:bg-red-300 rounded-md"
           >
             <Radar className="w-3.5 h-3.5" />
-            <span>{busyAction === 'risk-scan' ? '扫描巡检中...' : '一键自动风控巡检 + 自动催办升级'}</span>
+            <span>{busyAction === 'risk-scan' ? '扫描巡检中...' : '一键自动风控巡检 + 真实催办升级'}</span>
           </button>
         </div>
       </div>
@@ -185,7 +200,10 @@ export function RisksView() {
                 <button
                   type="button"
                   onClick={() => {
-                    void handleRiskAction(selected.id, '催办', { note: note || '请尽快更新当前进展并确认按期交付' });
+                    void handleRiskAction(selected.id, '催办', {
+                      note: note || '请尽快更新当前进展并确认按期交付',
+                      connectorId: notifyConnectorId,
+                    });
                     setNote('');
                   }}
                   className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md"
@@ -195,7 +213,10 @@ export function RisksView() {
                 <button
                   type="button"
                   onClick={() => {
-                    void handleRiskAction(selected.id, '升级通知', { note: note || '已升级抄送部门主管介入协调' });
+                    void handleRiskAction(selected.id, '升级通知', {
+                      note: note || '已升级抄送部门主管介入协调',
+                      connectorId: notifyConnectorId,
+                    });
                     setNote('');
                   }}
                   className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-amber-600 hover:bg-amber-700 rounded-md"
@@ -285,22 +306,51 @@ export function RisksView() {
               )}
             </div>
 
-            {/* Action History */}
+            {/* Action History & Real Notification Delivery Ledger */}
             <div className="border-t border-slate-100 pt-3 space-y-2">
               <div className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
                 <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
-                <span>干预处置留痕 ({selected.actionsTaken.length})</span>
+                <span>干预处置与真实通知回执留痕 ({selected.actionsTaken.length})</span>
               </div>
               {selected.actionsTaken.length === 0 ? (
                 <div className="text-xs text-slate-400">暂无人工或自动处置记录</div>
               ) : (
                 selected.actionsTaken.map((a) => (
-                  <div key={a.id} className="text-xs flex items-start gap-2 border-b border-slate-100 pb-1.5">
-                    <span className="font-mono text-slate-400 shrink-0">{a.timestamp}</span>
-                    <span className="font-semibold text-slate-800 shrink-0">{a.actorName}</span>
-                    <span className="text-slate-600">
-                      [{a.actionType}] {a.note}
-                    </span>
+                  <div key={a.id} className="text-xs border-b border-slate-100 pb-2 space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-slate-400 shrink-0">{a.sentAt || a.timestamp}</span>
+                        <span className="font-semibold text-slate-800 shrink-0">{a.actorName}</span>
+                        <span className="font-mono text-[11px] text-indigo-700">[{a.actionType}]</span>
+                        {a.recipientName && (
+                          <span className="text-slate-600">→ 对象：{a.recipientName}</span>
+                        )}
+                        {a.connectorName && (
+                          <span className="text-slate-500">（通道：{a.connectorName}）</span>
+                        )}
+                      </div>
+                      {a.deliveryStatus && (
+                        <span
+                          className={`font-mono text-[11px] font-semibold ${
+                            a.deliveryStatus === '发送成功'
+                              ? 'text-emerald-700'
+                              : a.deliveryStatus === '待配置连接器'
+                                ? 'text-amber-700'
+                                : a.deliveryStatus === '已跳过(防重)'
+                                  ? 'text-slate-500'
+                                  : 'text-red-600'
+                          }`}
+                        >
+                          {a.deliveryStatus}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-slate-600">{a.note}</div>
+                    {a.failureReason && (
+                      <div className="text-[11px] text-red-600 bg-red-50/60 border border-red-100 rounded px-2 py-0.5">
+                        原因：{a.failureReason}
+                      </div>
+                    )}
                   </div>
                 ))
               )}

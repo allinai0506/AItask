@@ -538,6 +538,29 @@ export interface WorkDiscovery {
   decisionNote?: string;
 }
 
+export type RiskNotificationDeliveryStatus =
+  | '发送成功'
+  | '待配置连接器'
+  | '发送失败'
+  | '已跳过(防重)';
+
+export interface RiskNotificationRecord {
+  id: string;
+  riskId: string;
+  workItemId: string;
+  actionType: '催办' | '升级通知';
+  recipientId: string;
+  recipientName: string;
+  connectorId: string;
+  connectorName: string;
+  sentAt: string;
+  sentAtMs: number;
+  deliveryStatus: RiskNotificationDeliveryStatus;
+  externalReceiptId?: string;
+  failureReason?: string;
+  idempotencyKey: string;
+}
+
 export interface RiskAlert {
   id: string;
   workItemId: string;
@@ -555,6 +578,14 @@ export interface RiskAlert {
     actorName: string;
     actionType: '催办' | '升级通知' | '重新分配' | 'Agent重试' | '暂停执行' | '人工接管' | '补齐标准' | '重规划';
     note: string;
+    recipientId?: string;
+    recipientName?: string;
+    connectorId?: string;
+    connectorName?: string;
+    sentAt?: string;
+    deliveryStatus?: RiskNotificationDeliveryStatus;
+    externalReceiptId?: string;
+    failureReason?: string;
   }[];
 }
 

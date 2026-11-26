@@ -12,6 +12,7 @@ import {
   Organization,
   Project,
   RiskAlert,
+  RiskNotificationRecord,
   Role,
   Signal,
   Source,
@@ -98,6 +99,7 @@ export class HAFlowDatabase {
       'transaction_journal',
       'audit_logs',
       'metric_definitions',
+      'risk_notifications',
       'risk_alerts',
       'discoveries',
       'approvals',
@@ -563,6 +565,95 @@ export class HAFlowDatabase {
         actionsTaken: parseJson(r.actions_taken_json, []),
       })
     );
+  }
+
+  public getRiskNotifications(riskId?: string, limit = 100): RiskNotificationRecord[] {
+    const rows = riskId
+      ? (this.db
+          .prepare(
+            'SELECT * FROM risk_notifications WHERE risk_id = ? ORDER BY sent_at_ms DESC, id DESC LIMIT ?'
+          )
+          .all(riskId, limit) as Record<string, unknown>[])
+      : (this.db
+          .prepare('SELECT * FROM risk_notifications ORDER BY sent_at_ms DESC, id DESC LIMIT ?')
+          .all(limit) as Record<string, unknown>[]);
+    return rows.map((r) => ({
+      id: String(r.id),
+      riskId: String(r.risk_id),
+      workItemId: String(r.work_item_id),
+      actionType: r.action_type as RiskNotificationRecord['actionType'],
+      recipientId: String(r.recipient_id),
+      recipientName: String(r.recipient_name),
+      connectorId: String(r.connector_id),
+      connectorName: String(r.connector_name),
+      sentAt: String(r.sent_at),
+      sentAtMs: Number(r.sent_at_ms),
+      deliveryStatus: r.delivery_status as RiskNotificationRecord['deliveryStatus'],
+      externalReceiptId: r.external_receipt_id ? String(r.external_receipt_id) : undefined,
+      failureReason: r.failure_reason ? String(r.failure_reason) : undefined,
+      idempotencyKey: String(r.idempotency_key),
+    }));
+  }
+
+  public findRecentRiskNotification(params: {
+    riskId: string;
+    actionType: string;
+    recipientId: string;
+    sinceMs: number;
+  }): RiskNotificationRecord | null {
+    const r = this.db
+      .prepare(
+        `SELECT * FROM risk_notifications
+         WHERE risk_id = ? AND action_type = ? AND recipient_id = ? AND sent_at_ms >= ?
+           AND delivery_status IN ('发送成功', '待配置连接器')
+         ORDER BY sent_at_ms DESC LIMIT 1`
+      )
+      .get(params.riskId, params.actionType, params.recipientId, params.sinceMs) as
+      | Record<string, unknown>
+      | undefined;
+    if (!r) return null;
+    return {
+      id: String(r.id),
+      riskId: String(r.risk_id),
+      workItemId: String(r.work_item_id),
+      actionType: r.action_type as RiskNotificationRecord['actionType'],
+      recipientId: String(r.recipient_id),
+      recipientName: String(r.recipient_name),
+      connectorId: String(r.connector_id),
+      connectorName: String(r.connector_name),
+      sentAt: String(r.sent_at),
+      sentAtMs: Number(r.sent_at_ms),
+      deliveryStatus: r.delivery_status as RiskNotificationRecord['deliveryStatus'],
+      externalReceiptId: r.external_receipt_id ? String(r.external_receipt_id) : undefined,
+      failureReason: r.failure_reason ? String(r.failure_reason) : undefined,
+      idempotencyKey: String(r.idempotency_key),
+    };
+  }
+
+  public insertRiskNotification(rec: RiskNotificationRecord) {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO risk_notifications
+        (id, risk_id, work_item_id, action_type, recipient_id, recipient_name, connector_id, connector_name,
+         sent_at, sent_at_ms, delivery_status, external_receipt_id, failure_reason, idempotency_key)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        rec.id,
+        rec.riskId,
+        rec.workItemId,
+        rec.actionType,
+        rec.recipientId,
+        rec.recipientName,
+        rec.connectorId,
+        rec.connectorName,
+        rec.sentAt,
+        rec.sentAtMs,
+        rec.deliveryStatus,
+        rec.externalReceiptId ?? null,
+        rec.failureReason ?? null,
+        rec.idempotencyKey
+      );
   }
 
   public getMetricDefinitions(): MetricDefinition[] {

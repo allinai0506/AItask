@@ -27,10 +27,10 @@ export function createHAFlowApp(options?: {
   const fieldCollection = new FieldCollectionSkill(db, llm, security);
   const schedulingSkill = new TaskSchedulingSkill(db, llm, security);
   const runtime = new ExecutionRuntimeAndMasterAgent(db, llm, schedulingSkill, security);
-  const riskMonitor = new AutomatedRiskMonitor(db, security);
   const connectorManager = new ConnectorManager(db, fieldCollection, txManager, security, {
     fetchImpl: options?.fetchImpl,
   });
+  const riskMonitor = new AutomatedRiskMonitor(db, security, connectorManager);
   const workflowEngine = new WorkflowEngine(db, connectorManager, security);
   const analytics = new AnalyticsService(db, llm);
 

@@ -59,10 +59,19 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
   const { db, security, runtime, riskMonitor, connectorManager, workflowEngine, txManager, analytics } = svc;
 
   // ---- Risks & Automated Follow-up ----
-  router.post('/risks/scan', security.requireAuth, (req, res) => {
+  router.get('/risks/notifications', security.requireAuth, (req, res) => {
+    const riskId = typeof req.query.riskId === 'string' ? req.query.riskId : undefined;
+    const limit = Math.min(200, Number(req.query.limit) || 80);
+    res.json({ notifications: db.getRiskNotifications(riskId, limit) });
+  });
+
+  router.post('/risks/scan', security.requireAuth, async (req, res) => {
     try {
-      const summary = riskMonitor.scanAndFollowUp({
+      const summary = await riskMonitor.scanAndFollowUp({
         autoRemind: Boolean(req.body?.autoRemind),
+        connectorId: typeof req.body?.connectorId === 'string' ? req.body.connectorId : undefined,
+        cooldownMinutes:
+          req.body?.cooldownMinutes !== undefined ? Number(req.body.cooldownMinutes) : undefined,
         actorId: req.auth!.user.id,
         actorName: req.auth!.user.name,
       });
@@ -72,16 +81,21 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
     }
   });
 
-  router.post('/risks/:id/action', security.requireAuth, (req, res) => {
+  router.post('/risks/:id/action', security.requireAuth, async (req, res) => {
     try {
-      const updated = riskMonitor.executeRiskAction({
+      const updated = await riskMonitor.executeRiskAction({
         riskId: req.params.id,
         actionType: req.body.actionType,
         note: req.body.note || '',
         newAssigneeId: req.body.newAssigneeId,
         acceptanceCriteria: req.body.acceptanceCriteria,
+        connectorId: typeof req.body?.connectorId === 'string' ? req.body.connectorId : undefined,
+        cooldownMinutes:
+          req.body?.cooldownMinutes !== undefined ? Number(req.body.cooldownMinutes) : undefined,
+        force: Boolean(req.body?.force),
         actorId: req.auth!.user.id,
         actorName: req.auth!.user.name,
+        actorAuth: req.auth!,
       });
       res.json(updated);
     } catch (err) {
