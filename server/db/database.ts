@@ -529,6 +529,10 @@ export class HAFlowDatabase {
         problemSummary: String(r.problem_summary),
         relatedSignalIds: parseJson(r.related_signal_ids_json, []),
         relatedWorkItemIds: parseJson(r.related_work_item_ids_json, []),
+        relatedDependencyIds: parseJson(r.related_dependency_ids_json, []),
+        sourceSystems: parseJson(r.source_systems_json, []),
+        evidenceChain: parseJson(r.evidence_chain_json, []),
+        factVerification: parseJson(r.fact_verification_json, undefined),
         evidenceSummary: String(r.evidence_summary),
         aiReasoning: String(r.ai_reasoning),
         suggestedActionType: r.suggested_action_type as WorkDiscovery['suggestedActionType'],
@@ -544,6 +548,7 @@ export class HAFlowDatabase {
         createdAt: String(r.created_at),
         createdProjectId: r.created_project_id ? String(r.created_project_id) : undefined,
         createdWorkItemId: r.created_work_item_id ? String(r.created_work_item_id) : undefined,
+        linkedWorkItemId: r.linked_work_item_id ? String(r.linked_work_item_id) : undefined,
         decisionNote: r.decision_note ? String(r.decision_note) : undefined,
       })
     );
@@ -1043,11 +1048,12 @@ export class HAFlowDatabase {
       .prepare(
         `INSERT OR REPLACE INTO discoveries
         (id, category, title, problem_summary, related_signal_ids_json, related_work_item_ids_json,
+         related_dependency_ids_json, source_systems_json, evidence_chain_json, fact_verification_json,
          evidence_summary, ai_reasoning, suggested_action_type, suggested_action_label,
          suggested_project_draft_json, suggested_work_item_draft_json, impact_scope, priority,
          confidence, has_counter_evidence, counter_evidence_detail, status, created_at,
-         created_project_id, created_work_item_id, decision_note)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         created_project_id, created_work_item_id, linked_work_item_id, decision_note)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         d.id,
@@ -1056,6 +1062,10 @@ export class HAFlowDatabase {
         d.problemSummary,
         JSON.stringify(d.relatedSignalIds),
         JSON.stringify(d.relatedWorkItemIds),
+        JSON.stringify(d.relatedDependencyIds || []),
+        JSON.stringify(d.sourceSystems || []),
+        JSON.stringify(d.evidenceChain || []),
+        d.factVerification ? JSON.stringify(d.factVerification) : null,
         d.evidenceSummary,
         d.aiReasoning,
         d.suggestedActionType,
@@ -1071,6 +1081,7 @@ export class HAFlowDatabase {
         d.createdAt,
         d.createdProjectId ?? null,
         d.createdWorkItemId ?? null,
+        d.linkedWorkItemId ?? null,
         d.decisionNote ?? null
       );
   }

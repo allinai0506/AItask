@@ -1,7 +1,8 @@
 import express, { Router } from 'express';
-import { Priority, Project, Source, WorkItem, WorkItemStatus } from '../../src/types/domain';
+import { Evidence, Priority, Project, Source, WorkItem, WorkItemStatus } from '../../src/types/domain';
 import { ExecutionRuntimeAndMasterAgent } from '../agents/executionRuntime';
 import { AutomatedRiskMonitor } from '../agents/riskMonitor';
+import { WorkDiscoveryEngine } from '../agents/workDiscoveryEngine';
 import { AnalyticsService } from '../analytics/analyticsService';
 import {
   ConnectorManager,
@@ -24,6 +25,7 @@ export interface RouteServices {
   security: SecurityService;
   fieldCollection: FieldCollectionSkill;
   schedulingSkill: TaskSchedulingSkill;
+  discoveryEngine: WorkDiscoveryEngine;
   runtime: ExecutionRuntimeAndMasterAgent;
   riskMonitor: AutomatedRiskMonitor;
   connectorManager: ConnectorManager;
@@ -56,7 +58,7 @@ export function handleRouteError(err: unknown, res: express.Response) {
 
 export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router {
   const router = Router();
-  const { db, security, runtime, riskMonitor, connectorManager, workflowEngine, txManager, analytics } = svc;
+  const { db, security, discoveryEngine, riskMonitor, connectorManager, workflowEngine, txManager, analytics } = svc;
 
   // ---- Risks & Automated Follow-up ----
   router.get('/risks/notifications', security.requireAuth, (req, res) => {
@@ -379,11 +381,59 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
     }
   );
 
-  // ---- Discoveries ----
+  // ---- Discoveries (Real-DB Grounded Analysis + Mandatory Human Approval + Strict 7-Element Gate) ----
+  const resolveDiscoveryApprovals = (
+    discoveryId: string,
+    status: '已批准' | '已驳回',
+    approverId: string,
+    comment: string,
+    ts: string
+  ) => {
+    const existing = db
+      .getApprovals()
+      .filter((a) => a.targetType === 'discovery' && a.targetId === discoveryId && a.status === '待审批');
+    if (existing.length > 0) {
+      for (const ap of existing) {
+        db.upsertApproval({
+          ...ap,
+          approverId,
+          status,
+          decidedAt: ts,
+          comment,
+        });
+      }
+    } else {
+      db.upsertApproval({
+        id: `APR-DISC-${Date.now().toString().slice(-6)}`,
+        targetType: 'discovery',
+        targetId: discoveryId,
+        title: `AI 工作发现人工审批决策 (${discoveryId})`,
+        requesterType: 'agent',
+        requesterId: 'agt-master',
+        approverId,
+        status,
+        createdAt: ts,
+        decidedAt: ts,
+        comment,
+      });
+    }
+  };
+
+  router.get('/discoveries/analysis', security.requireAuth, (_req, res) => {
+    try {
+      res.json(discoveryEngine.analyzeRealDatabase());
+    } catch (err) {
+      handleRouteError(err, res);
+    }
+  });
+
   router.post('/discoveries/synthesize', security.requireAuth, async (req, res) => {
     try {
-      const created = await runtime.synthesizeDiscoveriesWithLLM(req.auth!.user.id, req.auth!.user.name);
-      res.status(201).json({ created });
+      const result = await discoveryEngine.synthesizeDiscoveriesWithLLM(
+        req.auth!.user.id,
+        req.auth!.user.name
+      );
+      res.status(201).json(result);
     } catch (err) {
       handleRouteError(err, res);
     }
@@ -400,91 +450,202 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
           res.status(404).json({ error: '未找到工作发现' });
           return;
         }
-        const draft = req.body?.customProject || disc.suggestedProjectDraft;
-        if (!draft) {
-          res.status(400).json({ error: '该发现缺少项目立项草案' });
+        if (disc.status !== '待评估') {
+          res.status(409).json({ error: `该工作发现当前状态为「${disc.status}」，不可重复审批立项` });
           return;
         }
+        const draft = req.body?.customProject || disc.suggestedProjectDraft;
+        if (!draft) {
+          res.status(400).json({ error: '该发现缺少项目立项草案，请人工补充立项方案后再审批' });
+          return;
+        }
+
+        const users = db.getUsers();
+        const departments = db.getDepartments();
+        const projectName = String(draft.name || '').trim();
+        const projectObjective = String(draft.objective || '').trim();
+        const projectOwnerId = String(draft.ownerId || '').trim();
+        const projectDeptId = String(draft.departmentId || '').trim();
+        const projectStartDate = String(draft.startDate || todayIso()).trim();
+        const projectEndDate = String(draft.endDate || '').trim();
+        const allowPendingConfirmation = Boolean(req.body?.allowPendingConfirmation);
+
+        const projectErrors: string[] = [];
+        if (!projectName) projectErrors.push('项目名称不能为空');
+        if (!projectObjective) projectErrors.push('项目目标不能为空');
+        if (!users.some((u) => u.id === projectOwnerId)) {
+          projectErrors.push('项目负责人必须为真实存在的组织成员（禁止编造）');
+        }
+        if (!departments.some((d) => d.id === projectDeptId)) {
+          projectErrors.push('所属部门必须为真实存在的部门');
+        }
+        if (projectEndDate && projectStartDate > projectEndDate) {
+          projectErrors.push('项目开始日期不能晚于结束日期');
+        }
+        if (projectErrors.length > 0) {
+          res.status(400).json({
+            error: '项目立项要素校验未通过，请补齐真实信息后再批准立项',
+            validationErrors: projectErrors,
+          });
+          return;
+        }
+
         const ts = nowTimestamp();
         const projects = db.getProjects();
         const prjId = `PRJ-${101 + projects.length}`;
-        const newProject: Project = {
+        interface ProjectSubtaskInput {
+          title?: string;
+          objective?: string;
+          departmentId?: string;
+          ownerId?: string;
+          assigneeType?: 'human' | 'agent';
+          assigneeId?: string;
+          startDate?: string;
+          dueDate?: string;
+          acceptanceCriteria?: string;
+        }
+        const rawSubtasks: ProjectSubtaskInput[] = Array.isArray(draft.subtasks)
+          ? (draft.subtasks as ProjectSubtaskInput[])
+          : [];
+
+        // Validate every subtask against strict 7 elements (with prospective new project included)
+        const prospectiveProject: Project = {
           id: prjId,
           code: prjId,
-          name: draft.name,
-          objective: draft.objective,
-          ownerId: draft.ownerId,
-          departmentId: draft.departmentId,
-          memberIds: Array.from(new Set([draft.ownerId, ...(draft.subtasks || []).map((s: { ownerId: string }) => s.ownerId)])),
-          startDate: todayIso(),
-          endDate: draft.endDate || todayIso(),
+          name: projectName,
+          objective: projectObjective,
+          ownerId: projectOwnerId,
+          departmentId: projectDeptId,
+          memberIds: Array.from(
+            new Set([projectOwnerId, ...rawSubtasks.map((s) => String(s.ownerId || '')).filter(Boolean)])
+          ),
+          startDate: projectStartDate,
+          endDate:
+            projectEndDate ||
+            rawSubtasks
+              .map((s) => String(s.dueDate || ''))
+              .filter(Boolean)
+              .sort()
+              .at(-1) ||
+            projectStartDate,
           status: '进行中',
-          priority: draft.priority || disc.priority,
+          priority: (draft.priority || disc.priority) as Priority,
           strategicGoalId: 'sg-2',
-          riskSummary: disc.hasCounterEvidence ? `立项反证提示：${disc.counterEvidenceDetail}` : '由 AI 工作发现批准立项',
-          deliverables: (draft.subtasks || []).map((st: { title: string; ownerId: string }, idx: number) => ({
+          riskSummary: disc.hasCounterEvidence
+            ? `立项反证提示：${disc.counterEvidenceDetail}`
+            : '由 AI 工作发现经人工审批立项',
+          deliverables: rawSubtasks.map((st, idx) => ({
             id: `del-${prjId}-${idx + 1}`,
-            title: st.title,
+            title: String(st.title || '').trim(),
             status: '未开始' as const,
-            ownerId: st.ownerId,
+            ownerId: String(st.ownerId || projectOwnerId),
           })),
           originDiscoveryId: disc.id,
         };
-        db.upsertProject(newProject);
 
-        const existingItems = db.getWorkItems();
-        const createdItems: WorkItem[] = (draft.subtasks || []).map(
-          (
-            st: {
-              title: string;
-              objective: string;
-              departmentId: string;
-              ownerId: string;
-              assigneeType: 'human' | 'agent';
-              assigneeId: string;
-              startDate?: string;
-              dueDate: string;
-              acceptanceCriteria: string;
-            },
-            idx: number
-          ) => {
-            const wi: WorkItem = {
-              id: `WI-${1015 + existingItems.length + idx}`,
-              title: st.title,
-              description: `由 AI 工作发现 ${disc.id} 批准立项（${prjId}）后生成的协同子任务。`,
-              sourceSystem: '人工提交',
-              sourceExternalId: `${disc.id}-SUB-${idx + 1}`,
+        const projectsWithNew = [...projects, prospectiveProject];
+        const subtaskValidations = rawSubtasks.map((st, idx) => {
+          const check = validateSevenElements(
+            {
               objective: st.objective,
               ownerId: st.ownerId,
-              assigneeType: st.assigneeType,
-              assigneeId: st.assigneeId,
-              departmentId: st.departmentId,
-              startDate: st.startDate || todayIso(),
+              startDate: st.startDate || projectStartDate,
               dueDate: st.dueDate,
-              priority: draft.priority || disc.priority,
+              priority: (draft.priority || disc.priority) as Priority,
               acceptanceCriteria: st.acceptanceCriteria,
               projectId: prjId,
-              status: '待开始',
-              complexity: '中',
-              effortPoints: 5,
-              businessValueCategory: '客户留存',
-              subtasks: [],
-              comments: [],
-              attachments: [],
-              evidenceIds: [],
-              lastUpdatedAt: ts,
-            };
-            db.upsertWorkItem(wi);
-            return wi;
-          }
-        );
+            },
+            { users, projects: projectsWithNew }
+          );
+          return { idx, title: String(st.title || '').trim(), st, check };
+        });
 
+        const failedSubtasks = subtaskValidations.filter((v) => !v.check.valid || !v.title);
+        if (failedSubtasks.length > 0 && !allowPendingConfirmation) {
+          res.status(400).json({
+            error: '立项子任务存在七要素缺失或校验错误，请补齐后再批准进入正式执行（或选择以「待确认」状态暂存）',
+            subtaskErrors: failedSubtasks.map((f) => ({
+              index: f.idx,
+              title: f.title || `子任务 #${f.idx + 1}`,
+              missingFields: f.check.missingFields,
+              uncertainFields: f.check.uncertainFields,
+              validationErrors: f.title ? f.check.validationErrors : ['子任务标题不能为空', ...f.check.validationErrors],
+            })),
+          });
+          return;
+        }
+
+        db.upsertProject(prospectiveProject);
+
+        // Persist traceable discovery evidence record linked to the new project
+        const evId = `EV-${300 + db.getEvidence().length + 1}`;
+        const discoveryEvidence: Evidence = {
+          id: evId,
+          type: '原始信号',
+          title: `AI 发现立项证据链归档：${disc.id}`,
+          summary: `${disc.evidenceSummary}（关联信号：${disc.relatedSignalIds.join(', ') || '无'}；关联任务：${disc.relatedWorkItemIds.join(', ') || '无'}；反证提示：${disc.counterEvidenceDetail || '无'}）`,
+          sourceSystem: (disc.sourceSystems?.[0] as Evidence['sourceSystem']) || '人工提交',
+          sourceExternalId: disc.id,
+          createdAt: ts,
+          createdBy: req.auth!.user.name,
+          relatedProjectId: prjId,
+          relatedDiscoveryId: disc.id,
+        };
+        db.upsertEvidence(discoveryEvidence);
+
+        const existingItems = db.getWorkItems();
+        const createdItems: WorkItem[] = subtaskValidations.map(({ st, check }, idx) => {
+          const wiStatus: WorkItemStatus = check.valid ? '待开始' : '待确认';
+          const wi: WorkItem = {
+            id: `WI-${1015 + existingItems.length + idx}`,
+            title: String(st.title || '').trim(),
+            description: `由 AI 工作发现 ${disc.id} 经 ${req.auth!.user.name} 审批立项（${prjId}）后生成的协同子任务。`,
+            sourceSystem: '人工提交',
+            sourceExternalId: `${disc.id}-SUB-${idx + 1}`,
+            objective: String(st.objective || '').trim(),
+            ownerId: String(st.ownerId || ''),
+            assigneeType: st.assigneeType || 'human',
+            assigneeId: String(st.assigneeId || st.ownerId || ''),
+            departmentId: String(st.departmentId || projectDeptId),
+            startDate: String(st.startDate || (check.valid ? projectStartDate : '')),
+            dueDate: String(st.dueDate || ''),
+            priority: (draft.priority || disc.priority) as Priority,
+            acceptanceCriteria: String(st.acceptanceCriteria || '').trim(),
+            projectId: prjId,
+            status: wiStatus,
+            complexity: '中',
+            effortPoints: 5,
+            businessValueCategory: '客户留存',
+            subtasks: [],
+            comments: [],
+            attachments: [],
+            evidenceIds: [evId],
+            lastUpdatedAt: ts,
+          };
+          db.upsertWorkItem(wi);
+          return wi;
+        });
+
+        // Create sequential dependency edges between generated subtasks
+        for (let i = 0; i < createdItems.length - 1; i++) {
+          db.upsertDependency({
+            id: `dep-${prjId}-${i + 1}`,
+            fromWorkItemId: createdItems[i].id,
+            toWorkItemId: createdItems[i + 1].id,
+            type: 'blocks',
+            note: `立项 ${prjId} 协同顺序依赖`,
+          });
+        }
+
+        const decisionNote = `${req.auth!.user.name} 人工审批通过立项 ${prjId} 并生成 ${createdItems.length} 项子任务`;
         db.upsertDiscovery({
           ...disc,
           status: '已批准',
           createdProjectId: prjId,
-          decisionNote: `${req.auth!.user.name} 批准立项 ${prjId} 并生成 ${createdItems.length} 项子任务`,
+          decisionNote,
         });
+
+        resolveDiscoveryApprovals(disc.id, '已批准', req.auth!.user.id, decisionNote, ts);
 
         security.recordAudit({
           actorType: 'human',
@@ -495,11 +656,11 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
           entityId: prjId,
           action: '批准 AI 工作发现并立项',
           result: '成功',
-          detail: `批准 ${disc.id} 创建项目「${newProject.name}」及 ${createdItems.length} 项子任务。`,
+          detail: `批准 ${disc.id} 创建项目「${prospectiveProject.name}」及 ${createdItems.length} 项子任务（证据归档 ${evId}）。`,
           sourceRef: disc.id,
         });
 
-        res.status(201).json({ project: newProject, workItems: createdItems });
+        res.status(201).json({ project: prospectiveProject, workItems: createdItems, evidence: discoveryEvidence });
       } catch (err) {
         handleRouteError(err, res);
       }
@@ -517,43 +678,121 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
           res.status(404).json({ error: '未找到工作发现' });
           return;
         }
+        if (disc.status !== '待评估') {
+          res.status(409).json({ error: `该工作发现当前状态为「${disc.status}」，不可重复审批建单` });
+          return;
+        }
+
+        const baseDraft = disc.suggestedWorkItemDraft;
+        const incoming = (req.body?.draft || req.body || {}) as Record<string, unknown>;
+        const allowPendingConfirmation = Boolean(req.body?.allowPendingConfirmation);
+        const users = db.getUsers();
+        const projects = db.getProjects();
+
+        // Merge human-confirmed fields over draft WITHOUT fabricating missing 7 elements
+        const title = String(incoming.title ?? baseDraft?.title ?? disc.title).trim();
+        const objective = String(incoming.objective ?? baseDraft?.objective ?? '').trim();
+        const ownerId = String(incoming.ownerId ?? baseDraft?.ownerId ?? '').trim();
+        const startDate = String(incoming.startDate ?? baseDraft?.startDate ?? '').trim();
+        const dueDate = String(incoming.dueDate ?? baseDraft?.dueDate ?? '').trim();
+        const priority = String(incoming.priority ?? baseDraft?.priority ?? disc.priority) as Priority;
+        const acceptanceCriteria = String(
+          incoming.acceptanceCriteria ?? baseDraft?.acceptanceCriteria ?? ''
+        ).trim();
+        const projectIdRaw =
+          incoming.projectId !== undefined ? incoming.projectId : baseDraft?.projectId ?? null;
+        const projectId = projectIdRaw ? String(projectIdRaw).trim() : null;
+
+        if (!title) {
+          res.status(400).json({ error: '任务标题不能为空' });
+          return;
+        }
+
+        const check = validateSevenElements(
+          {
+            objective,
+            ownerId,
+            startDate,
+            dueDate,
+            priority,
+            acceptanceCriteria,
+            projectId,
+          },
+          { users, projects }
+        );
+
+        if (!check.valid && !allowPendingConfirmation) {
+          res.status(400).json({
+            error: '审批建单前须补齐严格七要素（禁止静默编造负责人、日期、交付标准或默认项目）；可补全后再批准或勾选先建为「待确认」',
+            missingFields: check.missingFields,
+            uncertainFields: check.uncertainFields,
+            validationErrors: check.validationErrors,
+          });
+          return;
+        }
+
+        const owner = users.find((u) => u.id === ownerId);
+        const departmentId = String(
+          incoming.departmentId || baseDraft?.departmentId || owner?.departmentId || req.auth!.user.departmentId
+        );
         const ts = nowTimestamp();
-        const draft = disc.suggestedWorkItemDraft;
         const wiId = `WI-${1015 + db.getWorkItems().length}`;
-        const defaultProjectId = draft?.projectId || db.getProjects()[0]?.id || null;
+        const evId = `EV-${300 + db.getEvidence().length + 1}`;
+        const wiStatus: WorkItemStatus = check.valid ? '待开始' : '待确认';
+
+        const discoveryEvidence: Evidence = {
+          id: evId,
+          type: '原始信号',
+          title: `AI 发现转任务证据链：${disc.id}`,
+          summary: `${disc.evidenceSummary}（关联信号：${disc.relatedSignalIds.join(', ') || '无'}；反证提示：${disc.counterEvidenceDetail || '无'}）`,
+          sourceSystem: (disc.sourceSystems?.[0] as Evidence['sourceSystem']) || '人工提交',
+          sourceExternalId: disc.id,
+          createdAt: ts,
+          createdBy: req.auth!.user.name,
+          relatedWorkItemId: wiId,
+          relatedProjectId: projectId || undefined,
+          relatedDiscoveryId: disc.id,
+        };
+        db.upsertEvidence(discoveryEvidence);
+
         const wi: WorkItem = {
           id: wiId,
-          title: draft?.title || disc.title,
-          description: `由 AI 发现 ${disc.id} 批准创建的正式工作事项。\n${disc.problemSummary}`,
+          title,
+          description: `由 AI 发现 ${disc.id} 经 ${req.auth!.user.name} 人工审批创建的工作事项。\n${disc.problemSummary}`,
           sourceSystem: '人工提交',
           sourceExternalId: disc.id,
-          objective: draft?.objective || disc.suggestedActionLabel,
-          ownerId: draft?.ownerId || req.auth!.user.id,
-          assigneeType: draft?.assigneeType || 'human',
-          assigneeId: draft?.assigneeId || req.auth!.user.id,
-          departmentId: draft?.departmentId || req.auth!.user.departmentId,
-          startDate: draft?.startDate || todayIso(),
-          dueDate: draft?.dueDate || todayIso(),
-          priority: (draft?.priority || disc.priority) as Priority,
-          acceptanceCriteria: draft?.acceptanceCriteria || '完成问题闭环并附验收证据。',
-          projectId: defaultProjectId,
-          status: '待开始',
-          complexity: '中',
+          objective,
+          ownerId,
+          assigneeType: (incoming.assigneeType as 'human' | 'agent') || baseDraft?.assigneeType || 'human',
+          assigneeId: String(incoming.assigneeId || baseDraft?.assigneeId || ownerId),
+          departmentId,
+          startDate,
+          dueDate,
+          priority,
+          acceptanceCriteria,
+          projectId,
+          status: wiStatus,
+          complexity: priority === 'P0' ? '高' : '中',
           effortPoints: 5,
           businessValueCategory: '研发效能',
           subtasks: [],
           comments: [],
           attachments: [],
-          evidenceIds: [],
+          evidenceIds: [evId],
           lastUpdatedAt: ts,
         };
         db.upsertWorkItem(wi);
+
+        const decisionNote = `${req.auth!.user.name} 人工审批转为任务 ${wiId}（状态：${wiStatus}）`;
         db.upsertDiscovery({
           ...disc,
           status: '已批准',
           createdWorkItemId: wiId,
-          decisionNote: `${req.auth!.user.name} 批准转为任务 ${wiId}`,
+          decisionNote,
         });
+
+        resolveDiscoveryApprovals(disc.id, '已批准', req.auth!.user.id, decisionNote, ts);
+
         security.recordAudit({
           actorType: 'human',
           actorId: req.auth!.user.id,
@@ -563,7 +802,8 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
           entityId: wiId,
           action: '批准 AI 发现创建任务',
           result: '成功',
-          detail: `基于 ${disc.id} 创建任务 ${wiId}。`,
+          detail: `基于 ${disc.id} 人工审批创建任务 ${wiId}（状态：${wiStatus}，挂载证据 ${evId}）。`,
+          sourceRef: disc.id,
         });
         res.status(201).json(wi);
       } catch (err) {
@@ -572,20 +812,122 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
     }
   );
 
-  router.post('/discoveries/:id/ignore', security.requireAuth, (req, res) => {
-    const disc = db.getDiscoveries().find((d) => d.id === req.params.id);
-    if (!disc) {
-      res.status(404).json({ error: '未找到工作发现' });
-      return;
+  router.post(
+    '/discoveries/:id/link-existing',
+    security.requireAuth,
+    security.requirePermission('discovery:approve'),
+    (req, res) => {
+      try {
+        const disc = db.getDiscoveries().find((d) => d.id === req.params.id);
+        if (!disc) {
+          res.status(404).json({ error: '未找到工作发现' });
+          return;
+        }
+        if (disc.status !== '待评估') {
+          res.status(409).json({ error: `该工作发现当前状态为「${disc.status}」，不可重复关联处置` });
+          return;
+        }
+        const targetWorkItemId = String(req.body?.workItemId || '').trim();
+        const note = String(req.body?.note || '人工审批归并至既有工作事项持续跟踪').trim();
+        const targetWi = db.getWorkItems().find((w) => w.id === targetWorkItemId);
+        if (!targetWi) {
+          res.status(404).json({ error: '未找到目标关联工作事项' });
+          return;
+        }
+
+        const ts = nowTimestamp();
+        const evId = `EV-${300 + db.getEvidence().length + 1}`;
+        const linkedEvidence: Evidence = {
+          id: evId,
+          type: '原始信号',
+          title: `AI 发现归并证据链：${disc.id} → ${targetWi.id}`,
+          summary: `${disc.title}｜${disc.evidenceSummary}｜备注：${note}`,
+          sourceSystem: (disc.sourceSystems?.[0] as Evidence['sourceSystem']) || '人工提交',
+          sourceExternalId: disc.id,
+          createdAt: ts,
+          createdBy: req.auth!.user.name,
+          relatedWorkItemId: targetWi.id,
+          relatedProjectId: targetWi.projectId || undefined,
+          relatedDiscoveryId: disc.id,
+        };
+        db.upsertEvidence(linkedEvidence);
+
+        const updatedWi: WorkItem = {
+          ...targetWi,
+          evidenceIds: Array.from(new Set([...targetWi.evidenceIds, evId])),
+          lastUpdatedAt: ts,
+        };
+        db.upsertWorkItem(updatedWi);
+
+        const decisionNote = `${req.auth!.user.name} 人工审批关联至既有任务 ${targetWi.id}（挂载证据 ${evId}）：${note}`;
+        const updatedDisc = {
+          ...disc,
+          status: '已批准' as const,
+          linkedWorkItemId: targetWi.id,
+          relatedWorkItemIds: Array.from(new Set([...disc.relatedWorkItemIds, targetWi.id])),
+          decisionNote,
+        };
+        db.upsertDiscovery(updatedDisc);
+
+        resolveDiscoveryApprovals(disc.id, '已批准', req.auth!.user.id, decisionNote, ts);
+
+        security.recordAudit({
+          actorType: 'human',
+          actorId: req.auth!.user.id,
+          actorName: req.auth!.user.name,
+          category: '审批验收',
+          entityType: 'Discovery',
+          entityId: disc.id,
+          action: '批准 AI 发现关联既有任务',
+          result: '成功',
+          detail: `将 ${disc.id} 归并关联至 ${targetWi.id} 并挂载证据 ${evId}。`,
+          sourceRef: targetWi.id,
+        });
+
+        res.json({ discovery: updatedDisc, workItem: updatedWi, evidence: linkedEvidence });
+      } catch (err) {
+        handleRouteError(err, res);
+      }
     }
-    const updated = {
-      ...disc,
-      status: '已忽略' as const,
-      decisionNote: `${req.auth!.user.name} 忽略：${req.body?.reason || '暂不立项'}`,
-    };
-    db.upsertDiscovery(updated);
-    res.json(updated);
-  });
+  );
+
+  router.post(
+    '/discoveries/:id/ignore',
+    security.requireAuth,
+    security.requirePermission('discovery:approve'),
+    (req, res) => {
+      const disc = db.getDiscoveries().find((d) => d.id === req.params.id);
+      if (!disc) {
+        res.status(404).json({ error: '未找到工作发现' });
+        return;
+      }
+      if (disc.status !== '待评估') {
+        res.status(409).json({ error: `该工作发现当前状态为「${disc.status}」，不可重复忽略` });
+        return;
+      }
+      const ts = nowTimestamp();
+      const reason = String(req.body?.reason || '经人工评估暂不立项').trim();
+      const updated = {
+        ...disc,
+        status: '已忽略' as const,
+        decisionNote: `${req.auth!.user.name} 驳回/忽略：${reason}`,
+      };
+      db.upsertDiscovery(updated);
+      resolveDiscoveryApprovals(disc.id, '已驳回', req.auth!.user.id, reason, ts);
+      security.recordAudit({
+        actorType: 'human',
+        actorId: req.auth!.user.id,
+        actorName: req.auth!.user.name,
+        category: '审批验收',
+        entityType: 'Discovery',
+        entityId: disc.id,
+        action: '驳回/忽略 AI 工作发现',
+        result: '成功',
+        detail: `${req.auth!.user.name} 驳回 ${disc.id}：${reason}`,
+      });
+      res.json(updated);
+    }
+  );
 
   // ---- Projects ----
   router.post(

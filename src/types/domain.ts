@@ -478,6 +478,27 @@ export interface MetricDefinition {
   caveat: string;
 }
 
+export interface DiscoveryEvidenceItem {
+  kind: 'signal' | 'work_item' | 'dependency' | 'evidence';
+  id: string;
+  sourceSystem: string;
+  sourceExternalId?: string;
+  title: string;
+  excerpt: string;
+  status?: string;
+  timestamp?: string;
+}
+
+export interface DiscoveryFactVerification {
+  verifiedSignalCount: number;
+  verifiedWorkItemCount: number;
+  verifiedDependencyCount: number;
+  distinctSourceCount: number;
+  strippedHallucinatedIds: string[];
+  analyzedAt: string;
+  modelUsed?: string;
+}
+
 export interface WorkDiscovery {
   id: string;
   category:
@@ -490,6 +511,10 @@ export interface WorkDiscovery {
   problemSummary: string;
   relatedSignalIds: string[];
   relatedWorkItemIds: string[];
+  relatedDependencyIds?: string[];
+  sourceSystems?: string[];
+  evidenceChain?: DiscoveryEvidenceItem[];
+  factVerification?: DiscoveryFactVerification;
   evidenceSummary: string;
   aiReasoning: string;
   suggestedActionType: '创建项目' | '创建任务' | '关联现有工作';
@@ -501,6 +526,8 @@ export interface WorkDiscovery {
     departmentId: string;
     ownerId: string;
     priority: Priority;
+    startDate?: string;
+    endDate?: string;
     subtasks: {
       title: string;
       objective: string;
@@ -535,6 +562,7 @@ export interface WorkDiscovery {
   createdAt: string;
   createdProjectId?: string;
   createdWorkItemId?: string;
+  linkedWorkItemId?: string;
   decisionNote?: string;
 }
 

@@ -1,17 +1,20 @@
 import {
-  AlertTriangle,
   ArrowRight,
   CheckCircle2,
   Compass,
   Edit3,
   FileSearch,
+  GitBranch,
+  Layers,
   Link2,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   XCircle,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
+import { Priority } from '../../types/domain';
 import { PriorityText } from '../shared/StatusLabels';
 
 export function DiscoveryView() {
@@ -20,8 +23,10 @@ export function DiscoveryView() {
     signals,
     workItems,
     projects,
+    dependencies,
     users,
     agents,
+    permissions,
     selectedDiscoveryId,
     navigate,
     approveDiscoveryCreateProject,
@@ -32,6 +37,8 @@ export function DiscoveryView() {
     busyAction,
   } = useAppStore();
 
+  const canApproveDiscovery = permissions.includes('discovery:approve');
+
   const [statusFilter, setStatusFilter] = useState<'全部' | '待评估' | '已批准' | '已忽略'>('全部');
   const [editingDraft, setEditingDraft] = useState(false);
   const [projectName, setProjectName] = useState('');
@@ -40,6 +47,18 @@ export function DiscoveryView() {
   const [ignoreReason, setIgnoreReason] = useState('');
   const [showIgnoreInput, setShowIgnoreInput] = useState(false);
 
+  // Human 7-element confirmation drawer before approving a single WorkItem
+  const [showTaskApprovalForm, setShowTaskApprovalForm] = useState(false);
+  const [taskTitle, setTaskTitle] = useState('');
+  const [taskObjective, setTaskObjective] = useState('');
+  const [taskOwnerId, setTaskOwnerId] = useState('');
+  const [taskStartDate, setTaskStartDate] = useState('');
+  const [taskDueDate, setTaskDueDate] = useState('');
+  const [taskPriority, setTaskPriority] = useState<Priority>('P1');
+  const [taskProjectId, setTaskProjectId] = useState('');
+  const [taskAcceptance, setTaskAcceptance] = useState('');
+  const [allowPendingConfirm, setAllowPendingConfirm] = useState(false);
+
   const filtered = discoveries.filter((d) => (statusFilter === '全部' ? true : d.status === statusFilter));
   const activeDisc = discoveries.find((d) => d.id === selectedDiscoveryId) || filtered[0] || discoveries[0] || null;
 
@@ -47,21 +66,63 @@ export function DiscoveryView() {
     if (!activeDisc) return;
     setEditingDraft(false);
     setShowIgnoreInput(false);
+    setShowTaskApprovalForm(false);
     setIgnoreReason('');
+    setAllowPendingConfirm(false);
+
     if (activeDisc.suggestedProjectDraft) {
       setProjectName(activeDisc.suggestedProjectDraft.name);
       setProjectObj(activeDisc.suggestedProjectDraft.objective);
     }
+
+    const wd = activeDisc.suggestedWorkItemDraft;
+    setTaskTitle(wd?.title || activeDisc.title);
+    setTaskObjective(wd?.objective || activeDisc.problemSummary);
+    setTaskOwnerId(wd?.ownerId || '');
+    setTaskStartDate(wd?.startDate || '');
+    setTaskDueDate(wd?.dueDate || '');
+    setTaskPriority((wd?.priority || activeDisc.priority) as Priority);
+    setTaskProjectId(wd?.projectId || '');
+    setTaskAcceptance(wd?.acceptanceCriteria || '');
   }, [activeDisc?.id]);
 
   const handleApproveProject = () => {
     if (!activeDisc || !activeDisc.suggestedProjectDraft) return;
-    approveDiscoveryCreateProject(activeDisc.id, {
+    void approveDiscoveryCreateProject(activeDisc.id, {
       ...activeDisc.suggestedProjectDraft,
       name: projectName.trim() || activeDisc.suggestedProjectDraft.name,
       objective: projectObj.trim() || activeDisc.suggestedProjectDraft.objective,
     });
   };
+
+  const handleApproveSingleTask = async () => {
+    if (!activeDisc) return;
+    const created = await approveDiscoveryCreateTask(
+      activeDisc.id,
+      {
+        title: taskTitle.trim(),
+        objective: taskObjective.trim(),
+        ownerId: taskOwnerId,
+        assigneeType: 'human',
+        assigneeId: taskOwnerId,
+        startDate: taskStartDate,
+        dueDate: taskDueDate,
+        priority: taskPriority,
+        projectId: taskProjectId || null,
+        acceptanceCriteria: taskAcceptance.trim(),
+      },
+      allowPendingConfirm
+    );
+    if (created) {
+      setShowTaskApprovalForm(false);
+    }
+  };
+
+  const linkedDeps = activeDisc
+    ? (activeDisc.relatedDependencyIds || [])
+        .map((id) => dependencies.find((dep) => dep.id === id))
+        .filter((d): d is NonNullable<typeof d> => Boolean(d))
+    : [];
 
   return (
     <div className="space-y-5">
@@ -69,7 +130,7 @@ export function DiscoveryView() {
         <div>
           <h1 className="text-xl font-semibold text-slate-900 tracking-tight">AI 工作发现中心 Work Discovery</h1>
           <p className="text-xs text-slate-500 mt-1">
-            AI 持续关联收件箱信号与现有任务，主动识别共性问题、潜在项目与依赖风险 · 所有建议均附证据与反证，须人工审批生效
+            基于真实数据库中的多源信号、工作事项与任务依赖图谱执行关联分析与重复问题识别 · 所有建议均附可核验证据链与反证提示，须人工审批生效
           </p>
         </div>
 
@@ -81,7 +142,7 @@ export function DiscoveryView() {
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-300 rounded-md whitespace-nowrap"
           >
             <Sparkles className="w-3.5 h-3.5" />
-            <span>{busyAction === 'synthesize-discoveries' ? '主 Agent 实时聚类中...' : 'AI 实时聚类新发现'}</span>
+            <span>{busyAction === 'synthesize-discoveries' ? '主 Agent 真实库内分析中...' : 'AI 实时聚类新发现'}</span>
           </button>
           <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
             {(['全部', '待评估', '已批准', '已忽略'] as const).map((tab) => (
@@ -114,14 +175,21 @@ export function DiscoveryView() {
                 }`}
               >
                 <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
-                  <span className="font-mono">{d.id} · {d.category}</span>
+                  <span className="font-mono">
+                    {d.id} · {d.category}
+                  </span>
                   <PriorityText priority={d.priority} />
                 </div>
                 <div className="text-sm font-medium text-slate-900 leading-snug">{d.title}</div>
+                {d.sourceSystems && d.sourceSystems.length > 0 && (
+                  <div className="text-[11px] text-slate-500 truncate">
+                    多源关联：{d.sourceSystems.join(' · ')}
+                  </div>
+                )}
                 <div className="flex items-center justify-between text-[11px] pt-1">
                   <span className="font-mono text-slate-500">
                     置信度 {Math.round(d.confidence * 100)}%
-                    {d.hasCounterEvidence && <span className="text-amber-700 ml-1.5">· 含反对证据</span>}
+                    {d.hasCounterEvidence && <span className="text-amber-700 ml-1.5">· 含反证提示</span>}
                   </span>
                   <span
                     className={
@@ -168,14 +236,45 @@ export function DiscoveryView() {
                 <h2 className="text-base font-semibold text-slate-900">{activeDisc.title}</h2>
                 <p className="text-xs text-slate-700 leading-relaxed">{activeDisc.problemSummary}</p>
 
-                <div className="text-xs text-slate-500 pt-1">
-                  影响范围：<strong className="text-slate-800">{activeDisc.impactScope}</strong>
-                  <span className="mx-2 text-slate-300">·</span>
-                  发现时间：<span className="font-mono">{activeDisc.createdAt}</span>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 pt-1">
+                  <span>
+                    影响范围：<strong className="text-slate-800">{activeDisc.impactScope}</strong>
+                  </span>
+                  <span className="text-slate-300">·</span>
+                  <span>
+                    发现时间：<span className="font-mono">{activeDisc.createdAt}</span>
+                  </span>
+                  {activeDisc.sourceSystems && activeDisc.sourceSystems.length > 0 && (
+                    <>
+                      <span className="text-slate-300">·</span>
+                      <span className="inline-flex items-center gap-1 text-slate-700">
+                        <Layers className="w-3.5 h-3.5 text-indigo-500" />
+                        关联来源：{activeDisc.sourceSystems.join(' / ')}
+                      </span>
+                    </>
+                  )}
                 </div>
+
+                {activeDisc.factVerification && (
+                  <div className="p-2.5 bg-emerald-50/70 border border-emerald-200/80 rounded-md text-[11px] text-emerald-950 flex flex-wrap items-center gap-2">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                    <span className="font-medium">真实数据库事实核验通过：</span>
+                    <span className="font-mono">
+                      已核验 {activeDisc.factVerification.verifiedSignalCount} 条信号 ·{' '}
+                      {activeDisc.factVerification.verifiedWorkItemCount} 项任务 ·{' '}
+                      {activeDisc.factVerification.verifiedDependencyCount} 条依赖 ·{' '}
+                      {activeDisc.factVerification.distinctSourceCount} 个渠道
+                    </span>
+                    {activeDisc.factVerification.strippedHallucinatedIds.length > 0 && (
+                      <span className="text-amber-800">
+                        （已自动剔除 {activeDisc.factVerification.strippedHallucinatedIds.length} 个未命中库内记录的引用）
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
 
-              {/* Counter-evidence Disclosure (Critical Principle: Do not treat AI as blind fact) */}
+              {/* Reasoning & Counter-evidence Disclosure */}
               <div className="p-5 space-y-3">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="p-3.5 bg-slate-50 border border-slate-200/80 rounded-md space-y-1.5">
@@ -203,7 +302,7 @@ export function DiscoveryView() {
                   />
                   <div>
                     <div className="font-semibold mb-0.5">
-                      是否存在反对证据：{activeDisc.hasCounterEvidence ? '存在部分反对证据（请人工审慎评估）' : '暂未检索到明确反对证据'}
+                      反证与边界核查：{activeDisc.hasCounterEvidence ? '存在反证或边界限制（请人工审慎评估）' : '库内暂未检索到明确反对记录'}
                     </div>
                     {activeDisc.counterEvidenceDetail && (
                       <div className="leading-relaxed">{activeDisc.counterEvidenceDetail}</div>
@@ -212,10 +311,55 @@ export function DiscoveryView() {
                 </div>
               </div>
 
-              {/* Linked Sources & Existing WorkItems */}
-              <div className="p-5 space-y-3">
-                <div className="text-xs font-semibold text-slate-900">关联原始信号与现有工作（点击溯源）</div>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {/* Structured Verifiable Evidence Chain + Linked Dependencies */}
+              <div className="p-5 space-y-4">
+                <div className="text-xs font-semibold text-slate-900">
+                  可追溯证据链（均来自真实数据库记录，点击可溯源）
+                </div>
+
+                {activeDisc.evidenceChain && activeDisc.evidenceChain.length > 0 && (
+                  <div className="space-y-2">
+                    {activeDisc.evidenceChain.map((node, idx) => {
+                      const canJumpSignal = node.kind === 'signal';
+                      const canJumpWorkItem = node.kind === 'work_item';
+                      const kindLabel =
+                        node.kind === 'signal'
+                          ? '原始信号'
+                          : node.kind === 'work_item'
+                            ? '库内任务'
+                            : node.kind === 'dependency'
+                              ? '依赖链路'
+                              : '归档证据';
+                      return (
+                        <div
+                          key={`${node.kind}-${node.id}-${idx}`}
+                          onClick={() => {
+                            if (canJumpSignal) navigate('inbox', { signalId: node.id });
+                            else if (canJumpWorkItem) navigate('workitems', { workItemId: node.id });
+                          }}
+                          className={`p-2.5 rounded border border-slate-200 text-xs space-y-1 ${
+                            canJumpSignal || canJumpWorkItem ? 'cursor-pointer hover:bg-slate-50' : 'bg-slate-50/50'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                            <span className="font-mono">
+                              [{kindLabel}] {node.id} · {node.sourceSystem}
+                              {node.sourceExternalId ? ` (${node.sourceExternalId})` : ''}
+                            </span>
+                            <span>
+                              {node.status ? `${node.status}` : ''}
+                              {node.timestamp ? ` · ${node.timestamp}` : ''}
+                            </span>
+                          </div>
+                          <div className="font-medium text-slate-900">{node.title}</div>
+                          {node.excerpt && <div className="text-[11px] text-slate-600">{node.excerpt}</div>}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
                   <div className="space-y-1.5">
                     <div className="text-[11px] text-slate-400">关联收件箱信号 ({activeDisc.relatedSignalIds.length})</div>
                     {activeDisc.relatedSignalIds.map((sid) => {
@@ -255,6 +399,33 @@ export function DiscoveryView() {
                     })}
                   </div>
                 </div>
+
+                {linkedDeps.length > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="text-[11px] text-slate-400 flex items-center gap-1">
+                      <GitBranch className="w-3 h-3" />
+                      关联任务依赖关系 ({linkedDeps.length})
+                    </div>
+                    <div className="space-y-1.5">
+                      {linkedDeps.map((dep) => {
+                        const fromWi = workItems.find((w) => w.id === dep.fromWorkItemId);
+                        const toWi = workItems.find((w) => w.id === dep.toWorkItemId);
+                        return (
+                          <div
+                            key={dep.id}
+                            className="p-2.5 rounded border border-slate-200 bg-slate-50/70 text-xs flex flex-wrap items-center justify-between gap-2"
+                          >
+                            <span className="font-mono text-slate-800">
+                              {dep.fromWorkItemId}（{fromWi?.status || '未知'}） → [{dep.type}] → {dep.toWorkItemId}（
+                              {toWi?.status || '未知'}）
+                            </span>
+                            {dep.note && <span className="text-[11px] text-slate-500">{dep.note}</span>}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Proposed Action Blueprint & Human Approval Controls */}
@@ -263,19 +434,19 @@ export function DiscoveryView() {
                   <div className="text-xs font-semibold text-slate-900">
                     AI 建议行动：{activeDisc.suggestedActionLabel}
                   </div>
-                  {activeDisc.status === '待评估' && activeDisc.suggestedProjectDraft && (
+                  {activeDisc.status === '待评估' && activeDisc.suggestedProjectDraft && canApproveDiscovery && (
                     <button
                       type="button"
                       onClick={() => setEditingDraft(!editingDraft)}
                       className="inline-flex items-center gap-1 text-xs text-blue-600 hover:underline"
                     >
                       <Edit3 className="w-3.5 h-3.5" />
-                      {editingDraft ? '收起修改' : '修改建议方案'}
+                      {editingDraft ? '收起修改' : '修改立项方案'}
                     </button>
                   )}
                 </div>
 
-                {/* Project Proposal Preview / Editor (Flow B) */}
+                {/* Project Proposal Preview / Editor */}
                 {activeDisc.suggestedProjectDraft && (
                   <div className="bg-white border border-slate-200 rounded-md p-4 space-y-3">
                     {editingDraft ? (
@@ -300,14 +471,18 @@ export function DiscoveryView() {
                       </div>
                     ) : (
                       <div>
-                        <div className="text-sm font-semibold text-slate-900">{projectName || activeDisc.suggestedProjectDraft.name}</div>
-                        <div className="text-xs text-slate-600 mt-1">{projectObj || activeDisc.suggestedProjectDraft.objective}</div>
+                        <div className="text-sm font-semibold text-slate-900">
+                          {projectName || activeDisc.suggestedProjectDraft.name}
+                        </div>
+                        <div className="text-xs text-slate-600 mt-1">
+                          {projectObj || activeDisc.suggestedProjectDraft.objective}
+                        </div>
                       </div>
                     )}
 
                     <div className="pt-2 border-t border-slate-100 space-y-2">
                       <div className="text-[11px] font-medium text-slate-500">
-                        批准后将自动生成的协同子任务（含前置依赖链路）：
+                        人工审批通过后将生成的协同子任务（服务端将逐项校验严格七要素并建立前置依赖）：
                       </div>
                       {activeDisc.suggestedProjectDraft.subtasks.map((st, idx) => {
                         const assigneeName =
@@ -321,7 +496,7 @@ export function DiscoveryView() {
                                 0{idx + 1}. {st.title}
                               </span>
                               <span className="font-mono text-[11px] text-slate-500 shrink-0">
-                                {assigneeName} · 截止 {st.dueDate}
+                                {assigneeName || '待指定'} · 截止 {st.dueDate || '待定'}
                               </span>
                             </div>
                             <div className="text-[11px] text-slate-500 mt-1">交付标准：{st.acceptanceCriteria}</div>
@@ -336,7 +511,7 @@ export function DiscoveryView() {
                 {activeDisc.status !== '待评估' ? (
                   <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-md flex flex-wrap items-center justify-between gap-3">
                     <div className="text-xs text-emerald-950">
-                      <strong>人工处置记录：</strong>
+                      <strong>人工审批处置记录：</strong>
                       {activeDisc.decisionNote}
                     </div>
                     {activeDisc.createdProjectId && (
@@ -345,55 +520,185 @@ export function DiscoveryView() {
                         onClick={() => navigate('projects', { projectId: activeDisc.createdProjectId })}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md whitespace-nowrap"
                       >
-                        查看已创建的项目 {activeDisc.createdProjectId} 及自动生成的子任务
+                        查看已创建的项目 {activeDisc.createdProjectId}
                         <ArrowRight className="w-3.5 h-3.5" />
                       </button>
                     )}
-                    {activeDisc.createdWorkItemId && (
+                    {(activeDisc.createdWorkItemId || activeDisc.linkedWorkItemId) && (
                       <button
                         type="button"
-                        onClick={() => navigate('workitems', { workItemId: activeDisc.createdWorkItemId })}
+                        onClick={() =>
+                          navigate('workitems', {
+                            workItemId: activeDisc.createdWorkItemId || activeDisc.linkedWorkItemId,
+                          })
+                        }
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md whitespace-nowrap"
                       >
-                        查看已创建的任务 {activeDisc.createdWorkItemId}
+                        查看{activeDisc.createdWorkItemId ? '已创建' : '已关联'}的任务{' '}
+                        {activeDisc.createdWorkItemId || activeDisc.linkedWorkItemId}
                         <ArrowRight className="w-3.5 h-3.5" />
                       </button>
                     )}
                   </div>
                 ) : (
                   <div className="space-y-3">
+                    {!canApproveDiscovery && (
+                      <div className="p-2.5 bg-amber-50 border border-amber-200 rounded text-xs text-amber-900">
+                        当前账号不具备「AI 发现审批」权限，需由部门负责人或企业高管完成人工审批后方可创建项目或任务。
+                      </div>
+                    )}
+
                     <div className="flex flex-wrap items-center gap-2.5">
                       {activeDisc.suggestedProjectDraft && (
                         <button
                           type="button"
+                          disabled={!canApproveDiscovery}
                           onClick={handleApproveProject}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md"
+                          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 rounded-md"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          批准创建项目并生成子任务
+                          人工批准创建项目并生成子任务
                         </button>
                       )}
                       <button
                         type="button"
-                        onClick={() => approveDiscoveryCreateTask(activeDisc.id)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-md"
+                        disabled={!canApproveDiscovery}
+                        onClick={() => setShowTaskApprovalForm(!showTaskApprovalForm)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-md"
                       >
-                        创建单个任务
+                        {showTaskApprovalForm ? '收起建单审批表单' : '核对七要素并批准创建任务'}
                       </button>
                       <button
                         type="button"
+                        disabled={!canApproveDiscovery}
                         onClick={() => setShowIgnoreInput(!showIgnoreInput)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 rounded-md"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-50 rounded-md"
                       >
                         <XCircle className="w-3.5 h-3.5" />
-                        忽略建议
+                        驳回/忽略建议
                       </button>
                     </div>
+
+                    {/* 7-Element Human Confirmation Form before approving task creation */}
+                    {showTaskApprovalForm && (
+                      <div className="p-4 bg-white border border-blue-200 rounded-md space-y-3">
+                        <div className="text-xs font-semibold text-slate-900">
+                          人工审批建单 · 严格七要素确认（严禁系统自动编造缺失要素）
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                          <div className="md:col-span-2">
+                            <label className="block text-[11px] text-slate-500 mb-1">任务标题 *</label>
+                            <input
+                              value={taskTitle}
+                              onChange={(e) => setTaskTitle(e.target.value)}
+                              className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
+                            />
+                          </div>
+                          <div className="md:col-span-2">
+                            <label className="block text-[11px] text-slate-500 mb-1">① 明确目标 *</label>
+                            <textarea
+                              rows={2}
+                              value={taskObjective}
+                              onChange={(e) => setTaskObjective(e.target.value)}
+                              className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-500 mb-1">② 责任人 *</label>
+                            <select
+                              value={taskOwnerId}
+                              onChange={(e) => setTaskOwnerId(e.target.value)}
+                              className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                            >
+                              <option value="">-- 请人工指定责任人 --</option>
+                              {users.map((u) => (
+                                <option key={u.id} value={u.id}>
+                                  {u.name}（{u.title}）
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-500 mb-1">⑦ 归属项目 *</label>
+                            <select
+                              value={taskProjectId}
+                              onChange={(e) => setTaskProjectId(e.target.value)}
+                              className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                            >
+                              <option value="">-- 请人工选择归属项目 --</option>
+                              {projects.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  {p.id} · {p.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-500 mb-1">③ 开始时间 *</label>
+                            <input
+                              type="date"
+                              value={taskStartDate}
+                              onChange={(e) => setTaskStartDate(e.target.value)}
+                              className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-500 mb-1">④ 截止时间 *</label>
+                            <input
+                              type="date"
+                              value={taskDueDate}
+                              onChange={(e) => setTaskDueDate(e.target.value)}
+                              className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-500 mb-1">⑤ 优先级 *</label>
+                            <select
+                              value={taskPriority}
+                              onChange={(e) => setTaskPriority(e.target.value as Priority)}
+                              className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                            >
+                              {(['P0', 'P1', 'P2', 'P3'] as const).map((p) => (
+                                <option key={p} value={p}>
+                                  {p}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="md:col-span-2">
+                            <label className="block text-[11px] text-slate-500 mb-1">⑥ 交付验收标准 *</label>
+                            <input
+                              value={taskAcceptance}
+                              onChange={(e) => setTaskAcceptance(e.target.value)}
+                              placeholder="填写可客观核验的交付物与验收标准"
+                              className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
+                            />
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                          <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600">
+                            <input
+                              type="checkbox"
+                              checked={allowPendingConfirm}
+                              onChange={(e) => setAllowPendingConfirm(e.target.checked)}
+                            />
+                            信息暂不完整时允许先以「待确认」状态建单（不进入正式执行）
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => void handleApproveSingleTask()}
+                            className="px-3.5 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md"
+                          >
+                            确认审批并创建任务
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                     {/* Link to existing work option */}
                     <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200/70">
                       <Link2 className="w-3.5 h-3.5 text-slate-400" />
-                      <span className="text-xs text-slate-500">或直接关联至现有任务：</span>
+                      <span className="text-xs text-slate-500">或审批归并至现有任务（挂载证据链）：</span>
                       <select
                         value={linkWorkItemId}
                         onChange={(e) => setLinkWorkItemId(e.target.value)}
@@ -407,10 +712,13 @@ export function DiscoveryView() {
                       </select>
                       <button
                         type="button"
-                        onClick={() => approveDiscoveryLinkExisting(activeDisc.id, linkWorkItemId, '归并至既有任务跟踪')}
-                        className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded"
+                        disabled={!canApproveDiscovery || !linkWorkItemId}
+                        onClick={() =>
+                          void approveDiscoveryLinkExisting(activeDisc.id, linkWorkItemId, '归并至既有任务跟踪')
+                        }
+                        className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded"
                       >
-                        确认关联
+                        审批并关联证据
                       </button>
                     </div>
 
@@ -419,15 +727,15 @@ export function DiscoveryView() {
                         <input
                           value={ignoreReason}
                           onChange={(e) => setIgnoreReason(e.target.value)}
-                          placeholder="说明忽略此 AI 建议的原因（例如：已有其他专项覆盖）"
+                          placeholder="说明驳回/忽略此 AI 建议的原因（例如：已有其他专项覆盖）"
                           className="flex-1 px-3 py-1.5 text-xs border border-slate-300 rounded-md"
                         />
                         <button
                           type="button"
-                          onClick={() => ignoreDiscovery(activeDisc.id, ignoreReason)}
+                          onClick={() => void ignoreDiscovery(activeDisc.id, ignoreReason)}
                           className="px-3 py-1.5 text-xs font-medium text-white bg-slate-800 rounded-md"
                         >
-                          确认忽略
+                          确认驳回
                         </button>
                       </div>
                     )}

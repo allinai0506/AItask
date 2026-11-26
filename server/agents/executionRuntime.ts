@@ -1,4 +1,3 @@
-import { Schema, Type } from '@google/genai';
 import {
   Approval,
   Evidence,
@@ -15,6 +14,7 @@ import { EnterpriseLLMClient } from '../llm/llmClient';
 import { SecurityService } from '../security/auditAndRbac';
 import { validateSevenElements } from '../skills/sevenElements';
 import { DynamicPlanOutput, TaskSchedulingSkill } from '../skills/taskSchedulingSkill';
+import { WorkDiscoveryEngine } from './workDiscoveryEngine';
 
 const VALID_TRANSITIONS: Record<WorkItemStatus, WorkItemStatus[]> = {
   待确认: ['待开始', '已取消'],
@@ -27,60 +27,18 @@ const VALID_TRANSITIONS: Record<WorkItemStatus, WorkItemStatus[]> = {
   已取消: ['待确认', '待开始'],
 };
 
-const DISCOVERY_SCHEMA: Schema = {
-  type: Type.OBJECT,
-  properties: {
-    discoveries: {
-      type: Type.ARRAY,
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          category: {
-            type: Type.STRING,
-            description: '潜在专项项目 | 重复问题聚簇 | 关联需求发现 | 未解决问题识别 | 依赖与阻塞风险',
-          },
-          title: { type: Type.STRING },
-          problemSummary: { type: Type.STRING },
-          relatedSignalIds: { type: Type.ARRAY, items: { type: Type.STRING } },
-          relatedWorkItemIds: { type: Type.ARRAY, items: { type: Type.STRING } },
-          evidenceSummary: { type: Type.STRING },
-          aiReasoning: { type: Type.STRING },
-          suggestedActionType: { type: Type.STRING, description: '创建项目 | 创建任务 | 关联现有工作' },
-          suggestedActionLabel: { type: Type.STRING },
-          impactScope: { type: Type.STRING },
-          priority: { type: Type.STRING, description: 'P0 | P1 | P2 | P3' },
-          confidence: { type: Type.NUMBER },
-          hasCounterEvidence: { type: Type.BOOLEAN },
-          counterEvidenceDetail: { type: Type.STRING, nullable: true },
-        },
-        required: [
-          'category',
-          'title',
-          'problemSummary',
-          'relatedSignalIds',
-          'relatedWorkItemIds',
-          'evidenceSummary',
-          'aiReasoning',
-          'suggestedActionType',
-          'suggestedActionLabel',
-          'impactScope',
-          'priority',
-          'confidence',
-          'hasCounterEvidence',
-        ],
-      },
-    },
-  },
-  required: ['discoveries'],
-};
-
 export class ExecutionRuntimeAndMasterAgent {
+  private readonly discoveryEngine: WorkDiscoveryEngine;
+
   constructor(
     private readonly db: HAFlowDatabase,
     private readonly llm: EnterpriseLLMClient,
     private readonly schedulingSkill: TaskSchedulingSkill,
-    private readonly security: SecurityService
-  ) {}
+    private readonly security: SecurityService,
+    discoveryEngine?: WorkDiscoveryEngine
+  ) {
+    this.discoveryEngine = discoveryEngine || new WorkDiscoveryEngine(db, llm, security);
+  }
 
   public assertStatusTransition(workItem: WorkItem, nextStatus: WorkItemStatus) {
     if (workItem.status === nextStatus) return;
@@ -489,70 +447,7 @@ export class ExecutionRuntimeAndMasterAgent {
   }
 
   public async synthesizeDiscoveriesWithLLM(actorId: string, actorName: string): Promise<WorkDiscovery[]> {
-    const signals = this.db.getSignals();
-    const workItems = this.db.getWorkItems();
-    const existingDiscoveries = this.db.getDiscoveries();
-
-    const systemInstruction = `你是 HAFlow「全局调度主 Agent」，负责跨多源工作信号与现有工作事项主动进行工作发现（Work Discovery）。
-请分析下列真实库内信号与任务，识别 1~2 项高价值新发现（如重复问题聚簇、潜在专项项目、未解决问题或跨部门依赖阻塞风险），不要与已有发现重复。必须给出客观证据链、反证/风险提示和明确建议动作。`;
-
-    const userPrompt = `【当前库内信号】
-${signals.slice(0, 15).map((s) => `${s.id} [${s.sourceSystem}/${s.sourceExternalId}] ${s.title}: ${s.summary}`).join('\n')}
-
-【当前库内任务】
-${workItems.slice(0, 15).map((w) => `${w.id} [${w.status}/${w.priority}] ${w.title} (截止:${w.dueDate})`).join('\n')}
-
-【已有发现（避免重复）】
-${existingDiscoveries.map((d) => `${d.id}: ${d.title}`).join('\n')}`;
-
-    const llmRes = await this.llm.generateJson<{
-      discoveries: Omit<WorkDiscovery, 'id' | 'status' | 'createdAt'>[];
-    }>({
-      systemInstruction,
-      userPrompt,
-      responseSchema: DISCOVERY_SCHEMA,
-    });
-
-    const ts = nowTimestamp();
-    const created: WorkDiscovery[] = [];
-    for (const [idx, item] of (llmRes.data.discoveries || []).entries()) {
-      const id = `DISC-${Date.now().toString().slice(-4)}-${idx + 1}`;
-      const disc: WorkDiscovery = {
-        ...item,
-        id,
-        status: '待评估',
-        createdAt: ts,
-        aiReasoning: `${item.aiReasoning}（由全局调度主 Agent · ${llmRes.model} 实时聚类生成）`,
-        suggestedWorkItemDraft: {
-          title: item.title,
-          objective: item.problemSummary,
-          departmentId: 'dept-prod',
-          ownerId: actorId,
-          assigneeType: 'human',
-          assigneeId: actorId,
-          startDate: todayIso(),
-          dueDate: todayIso(),
-          priority: item.priority,
-          acceptanceCriteria: item.suggestedActionLabel,
-          projectId: this.db.getProjects()[0]?.id || null,
-        },
-      };
-      this.db.upsertDiscovery(disc);
-      created.push(disc);
-    }
-
-    this.security.recordAudit({
-      actorType: 'agent',
-      actorId: 'agt-master',
-      actorName: `Orchestrator 主 Agent (触发人:${actorName})`,
-      category: 'Agent执行',
-      entityType: 'Discovery',
-      entityId: created.map((c) => c.id).join(',') || 'NONE',
-      action: 'AI 主动工作发现聚类',
-      result: '成功',
-      detail: `使用 ${llmRes.model} 扫描 ${signals.length} 条信号与 ${workItems.length} 项任务，新生成 ${created.length} 条工作发现。`,
-    });
-
-    return created;
+    const result = await this.discoveryEngine.synthesizeDiscoveriesWithLLM(actorId, actorName);
+    return result.created;
   }
 }

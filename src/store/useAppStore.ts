@@ -195,7 +195,11 @@ export interface AppState {
       subtasks: NonNullable<WorkDiscovery['suggestedProjectDraft']>['subtasks'];
     }
   ) => Promise<Project | null>;
-  approveDiscoveryCreateTask: (discoveryId: string) => Promise<WorkItem | null>;
+  approveDiscoveryCreateTask: (
+    discoveryId: string,
+    draft?: Partial<NonNullable<WorkDiscovery['suggestedWorkItemDraft']>>,
+    allowPendingConfirmation?: boolean
+  ) => Promise<WorkItem | null>;
   approveDiscoveryLinkExisting: (discoveryId: string, targetWorkItemId: string, note: string) => Promise<void>;
   ignoreDiscovery: (discoveryId: string, reason: string) => Promise<void>;
 
@@ -569,10 +573,21 @@ export const useAppStore = create<AppState>()((set, get) => ({
   synthesizeDiscoveriesWithAI: async () => {
     set({ busyAction: 'synthesize-discoveries' });
     try {
-      const res = await apiRequest<{ created: WorkDiscovery[] }>('/discoveries/synthesize', { method: 'POST' });
+      const res = await apiRequest<{
+        created: WorkDiscovery[];
+        rejectedHallucinations?: Array<{ title: string; reason: string }>;
+        skippedDuplicates?: string[];
+      }>('/discoveries/synthesize', { method: 'POST' });
       await get().refreshBootstrap();
       if (res.created[0]) set({ selectedDiscoveryId: res.created[0].id });
-      get().showToast(`全局调度主 Agent 已实时聚类发现 ${res.created.length} 条新建议`, 'success');
+      const rejected = res.rejectedHallucinations?.length || 0;
+      const suffix = rejected > 0 ? `（已拦截 ${rejected} 条无事实依据建议）` : '';
+      get().showToast(
+        res.created.length > 0
+          ? `全局调度主 Agent 基于库内真实数据新发现 ${res.created.length} 条建议${suffix}`
+          : `已完成库内信号、任务与依赖分析，暂无新增未覆盖发现${suffix}`,
+        'success'
+      );
     } catch (err) {
       get().showToast(errText(err), 'warning');
     } finally {
@@ -595,11 +610,14 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
   },
 
-  approveDiscoveryCreateTask: async (discoveryId) => {
+  approveDiscoveryCreateTask: async (discoveryId, draft, allowPendingConfirmation) => {
     try {
-      const wi = await apiRequest<WorkItem>(`/discoveries/${discoveryId}/approve-task`, { method: 'POST' });
+      const wi = await apiRequest<WorkItem>(`/discoveries/${discoveryId}/approve-task`, {
+        method: 'POST',
+        body: { draft, allowPendingConfirmation: Boolean(allowPendingConfirmation) },
+      });
       await get().refreshBootstrap();
-      get().showToast(`已根据 AI 发现创建任务 ${wi.id}`, 'success');
+      get().showToast(`已人工审批创建任务 ${wi.id}（状态：${wi.status}）`, 'success');
       return wi;
     } catch (err) {
       get().showToast(errText(err), 'warning');
@@ -607,11 +625,14 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
   },
 
-  approveDiscoveryLinkExisting: async (discoveryId, _targetWorkItemId, note) => {
+  approveDiscoveryLinkExisting: async (discoveryId, targetWorkItemId, note) => {
     try {
-      await apiRequest(`/discoveries/${discoveryId}/ignore`, { method: 'POST', body: { reason: `已合并关联：${note}` } });
+      await apiRequest(`/discoveries/${discoveryId}/link-existing`, {
+        method: 'POST',
+        body: { workItemId: targetWorkItemId, note },
+      });
       await get().refreshBootstrap();
-      get().showToast(`已完成发现 ${discoveryId} 的关联处置`, 'success');
+      get().showToast(`已审批将发现 ${discoveryId} 关联至任务 ${targetWorkItemId} 并归档证据`, 'success');
     } catch (err) {
       get().showToast(errText(err), 'warning');
     }
@@ -621,7 +642,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
     try {
       await apiRequest(`/discoveries/${discoveryId}/ignore`, { method: 'POST', body: { reason } });
       await get().refreshBootstrap();
-      get().showToast(`已忽略 AI 发现 ${discoveryId}`, 'info');
+      get().showToast(`已驳回/忽略 AI 发现 ${discoveryId}`, 'info');
     } catch (err) {
       get().showToast(errText(err), 'warning');
     }

@@ -2,6 +2,7 @@ import express from 'express';
 import { Evidence, Priority, SevenElementsDraft, WorkItem, WorkItemStatus } from '../src/types/domain';
 import { ExecutionRuntimeAndMasterAgent } from './agents/executionRuntime';
 import { AutomatedRiskMonitor } from './agents/riskMonitor';
+import { WorkDiscoveryEngine } from './agents/workDiscoveryEngine';
 import { AnalyticsService } from './analytics/analyticsService';
 import { ConnectorManager, WorkflowEngine } from './connectors/connectorAndWorkflowEngine';
 import { TransactionManager } from './connectors/mappingAndTransaction';
@@ -26,7 +27,8 @@ export function createHAFlowApp(options?: {
   const txManager = new TransactionManager(db, security);
   const fieldCollection = new FieldCollectionSkill(db, llm, security);
   const schedulingSkill = new TaskSchedulingSkill(db, llm, security);
-  const runtime = new ExecutionRuntimeAndMasterAgent(db, llm, schedulingSkill, security);
+  const discoveryEngine = new WorkDiscoveryEngine(db, llm, security);
+  const runtime = new ExecutionRuntimeAndMasterAgent(db, llm, schedulingSkill, security, discoveryEngine);
   const connectorManager = new ConnectorManager(db, fieldCollection, txManager, security, {
     fetchImpl: options?.fetchImpl,
   });
@@ -116,7 +118,7 @@ export function createHAFlowApp(options?: {
       approvals: db.getApprovals(),
       events: canViewAudit ? db.getAuditLogs(120) : [],
       metricDefinitions: db.getMetricDefinitions(),
-      discoveries: db.getDiscoveries(),
+      discoveries: discoveryEngine.hydrateDiscoveriesFromDb(db.getDiscoveries()),
       riskAlerts: db.getRiskAlerts(),
       workflows: db.getWorkflows(),
       workflowRuns: db.getWorkflowRuns(30),
@@ -896,6 +898,7 @@ export function createHAFlowApp(options?: {
       security,
       fieldCollection,
       schedulingSkill,
+      discoveryEngine,
       runtime,
       riskMonitor,
       connectorManager,
@@ -914,6 +917,7 @@ export function createHAFlowApp(options?: {
     security,
     fieldCollection,
     schedulingSkill,
+    discoveryEngine,
     runtime,
     riskMonitor,
     connectorManager,
