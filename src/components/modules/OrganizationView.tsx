@@ -28,6 +28,7 @@ export function OrganizationView() {
     currentRole,
     permissions,
     rbacMatrix,
+    auditIntegrity,
     navigate,
   } = useAppStore();
 
@@ -263,7 +264,23 @@ export function OrganizationView() {
               当前角色「{currentRole?.name}」不具备 <code>audit:read</code> 审计查询权限，服务端已隔离审计数据。请使用具备审计权限的账号（部门负责人、集成管理员或企业高管）重新登录查看。
             </div>
           ) : (
-            <div className="overflow-x-auto max-h-[560px] overflow-y-auto">
+            <div className="space-y-3">
+              {auditIntegrity && (
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded px-3 py-2 text-[11px] text-slate-700">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                    <span className={auditIntegrity.appendOnlyProtected ? 'text-emerald-700 font-semibold' : 'text-red-700 font-semibold'}>
+                      只追加保护：{auditIntegrity.appendOnlyProtected ? '已启用数据库级防修改/防删除触发器' : '未启用'}
+                    </span>
+                    <span className={auditIntegrity.chainValid ? 'text-emerald-700 font-semibold' : 'text-red-700 font-semibold'}>
+                      哈希链完整性：{auditIntegrity.chainValid ? `校验通过（${auditIntegrity.chainedCount}/${auditIntegrity.totalCount} 条已上链）` : `发现 ${auditIntegrity.brokenIds.length} 条异常`}
+                    </span>
+                    <span className="text-slate-600">
+                      演示重置策略：{auditIntegrity.demoResetAllowed ? '允许（保留全部审计历史）' : '生产环境已禁止'}
+                    </span>
+                  </div>
+                </div>
+              )}
+              <div className="overflow-x-auto max-h-[560px] overflow-y-auto">
               <table className="w-full text-xs text-left">
                 <thead className="text-slate-500 border-b border-slate-200 sticky top-0 bg-white">
                   <tr>
@@ -299,6 +316,7 @@ export function OrganizationView() {
                   ))}
                 </tbody>
               </table>
+            </div>
             </div>
           )}
         </div>

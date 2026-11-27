@@ -10,7 +10,7 @@ import {
   WorkflowEngine,
 } from '../connectors/connectorAndWorkflowEngine';
 import { executeFieldMapping, TransactionManager } from '../connectors/mappingAndTransaction';
-import { HAFlowDatabase } from '../db/database';
+import { HAFlowDatabase, ProductionResetForbiddenError } from '../db/database';
 import { nowTimestamp, todayIso } from '../db/seedBootstrap';
 import { EnterpriseLLMClient, LLMConfigurationError, LLMInvocationError } from '../llm/llmClient';
 import { SecurityService } from '../security/auditAndRbac';
@@ -57,7 +57,15 @@ export function handleRouteError(err: unknown, res: express.Response) {
     res.status(502).json({ error: err.message, code: 'LLM_INVOCATION_FAILED' });
     return;
   }
+  if (err instanceof ProductionResetForbiddenError) {
+    res.status(403).json({ error: err.message, code: 'PRODUCTION_RESET_FORBIDDEN' });
+    return;
+  }
   const msg = err instanceof Error ? err.message : String(err);
+  if (/AUDIT_APPEND_ONLY/.test(msg)) {
+    res.status(403).json({ error: msg, code: 'AUDIT_APPEND_ONLY' });
+    return;
+  }
   const status = /权限不足/.test(msg) ? 403 : /未找到/.test(msg) ? 404 : 400;
   res.status(status).json({ error: msg });
 }
@@ -417,25 +425,7 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
     }
   });
 
-  // ---- Audit Logs (Strictly Data-Scoped by Role) ----
-  router.get(
-    '/audit-logs',
-    security.requireAuth,
-    security.requirePermission('audit:read'),
-    (req, res) => {
-      const category = typeof req.query.category === 'string' ? req.query.category : undefined;
-      const limit = Math.min(300, Number(req.query.limit) || 120);
-      const rawLogs = db.getAuditLogs(limit, category);
-      const scopedLogs = security.filterAuditLogs(
-        req.auth!,
-        rawLogs,
-        db.getUsers(),
-        db.getWorkItems(),
-        db.getProjects()
-      );
-      res.json({ logs: scopedLogs });
-    }
-  );
+  // Audit log query, integrity verification, and append-only mutation guards are mounted canonically in server/app.ts.
 
   // ---- Discoveries (Real-DB Grounded Analysis + Mandatory Human Approval + Strict 7-Element Gate) ----
   const resolveDiscoveryApprovals = (

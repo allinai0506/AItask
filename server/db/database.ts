@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -5,6 +6,7 @@ import {
   Agent,
   Approval,
   AuditEvent,
+  AuditIntegrityStatus,
   Department,
   Evidence,
   Execution,
@@ -25,6 +27,38 @@ import {
   WorkflowRun,
 } from '../../src/types/domain';
 import { buildRebasedSeedBundle, nowTimestamp } from './seedBootstrap';
+
+export class ProductionResetForbiddenError extends Error {
+  constructor(message = '生产环境禁止执行演示数据库重置操作') {
+    super(message);
+    this.name = 'ProductionResetForbiddenError';
+  }
+}
+
+export function isProductionRuntime(): boolean {
+  const nodeEnv = (process.env.NODE_ENV || '').trim().toLowerCase();
+  const appEnv = (process.env.APP_ENV || '').trim().toLowerCase();
+  return nodeEnv === 'production' || appEnv === 'production';
+}
+
+function computeAuditEntryHash(ev: AuditEvent, prevHash: string): string {
+  const payload = [
+    ev.id,
+    ev.timestamp,
+    ev.actorType,
+    ev.actorId,
+    ev.actorName,
+    ev.category || '任务编辑',
+    ev.entityType,
+    ev.entityId,
+    ev.action,
+    ev.result || '成功',
+    ev.detail,
+    ev.sourceRef ?? '',
+    prevHash,
+  ].join('|');
+  return crypto.createHash('sha256').update(payload).digest('hex');
+}
 
 function parseJson<T>(raw: unknown, fallback: T): T {
   if (typeof raw !== 'string' || !raw) return fallback;
@@ -91,14 +125,20 @@ export class HAFlowDatabase {
     }
   }
 
-  public resetToSeedData() {
+  public resetToSeedData(): { preservedAuditCount: number } {
+    if (isProductionRuntime()) {
+      throw new ProductionResetForbiddenError('PRODUCTION_RESET_FORBIDDEN: 生产环境严禁执行演示数据库重置操作');
+    }
+    const preservedAuditCount = this.getAuditLogCount();
+    // CRITICAL AUDIT SECURITY RULE:
+    // 'audit_logs' MUST NEVER be included in reset deletions.
+    // Audit history is strictly append-only (also enforced by SQLite BEFORE UPDATE / BEFORE DELETE triggers).
     const tables = [
       'auth_login_attempts',
       'workflow_runs',
       'workflows',
       'idempotency_keys',
       'transaction_journal',
-      'audit_logs',
       'metric_definitions',
       'risk_notifications',
       'risk_alerts',
@@ -127,10 +167,11 @@ export class HAFlowDatabase {
       this.db.exec('ROLLBACK');
       throw err;
     }
-    this.seedDatabase();
+    this.seedDatabase({ preserveExistingAudit: true });
+    return { preservedAuditCount };
   }
 
-  private seedDatabase() {
+  private seedDatabase(options?: { preserveExistingAudit?: boolean }) {
     const bundle = buildRebasedSeedBundle();
     this.db.exec('BEGIN');
     try {
@@ -215,7 +256,9 @@ export class HAFlowDatabase {
           )
           .run(m.id, m.scope, m.category, m.name, m.formula, m.unit, m.caveat);
       }
-      for (const ev of bundle.events) this.insertAuditLog(ev);
+      for (const ev of bundle.events) {
+        this.insertAuditLog(ev, { skipIfExists: Boolean(options?.preserveExistingAudit) });
+      }
       for (const wf of bundle.workflows) this.upsertWorkflow(wf);
 
       this.db.exec('COMMIT');
@@ -700,13 +743,18 @@ export class HAFlowDatabase {
     }));
   }
 
+  public getAuditLogCount(): number {
+    const row = this.db.prepare('SELECT COUNT(*) as cnt FROM audit_logs').get() as { cnt: number };
+    return Number(row?.cnt || 0);
+  }
+
   public getAuditLogs(limit = 150, category?: string): AuditEvent[] {
     const rows = category
       ? (this.db
-          .prepare('SELECT * FROM audit_logs WHERE category = ? ORDER BY timestamp DESC, id DESC LIMIT ?')
+          .prepare('SELECT * FROM audit_logs WHERE category = ? ORDER BY timestamp DESC, rowid DESC LIMIT ?')
           .all(category, limit) as Record<string, unknown>[])
       : (this.db
-          .prepare('SELECT * FROM audit_logs ORDER BY timestamp DESC, id DESC LIMIT ?')
+          .prepare('SELECT * FROM audit_logs ORDER BY timestamp DESC, rowid DESC LIMIT ?')
           .all(limit) as Record<string, unknown>[]);
     return rows.map((r) => ({
       id: String(r.id),
@@ -721,7 +769,65 @@ export class HAFlowDatabase {
       result: r.result as AuditEvent['result'],
       detail: String(r.detail),
       sourceRef: r.source_ref ? String(r.source_ref) : undefined,
+      prevHash: r.prev_hash ? String(r.prev_hash) : undefined,
+      entryHash: r.entry_hash ? String(r.entry_hash) : undefined,
     }));
+  }
+
+  public verifyAuditLogIntegrity(): AuditIntegrityStatus {
+    const triggerRows = this.db
+      .prepare(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'audit_logs' ORDER BY name`)
+      .all() as { name: string }[];
+    const triggers = triggerRows.map((r) => String(r.name));
+    const hasNoUpdate = triggers.includes('trg_audit_logs_prevent_update');
+    const hasNoDelete = triggers.includes('trg_audit_logs_prevent_delete');
+
+    const rows = this.db
+      .prepare('SELECT * FROM audit_logs ORDER BY rowid ASC')
+      .all() as Record<string, unknown>[];
+
+    let expectedPrevHash = 'GENESIS';
+    let chainedCount = 0;
+    const brokenIds: string[] = [];
+
+    for (const r of rows) {
+      const entryHash = r.entry_hash ? String(r.entry_hash) : '';
+      const prevHash = r.prev_hash ? String(r.prev_hash) : '';
+      if (!entryHash) {
+        // Pre-migration legacy row (immutable via triggers, created before hash-chain column existed)
+        continue;
+      }
+      chainedCount += 1;
+      const ev: AuditEvent = {
+        id: String(r.id),
+        timestamp: String(r.timestamp),
+        actorType: r.actor_type as AuditEvent['actorType'],
+        actorId: String(r.actor_id),
+        actorName: String(r.actor_name),
+        category: r.category as AuditEvent['category'],
+        entityType: r.entity_type as AuditEvent['entityType'],
+        entityId: String(r.entity_id),
+        action: String(r.action),
+        result: r.result as AuditEvent['result'],
+        detail: String(r.detail),
+        sourceRef: r.source_ref ? String(r.source_ref) : undefined,
+      };
+      const recomputed = computeAuditEntryHash(ev, prevHash);
+      if (prevHash !== expectedPrevHash || recomputed !== entryHash) {
+        brokenIds.push(ev.id);
+      }
+      expectedPrevHash = entryHash;
+    }
+
+    return {
+      appendOnlyProtected: hasNoUpdate && hasNoDelete,
+      triggers,
+      totalCount: rows.length,
+      chainedCount,
+      chainValid: brokenIds.length === 0,
+      brokenIds,
+      demoResetAllowed: !isProductionRuntime(),
+    };
   }
 
   public getWorkflows(): WorkflowDefinition[] {
@@ -1135,27 +1241,76 @@ export class HAFlowDatabase {
       );
   }
 
-  public insertAuditLog(ev: AuditEvent) {
+  public insertAuditLog(ev: AuditEvent, options?: { skipIfExists?: boolean }): AuditEvent {
+    const id = String(ev.id || '').trim();
+    const timestamp = String(ev.timestamp || '').trim();
+    const actorId = String(ev.actorId || '').trim();
+    const actorName = String(ev.actorName || '').trim();
+    const entityId = String(ev.entityId || '').trim();
+    const action = String(ev.action || '').trim();
+    const detail = String(ev.detail || '').trim();
+    const result: '成功' | '拒绝' | '失败' =
+      ev.result === '拒绝' || ev.result === '失败' ? ev.result : '成功';
+    const category = ev.category || '任务编辑';
+
+    if (!id || !timestamp || !actorId || !actorName || !ev.entityType || !entityId || !action || !detail) {
+      throw new Error('AUDIT_RECORD_INCOMPLETE: 审计日志缺少必要字段（操作者、时间、对象、动作、结果或详情）');
+    }
+
+    if (options?.skipIfExists) {
+      const existing = this.db.prepare('SELECT id FROM audit_logs WHERE id = ?').get(id) as
+        | { id: string }
+        | undefined;
+      if (existing) {
+        return ev;
+      }
+    }
+
+    const lastChained = this.db
+      .prepare('SELECT entry_hash FROM audit_logs WHERE entry_hash IS NOT NULL ORDER BY rowid DESC LIMIT 1')
+      .get() as { entry_hash: string } | undefined;
+    const prevHash = lastChained?.entry_hash || 'GENESIS';
+
+    const normalized: AuditEvent = {
+      ...ev,
+      id,
+      timestamp,
+      actorId,
+      actorName,
+      category,
+      entityId,
+      action,
+      result,
+      detail,
+      prevHash,
+    };
+    const entryHash = computeAuditEntryHash(normalized, prevHash);
+    normalized.entryHash = entryHash;
+
     this.db
       .prepare(
         `INSERT INTO audit_logs
-        (id, timestamp, actor_type, actor_id, actor_name, category, entity_type, entity_id, action, result, detail, source_ref)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        (id, timestamp, actor_type, actor_id, actor_name, category, entity_type, entity_id, action, result, detail, source_ref, prev_hash, entry_hash)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
-        ev.id,
-        ev.timestamp,
-        ev.actorType,
-        ev.actorId,
-        ev.actorName,
-        ev.category || '任务编辑',
-        ev.entityType,
-        ev.entityId,
-        ev.action,
-        ev.result || '成功',
-        ev.detail,
-        ev.sourceRef ?? null
+        normalized.id,
+        normalized.timestamp,
+        normalized.actorType,
+        normalized.actorId,
+        normalized.actorName,
+        category,
+        normalized.entityType,
+        normalized.entityId,
+        normalized.action,
+        result,
+        normalized.detail,
+        normalized.sourceRef ?? null,
+        prevHash,
+        entryHash
       );
+
+    return normalized;
   }
 
   public upsertWorkflow(wf: WorkflowDefinition) {

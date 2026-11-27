@@ -208,12 +208,71 @@ export function createHAFlowApp(options?: {
       workflowRuns: filtered.workflowRuns,
       transactions: filtered.transactions,
       llmStatus: llm.getStatus(),
+      auditIntegrity: canViewAudit ? db.verifyAuditLogIntegrity() : null,
       rbacMatrix: security.getPolicyMatrix(),
       currentUser: req.auth!.user,
       currentRole: req.auth!.role,
       permissions: req.auth!.permissions,
     });
   });
+
+  // ---- Append-Only Audit Logs & Integrity Verification ----
+  api.get('/audit-logs', security.requireAuth, security.requirePermission('audit:read'), (req, res) => {
+    const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 150));
+    const category = typeof req.query.category === 'string' && req.query.category.trim() ? req.query.category.trim() : undefined;
+    const resultFilter = typeof req.query.result === 'string' && req.query.result.trim() ? req.query.result.trim() : undefined;
+    const entityType = typeof req.query.entityType === 'string' && req.query.entityType.trim() ? req.query.entityType.trim() : undefined;
+
+    const rawEvents = db.getAuditLogs(limit, category);
+    let visibleEvents = security.filterAuditLogs(
+      req.auth!,
+      rawEvents,
+      db.getUsers(),
+      db.getWorkItems(),
+      db.getProjects()
+    );
+    if (resultFilter) {
+      visibleEvents = visibleEvents.filter((e) => e.result === resultFilter);
+    }
+    if (entityType) {
+      visibleEvents = visibleEvents.filter((e) => e.entityType === entityType);
+    }
+    res.json({
+      logs: visibleEvents,
+      events: visibleEvents,
+      total: visibleEvents.length,
+      integrity: db.verifyAuditLogIntegrity(),
+    });
+  });
+
+  api.get('/audit-logs/integrity', security.requireAuth, security.requirePermission('audit:read'), (_req, res) => {
+    res.json(db.verifyAuditLogIntegrity());
+  });
+
+  const blockAuditMutation = (req: express.Request, res: express.Response) => {
+    const targetId = req.params.id ? String(req.params.id) : 'ALL';
+    security.recordAudit({
+      actorType: 'human',
+      actorId: req.auth!.user.id,
+      actorName: req.auth!.user.name,
+      category: '权限变更',
+      entityType: 'Auth',
+      entityId: `AUDIT:${targetId}`,
+      action: `尝试 ${req.method} 篡改或删除审计日志被拦截`,
+      result: '拒绝',
+      detail: `${req.auth!.user.name}（${req.auth!.role.name}）尝试调用 ${req.method} ${req.originalUrl} 修改/删除审计记录，已被只追加安全策略强制拦截。`,
+    });
+    res.status(405).json({
+      error: '审计日志受只追加保护，严禁修改或删除历史记录',
+      code: 'AUDIT_APPEND_ONLY',
+    });
+  };
+  api.put('/audit-logs', security.requireAuth, blockAuditMutation);
+  api.patch('/audit-logs', security.requireAuth, blockAuditMutation);
+  api.delete('/audit-logs', security.requireAuth, blockAuditMutation);
+  api.put('/audit-logs/:id', security.requireAuth, blockAuditMutation);
+  api.patch('/audit-logs/:id', security.requireAuth, blockAuditMutation);
+  api.delete('/audit-logs/:id', security.requireAuth, blockAuditMutation);
 
   // ---- Direct Resource Read Endpoints (Strict Role + Data Scope Isolation) ----
   api.get('/workitems', security.requireAuth, security.requirePermission('workitem:read'), (req, res) => {
@@ -300,24 +359,31 @@ export function createHAFlowApp(options?: {
         entityId: 'SYSTEM',
         action: '生产环境拦截数据库重置请求',
         result: '拒绝',
-        detail: `${req.auth!.user.name} 尝试在生产环境重置数据库，服务端已强制拒绝。`,
+        detail: `${req.auth!.user.name} 尝试在生产环境重置演示数据库，服务端已强制拒绝并写入审计日志。`,
       });
-      res.status(403).json({ error: '生产环境禁止执行演示数据库重置操作' });
+      res.status(403).json({
+        error: '生产环境禁止执行演示数据库重置操作',
+        code: 'PRODUCTION_RESET_FORBIDDEN',
+      });
       return;
     }
-    db.resetToSeedData();
-    security.recordAudit({
-      actorType: 'human',
-      actorId: req.auth!.user.id,
-      actorName: req.auth!.user.name,
-      category: '权限变更',
-      entityType: 'Auth',
-      entityId: 'SYSTEM',
-      action: '重置企业演示数据库',
-      result: '成功',
-      detail: `${req.auth!.user.name} 将服务端 SQLite 数据库恢复至基准状态。`,
-    });
-    res.json({ ok: true });
+    try {
+      const { preservedAuditCount } = db.resetToSeedData();
+      const auditEv = security.recordAudit({
+        actorType: 'human',
+        actorId: req.auth!.user.id,
+        actorName: req.auth!.user.name,
+        category: '权限变更',
+        entityType: 'Auth',
+        entityId: 'SYSTEM',
+        action: '重置企业演示数据库（保留审计历史）',
+        result: '成功',
+        detail: `${req.auth!.user.name} 将演示业务数据恢复至基准状态，历史审计日志（${preservedAuditCount} 条）受只追加保护已完整保留。`,
+      });
+      res.json({ ok: true, preservedAuditCount, auditEventId: auditEv.id });
+    } catch (err) {
+      handleRouteError(err, res);
+    }
   });
 
   // ---- Signals & Field Information Collection Skill ----
@@ -626,6 +692,18 @@ export function createHAFlowApp(options?: {
         { id: `ph-${Date.now()}`, timestamp: ts, actor: req.auth!.user.name, action: '关联已有任务', detail: `挂载为证据 ${evId} 至 ${wi.id}` },
       ],
     });
+    security.recordAudit({
+      actorType: 'human',
+      actorId: req.auth!.user.id,
+      actorName: req.auth!.user.name,
+      category: '任务编辑',
+      entityType: 'Signal',
+      entityId: sig.id,
+      action: '信号关联已有任务',
+      result: '成功',
+      detail: `${req.auth!.user.name} 将信号 ${sig.id}（${sig.title}）挂载为任务 ${wi.id} 的补充证据 ${evId}。`,
+      sourceRef: sig.sourceExternalId,
+    });
     res.json({ ok: true, evidenceId: evId });
   });
 
@@ -671,6 +749,18 @@ export function createHAFlowApp(options?: {
         { id: `ph-${Date.now()}`, timestamp: ts, actor: req.auth!.user.name, action: '关联已有项目', detail: `归档至项目 ${prj.id} (${prj.name})` },
       ],
     });
+    security.recordAudit({
+      actorType: 'human',
+      actorId: req.auth!.user.id,
+      actorName: req.auth!.user.name,
+      category: '任务编辑',
+      entityType: 'Signal',
+      entityId: sig.id,
+      action: '信号关联已有项目',
+      result: '成功',
+      detail: `${req.auth!.user.name} 将信号 ${sig.id}（${sig.title}）归档为项目 ${prj.id}（${prj.name}）的证据 ${evId}。`,
+      sourceRef: sig.sourceExternalId,
+    });
     res.json({ ok: true });
   });
 
@@ -714,6 +804,18 @@ export function createHAFlowApp(options?: {
         { id: `ph-${Date.now() + 1}`, timestamp: ts, actor: req.auth!.user.name, action: '吸纳重复信号', detail: `吸纳 ${sig.id} (${sig.sourceExternalId})` },
       ],
     });
+    security.recordAudit({
+      actorType: 'human',
+      actorId: req.auth!.user.id,
+      actorName: req.auth!.user.name,
+      category: '任务编辑',
+      entityType: 'Signal',
+      entityId: sig.id,
+      action: '合并重复信号',
+      result: '成功',
+      detail: `${req.auth!.user.name} 将重复信号 ${sig.id} 合并入主信号 ${target.id}（${target.title}）。`,
+      sourceRef: sig.sourceExternalId,
+    });
     res.json({ ok: true });
   });
 
@@ -741,6 +843,18 @@ export function createHAFlowApp(options?: {
         ...sig.processingHistory,
         { id: `ph-${Date.now()}`, timestamp: ts, actor: req.auth!.user.name, action: '标记无需处理', detail: req.body?.reason || '经复核无需转任务' },
       ],
+    });
+    security.recordAudit({
+      actorType: 'human',
+      actorId: req.auth!.user.id,
+      actorName: req.auth!.user.name,
+      category: '任务编辑',
+      entityType: 'Signal',
+      entityId: sig.id,
+      action: '忽略信号',
+      result: '成功',
+      detail: `${req.auth!.user.name} 将信号 ${sig.id}（${sig.title}）标记为已忽略：${req.body?.reason || '经复核无需转任务'}`,
+      sourceRef: sig.sourceExternalId,
     });
     res.json({ ok: true });
   });
@@ -782,6 +896,18 @@ export function createHAFlowApp(options?: {
         { id: `ph-${Date.now()}`, timestamp: ts, actor: req.auth!.user.name, action: '转交人工判断', detail: `转交 ${reviewer?.name || req.body?.reviewerId}：${req.body?.note || ''}` },
       ],
     });
+    security.recordAudit({
+      actorType: 'human',
+      actorId: req.auth!.user.id,
+      actorName: req.auth!.user.name,
+      category: '任务派发',
+      entityType: 'Signal',
+      entityId: sig.id,
+      action: '转交信号复核',
+      result: '成功',
+      detail: `${req.auth!.user.name} 将信号 ${sig.id} 转交 ${reviewer?.name || req.body?.reviewerId || '指定复核人'} 复核：${req.body?.note || '请确认处理方式'}`,
+      sourceRef: sig.sourceExternalId,
+    });
     res.json({ ok: true });
   });
 
@@ -811,6 +937,17 @@ export function createHAFlowApp(options?: {
       // Block incomplete items from entering ANY formal execution status
       if (!check.valid) {
         if (isFormalWorkItemStatus(requestedStatus) || (requestedStatus !== '待确认' && !allowPendingConfirmation)) {
+          security.recordAudit({
+            actorType: 'human',
+            actorId: req.auth!.user.id,
+            actorName: req.auth!.user.name,
+            category: '任务创建',
+            entityType: 'WorkItem',
+            entityId: 'NEW',
+            action: '严格七要素校验拒绝创建正式任务',
+            result: '拒绝',
+            detail: `${req.auth!.user.name} 提交的任务「${String(body.title || '未命名').trim()}」缺少必要七要素（${[...check.missingFields, ...check.uncertainFields].join('、') || check.validationErrors.join('；')}），已被拒绝进入正式状态。`,
+          });
           res.status(400).json({
             error: '严格七要素不完整或存在逻辑错误，不允许创建正式可执行任务（禁止静默编造，可补齐要素或先存为「待确认」）',
             missingFields: check.missingFields,
@@ -1275,6 +1412,17 @@ export function createHAFlowApp(options?: {
     }
     const dep = { id: `dep-${Date.now()}`, fromWorkItemId, toWorkItemId, type: type || 'blocks', note };
     db.upsertDependency(dep);
+    security.recordAudit({
+      actorType: 'human',
+      actorId: req.auth!.user.id,
+      actorName: req.auth!.user.name,
+      category: '任务编辑',
+      entityType: 'WorkItem',
+      entityId: `${fromWorkItemId}->${toWorkItemId}`,
+      action: '创建任务依赖关系',
+      result: '成功',
+      detail: `${req.auth!.user.name} 建立依赖 ${dep.id}：${fromWorkItemId} (${dep.type}) -> ${toWorkItemId}${note ? `（${note}）` : ''}。`,
+    });
     res.status(201).json(dep);
   });
 
@@ -1301,6 +1449,17 @@ export function createHAFlowApp(options?: {
       return;
     }
     db.deleteDependency(req.params.id);
+    security.recordAudit({
+      actorType: 'human',
+      actorId: req.auth!.user.id,
+      actorName: req.auth!.user.name,
+      category: '任务编辑',
+      entityType: 'WorkItem',
+      entityId: `${dep.fromWorkItemId}->${dep.toWorkItemId}`,
+      action: '删除任务依赖关系',
+      result: '成功',
+      detail: `${req.auth!.user.name} 删除依赖 ${dep.id}（${dep.fromWorkItemId} -> ${dep.toWorkItemId}）。`,
+    });
     res.json({ ok: true });
   });
 

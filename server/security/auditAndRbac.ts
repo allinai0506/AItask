@@ -19,7 +19,7 @@ import {
   WorkflowDefinition,
   WorkflowRun,
 } from '../../src/types/domain';
-import { HAFlowDatabase } from '../db/database';
+import { HAFlowDatabase, isProductionRuntime } from '../db/database';
 import {
   hashPasswordWithSalt,
   nowTimestamp,
@@ -359,6 +359,7 @@ export type LoginResult =
 export interface AuthRuntimeStatus {
   mode: 'production' | 'development' | 'test';
   allowTestAccounts: boolean;
+  demoResetAllowed: boolean;
   requiresAdminClaim: boolean;
   sessionTtlMinutes: number;
   sessionIdleMinutes: number;
@@ -401,7 +402,7 @@ function hashToken(token: string): string {
 }
 
 export function isProductionEnv(): boolean {
-  return process.env.NODE_ENV === 'production';
+  return isProductionRuntime();
 }
 
 export function validateStrongPassword(password: string, minLength = 8): string | null {
@@ -447,6 +448,7 @@ export class SecurityService {
     const status: AuthRuntimeStatus = {
       mode,
       allowTestAccounts: !isProd,
+      demoResetAllowed: !isProd,
       requiresAdminClaim,
       sessionTtlMinutes: this.getSessionTtlMinutes(),
       sessionIdleMinutes: this.getSessionIdleMinutes(),
@@ -473,13 +475,20 @@ export class SecurityService {
   }
 
   public recordAudit(entry: Omit<AuditEvent, 'id' | 'timestamp'>): AuditEvent {
+    const normalizedResult: '成功' | '拒绝' | '失败' =
+      entry.result === '拒绝' || entry.result === '失败' ? entry.result : '成功';
     const ev: AuditEvent = {
-      id: `AUD-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-      timestamp: nowTimestamp(),
       ...entry,
+      id: `AUD-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      timestamp: nowTimestamp(),
+      actorId: String(entry.actorId || 'system').trim() || 'system',
+      actorName: String(entry.actorName || '系统').trim() || '系统',
+      entityId: String(entry.entityId || 'SYSTEM').trim() || 'SYSTEM',
+      action: String(entry.action || '未命名操作').trim() || '未命名操作',
+      result: normalizedResult,
+      detail: String(entry.detail || entry.action || '操作已记录').trim() || '操作已记录',
     };
-    this.db.insertAuditLog(ev);
-    return ev;
+    return this.db.insertAuditLog(ev);
   }
 
   private getAttemptRecord(key: string): {
@@ -533,6 +542,17 @@ export class SecurityService {
 
     // 1. STRICT RULE: Passwordless login by userId is completely prohibited
     if (!normalizedId || !rawPassword) {
+      this.recordAudit({
+        actorType: 'human',
+        actorId: normalizedId || 'anonymous',
+        actorName: normalizedId || '匿名访问者',
+        category: '权限变更',
+        entityType: 'Auth',
+        entityId: normalizedId || 'LOGIN',
+        action: '缺少密码的登录尝试被拒绝',
+        result: '拒绝',
+        detail: `来源 ${clientIp} 尝试使用账号「${normalizedId || '空'}」免密登录，已被服务端拦截。`,
+      });
       return {
         ok: false,
         status: 400,
@@ -761,10 +781,32 @@ export class SecurityService {
     }
     const verified = verifyPasswordHash(params.currentPassword, found.passwordHash);
     if (!verified.valid) {
+      this.recordAudit({
+        actorType: 'human',
+        actorId: found.id,
+        actorName: found.name,
+        category: '权限变更',
+        entityType: 'Auth',
+        entityId: found.id,
+        action: '修改密码失败（原密码校验未通过）',
+        result: '拒绝',
+        detail: `${found.name} 尝试修改登录密码，但原密码校验失败，已拒绝。`,
+      });
       return { ok: false, status: 401, error: '当前密码不正确' };
     }
     const strengthErr = validateStrongPassword(params.newPassword, isProductionEnv() ? 12 : 8);
     if (strengthErr) {
+      this.recordAudit({
+        actorType: 'human',
+        actorId: found.id,
+        actorName: found.name,
+        category: '权限变更',
+        entityType: 'Auth',
+        entityId: found.id,
+        action: '修改密码失败（新密码强度不达标）',
+        result: '拒绝',
+        detail: `${found.name} 提交的新密码未通过安全策略校验：${strengthErr}`,
+      });
       return { ok: false, status: 400, error: strengthErr };
     }
 

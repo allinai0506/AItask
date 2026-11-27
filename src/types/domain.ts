@@ -466,6 +466,18 @@ export interface AuditEvent {
   result?: '成功' | '拒绝' | '失败';
   detail: string;
   sourceRef?: string;
+  prevHash?: string;
+  entryHash?: string;
+}
+
+export interface AuditIntegrityStatus {
+  appendOnlyProtected: boolean;
+  triggers: string[];
+  totalCount: number;
+  chainedCount: number;
+  chainValid: boolean;
+  brokenIds: string[];
+  demoResetAllowed: boolean;
 }
 
 export interface MetricDefinition {

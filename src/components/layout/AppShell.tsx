@@ -350,11 +350,11 @@ export function AppShell({ children }: { children: ReactNode }) {
             <span>改密</span>
           </button>
 
-          {permissions.includes('org:manage') && authStatus?.allowTestAccounts && (
+          {permissions.includes('org:manage') && authStatus?.allowTestAccounts && authStatus?.demoResetAllowed !== false && (
             <button
               type="button"
               onClick={() => void resetDemoData()}
-              title="重置开发测试环境 SQLite 基准数据"
+              title="重置开发测试环境业务数据（受只追加保护，历史审计日志不会删除）"
               className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-900 whitespace-nowrap"
             >
               <RotateCcw className="w-3 h-3" />

@@ -28,6 +28,7 @@ import {
   Approval,
   AssigneeRecommendationResult,
   AuditEvent,
+  AuditIntegrityStatus,
   Department,
   Evidence,
   Execution,
@@ -74,6 +75,7 @@ export interface LLMStatusInfo {
 export interface AuthRuntimeStatus {
   mode: 'production' | 'development' | 'test';
   allowTestAccounts: boolean;
+  demoResetAllowed?: boolean;
   requiresAdminClaim: boolean;
   sessionTtlMinutes: number;
   sessionIdleMinutes: number;
@@ -116,6 +118,7 @@ interface BootstrapPayload {
   workflowRuns: WorkflowRun[];
   transactions: TransactionRecord[];
   llmStatus: LLMStatusInfo;
+  auditIntegrity?: AuditIntegrityStatus | null;
   currentUser: User;
   currentRole: Role;
   permissions: string[];
@@ -132,6 +135,7 @@ export interface AppState {
   currentRole: Role | null;
   permissions: string[];
   rbacMatrix: RoleMatrixEntry[];
+  auditIntegrity: AuditIntegrityStatus | null;
   isBootstrapping: boolean;
   busyAction: string | null;
   llmStatus: LLMStatusInfo | null;
@@ -325,6 +329,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   currentRole: null,
   permissions: [],
   rbacMatrix: [],
+  auditIntegrity: null,
   isBootstrapping: true,
   busyAction: null,
   llmStatus: null,
@@ -517,6 +522,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       workflowRuns: data.workflowRuns,
       transactions: data.transactions,
       llmStatus: data.llmStatus,
+      auditIntegrity: data.auditIntegrity ?? null,
       currentUserId: data.currentUser.id,
       currentRole: data.currentRole,
       permissions: data.permissions,
@@ -1259,9 +1265,14 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
   resetDemoData: async () => {
     try {
-      await apiRequest('/admin/reset', { method: 'POST' });
+      const res = await apiRequest<{ ok: boolean; preservedAuditCount?: number }>('/admin/reset', {
+        method: 'POST',
+      });
       await get().refreshBootstrap();
-      get().showToast('服务端 SQLite 数据库已重置为初始基准数据集', 'info');
+      get().showToast(
+        `演示业务数据已重置（${res.preservedAuditCount ?? 0} 条历史审计日志受只追加保护已完整保留）`,
+        'info'
+      );
     } catch (err) {
       get().showToast(errText(err), 'warning');
     }
