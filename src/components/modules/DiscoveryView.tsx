@@ -43,6 +43,9 @@ export function DiscoveryView() {
   const [editingDraft, setEditingDraft] = useState(false);
   const [projectName, setProjectName] = useState('');
   const [projectObj, setProjectObj] = useState('');
+  const [projectStartDate, setProjectStartDate] = useState('');
+  const [projectEndDate, setProjectEndDate] = useState('');
+  const [allowProjectPendingConfirm, setAllowProjectPendingConfirm] = useState(false);
   const [linkWorkItemId, setLinkWorkItemId] = useState(workItems[0]?.id || '');
   const [ignoreReason, setIgnoreReason] = useState('');
   const [showIgnoreInput, setShowIgnoreInput] = useState(false);
@@ -69,10 +72,13 @@ export function DiscoveryView() {
     setShowTaskApprovalForm(false);
     setIgnoreReason('');
     setAllowPendingConfirm(false);
+    setAllowProjectPendingConfirm(false);
 
     if (activeDisc.suggestedProjectDraft) {
       setProjectName(activeDisc.suggestedProjectDraft.name);
       setProjectObj(activeDisc.suggestedProjectDraft.objective);
+      setProjectStartDate(activeDisc.suggestedProjectDraft.startDate || '');
+      setProjectEndDate(activeDisc.suggestedProjectDraft.endDate || '');
     }
 
     const wd = activeDisc.suggestedWorkItemDraft;
@@ -88,11 +94,17 @@ export function DiscoveryView() {
 
   const handleApproveProject = () => {
     if (!activeDisc || !activeDisc.suggestedProjectDraft) return;
-    void approveDiscoveryCreateProject(activeDisc.id, {
-      ...activeDisc.suggestedProjectDraft,
-      name: projectName.trim() || activeDisc.suggestedProjectDraft.name,
-      objective: projectObj.trim() || activeDisc.suggestedProjectDraft.objective,
-    });
+    void approveDiscoveryCreateProject(
+      activeDisc.id,
+      {
+        ...activeDisc.suggestedProjectDraft,
+        name: projectName.trim() || activeDisc.suggestedProjectDraft.name,
+        objective: projectObj.trim() || activeDisc.suggestedProjectDraft.objective,
+        startDate: projectStartDate || activeDisc.suggestedProjectDraft.startDate || '',
+        endDate: projectEndDate || activeDisc.suggestedProjectDraft.endDate || '',
+      },
+      allowProjectPendingConfirm
+    );
   };
 
   const handleApproveSingleTask = async () => {
@@ -468,6 +480,34 @@ export function DiscoveryView() {
                             className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-md"
                           />
                         </div>
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <div>
+                            <label className="block text-[11px] text-slate-500 mb-1">项目开始日期 *</label>
+                            <input
+                              type="date"
+                              value={projectStartDate}
+                              onChange={(e) => setProjectStartDate(e.target.value)}
+                              className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-500 mb-1">项目结束日期 *</label>
+                            <input
+                              type="date"
+                              value={projectEndDate}
+                              onChange={(e) => setProjectEndDate(e.target.value)}
+                              className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md"
+                            />
+                          </div>
+                        </div>
+                        <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600">
+                          <input
+                            type="checkbox"
+                            checked={allowProjectPendingConfirm}
+                            onChange={(e) => setAllowProjectPendingConfirm(e.target.checked)}
+                          />
+                          <span>允许七要素未齐全的子任务暂存为「待确认」（禁止进入正式执行）</span>
+                        </label>
                       </div>
                     ) : (
                       <div>
@@ -476,6 +516,10 @@ export function DiscoveryView() {
                         </div>
                         <div className="text-xs text-slate-600 mt-1">
                           {projectObj || activeDisc.suggestedProjectDraft.objective}
+                        </div>
+                        <div className="text-[11px] text-slate-500 font-mono mt-1.5">
+                          项目周期：{projectStartDate || activeDisc.suggestedProjectDraft.startDate || '未填写'} ~{' '}
+                          {projectEndDate || activeDisc.suggestedProjectDraft.endDate || '未填写'}
                         </div>
                       </div>
                     )}

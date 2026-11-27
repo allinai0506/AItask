@@ -205,7 +205,8 @@ export interface AppState {
   convertSignalToWorkItem: (
     signalId: string,
     draft: SevenElementsDraft,
-    projectId: string | null
+    projectId: string | null,
+    allowPendingConfirmation?: boolean
   ) => Promise<WorkItem | null>;
   linkSignalToWorkItem: (signalId: string, workItemId: string) => Promise<void>;
   linkSignalToProject: (signalId: string, projectId: string) => Promise<void>;
@@ -224,8 +225,11 @@ export interface AppState {
       ownerId: string;
       departmentId: string;
       priority: Priority;
+      startDate?: string;
+      endDate?: string;
       subtasks: NonNullable<WorkDiscovery['suggestedProjectDraft']>['subtasks'];
-    }
+    },
+    allowPendingConfirmation?: boolean
   ) => Promise<Project | null>;
   approveDiscoveryCreateTask: (
     discoveryId: string,
@@ -246,11 +250,15 @@ export interface AppState {
     priority: Priority;
     strategicGoalId: string;
   }) => Promise<Project | null>;
+  createProjectWorkItem: (
+    projectId: string,
+    input: Partial<WorkItem> & { title: string; allowPendingConfirmation?: boolean }
+  ) => Promise<WorkItem | null>;
   updateProjectStatus: (projectId: string, status: Project['status']) => Promise<void>;
 
   // Work Items & Smart Matching / Dynamic Planning
   createWorkItem: (
-    input: Partial<WorkItem> & { title: string; objective: string; ownerId: string; dueDate: string }
+    input: Partial<WorkItem> & { title: string; allowPendingConfirmation?: boolean }
   ) => Promise<WorkItem | null>;
   updateWorkItem: (workItemId: string, patch: Partial<WorkItem>, auditDetail?: string) => Promise<void>;
   deleteWorkItem: (workItemId: string) => Promise<void>;
@@ -612,14 +620,22 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
   },
 
-  convertSignalToWorkItem: async (signalId, draft, projectId) => {
+  convertSignalToWorkItem: async (signalId, draft, projectId, allowPendingConfirmation) => {
     try {
-      const res = await apiRequest<{ workItem: WorkItem }>(`/signals/${signalId}/convert`, {
-        method: 'POST',
-        body: { draft, projectId },
-      });
+      const res = await apiRequest<{ workItem: WorkItem; pendingConfirmation?: boolean }>(
+        `/signals/${signalId}/convert`,
+        {
+          method: 'POST',
+          body: { draft, projectId, allowPendingConfirmation: Boolean(allowPendingConfirmation) },
+        }
+      );
       await get().refreshBootstrap();
-      get().showToast(`严格七要素核验通过，已创建正式任务 ${res.workItem.id}`, 'success');
+      get().showToast(
+        res.pendingConfirmation
+          ? `七要素尚不完整，已暂存为「待确认」任务 ${res.workItem.id}（未自动填充缺失项）`
+          : `严格七要素核验通过，已创建正式任务 ${res.workItem.id}`,
+        res.pendingConfirmation ? 'info' : 'success'
+      );
       return res.workItem;
     } catch (err) {
       get().showToast(errText(err), 'warning');
@@ -717,11 +733,11 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
   },
 
-  approveDiscoveryCreateProject: async (discoveryId, customProject) => {
+  approveDiscoveryCreateProject: async (discoveryId, customProject, allowPendingConfirmation) => {
     try {
       const res = await apiRequest<{ project: Project; workItems: WorkItem[] }>(
         `/discoveries/${discoveryId}/approve-project`,
-        { method: 'POST', body: { customProject } }
+        { method: 'POST', body: { customProject, allowPendingConfirmation: Boolean(allowPendingConfirmation) } }
       );
       await get().refreshBootstrap();
       get().showToast(`已批准立项 ${res.project.id} 并生成 ${res.workItems.length} 项子任务`, 'success');
@@ -783,6 +799,23 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
   },
 
+  createProjectWorkItem: async (projectId, input) => {
+    try {
+      const wi = await apiRequest<WorkItem>(`/projects/${projectId}/workitems`, { method: 'POST', body: input });
+      await get().refreshBootstrap();
+      get().showToast(
+        wi.status === '待确认'
+          ? `项目子任务 ${wi.id} 已暂存为「待确认」（待补齐七要素）`
+          : `严格七要素核验通过，已创建项目子任务 ${wi.id}`,
+        wi.status === '待确认' ? 'info' : 'success'
+      );
+      return wi;
+    } catch (err) {
+      get().showToast(errText(err), 'warning');
+      return null;
+    }
+  },
+
   updateProjectStatus: async (projectId, status) => {
     try {
       await apiRequest(`/projects/${projectId}/status`, { method: 'PATCH', body: { status } });
@@ -798,7 +831,12 @@ export const useAppStore = create<AppState>()((set, get) => ({
     try {
       const wi = await apiRequest<WorkItem>('/workitems', { method: 'POST', body: input });
       await get().refreshBootstrap();
-      get().showToast(`已创建工作事项 ${wi.id}`, 'success');
+      get().showToast(
+        wi.status === '待确认'
+          ? `已暂存为「待确认」工作事项 ${wi.id}（七要素未齐，未进入正式执行）`
+          : `严格七要素核验通过，已创建正式工作事项 ${wi.id}`,
+        wi.status === '待确认' ? 'info' : 'success'
+      );
       return wi;
     } catch (err) {
       get().showToast(errText(err), 'warning');

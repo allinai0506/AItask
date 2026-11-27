@@ -13,6 +13,11 @@ import { HAFlowDatabase } from '../db/database';
 import { nowTimestamp } from '../db/seedBootstrap';
 import { AuthContext, SecurityService } from '../security/auditAndRbac';
 import { recommendAssignees } from '../skills/assigneeMatcher';
+import {
+  formatSevenElementsError,
+  hasUncertainPlaceholder,
+  validateSevenElements,
+} from '../skills/sevenElements';
 
 export interface RiskScanSummary {
   scannedWorkItems: number;
@@ -467,7 +472,6 @@ export class AutomatedRiskMonitor {
         ...wi,
         assigneeType: 'human',
         assigneeId: targetUser.id,
-        ownerId: wi.ownerId || targetUser.id,
         lastUpdatedAt: ts,
       });
       finalNote = `已将任务 ${wi.id} 重新分配给 ${targetUser.name}（${targetUser.title}）。${params.note || ''}`;
@@ -479,8 +483,8 @@ export class AutomatedRiskMonitor {
     } else if (params.actionType === '补齐标准') {
       if (!wi) throw new Error(`未找到关联任务 ${risk.workItemId}`);
       const criteria = String(params.acceptanceCriteria || '').trim();
-      if (criteria.length < 4) {
-        throw new Error('补齐后的交付标准至少需要 4 个字符且必须可量化验证');
+      if (criteria.length < 4 || hasUncertainPlaceholder(criteria)) {
+        throw new Error('补齐后的交付标准至少需要 4 个字符、不得含待定/TBD占位词且必须可量化验证');
       }
       this.db.upsertWorkItem({
         ...wi,
@@ -495,11 +499,25 @@ export class AutomatedRiskMonitor {
       const targetUser = users.find((u) => u.id === targetUserId && u.active);
       if (!targetUser) throw new Error(`接管人 ${targetUserId} 不存在或已停用`);
 
+      const sevenCheck = validateSevenElements(
+        {
+          objective: wi.objective,
+          ownerId: wi.ownerId,
+          startDate: wi.startDate,
+          dueDate: wi.dueDate,
+          priority: wi.priority,
+          acceptanceCriteria: wi.acceptanceCriteria,
+          projectId: wi.projectId,
+        },
+        { users, projects: this.db.getProjects() }
+      );
+      const nextWiStatus = sevenCheck.valid ? '进行中' : '待确认';
+
       this.db.upsertWorkItem({
         ...wi,
         assigneeType: 'human',
         assigneeId: targetUser.id,
-        status: '进行中',
+        status: nextWiStatus,
         lastUpdatedAt: ts,
       });
 
@@ -531,7 +549,9 @@ export class AutomatedRiskMonitor {
           this.db.upsertAgent({ ...ag, status: '空闲', currentWorkItemId: null });
         }
       }
-      finalNote = `已移交 ${targetUser.name} 人工接管任务 ${wi.id}${targetExec ? ` 并终止异常执行 ${targetExec.id}` : ''}。${params.note || ''}`;
+      finalNote = `已移交 ${targetUser.name} 人工接管任务 ${wi.id}${targetExec ? ` 并终止异常执行 ${targetExec.id}` : ''}${
+        sevenCheck.valid ? '' : `（${formatSevenElementsError(sevenCheck, '因七要素未补齐，任务保持待确认状态')}）`
+      }。${params.note || ''}`;
       notificationMeta = {
         recipientId: targetUser.id,
         recipientName: targetUser.name,
@@ -546,6 +566,24 @@ export class AutomatedRiskMonitor {
 
       if (!targetExec) {
         throw new Error(`风险 ${risk.id} 未关联可重试的失败 Agent 执行实例`);
+      }
+
+      if (wi) {
+        const sevenCheck = validateSevenElements(
+          {
+            objective: wi.objective,
+            ownerId: wi.ownerId,
+            startDate: wi.startDate,
+            dueDate: wi.dueDate,
+            priority: wi.priority,
+            acceptanceCriteria: wi.acceptanceCriteria,
+            projectId: wi.projectId,
+          },
+          { users, projects: this.db.getProjects() }
+        );
+        if (!sevenCheck.valid) {
+          throw new Error(formatSevenElementsError(sevenCheck, '任务七要素不完整，阻断 Agent 重试进入进行中状态'));
+        }
       }
 
       const steps = targetExec.steps.map((s) =>

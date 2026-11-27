@@ -249,6 +249,27 @@ ${agentList}`;
   ): Promise<DynamicPlanOutput> {
     const users = this.db.getUsers();
     const agents = this.db.getAgents();
+    const projects = this.db.getProjects();
+
+    const check = validateSevenElements(
+      {
+        objective: workItem.objective,
+        ownerId: workItem.ownerId,
+        startDate: workItem.startDate,
+        dueDate: workItem.dueDate,
+        priority: workItem.priority,
+        acceptanceCriteria: workItem.acceptanceCriteria,
+        projectId: workItem.projectId,
+      },
+      { users, projects }
+    );
+    if (!check.valid) {
+      throw new Error(
+        `任务 ${workItem.id} 七要素不完整，拒绝重规划并进入执行：缺失[${check.missingFields.join('、') || '无'}]，不确定[${
+          check.uncertainFields.join('、') || '无'
+        }]，校验错误[${check.validationErrors.join('；') || '无'}]`
+      );
+    }
 
     const systemInstruction = `你是 HAFlow「任务调度推进 Skill Agent」，负责执行失败或阻塞后的智能重规划。
 请分析失败原因和已完成步骤，输出避开故障点或引入人工/回退校验的恢复执行 DAG（2~4 个恢复节点），支持 serial/parallel/conditional。`;
@@ -284,7 +305,7 @@ ${agentList}`;
         expectedOutputs: n.expectedOutputs,
         assigneeType: aType,
         assigneeId: aId,
-        startDate: /^\d{4}-\d{2}-\d{2}$/.test(n.startDate) ? n.startDate : todayIso(),
+        startDate: /^\d{4}-\d{2}-\d{2}$/.test(n.startDate) ? n.startDate : workItem.startDate,
         dueDate: /^\d{4}-\d{2}-\d{2}$/.test(n.dueDate) ? n.dueDate : workItem.dueDate,
         prerequisites: Array.isArray(n.prerequisites) ? n.prerequisites : [],
         acceptanceCriteria: n.acceptanceCriteria,

@@ -30,6 +30,7 @@ export function ProjectsView() {
     selectedProjectId,
     navigate,
     createProject,
+    createProjectWorkItem,
     updateProjectStatus,
     updateWorkItem,
   } = useAppStore();
@@ -38,30 +39,76 @@ export function ProjectsView() {
   const [showCreate, setShowCreate] = useState(false);
   const [newName, setNewName] = useState('');
   const [newObj, setNewObj] = useState('');
-  const [newDept, setNewDept] = useState('dept-prod');
-  const [newOwner, setNewOwner] = useState('usr-lin');
-  const [newPriority, setNewPriority] = useState<Priority>('P1');
+  const [newDept, setNewDept] = useState('');
+  const [newOwner, setNewOwner] = useState('');
+  const [newStartDate, setNewStartDate] = useState('');
+  const [newEndDate, setNewEndDate] = useState('');
+  const [newPriority, setNewPriority] = useState<string>('');
+
+  // Project Subtask creation form (unified strict 7-element validation)
+  const [showAddSubtask, setShowAddSubtask] = useState(false);
+  const [subTitle, setSubTitle] = useState('');
+  const [subObj, setSubObj] = useState('');
+  const [subOwnerId, setSubOwnerId] = useState('');
+  const [subStartDate, setSubStartDate] = useState('');
+  const [subDueDate, setSubDueDate] = useState('');
+  const [subPriority, setSubPriority] = useState<string>('');
+  const [subCriteria, setSubCriteria] = useState('');
 
   const selectedProject = projects.find((p) => p.id === selectedProjectId) || null;
 
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newName.trim() || !newObj.trim()) return;
+    if (!newName.trim() || !newObj.trim() || !newOwner || !newDept || !newStartDate || !newEndDate || !newPriority) {
+      return;
+    }
     const p = await createProject({
       name: newName.trim(),
       objective: newObj.trim(),
       ownerId: newOwner,
       departmentId: newDept,
-      startDate: getTodayStr(),
-      endDate: addDaysStr(25),
-      priority: newPriority,
+      startDate: newStartDate,
+      endDate: newEndDate,
+      priority: newPriority as Priority,
       strategicGoalId: organization.strategicGoals[0].id,
     });
     if (!p) return;
     setNewName('');
     setNewObj('');
+    setNewOwner('');
+    setNewDept('');
+    setNewStartDate('');
+    setNewEndDate('');
+    setNewPriority('');
     setShowCreate(false);
     navigate('projects', { projectId: p.id });
+  };
+
+  const handleCreateProjectSubtask = async (stageAsPending: boolean) => {
+    if (!selectedProject || !subTitle.trim()) return;
+    const created = await createProjectWorkItem(selectedProject.id, {
+      title: subTitle.trim(),
+      objective: subObj.trim(),
+      ownerId: subOwnerId,
+      assigneeType: 'human',
+      assigneeId: subOwnerId,
+      startDate: subStartDate,
+      dueDate: subDueDate,
+      priority: subPriority as Priority,
+      acceptanceCriteria: subCriteria.trim(),
+      status: stageAsPending ? '待确认' : '待开始',
+      allowPendingConfirmation: stageAsPending,
+    });
+    if (created) {
+      setSubTitle('');
+      setSubObj('');
+      setSubOwnerId('');
+      setSubStartDate('');
+      setSubDueDate('');
+      setSubPriority('');
+      setSubCriteria('');
+      setShowAddSubtask(false);
+    }
   };
 
   // ==================== PROJECT DETAIL VIEW ====================
@@ -152,10 +199,138 @@ export function ProjectsView() {
 
         {/* Project Tasks */}
         <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-slate-900">项目下的全部工作事项 ({prjItems.length})</h2>
-            <span className="text-xs text-slate-500">点击任意任务可进入详情、调度 Agent 或查看验收证据</span>
+          <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">项目下的全部工作事项 ({prjItems.length})</h2>
+              <span className="text-xs text-slate-500">点击任意任务可进入详情、调度 Agent 或查看验收证据</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowAddSubtask(!showAddSubtask)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              新建项目子任务（严格七要素）
+            </button>
           </div>
+
+          {showAddSubtask && (
+            <div className="p-4 bg-slate-50 border-b border-slate-200 space-y-3 text-xs">
+              <div className="font-semibold text-slate-900">
+                在项目 {selectedProject.code} 下新建子任务（禁止自动填充，未齐可暂存为「待确认」）
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="md:col-span-2">
+                  <label className="block text-[11px] text-slate-600 mb-1">子任务标题 *</label>
+                  <input
+                    value={subTitle}
+                    onChange={(e) => setSubTitle(e.target.value)}
+                    placeholder="填写项目子任务标题..."
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block text-[11px] text-slate-600 mb-1">① 目标 *</label>
+                  <input
+                    value={subObj}
+                    onChange={(e) => setSubObj(e.target.value)}
+                    placeholder="填写明确目标（不得含待定/TBD）"
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-600 mb-1">② 责任人 *</label>
+                  <select
+                    value={subOwnerId}
+                    onChange={(e) => setSubOwnerId(e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                  >
+                    <option value="">-- 请选择真实责任人 --</option>
+                    {users.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.name}（{u.title}）
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-600 mb-1">⑤ 优先级 *</label>
+                  <select
+                    value={subPriority}
+                    onChange={(e) => setSubPriority(e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                  >
+                    <option value="">-- 请选择优先级 --</option>
+                    <option value="P0">P0</option>
+                    <option value="P1">P1</option>
+                    <option value="P2">P2</option>
+                    <option value="P3">P3</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-600 mb-1">③ 开始时间 *</label>
+                  <input
+                    type="date"
+                    value={subStartDate}
+                    onChange={(e) => setSubStartDate(e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-600 mb-1">④ 截止时间 *</label>
+                  <input
+                    type="date"
+                    value={subDueDate}
+                    onChange={(e) => setSubDueDate(e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block text-[11px] text-slate-600 mb-1">⑥ 交付验收标准 *</label>
+                  <input
+                    value={subCriteria}
+                    onChange={(e) => setSubCriteria(e.target.value)}
+                    placeholder="填写可验收的交付标准..."
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowAddSubtask(false)}
+                  className="px-3 py-1.5 text-slate-600 bg-white border border-slate-200 rounded"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  disabled={!subTitle.trim()}
+                  onClick={() => void handleCreateProjectSubtask(true)}
+                  className="px-3 py-1.5 font-medium text-amber-800 bg-amber-50 border border-amber-300 hover:bg-amber-100 disabled:opacity-50 rounded"
+                >
+                  信息未齐，存为「待确认」
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    !subTitle.trim() ||
+                    !subObj.trim() ||
+                    !subOwnerId ||
+                    !subStartDate ||
+                    !subDueDate ||
+                    !subPriority ||
+                    !subCriteria.trim() ||
+                    subStartDate > subDueDate
+                  }
+                  onClick={() => void handleCreateProjectSubtask(false)}
+                  className="px-3.5 py-1.5 font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 rounded"
+                >
+                  核验七要素并创建正式子任务
+                </button>
+              </div>
+            </div>
+          )}
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
@@ -343,7 +518,7 @@ export function ProjectsView() {
 
       {showCreate && (
         <form onSubmit={handleCreateProject} className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-          <div className="text-sm font-semibold text-slate-900">新建企业项目</div>
+          <div className="text-sm font-semibold text-slate-900">新建企业项目（必须明确填写负责人与起止周期，禁止静默填充）</div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">项目名称 *</label>
@@ -357,25 +532,49 @@ export function ProjectsView() {
             </div>
             <div className="grid grid-cols-3 gap-2">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">归属部门</label>
-                <select value={newDept} onChange={(e) => setNewDept(e.target.value)} className="w-full px-2 py-2 text-xs border border-slate-300 rounded-md bg-white">
+                <label className="block text-xs font-medium text-slate-700 mb-1">归属部门 *</label>
+                <select required value={newDept} onChange={(e) => setNewDept(e.target.value)} className="w-full px-2 py-2 text-xs border border-slate-300 rounded-md bg-white">
+                  <option value="">-- 请选择 --</option>
                   {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">负责人</label>
-                <select value={newOwner} onChange={(e) => setNewOwner(e.target.value)} className="w-full px-2 py-2 text-xs border border-slate-300 rounded-md bg-white">
+                <label className="block text-xs font-medium text-slate-700 mb-1">负责人 *</label>
+                <select required value={newOwner} onChange={(e) => setNewOwner(e.target.value)} className="w-full px-2 py-2 text-xs border border-slate-300 rounded-md bg-white">
+                  <option value="">-- 请选择 --</option>
                   {users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">优先级</label>
-                <select value={newPriority} onChange={(e) => setNewPriority(e.target.value as Priority)} className="w-full px-2 py-2 text-xs border border-slate-300 rounded-md bg-white">
+                <label className="block text-xs font-medium text-slate-700 mb-1">优先级 *</label>
+                <select required value={newPriority} onChange={(e) => setNewPriority(e.target.value)} className="w-full px-2 py-2 text-xs border border-slate-300 rounded-md bg-white">
+                  <option value="">-- 请选择 --</option>
                   <option value="P0">P0</option>
                   <option value="P1">P1</option>
                   <option value="P2">P2</option>
+                  <option value="P3">P3</option>
                 </select>
               </div>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">开始日期 *</label>
+              <input
+                required
+                type="date"
+                value={newStartDate}
+                onChange={(e) => setNewStartDate(e.target.value)}
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">结束日期 *</label>
+              <input
+                required
+                type="date"
+                value={newEndDate}
+                onChange={(e) => setNewEndDate(e.target.value)}
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md"
+              />
             </div>
           </div>
           <div>
@@ -392,7 +591,11 @@ export function ProjectsView() {
             <button type="button" onClick={() => setShowCreate(false)} className="px-3 py-1.5 text-xs text-slate-600 border border-slate-200 rounded-md">
               取消
             </button>
-            <button type="submit" className="px-4 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md">
+            <button
+              type="submit"
+              disabled={!newName.trim() || !newObj.trim() || !newOwner || !newDept || !newStartDate || !newEndDate || !newPriority || newStartDate > newEndDate}
+              className="px-4 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 rounded-md"
+            >
               保存并立项
             </button>
           </div>

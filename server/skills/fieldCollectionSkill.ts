@@ -49,9 +49,9 @@ const EXTRACTION_SCHEMA: Schema = {
           ownerId: { type: Type.STRING, description: '仅在文本明确提及责任人并匹配成员列表时填写，否则必须留空字符串 ""，严禁编造' },
           startDate: { type: Type.STRING, description: 'YYYY-MM-DD，仅在文本明确给出或推断出确定开始日时填写，否则留空 ""' },
           dueDate: { type: Type.STRING, description: 'YYYY-MM-DD，仅在文本明确提及截止日期时填写，否则留空 ""，严禁编造' },
-          priority: { type: Type.STRING, description: 'P0 | P1 | P2 | P3，若文本无明确紧急程度则填 P2' },
+          priority: { type: Type.STRING, description: '仅在文本明确体现优先级或紧急程度时填 P0 | P1 | P2 | P3，否则留空 ""，严禁随意默认' },
           acceptanceCriteria: { type: Type.STRING, description: '仅从原文提取明确的交付/验收标准，原文未提及则留空 ""，严禁编造' },
-          projectId: { type: Type.STRING, nullable: true, description: '若与现有项目列表明确匹配则填项目ID，否则为 null' },
+          projectId: { type: Type.STRING, nullable: true, description: '仅在与现有项目列表明确匹配时填项目ID，严禁随意关联默认项目，否则必须为 null' },
         },
         required: ['title', 'objective', 'ownerId', 'startDate', 'dueDate', 'priority', 'acceptanceCriteria'],
       },
@@ -185,11 +185,12 @@ export class FieldCollectionSkill {
     const systemInstruction = `你是企业级任务中枢 HAFlow 的「现场信息采集 Skill Agent」。
 你的职责是严格、如实地解析企业原始工作信息（会议纪要、转写、工单、钉钉/飞书/企微/ERP/OA 消息），并提取其中包含的一个或多个候选任务及严格七要素（目标、责任人、开始时间、截止时间、优先级、交付标准、关联项目）。
 【铁律】：
-1. 当前服务端日期为 ${todayIso()}。所有相对时间（如“明天”“本周五”“下周三”）可基于当前日期换算为 YYYY-MM-DD；若原文完全未提日期，startDate 或 dueDate 必须留空 ""，绝对禁止编造！
+1. 当前服务端日期为 ${todayIso()}。所有相对时间（如“明天”“本周五”“下周三”）可基于当前日期换算为 YYYY-MM-DD；若原文完全未提日期，startDate 或 dueDate 必须留空 ""，绝对禁止静默填充或编造！
 2. 若原文未明确提到责任人姓名或角色无法唯一匹配以下成员列表，ownerId 必须留空 ""，绝对禁止随机编造责任人！
 3. 若原文未明确给出交付物或验收标准，acceptanceCriteria 必须留空 ""，绝对禁止凭空编造！
-4. 若一份会议纪要或长文本中包含多个独立行动项，必须在 tasks 数组中逐条提取（支持一次提取多条任务）。
-5. 结合现有信号与现有任务判断是否存在重复信息（duplicateOfSignalId）或应关联已有任务/项目（suggestedTargetWorkItemId / suggestedTargetProjectId）。`;
+4. 若原文未明确提及所属项目且无法从项目列表确凿匹配，projectId 必须为 null，绝对禁止随意关联默认项目！
+5. 若一份会议纪要或长文本中包含多个独立行动项，必须在 tasks 数组中逐条提取（支持一次提取多条任务）。
+6. 结合现有信号与现有任务判断是否存在重复信息（duplicateOfSignalId）或应关联已有任务/项目（suggestedTargetWorkItemId / suggestedTargetProjectId）。`;
 
     const userPrompt = `【待解析信号】
 信号ID: ${signal.id}
@@ -241,7 +242,7 @@ ${recentSignalContext}`;
           assigneeId: resolveOwnerId(t.ownerId, users),
           startDate: t.startDate || '',
           dueDate: t.dueDate || '',
-          priority: t.priority || 'P2',
+          priority: (t.priority || '') as Priority,
           acceptanceCriteria: t.acceptanceCriteria || '',
           projectId: resolveProjectId(t.projectId || raw.suggestedTargetProjectId, projects),
         },
@@ -260,7 +261,7 @@ ${recentSignalContext}`;
           assigneeId: '',
           startDate: '',
           dueDate: '',
-          priority: 'P2',
+          priority: '' as Priority,
           acceptanceCriteria: '',
           projectId: resolveProjectId(raw.suggestedTargetProjectId, projects),
         },

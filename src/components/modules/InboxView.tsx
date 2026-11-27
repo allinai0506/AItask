@@ -60,9 +60,9 @@ export function InboxView() {
     ownerId: '',
     assigneeType: 'human',
     assigneeId: '',
-    startDate: getTodayStr(),
+    startDate: '',
     dueDate: '',
-    priority: 'P1',
+    priority: '' as Priority,
     acceptanceCriteria: '',
     projectId: null,
     missingFields: [],
@@ -118,10 +118,10 @@ export function InboxView() {
         assigneeId: '',
         startDate: '',
         dueDate: '',
-        priority: 'P2',
+        priority: '' as Priority,
         acceptanceCriteria: '',
         projectId: selectedSignal.suggestedTargetProjectId || null,
-        missingFields: ['目标', '责任人', '开始时间', '截止时间', '交付标准', '关联项目'],
+        missingFields: ['目标', '责任人', '开始时间', '截止时间', '优先级', '交付标准', '关联项目'],
       });
     }
     if (selectedSignal.suggestedTargetWorkItemId) {
@@ -174,7 +174,15 @@ export function InboxView() {
 
   const handleConfirmConvert = async () => {
     if (!selectedSignal || !canConvert) return;
-    const created = await convertSignalToWorkItem(selectedSignal.id, draft, draft.projectId);
+    const created = await convertSignalToWorkItem(selectedSignal.id, draft, draft.projectId, false);
+    if (created) {
+      navigate('workitems', { workItemId: created.id });
+    }
+  };
+
+  const handleStagePendingConvert = async () => {
+    if (!selectedSignal || !draft.title.trim()) return;
+    const created = await convertSignalToWorkItem(selectedSignal.id, draft, draft.projectId, true);
     if (created) {
       navigate('workitems', { workItemId: created.id });
     }
@@ -541,20 +549,32 @@ export function InboxView() {
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between pt-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
                     <div className="flex items-center gap-2 text-xs text-slate-500">
-                      <PriorityBadge priority={draft.priority} />
+                      {draft.priority ? <PriorityBadge priority={draft.priority} /> : <span className="text-amber-700">优先级未定</span>}
                       <span>将保留原系统来源 {selectedSignal.sourceSystem} ({selectedSignal.sourceExternalId})</span>
                     </div>
-                    <button
-                      type="button"
-                      disabled={!canConvert}
-                      onClick={() => void handleConfirmConvert()}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 rounded-md"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                      <span>确认七要素并创建正式任务</span>
-                    </button>
+                    <div className="flex items-center gap-2">
+                      {!canConvert && (
+                        <button
+                          type="button"
+                          disabled={!draft.title.trim()}
+                          onClick={() => void handleStagePendingConvert()}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-300 disabled:opacity-50 rounded-md"
+                        >
+                          <span>暂存为「待确认」任务</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={!canConvert}
+                        onClick={() => void handleConfirmConvert()}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 rounded-md"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>确认七要素并创建正式任务</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}

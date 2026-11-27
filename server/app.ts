@@ -13,7 +13,13 @@ import { createIntegrationAndAnalyticsRouter, handleRouteError } from './routes/
 import { isProductionEnv, SecurityService } from './security/auditAndRbac';
 import { recommendAssignees } from './skills/assigneeMatcher';
 import { FieldCollectionSkill } from './skills/fieldCollectionSkill';
-import { validateSevenElements } from './skills/sevenElements';
+import {
+  formatSevenElementsError,
+  isFormalWorkItemStatus,
+  isValidIsoDate,
+  validateSevenElements,
+  validateWorkItemSubtasks,
+} from './skills/sevenElements';
 import { TaskSchedulingSkill } from './skills/taskSchedulingSkill';
 
 export function createHAFlowApp(options?: {
@@ -399,8 +405,12 @@ export function createHAFlowApp(options?: {
         res.status(404).json({ error: '未找到信号' });
         return;
       }
-      const draft = req.body?.draft as SevenElementsDraft;
-      const projectId = req.body?.projectId ?? draft?.projectId ?? null;
+      const draft = (req.body?.draft || {}) as Partial<SevenElementsDraft>;
+      const rawProjectId = req.body?.projectId !== undefined ? req.body.projectId : draft?.projectId ?? null;
+      const projectId = rawProjectId ? String(rawProjectId).trim() : null;
+      const allowPendingConfirmation =
+        Boolean(req.body?.allowPendingConfirmation) || req.body?.status === '待确认';
+      const requestedStatus = req.body?.status as WorkItemStatus | undefined;
       const users = db.getUsers();
       const projects = db.getProjects();
       if (!security.canReadSignal(req.auth!, sig, users, db.getWorkItems(), projects)) {
@@ -426,9 +436,9 @@ export function createHAFlowApp(options?: {
         },
         { users, projects }
       );
-      if (!check.valid) {
+      if (!check.valid && (isFormalWorkItemStatus(requestedStatus) || !allowPendingConfirmation)) {
         res.status(400).json({
-          error: '任务七要素校验未通过，禁止创建正式可执行任务',
+          error: '任务七要素校验未通过，禁止创建正式可执行任务（可补齐七要素或选择暂存为「待确认」）',
           missingFields: check.missingFields,
           uncertainFields: check.uncertainFields,
           validationErrors: check.validationErrors,
@@ -436,10 +446,17 @@ export function createHAFlowApp(options?: {
         return;
       }
 
-      const owner = users.find((u) => u.id === draft.ownerId)!;
+      const rawOwnerId = String(draft?.ownerId || '').trim();
+      const validOwner = users.find((u) => u.id === rawOwnerId && u.active);
+      const validProject = projectId ? projects.find((p) => p.id === projectId) : undefined;
+      const scopeDeptId = validOwner?.departmentId || validProject?.departmentId || req.auth!.user.departmentId;
       const scopeCheck = security.canCreateWorkItemInScope(
         req.auth!,
-        { departmentId: owner.departmentId, ownerId: owner.id, projectId },
+        {
+          departmentId: scopeDeptId,
+          ownerId: validOwner?.id || req.auth!.user.id,
+          projectId: validProject ? validProject.id : null,
+        },
         projects
       );
       if (!scopeCheck.allowed) {
@@ -455,27 +472,34 @@ export function createHAFlowApp(options?: {
       const ts = nowTimestamp();
       const wiId = `WI-${1015 + db.getWorkItems().length}`;
       const evId = `EV-${300 + db.getEvidence().length + 1}`;
+      const finalStatus: WorkItemStatus = check.valid ? (requestedStatus || '待开始') : '待确认';
+      const validPriorities: Priority[] = ['P0', 'P1', 'P2', 'P3'];
+      const sanitizedPriority = validPriorities.includes(String(draft?.priority || '').trim() as Priority)
+        ? (String(draft?.priority).trim() as Priority)
+        : ('' as Priority);
 
       const workItem: WorkItem = {
         id: wiId,
-        title: (draft.title || sig.title).trim(),
-        description: `由统一收件箱信号 ${sig.id}（${sig.sourceSystem} · ${sig.sourceExternalId}）经现场信息采集 Skill 识别并人工核验七要素后创建。\n\n原始摘要：${sig.summary}`,
+        title: String(draft?.title || sig.title).trim(),
+        description: check.valid
+          ? `由统一收件箱信号 ${sig.id}（${sig.sourceSystem} · ${sig.sourceExternalId}）经现场信息采集 Skill 识别并人工核验七要素后创建。\n\n原始摘要：${sig.summary}`
+          : `由统一收件箱信号 ${sig.id}（${sig.sourceSystem} · ${sig.sourceExternalId}）暂存为「待确认」任务（七要素尚未齐全，禁止直接进入正式执行）。\n\n原始摘要：${sig.summary}`,
         sourceSystem: sig.sourceSystem,
         sourceExternalId: sig.sourceExternalId,
         sourceSignalId: sig.id,
-        objective: draft.objective.trim(),
-        ownerId: draft.ownerId,
-        assigneeType: draft.assigneeType || 'human',
-        assigneeId: draft.assigneeId || draft.ownerId,
-        departmentId: owner.departmentId,
-        startDate: draft.startDate,
-        dueDate: draft.dueDate,
-        priority: draft.priority,
-        acceptanceCriteria: draft.acceptanceCriteria.trim(),
-        projectId,
-        status: '待开始',
-        complexity: draft.priority === 'P0' ? '高' : '中',
-        effortPoints: draft.priority === 'P0' ? 8 : 5,
+        objective: String(draft?.objective || '').trim(),
+        ownerId: validOwner ? validOwner.id : '',
+        assigneeType: draft?.assigneeType === 'agent' ? 'agent' : 'human',
+        assigneeId: String(draft?.assigneeId || (validOwner ? validOwner.id : '')).trim(),
+        departmentId: scopeDeptId,
+        startDate: String(draft?.startDate || '').trim(),
+        dueDate: String(draft?.dueDate || '').trim(),
+        priority: sanitizedPriority,
+        acceptanceCriteria: String(draft?.acceptanceCriteria || '').trim(),
+        projectId: validProject ? validProject.id : null,
+        status: finalStatus,
+        complexity: sanitizedPriority === 'P0' ? '高' : '中',
+        effortPoints: sanitizedPriority === 'P0' ? 8 : 5,
         businessValueCategory: '客户留存',
         subtasks: [],
         comments: [],
@@ -494,24 +518,40 @@ export function createHAFlowApp(options?: {
         createdAt: ts,
         createdBy: req.auth!.user.name,
         relatedWorkItemId: wiId,
-        relatedProjectId: projectId || undefined,
+        relatedProjectId: workItem.projectId || undefined,
       };
 
       db.upsertWorkItem(workItem);
       db.upsertEvidence(evidence);
       db.upsertSignal({
         ...sig,
-        status: '已转化为任务',
+        status: check.valid ? '已转化为任务' : '待人工确认',
         convertedWorkItemId: wiId,
-        sevenElementsDraft: { ...draft, projectId, missingFields: [], uncertainFields: [], validationErrors: [] },
+        sevenElementsDraft: {
+          title: workItem.title,
+          objective: workItem.objective,
+          ownerId: workItem.ownerId,
+          assigneeType: workItem.assigneeType,
+          assigneeId: workItem.assigneeId,
+          startDate: workItem.startDate,
+          dueDate: workItem.dueDate,
+          priority: workItem.priority,
+          acceptanceCriteria: workItem.acceptanceCriteria,
+          projectId: workItem.projectId,
+          missingFields: check.missingFields,
+          uncertainFields: check.uncertainFields,
+          validationErrors: check.validationErrors,
+        },
         processingHistory: [
           ...sig.processingHistory,
           {
             id: `ph-${Date.now()}`,
             timestamp: ts,
             actor: req.auth!.user.name,
-            action: '核验严格七要素并创建正式任务',
-            detail: `已创建 ${wiId}（${workItem.startDate} ~ ${workItem.dueDate}），关联项目 ${projectId}，保留来源 ${sig.sourceExternalId}。`,
+            action: check.valid ? '核验严格七要素并创建正式任务' : '七要素未齐全，暂存为「待确认」任务',
+            detail: check.valid
+              ? `已创建 ${wiId}（${workItem.startDate} ~ ${workItem.dueDate}），关联项目 ${workItem.projectId}，保留来源 ${sig.sourceExternalId}。`
+              : `已暂存为「待确认」任务 ${wiId}（未编造缺失字段）；${formatSevenElementsError(check, '待补齐项')}。`,
           },
         ],
       });
@@ -523,13 +563,20 @@ export function createHAFlowApp(options?: {
         category: '任务创建',
         entityType: 'WorkItem',
         entityId: wiId,
-        action: '信号转化为正式任务',
+        action: check.valid ? '信号转化为正式任务' : '信号暂存为待确认任务',
         result: '成功',
-        detail: `通过严格七要素校验，从 ${sig.id} 创建正式任务「${workItem.title}」。`,
+        detail: check.valid
+          ? `通过严格七要素校验，从 ${sig.id} 创建正式任务「${workItem.title}」。`
+          : `信号 ${sig.id} 七要素未齐，已以「待确认」状态暂存为 ${wiId}（零静默填充）。`,
         sourceRef: sig.sourceExternalId,
       });
 
-      res.status(201).json({ workItem, evidence });
+      res.status(201).json({
+        workItem,
+        evidence,
+        pendingConfirmation: !check.valid,
+        validation: check,
+      });
     } catch (err) {
       handleRouteError(err, res);
     }
@@ -741,10 +788,12 @@ export function createHAFlowApp(options?: {
   // ---- Work Items (Strict 7-Element Validation & State Machine) ----
   api.post('/workitems', security.requireAuth, security.requirePermission('workitem:write'), (req, res) => {
     try {
-      const body = req.body as Partial<WorkItem>;
+      const body = (req.body || {}) as Partial<WorkItem> & { allowPendingConfirmation?: boolean };
       const users = db.getUsers();
       const projects = db.getProjects();
-      const desiredStatus: WorkItemStatus = body.status || '待开始';
+      const requestedStatus = body.status;
+      const allowPendingConfirmation = Boolean(body.allowPendingConfirmation);
+      const rawProjectId = body.projectId ? String(body.projectId).trim() : null;
 
       const check = validateSevenElements(
         {
@@ -752,32 +801,46 @@ export function createHAFlowApp(options?: {
           ownerId: body.ownerId,
           startDate: body.startDate,
           dueDate: body.dueDate,
-          priority: body.priority || 'P1',
+          priority: body.priority,
           acceptanceCriteria: body.acceptanceCriteria,
-          projectId: body.projectId ?? null,
+          projectId: rawProjectId,
         },
         { users, projects }
       );
 
-      // Block incomplete items from entering formal execution states ('待开始' / '进行中')
-      if (!check.valid && desiredStatus !== '待确认') {
+      // Block incomplete items from entering ANY formal execution status
+      if (!check.valid) {
+        if (isFormalWorkItemStatus(requestedStatus) || (requestedStatus !== '待确认' && !allowPendingConfirmation)) {
+          res.status(400).json({
+            error: '严格七要素不完整或存在逻辑错误，不允许创建正式可执行任务（禁止静默编造，可补齐要素或先存为「待确认」）',
+            missingFields: check.missingFields,
+            uncertainFields: check.uncertainFields,
+            validationErrors: check.validationErrors,
+          });
+          return;
+        }
+      }
+
+      const subtaskErrors = validateWorkItemSubtasks(body.subtasks, { users });
+      if (subtaskErrors.length > 0) {
         res.status(400).json({
-          error: '严格七要素不完整或存在逻辑错误，不允许创建正式可执行任务（可补齐要素或先存为「待确认」）',
-          missingFields: check.missingFields,
-          uncertainFields: check.uncertainFields,
-          validationErrors: check.validationErrors,
+          error: '子任务项校验未通过',
+          validationErrors: subtaskErrors,
         });
         return;
       }
 
-      const owner = users.find((u) => u.id === body.ownerId) || req.auth!.user;
-      const targetDepartmentId = body.departmentId || owner.departmentId;
+      const rawOwnerId = String(body.ownerId || '').trim();
+      const validOwner = users.find((u) => u.id === rawOwnerId && u.active);
+      const validProject = rawProjectId ? projects.find((p) => p.id === rawProjectId) : undefined;
+      const targetDepartmentId =
+        body.departmentId || validOwner?.departmentId || validProject?.departmentId || req.auth!.user.departmentId;
       const createScope = security.canCreateWorkItemInScope(
         req.auth!,
         {
           departmentId: targetDepartmentId,
-          ownerId: body.ownerId || req.auth!.user.id,
-          projectId: body.projectId ?? null,
+          ownerId: validOwner?.id || req.auth!.user.id,
+          projectId: validProject ? validProject.id : null,
         },
         projects
       );
@@ -792,25 +855,37 @@ export function createHAFlowApp(options?: {
         return;
       }
 
+      const title = String(body.title || '').trim();
+      if (!title) {
+        res.status(400).json({ error: '任务标题不能为空' });
+        return;
+      }
+
+      const validPriorities: Priority[] = ['P0', 'P1', 'P2', 'P3'];
+      const sanitizedPriority = validPriorities.includes(String(body.priority || '').trim() as Priority)
+        ? (String(body.priority).trim() as Priority)
+        : ('' as Priority);
+      const finalStatus: WorkItemStatus = check.valid ? (requestedStatus || '待开始') : '待确认';
+
       const ts = nowTimestamp();
       const wiId = `WI-${1015 + db.getWorkItems().length}`;
       const newWi: WorkItem = {
         id: wiId,
-        title: String(body.title || '').trim(),
+        title,
         description: String(body.description || body.objective || '').trim(),
         sourceSystem: body.sourceSystem || '人工提交',
         sourceExternalId: body.sourceExternalId || `MAN-${Date.now().toString().slice(-6)}`,
         objective: String(body.objective || '').trim(),
-        ownerId: body.ownerId || '',
+        ownerId: validOwner ? validOwner.id : '',
         assigneeType: body.assigneeType || 'human',
-        assigneeId: body.assigneeId || body.ownerId || '',
+        assigneeId: String(body.assigneeId || (validOwner ? validOwner.id : '')).trim(),
         departmentId: targetDepartmentId,
-        startDate: body.startDate || '',
-        dueDate: body.dueDate || '',
-        priority: (body.priority || 'P1') as Priority,
+        startDate: String(body.startDate || '').trim(),
+        dueDate: String(body.dueDate || '').trim(),
+        priority: sanitizedPriority,
         acceptanceCriteria: String(body.acceptanceCriteria || '').trim(),
-        projectId: body.projectId ?? null,
-        status: check.valid ? desiredStatus : '待确认',
+        projectId: validProject ? validProject.id : null,
+        status: finalStatus,
         complexity: body.complexity || '中',
         effortPoints: Number(body.effortPoints) || 5,
         businessValueCategory: body.businessValueCategory || '研发效能',
@@ -821,10 +896,6 @@ export function createHAFlowApp(options?: {
         evidenceIds: [],
         lastUpdatedAt: ts,
       };
-      if (!newWi.title) {
-        res.status(400).json({ error: '任务标题不能为空' });
-        return;
-      }
       db.upsertWorkItem(newWi);
       security.recordAudit({
         actorType: 'human',
@@ -833,9 +904,9 @@ export function createHAFlowApp(options?: {
         category: '任务创建',
         entityType: 'WorkItem',
         entityId: wiId,
-        action: '创建工作事项',
+        action: newWi.status === '待确认' ? '创建待确认工作事项' : '创建工作事项',
         result: '成功',
-        detail: `创建任务「${newWi.title}」（状态：${newWi.status}，周期：${newWi.startDate || '待定'} ~ ${newWi.dueDate || '待定'}）。`,
+        detail: `创建任务「${newWi.title}」（状态：${newWi.status}，周期：${newWi.startDate || '未填'} ~ ${newWi.dueDate || '未填'}）。`,
       });
       res.status(201).json(newWi);
     } catch (err) {
@@ -867,6 +938,9 @@ export function createHAFlowApp(options?: {
       }
 
       const patch = (req.body?.patch || req.body) as Partial<WorkItem>;
+      const users = db.getUsers();
+      const projects = db.getProjects();
+
       if (patch.departmentId && !security.canManageDepartment(req.auth!, patch.departmentId)) {
         security.denyWithAudit(res, req.auth!, {
           entityType: 'WorkItem',
@@ -878,7 +952,7 @@ export function createHAFlowApp(options?: {
         return;
       }
       if (patch.projectId) {
-        const targetPrj = db.getProjects().find((p) => p.id === patch.projectId);
+        const targetPrj = projects.find((p) => p.id === patch.projectId);
         if (targetPrj && !security.canReadProject(req.auth!, targetPrj)) {
           security.denyWithAudit(res, req.auth!, {
             entityType: 'WorkItem',
@@ -890,14 +964,67 @@ export function createHAFlowApp(options?: {
           return;
         }
       }
+
       const merged: WorkItem = { ...wi, ...patch, lastUpdatedAt: nowTimestamp() };
+
+      // 1. Validate status transition using PREVIOUS status wi.status + NEWLY MERGED 7-element fields
       if (patch.status && patch.status !== wi.status) {
-        runtime.assertStatusTransition(merged, patch.status);
+        runtime.assertStatusTransition({ ...merged, status: wi.status }, patch.status);
       }
-      if (merged.startDate && merged.dueDate && merged.startDate > merged.dueDate) {
-        res.status(400).json({ error: '逻辑错误：开始时间不能晚于截止时间' });
-        return;
+
+      // 2. Enforce strict 7-element completeness whenever the resulting status is a formal execution state
+      if (isFormalWorkItemStatus(merged.status)) {
+        const sevenCheck = validateSevenElements(
+          {
+            objective: merged.objective,
+            ownerId: merged.ownerId,
+            startDate: merged.startDate,
+            dueDate: merged.dueDate,
+            priority: merged.priority,
+            acceptanceCriteria: merged.acceptanceCriteria,
+            projectId: merged.projectId,
+          },
+          { users, projects }
+        );
+        if (!sevenCheck.valid) {
+          res.status(400).json({
+            error: formatSevenElementsError(
+              sevenCheck,
+              `正式任务（状态：${merged.status}）必须保持严格七要素完整，禁止清空或写入待定值`
+            ),
+            missingFields: sevenCheck.missingFields,
+            uncertainFields: sevenCheck.uncertainFields,
+            validationErrors: sevenCheck.validationErrors,
+          });
+          return;
+        }
+      } else {
+        // Even in 待确认/已取消, validate date format & ordering when non-empty
+        if (merged.startDate && !isValidIsoDate(merged.startDate)) {
+          res.status(400).json({ error: '开始时间格式无效，必须为有效 YYYY-MM-DD 日期' });
+          return;
+        }
+        if (merged.dueDate && !isValidIsoDate(merged.dueDate)) {
+          res.status(400).json({ error: '截止时间格式无效，必须为有效 YYYY-MM-DD 日期' });
+          return;
+        }
+        if (merged.startDate && merged.dueDate && merged.startDate > merged.dueDate) {
+          res.status(400).json({ error: '逻辑错误：开始时间不能晚于截止时间' });
+          return;
+        }
       }
+
+      if (patch.subtasks !== undefined) {
+        const subtaskErrors = validateWorkItemSubtasks(merged.subtasks, { users });
+        if (subtaskErrors.length > 0) {
+          res.status(400).json({
+            error: '子任务项校验未通过',
+            validationErrors: subtaskErrors,
+          });
+          return;
+        }
+      }
+
       if (patch.status === '已完成') {
         merged.completedAt = todayIso();
       }
@@ -1031,6 +1158,35 @@ export function createHAFlowApp(options?: {
       const ts = nowTimestamp();
       const evId = `EV-${300 + db.getEvidence().length + 1}`;
       const newStatus: WorkItemStatus = approved ? '已完成' : '进行中';
+
+      if (wi.status !== '待验收') {
+        res.status(400).json({
+          error: `非法验收操作：仅「待验收」状态的工作事项可执行人工验收，当前状态为「${wi.status}」`,
+        });
+        return;
+      }
+      const acceptCheck = validateSevenElements(
+        {
+          objective: wi.objective,
+          ownerId: wi.ownerId,
+          startDate: wi.startDate,
+          dueDate: wi.dueDate,
+          priority: wi.priority,
+          acceptanceCriteria: wi.acceptanceCriteria,
+          projectId: wi.projectId,
+        },
+        { users: db.getUsers(), projects: db.getProjects() }
+      );
+      if (!acceptCheck.valid) {
+        res.status(400).json({
+          error: formatSevenElementsError(acceptCheck, `任务七要素不完整，拒绝验收并流转至「${newStatus}」`),
+          missingFields: acceptCheck.missingFields,
+          uncertainFields: acceptCheck.uncertainFields,
+          validationErrors: acceptCheck.validationErrors,
+        });
+        return;
+      }
+      runtime.assertStatusTransition(wi, newStatus);
 
       db.upsertEvidence({
         id: evId,
@@ -1372,6 +1528,27 @@ export function createHAFlowApp(options?: {
       });
       return;
     }
+    const retryCheck = validateSevenElements(
+      {
+        objective: wi.objective,
+        ownerId: wi.ownerId,
+        startDate: wi.startDate,
+        dueDate: wi.dueDate,
+        priority: wi.priority,
+        acceptanceCriteria: wi.acceptanceCriteria,
+        projectId: wi.projectId,
+      },
+      { users: db.getUsers(), projects: db.getProjects() }
+    );
+    if (!retryCheck.valid) {
+      res.status(400).json({
+        error: formatSevenElementsError(retryCheck, '任务七要素不完整，禁止重试并进入进行中状态'),
+        missingFields: retryCheck.missingFields,
+        uncertainFields: retryCheck.uncertainFields,
+        validationErrors: retryCheck.validationErrors,
+      });
+      return;
+    }
     const ts = nowTimestamp();
     const steps = ex.steps.map((s) => (s.status === '失败' ? { ...s, status: '执行中' as const, timestamp: ts } : s));
     const updated = {
@@ -1434,6 +1611,18 @@ export function createHAFlowApp(options?: {
       });
       return;
     }
+    const takeoverCheck = validateSevenElements(
+      {
+        objective: wi.objective,
+        ownerId: wi.ownerId,
+        startDate: wi.startDate,
+        dueDate: wi.dueDate,
+        priority: wi.priority,
+        acceptanceCriteria: wi.acceptanceCriteria,
+        projectId: wi.projectId,
+      },
+      { users: db.getUsers(), projects: db.getProjects() }
+    );
     const note = String(req.body?.note || '由人工接管后续执行');
     const ts = nowTimestamp();
     const updated = {
@@ -1449,7 +1638,7 @@ export function createHAFlowApp(options?: {
       ...wi,
       assigneeType: 'human',
       assigneeId: targetHuman.id,
-      status: '进行中',
+      status: takeoverCheck.valid ? '进行中' : '待确认',
       lastUpdatedAt: ts,
     });
     const agent = db.getAgents().find((a) => a.id === ex.agentId);

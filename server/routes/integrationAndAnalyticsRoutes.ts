@@ -16,7 +16,13 @@ import { EnterpriseLLMClient, LLMConfigurationError, LLMInvocationError } from '
 import { SecurityService } from '../security/auditAndRbac';
 import { recommendAssignees } from '../skills/assigneeMatcher';
 import { FieldCollectionSkill } from '../skills/fieldCollectionSkill';
-import { validateSevenElements } from '../skills/sevenElements';
+import {
+  formatSevenElementsError,
+  isFormalWorkItemStatus,
+  validateProjectCreationInput,
+  validateSevenElements,
+  validateWorkItemSubtasks,
+} from '../skills/sevenElements';
 import { TaskSchedulingSkill } from '../skills/taskSchedulingSkill';
 
 export interface RouteServices {
@@ -536,30 +542,12 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
         const projectObjective = String(draft.objective || '').trim();
         const projectOwnerId = String(draft.ownerId || '').trim();
         const projectDeptId = String(draft.departmentId || '').trim();
-        const projectStartDate = String(draft.startDate || todayIso()).trim();
+        const projectStartDate = String(draft.startDate || '').trim();
         const projectEndDate = String(draft.endDate || '').trim();
+        const projectPriority = String(draft.priority ?? disc.priority ?? '').trim();
         const allowPendingConfirmation = Boolean(req.body?.allowPendingConfirmation);
 
-        const projectErrors: string[] = [];
-        if (!projectName) projectErrors.push('项目名称不能为空');
-        if (!projectObjective) projectErrors.push('项目目标不能为空');
-        if (!users.some((u) => u.id === projectOwnerId)) {
-          projectErrors.push('项目负责人必须为真实存在的组织成员（禁止编造）');
-        }
-        if (!departments.some((d) => d.id === projectDeptId)) {
-          projectErrors.push('所属部门必须为真实存在的部门');
-        }
-        if (projectEndDate && projectStartDate > projectEndDate) {
-          projectErrors.push('项目开始日期不能晚于结束日期');
-        }
-        if (projectErrors.length > 0) {
-          res.status(400).json({
-            error: '项目立项要素校验未通过，请补齐真实信息后再批准立项',
-            validationErrors: projectErrors,
-          });
-          return;
-        }
-        if (!security.canManageDepartment(req.auth!, projectDeptId)) {
+        if (projectDeptId && !security.canManageDepartment(req.auth!, projectDeptId)) {
           security.denyWithAudit(res, req.auth!, {
             entityType: 'Project',
             entityId: disc.id,
@@ -569,6 +557,19 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
           });
           return;
         }
+
+        const projectErrors = validateProjectCreationInput(
+          {
+            name: projectName,
+            objective: projectObjective,
+            ownerId: projectOwnerId,
+            departmentId: projectDeptId,
+            startDate: projectStartDate,
+            endDate: projectEndDate,
+            priority: projectPriority,
+          },
+          { users, departments }
+        );
 
         const ts = nowTimestamp();
         const projects = db.getProjects();
@@ -582,13 +583,13 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
           assigneeId?: string;
           startDate?: string;
           dueDate?: string;
+          priority?: Priority;
           acceptanceCriteria?: string;
         }
         const rawSubtasks: ProjectSubtaskInput[] = Array.isArray(draft.subtasks)
           ? (draft.subtasks as ProjectSubtaskInput[])
           : [];
 
-        // Validate every subtask against strict 7 elements (with prospective new project included)
         const prospectiveProject: Project = {
           id: prjId,
           code: prjId,
@@ -600,16 +601,9 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
             new Set([projectOwnerId, ...rawSubtasks.map((s) => String(s.ownerId || '')).filter(Boolean)])
           ),
           startDate: projectStartDate,
-          endDate:
-            projectEndDate ||
-            rawSubtasks
-              .map((s) => String(s.dueDate || ''))
-              .filter(Boolean)
-              .sort()
-              .at(-1) ||
-            projectStartDate,
+          endDate: projectEndDate,
           status: '进行中',
-          priority: (draft.priority || disc.priority) as Priority,
+          priority: projectPriority as Priority,
           strategicGoalId: 'sg-2',
           riskSummary: disc.hasCounterEvidence
             ? `立项反证提示：${disc.counterEvidenceDetail}`
@@ -618,39 +612,52 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
             id: `del-${prjId}-${idx + 1}`,
             title: String(st.title || '').trim(),
             status: '未开始' as const,
-            ownerId: String(st.ownerId || projectOwnerId),
+            ownerId: String(st.ownerId || '').trim(),
           })),
           originDiscoveryId: disc.id,
         };
 
+        // Strictly validate every subtask WITHOUT silently filling ownerId or startDate!
         const projectsWithNew = [...projects, prospectiveProject];
         const subtaskValidations = rawSubtasks.map((st, idx) => {
+          const stPriority = st.priority !== undefined ? st.priority : projectPriority;
           const check = validateSevenElements(
             {
               objective: st.objective,
               ownerId: st.ownerId,
-              startDate: st.startDate || projectStartDate,
+              startDate: st.startDate,
               dueDate: st.dueDate,
-              priority: (draft.priority || disc.priority) as Priority,
+              priority: stPriority,
               acceptanceCriteria: st.acceptanceCriteria,
               projectId: prjId,
             },
             { users, projects: projectsWithNew }
           );
-          return { idx, title: String(st.title || '').trim(), st, check };
+          return { idx, title: String(st.title || '').trim(), st, stPriority, check };
         });
 
         const failedSubtasks = subtaskValidations.filter((v) => !v.check.valid || !v.title);
+        const subtaskErrorsPayload = failedSubtasks.map((f) => ({
+          index: f.idx,
+          title: f.title || `子任务 #${f.idx + 1}`,
+          missingFields: f.check.missingFields,
+          uncertainFields: f.check.uncertainFields,
+          validationErrors: f.title ? f.check.validationErrors : ['子任务标题不能为空', ...f.check.validationErrors],
+        }));
+
+        if (projectErrors.length > 0) {
+          res.status(400).json({
+            error: '项目立项要素校验未通过，请补齐真实项目起止时间、负责人与目标后再批准立项（禁止静默填充）',
+            validationErrors: projectErrors,
+            subtaskErrors: subtaskErrorsPayload,
+          });
+          return;
+        }
+
         if (failedSubtasks.length > 0 && !allowPendingConfirmation) {
           res.status(400).json({
             error: '立项子任务存在七要素缺失或校验错误，请补齐后再批准进入正式执行（或选择以「待确认」状态暂存）',
-            subtaskErrors: failedSubtasks.map((f) => ({
-              index: f.idx,
-              title: f.title || `子任务 #${f.idx + 1}`,
-              missingFields: f.check.missingFields,
-              uncertainFields: f.check.uncertainFields,
-              validationErrors: f.title ? f.check.validationErrors : ['子任务标题不能为空', ...f.check.validationErrors],
-            })),
+            subtaskErrors: subtaskErrorsPayload,
           });
           return;
         }
@@ -673,9 +680,15 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
         };
         db.upsertEvidence(discoveryEvidence);
 
+        const validPriorities: Priority[] = ['P0', 'P1', 'P2', 'P3'];
         const existingItems = db.getWorkItems();
-        const createdItems: WorkItem[] = subtaskValidations.map(({ st, check }, idx) => {
+        const createdItems: WorkItem[] = subtaskValidations.map(({ st, stPriority, check }, idx) => {
           const wiStatus: WorkItemStatus = check.valid ? '待开始' : '待确认';
+          const rawOwnerId = String(st.ownerId || '').trim();
+          const validOwner = users.find((u) => u.id === rawOwnerId && u.active);
+          const sanitizedPriority = validPriorities.includes(String(stPriority || '').trim() as Priority)
+            ? (String(stPriority).trim() as Priority)
+            : ('' as Priority);
           const wi: WorkItem = {
             id: `WI-${1015 + existingItems.length + idx}`,
             title: String(st.title || '').trim(),
@@ -683,13 +696,13 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
             sourceSystem: '人工提交',
             sourceExternalId: `${disc.id}-SUB-${idx + 1}`,
             objective: String(st.objective || '').trim(),
-            ownerId: String(st.ownerId || ''),
+            ownerId: validOwner ? validOwner.id : '',
             assigneeType: st.assigneeType || 'human',
-            assigneeId: String(st.assigneeId || st.ownerId || ''),
-            departmentId: String(st.departmentId || projectDeptId),
-            startDate: String(st.startDate || (check.valid ? projectStartDate : '')),
-            dueDate: String(st.dueDate || ''),
-            priority: (draft.priority || disc.priority) as Priority,
+            assigneeId: String(st.assigneeId || (validOwner ? validOwner.id : '')).trim(),
+            departmentId: String(st.departmentId || validOwner?.departmentId || projectDeptId),
+            startDate: String(st.startDate || '').trim(),
+            dueDate: String(st.dueDate || '').trim(),
+            priority: sanitizedPriority,
             acceptanceCriteria: String(st.acceptanceCriteria || '').trim(),
             projectId: prjId,
             status: wiStatus,
@@ -775,7 +788,14 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
         const ownerId = String(incoming.ownerId ?? baseDraft?.ownerId ?? '').trim();
         const startDate = String(incoming.startDate ?? baseDraft?.startDate ?? '').trim();
         const dueDate = String(incoming.dueDate ?? baseDraft?.dueDate ?? '').trim();
-        const priority = String(incoming.priority ?? baseDraft?.priority ?? disc.priority) as Priority;
+        const rawPriority =
+          incoming.priority !== undefined
+            ? String(incoming.priority ?? '').trim()
+            : String(baseDraft?.priority ?? disc.priority ?? '').trim();
+        const validPriorities: Priority[] = ['P0', 'P1', 'P2', 'P3'];
+        const priority = validPriorities.includes(rawPriority as Priority)
+          ? (rawPriority as Priority)
+          : ('' as Priority);
         const acceptanceCriteria = String(
           incoming.acceptanceCriteria ?? baseDraft?.acceptanceCriteria ?? ''
         ).trim();
@@ -1068,8 +1088,10 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
     security.requirePermission('project:write'),
     (req, res) => {
       try {
-        const targetDepartmentId = String(req.body.departmentId || req.auth!.user.departmentId);
-        if (!security.canManageDepartment(req.auth!, targetDepartmentId)) {
+        const users = db.getUsers();
+        const departments = db.getDepartments();
+        const targetDepartmentId = String(req.body?.departmentId || '').trim();
+        if (targetDepartmentId && !security.canManageDepartment(req.auth!, targetDepartmentId)) {
           security.denyWithAudit(res, req.auth!, {
             entityType: 'Project',
             entityId: 'NEW',
@@ -1079,31 +1101,43 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
           });
           return;
         }
+        const projectErrors = validateProjectCreationInput(
+          {
+            name: req.body?.name,
+            objective: req.body?.objective,
+            ownerId: req.body?.ownerId,
+            departmentId: targetDepartmentId,
+            startDate: req.body?.startDate,
+            endDate: req.body?.endDate,
+            priority: req.body?.priority,
+          },
+          { users, departments }
+        );
+        if (projectErrors.length > 0) {
+          res.status(400).json({
+            error: '项目要素不完整或存在错误（禁止静默自动填充负责人或起止日期）',
+            validationErrors: projectErrors,
+          });
+          return;
+        }
         const prjId = `PRJ-${101 + db.getProjects().length}`;
+        const ownerId = String(req.body.ownerId).trim();
         const prj: Project = {
           id: prjId,
           code: prjId,
-          name: String(req.body.name || '').trim(),
-          objective: String(req.body.objective || '').trim(),
-          ownerId: String(req.body.ownerId || req.auth!.user.id),
+          name: String(req.body.name).trim(),
+          objective: String(req.body.objective).trim(),
+          ownerId,
           departmentId: targetDepartmentId,
-          memberIds: [String(req.body.ownerId || req.auth!.user.id)],
-          startDate: String(req.body.startDate || todayIso()),
-          endDate: String(req.body.endDate || todayIso()),
+          memberIds: [ownerId],
+          startDate: String(req.body.startDate).trim(),
+          endDate: String(req.body.endDate).trim(),
           status: '进行中',
-          priority: (req.body.priority || 'P1') as Priority,
+          priority: String(req.body.priority).trim() as Priority,
           strategicGoalId: String(req.body.strategicGoalId || 'sg-1'),
           riskSummary: '暂无重大风险',
           deliverables: [],
         };
-        if (!prj.name || !prj.objective) {
-          res.status(400).json({ error: '项目名称与目标不能为空' });
-          return;
-        }
-        if (prj.startDate > prj.endDate) {
-          res.status(400).json({ error: '项目开始时间不能晚于结束时间' });
-          return;
-        }
         db.upsertProject(prj);
         security.recordAudit({
           actorType: 'human',
@@ -1117,6 +1151,146 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
           detail: `新建项目「${prj.name}」(${prj.startDate} ~ ${prj.endDate})。`,
         });
         res.status(201).json(prj);
+      } catch (err) {
+        handleRouteError(err, res);
+      }
+    }
+  );
+
+  // ---- Dedicated Project Subtask Creation (Unified Strict 7-Element Enforcement) ----
+  router.post(
+    '/projects/:id/workitems',
+    security.requireAuth,
+    security.requirePermission('workitem:write'),
+    (req, res) => {
+      try {
+        const projects = db.getProjects();
+        const users = db.getUsers();
+        const prj = projects.find((p) => p.id === req.params.id);
+        if (!prj) {
+          res.status(404).json({ error: '未找到目标项目' });
+          return;
+        }
+
+        const body = (req.body || {}) as Partial<WorkItem> & { allowPendingConfirmation?: boolean };
+        const requestedStatus = body.status;
+        const allowPendingConfirmation = Boolean(body.allowPendingConfirmation);
+        const rawOwnerId = String(body.ownerId || '').trim();
+        const validOwner = users.find((u) => u.id === rawOwnerId && u.active);
+        const targetDepartmentId = body.departmentId || validOwner?.departmentId || prj.departmentId;
+
+        const scopeCheck = security.canCreateWorkItemInScope(
+          req.auth!,
+          {
+            departmentId: targetDepartmentId,
+            ownerId: validOwner?.id || req.auth!.user.id,
+            projectId: prj.id,
+          },
+          projects
+        );
+        if (!scopeCheck.allowed) {
+          security.denyWithAudit(res, req.auth!, {
+            entityType: 'WorkItem',
+            entityId: prj.id,
+            action: '越权在未授权项目下创建子任务被拦截',
+            detail: `${req.auth!.user.name}（${req.auth!.role.name}）尝试在项目 ${prj.id} 下创建子任务：${scopeCheck.reason}`,
+            message: scopeCheck.reason || '数据权限不足：无权在该项目下创建子任务',
+          });
+          return;
+        }
+
+        const title = String(body.title || '').trim();
+        if (!title) {
+          res.status(400).json({ error: '项目子任务标题不能为空' });
+          return;
+        }
+
+        const check = validateSevenElements(
+          {
+            objective: body.objective,
+            ownerId: body.ownerId,
+            startDate: body.startDate,
+            dueDate: body.dueDate,
+            priority: body.priority,
+            acceptanceCriteria: body.acceptanceCriteria,
+            projectId: prj.id,
+          },
+          { users, projects }
+        );
+
+        if (!check.valid) {
+          if (isFormalWorkItemStatus(requestedStatus) || (requestedStatus !== '待确认' && !allowPendingConfirmation)) {
+            res.status(400).json({
+              error: formatSevenElementsError(
+                check,
+                '项目子任务严格七要素校验未通过，禁止创建正式可执行任务（禁止静默填充，可补齐要素或先存为「待确认」）'
+              ),
+              missingFields: check.missingFields,
+              uncertainFields: check.uncertainFields,
+              validationErrors: check.validationErrors,
+            });
+            return;
+          }
+        }
+
+        const subtaskErrors = validateWorkItemSubtasks(body.subtasks, { users });
+        if (subtaskErrors.length > 0) {
+          res.status(400).json({
+            error: '子项明细校验未通过',
+            validationErrors: subtaskErrors,
+          });
+          return;
+        }
+
+        const validPriorities: Priority[] = ['P0', 'P1', 'P2', 'P3'];
+        const sanitizedPriority = validPriorities.includes(String(body.priority || '').trim() as Priority)
+          ? (String(body.priority).trim() as Priority)
+          : ('' as Priority);
+        const finalStatus: WorkItemStatus = check.valid ? (requestedStatus || '待开始') : '待确认';
+
+        const ts = nowTimestamp();
+        const wiId = `WI-${1015 + db.getWorkItems().length}`;
+        const newWi: WorkItem = {
+          id: wiId,
+          title,
+          description: String(body.description || body.objective || '').trim(),
+          sourceSystem: body.sourceSystem || '人工提交',
+          sourceExternalId: body.sourceExternalId || `${prj.id}-SUB-${Date.now().toString().slice(-5)}`,
+          objective: String(body.objective || '').trim(),
+          ownerId: validOwner ? validOwner.id : '',
+          assigneeType: body.assigneeType || 'human',
+          assigneeId: String(body.assigneeId || (validOwner ? validOwner.id : '')).trim(),
+          departmentId: targetDepartmentId,
+          startDate: String(body.startDate || '').trim(),
+          dueDate: String(body.dueDate || '').trim(),
+          priority: sanitizedPriority,
+          acceptanceCriteria: String(body.acceptanceCriteria || '').trim(),
+          projectId: prj.id,
+          status: finalStatus,
+          complexity: body.complexity || '中',
+          effortPoints: Number(body.effortPoints) || 5,
+          businessValueCategory: body.businessValueCategory || '研发效能',
+          requiredSkills: body.requiredSkills || [],
+          subtasks: body.subtasks || [],
+          comments: [],
+          attachments: [],
+          evidenceIds: [],
+          lastUpdatedAt: ts,
+        };
+
+        db.upsertWorkItem(newWi);
+        security.recordAudit({
+          actorType: 'human',
+          actorId: req.auth!.user.id,
+          actorName: req.auth!.user.name,
+          category: '任务创建',
+          entityType: 'WorkItem',
+          entityId: wiId,
+          action: finalStatus === '待确认' ? '项目下创建待确认子任务' : '项目下创建正式子任务',
+          result: '成功',
+          detail: `在项目 ${prj.id}（${prj.name}）下创建子任务「${newWi.title}」（状态：${newWi.status}）。`,
+        });
+        res.status(201).json(newWi);
       } catch (err) {
         handleRouteError(err, res);
       }

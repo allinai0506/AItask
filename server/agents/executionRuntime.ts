@@ -12,7 +12,11 @@ import { HAFlowDatabase } from '../db/database';
 import { nowTimestamp, todayIso } from '../db/seedBootstrap';
 import { EnterpriseLLMClient } from '../llm/llmClient';
 import { SecurityService } from '../security/auditAndRbac';
-import { validateSevenElements } from '../skills/sevenElements';
+import {
+  formatSevenElementsError,
+  isFormalWorkItemStatus,
+  validateSevenElements,
+} from '../skills/sevenElements';
 import { DynamicPlanOutput, TaskSchedulingSkill } from '../skills/taskSchedulingSkill';
 import { WorkDiscoveryEngine } from './workDiscoveryEngine';
 
@@ -47,8 +51,8 @@ export class ExecutionRuntimeAndMasterAgent {
       throw new Error(`非法状态流转：不允许从「${workItem.status}」直接变更为「${nextStatus}」`);
     }
 
-    // Strict 7-element completeness gate before entering formal execution
-    if (nextStatus === '进行中' || nextStatus === '待验收') {
+    // Strict 7-element completeness gate before entering ANY formal execution status
+    if (isFormalWorkItemStatus(nextStatus)) {
       const check = validateSevenElements(
         {
           objective: workItem.objective,
@@ -62,11 +66,7 @@ export class ExecutionRuntimeAndMasterAgent {
         { users: this.db.getUsers(), projects: this.db.getProjects() }
       );
       if (!check.valid) {
-        throw new Error(
-          `七要素不完整，阻断进入「${nextStatus}」状态：缺失[${check.missingFields.join('、') || '无'}]，不确定[${
-            check.uncertainFields.join('、') || '无'
-          }]，校验错误[${check.validationErrors.join('；') || '无'}]`
-        );
+        throw new Error(formatSevenElementsError(check, `七要素不完整，阻断进入「${nextStatus}」状态`));
       }
     }
 
