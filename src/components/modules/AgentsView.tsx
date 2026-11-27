@@ -22,12 +22,14 @@ export function AgentsView() {
     workItems,
     executions,
     users,
+    permissions,
     busyAction,
     llmStatus,
     generateDynamicPlanForWorkItem,
     recommendAssigneesForWorkItem,
     startAgentExecution,
     advanceExecutionStep,
+    approveExecutionStep,
     failExecutionStep,
     replanFailedExecution,
     pauseExecution,
@@ -36,6 +38,7 @@ export function AgentsView() {
     humanTakeoverExecution,
     navigate,
   } = useAppStore();
+  const canApproveHighRisk = permissions.includes('agent:execute_high_risk');
 
   const dispatchableWorkItems = workItems.filter(
     (w) => w.status === '待开始' || w.status === '进行中' || w.status === '阻塞'
@@ -306,10 +309,12 @@ export function AgentsView() {
                       {node.acceptanceCriteria}
                     </div>
                   </div>
-                  {node.prerequisites.length > 0 && (
-                    <div className="text-[11px] text-slate-400 font-mono">
-                      前置依赖：{node.prerequisites.join(', ')}
-                      {node.conditionExpr ? ` ｜ 分支条件：${node.conditionExpr}` : ''}
+                  {(node.prerequisites.length > 0 || node.toolName || node.requiresApproval) && (
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 font-mono">
+                      {node.toolName && <span>绑定白名单工具：{node.toolName}</span>}
+                      {node.requiresApproval && <span className="text-amber-700 font-semibold">需高风险审批</span>}
+                      {node.prerequisites.length > 0 && <span>前置依赖：{node.prerequisites.join(', ')}</span>}
+                      {node.conditionExpr && <span>分支条件：{node.conditionExpr}</span>}
                     </div>
                   )}
                 </div>
@@ -362,9 +367,11 @@ export function AgentsView() {
                       className={
                         ex.status === '失败'
                           ? 'text-red-600 font-semibold'
-                          : ex.status === '已完成' || ex.status === '待验收'
-                            ? 'text-emerald-700 font-semibold'
-                            : 'text-blue-600 font-semibold'
+                          : ex.status === '等待执行器' || ex.status === '待审批'
+                            ? 'text-amber-700 font-semibold'
+                            : ex.status === '已完成' || ex.status === '待验收'
+                              ? 'text-emerald-700 font-semibold'
+                              : 'text-blue-600 font-semibold'
                       }
                     >
                       {ex.status} · {ex.progressPercent}%
@@ -396,6 +403,9 @@ export function AgentsView() {
                   <span className="text-slate-500">进度 {activeExec.progressPercent}%</span>
                   {(activeExec.replanCount || 0) > 0 && (
                     <span className="text-indigo-600">已动态重规划 {activeExec.replanCount} 次</span>
+                  )}
+                  {(activeExec.recoveredCount || 0) > 0 && (
+                    <span className="text-emerald-700">重启恢复 {activeExec.recoveredCount} 次</span>
                   )}
                 </div>
                 <p className="text-xs text-slate-600 mt-1">{activeExec.planSummary}</p>
@@ -441,6 +451,27 @@ export function AgentsView() {
                     <span>恢复执行</span>
                   </button>
                 )}
+                {activeExec.status === '等待执行器' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void resumeExecution(activeExec.id)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-amber-600 hover:bg-amber-700 rounded-md"
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                      <span>配置就绪后恢复执行</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyAction === `replan:${activeExec.id}`}
+                      onClick={() => void replanFailedExecution(activeExec.id)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-md"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>AI 动态重规划</span>
+                    </button>
+                  </>
+                )}
                 {activeExec.status === '失败' && (
                   <>
                     <button
@@ -465,7 +496,21 @@ export function AgentsView() {
               </div>
             </div>
 
-            {activeExec.failureReason && (
+            {activeExec.status === '等待执行器' && (
+              <div className="bg-amber-50 border border-amber-200 rounded-md p-3 text-xs text-amber-900">
+                <strong>等待真实执行器 / 外部连接器：</strong>
+                {activeExec.failureReason || '当前步骤所需的工具执行器或外部系统连接尚未配置，系统严格拒绝伪造完成状态。'}
+              </div>
+            )}
+
+            {activeExec.status === '待审批' && (
+              <div className="bg-amber-50 border border-amber-200 rounded-md p-3 text-xs text-amber-900">
+                <strong>高风险执行步骤待人工审批：</strong>
+                请具备高风险审批权限的负责人核验下方待审批步骤的绑定工具与影响范围后批准或驳回。
+              </div>
+            )}
+
+            {activeExec.failureReason && activeExec.status !== '等待执行器' && (
               <div className="bg-red-50 border border-red-200 rounded-md p-3 text-xs text-red-800">
                 <strong>异常中断原因：</strong>
                 {activeExec.failureReason}
@@ -479,16 +524,67 @@ export function AgentsView() {
                   key={st.id}
                   className="border border-slate-200 rounded-md p-3 flex items-start justify-between gap-3 text-xs"
                 >
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
+                  <div className="space-y-1 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono text-slate-400">#{st.stepOrder}</span>
                       <span className="font-semibold text-slate-900">{st.title}</span>
                       {st.executionMode && (
                         <span className="font-mono text-[10px] text-indigo-600">{st.executionMode}</span>
                       )}
+                      {st.toolName && (
+                        <span className="font-mono text-[10px] text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">
+                          {st.toolName}
+                        </span>
+                      )}
+                      {st.evidenceId && (
+                        <span className="font-mono text-[10px] text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">
+                          证据 {st.evidenceId}
+                        </span>
+                      )}
                     </div>
                     <p className="text-slate-600">{st.logDetail}</p>
-                    {st.outputSnippet && <p className="text-emerald-700 font-mono text-[11px]">{st.outputSnippet}</p>}
+                    {st.outputSnippet && (
+                      <p
+                        className={`font-mono text-[11px] ${
+                          st.status === '失败'
+                            ? 'text-red-700'
+                            : st.status === '等待执行器'
+                              ? 'text-amber-700'
+                              : 'text-emerald-700'
+                        }`}
+                      >
+                        {st.outputSnippet}
+                      </p>
+                    )}
+                    {st.errorMessage && (
+                      <p className="text-red-700 font-mono text-[11px]">
+                        [{st.errorCode || 'ERROR'}] {st.errorMessage}
+                      </p>
+                    )}
+                    {st.status === '待审批' && canApproveHighRisk && (
+                      <div className="flex items-center gap-2 pt-1.5">
+                        <button
+                          type="button"
+                          disabled={busyAction === `approve:${activeExec.id}:${st.id}`}
+                          onClick={() =>
+                            void approveExecutionStep(activeExec.id, st.id, true, '核验工具白名单与参数安全，批准执行')
+                          }
+                          className="px-2.5 py-1 text-[11px] font-medium text-white bg-emerald-600 hover:bg-emerald-700 rounded"
+                        >
+                          批准高风险步骤
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyAction === `approve:${activeExec.id}:${st.id}`}
+                          onClick={() =>
+                            void approveExecutionStep(activeExec.id, st.id, false, '高风险操作风险未消除，驳回执行')
+                          }
+                          className="px-2.5 py-1 text-[11px] font-medium text-red-700 border border-red-300 bg-red-50 hover:bg-red-100 rounded"
+                        >
+                          驳回
+                        </button>
+                      </div>
+                    )}
                   </div>
                   <div className="text-right shrink-0 font-mono text-[11px]">
                     <div
@@ -497,14 +593,17 @@ export function AgentsView() {
                           ? 'text-emerald-700 font-semibold'
                           : st.status === '失败'
                             ? 'text-red-600 font-semibold'
-                            : st.status === '执行中'
-                              ? 'text-blue-600 font-semibold'
-                              : 'text-slate-400'
+                            : st.status === '等待执行器' || st.status === '待审批'
+                              ? 'text-amber-700 font-semibold'
+                              : st.status === '执行中'
+                                ? 'text-blue-600 font-semibold'
+                                : 'text-slate-400'
                       }
                     >
                       {st.status}
                     </div>
                     <div className="text-slate-400 mt-0.5">{st.timestamp}</div>
+                    {st.durationMs > 0 && <div className="text-slate-500 mt-0.5">{st.durationMs}ms</div>}
                   </div>
                 </div>
               ))}
@@ -521,7 +620,11 @@ export function AgentsView() {
             )}
 
             {/* Human Takeover Strip */}
-            {(activeExec.status === '执行中' || activeExec.status === '失败' || activeExec.status === '已暂停') && (
+            {(activeExec.status === '执行中' ||
+              activeExec.status === '失败' ||
+              activeExec.status === '已暂停' ||
+              activeExec.status === '等待执行器' ||
+              activeExec.status === '待审批') && (
               <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100 text-xs">
                 <UserCheck className="w-4 h-4 text-slate-500" />
                 <span className="text-slate-600">人工接管：</span>

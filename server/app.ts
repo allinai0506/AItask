@@ -34,10 +34,18 @@ export function createHAFlowApp(options?: {
   const fieldCollection = new FieldCollectionSkill(db, llm, security);
   const schedulingSkill = new TaskSchedulingSkill(db, llm, security);
   const discoveryEngine = new WorkDiscoveryEngine(db, llm, security);
-  const runtime = new ExecutionRuntimeAndMasterAgent(db, llm, schedulingSkill, security, discoveryEngine);
   const connectorManager = new ConnectorManager(db, fieldCollection, txManager, security, {
     fetchImpl: options?.fetchImpl,
   });
+  const runtime = new ExecutionRuntimeAndMasterAgent(
+    db,
+    llm,
+    schedulingSkill,
+    security,
+    discoveryEngine,
+    connectorManager
+  );
+  runtime.recoverPersistedExecutions();
   const riskMonitor = new AutomatedRiskMonitor(db, security, connectorManager);
   const workflowEngine = new WorkflowEngine(db, connectorManager, security);
   const analytics = new AnalyticsService(db, llm);
@@ -329,6 +337,10 @@ export function createHAFlowApp(options?: {
     res.json({ executions });
   });
 
+  api.get('/executions/tools', security.requireAuth, security.requirePermission('agent:execute_standard'), (_req, res) => {
+    res.json({ tools: runtime.listToolAdapters() });
+  });
+
   api.get('/executions/:id', security.requireAuth, security.requirePermission('execution:read'), (req, res) => {
     const ex = db.getExecutions().find((e) => e.id === req.params.id);
     if (!ex) {
@@ -346,6 +358,25 @@ export function createHAFlowApp(options?: {
       return;
     }
     res.json(ex);
+  });
+
+  api.get('/executions/:id/invocations', security.requireAuth, security.requirePermission('execution:read'), (req, res) => {
+    const ex = db.getExecutions().find((e) => e.id === req.params.id);
+    if (!ex) {
+      res.status(404).json({ error: '未找到执行实例' });
+      return;
+    }
+    if (!security.canReadExecution(req.auth!, ex, db.getWorkItems())) {
+      security.denyWithAudit(res, req.auth!, {
+        entityType: 'Execution',
+        entityId: ex.id,
+        action: '越权读取跨部门工具调用记录被拦截',
+        detail: `${req.auth!.user.name}（${req.auth!.role.name}）尝试读取跨部门执行实例 ${ex.id} 的工具调用记录，服务端返回 403。`,
+        message: '数据权限不足：无权读取其他部门的 Agent 工具调用记录',
+      });
+      return;
+    }
+    res.json({ invocations: db.getStepInvocations(ex.id, 100) });
   });
 
   api.post('/admin/reset', security.requireAuth, security.requirePermission('org:manage'), (req, res) => {
@@ -1526,12 +1557,56 @@ export function createHAFlowApp(options?: {
         });
         return;
       }
-      const updated = await runtime.advanceExecutionStep(req.params.id, req.auth!.user.id, req.auth!.user.name);
+      const updated = await runtime.advanceExecutionStep(
+        req.params.id,
+        req.auth!.user.id,
+        req.auth!.user.name,
+        req.auth!
+      );
       res.json(updated);
     } catch (err) {
       handleRouteError(err, res);
     }
   });
+
+  api.post(
+    '/executions/:id/steps/:stepId/approve',
+    security.requireAuth,
+    security.requirePermission('agent:execute_high_risk'),
+    (req, res) => {
+      try {
+        const ex = db.getExecutions().find((e) => e.id === req.params.id);
+        if (!ex) {
+          res.status(404).json({ error: '未找到执行实例' });
+          return;
+        }
+        const wi = db.getWorkItems().find((w) => w.id === ex.workItemId);
+        if (!wi || !security.canControlExecution(req.auth!, wi)) {
+          security.denyWithAudit(res, req.auth!, {
+            entityType: 'Execution',
+            entityId: ex.id,
+            action: '越权审批高风险执行步骤被拦截',
+            detail: `${req.auth!.user.name}（${req.auth!.role.name}）尝试审批跨部门执行实例 ${ex.id} 的高风险步骤 ${req.params.stepId}，服务端返回 403。`,
+            message: '权限不足：无权审批其他部门的高风险执行步骤',
+          });
+          return;
+        }
+        const approved = req.body?.approved !== false;
+        const comment = typeof req.body?.comment === 'string' ? req.body.comment : undefined;
+        const updated = runtime.approveHighRiskStep({
+          executionId: req.params.id,
+          stepId: req.params.stepId,
+          approved,
+          comment,
+          actorId: req.auth!.user.id,
+          actorName: req.auth!.user.name,
+        });
+        res.json(updated);
+      } catch (err) {
+        handleRouteError(err, res);
+      }
+    }
+  );
 
   api.post('/executions/:id/fail', security.requireAuth, security.requirePermission('execution:control'), (req, res) => {
     try {
@@ -1589,231 +1664,160 @@ export function createHAFlowApp(options?: {
   });
 
   api.post('/executions/:id/pause', security.requireAuth, security.requirePermission('execution:control'), (req, res) => {
-    const ex = db.getExecutions().find((e) => e.id === req.params.id);
-    if (!ex) {
-      res.status(404).json({ error: '未找到执行实例' });
-      return;
-    }
-    const wi = db.getWorkItems().find((w) => w.id === ex.workItemId);
-    if (!wi || !security.canControlExecution(req.auth!, wi)) {
-      security.denyWithAudit(res, req.auth!, {
-        entityType: 'Execution',
-        entityId: ex.id,
-        action: '越权暂停执行被拦截',
-        detail: `${req.auth!.user.name}（${req.auth!.role.name}）尝试暂停跨部门执行实例 ${ex.id}，服务端返回 403。`,
-        message: '权限不足：仅授权部门负责人或企业高管可暂停该执行实例',
+    try {
+      const ex = db.getExecutions().find((e) => e.id === req.params.id);
+      if (!ex) {
+        res.status(404).json({ error: '未找到执行实例' });
+        return;
+      }
+      const wi = db.getWorkItems().find((w) => w.id === ex.workItemId);
+      if (!wi || !security.canControlExecution(req.auth!, wi)) {
+        security.denyWithAudit(res, req.auth!, {
+          entityType: 'Execution',
+          entityId: ex.id,
+          action: '越权暂停执行被拦截',
+          detail: `${req.auth!.user.name}（${req.auth!.role.name}）尝试暂停跨部门执行实例 ${ex.id}，服务端返回 403。`,
+          message: '权限不足：仅授权部门负责人或企业高管可暂停该执行实例',
+        });
+        return;
+      }
+      const updated = runtime.pauseExecution({
+        executionId: req.params.id,
+        note: typeof req.body?.note === 'string' ? req.body.note : undefined,
+        actorId: req.auth!.user.id,
+        actorName: req.auth!.user.name,
       });
-      return;
+      res.json(updated);
+    } catch (err) {
+      handleRouteError(err, res);
     }
-    const ts = nowTimestamp();
-    const updated = {
-      ...ex,
-      status: '已暂停' as const,
-      humanInterventions: [
-        ...ex.humanInterventions,
-        { id: `hi-${Date.now()}`, timestamp: ts, userId: req.auth!.user.id, action: '暂停执行', note: req.body?.note || '人工暂停检查' },
-      ],
-    };
-    db.upsertExecution(updated);
-    security.recordAudit({
-      actorType: 'human',
-      actorId: req.auth!.user.id,
-      actorName: req.auth!.user.name,
-      category: 'Agent执行',
-      entityType: 'Execution',
-      entityId: ex.id,
-      action: '暂停 Agent 执行',
-      result: '成功',
-      detail: `${req.auth!.user.name} 暂停执行实例 ${ex.id}（任务 ${wi.id}）：${req.body?.note || '人工暂停检查'}`,
-    });
-    res.json(updated);
   });
 
   api.post('/executions/:id/resume', security.requireAuth, security.requirePermission('execution:control'), (req, res) => {
-    const ex = db.getExecutions().find((e) => e.id === req.params.id);
-    if (!ex) {
-      res.status(404).json({ error: '未找到执行实例' });
-      return;
-    }
-    const wi = db.getWorkItems().find((w) => w.id === ex.workItemId);
-    if (!wi || !security.canControlExecution(req.auth!, wi)) {
-      security.denyWithAudit(res, req.auth!, {
-        entityType: 'Execution',
-        entityId: ex.id,
-        action: '越权恢复执行被拦截',
-        detail: `${req.auth!.user.name}（${req.auth!.role.name}）尝试恢复跨部门执行实例 ${ex.id}，服务端返回 403。`,
-        message: '权限不足：仅授权部门负责人或企业高管可恢复该执行实例',
+    try {
+      const ex = db.getExecutions().find((e) => e.id === req.params.id);
+      if (!ex) {
+        res.status(404).json({ error: '未找到执行实例' });
+        return;
+      }
+      const wi = db.getWorkItems().find((w) => w.id === ex.workItemId);
+      if (!wi || !security.canControlExecution(req.auth!, wi)) {
+        security.denyWithAudit(res, req.auth!, {
+          entityType: 'Execution',
+          entityId: ex.id,
+          action: '越权恢复执行被拦截',
+          detail: `${req.auth!.user.name}（${req.auth!.role.name}）尝试恢复跨部门执行实例 ${ex.id}，服务端返回 403。`,
+          message: '权限不足：仅授权部门负责人或企业高管可恢复该执行实例',
+        });
+        return;
+      }
+      const updated = runtime.resumeExecution({
+        executionId: req.params.id,
+        note: typeof req.body?.note === 'string' ? req.body.note : undefined,
+        actorId: req.auth!.user.id,
+        actorName: req.auth!.user.name,
       });
-      return;
+      res.json(updated);
+    } catch (err) {
+      handleRouteError(err, res);
     }
-    const ts = nowTimestamp();
-    const updated = {
-      ...ex,
-      status: '执行中' as const,
-      humanInterventions: [
-        ...ex.humanInterventions,
-        { id: `hi-${Date.now()}`, timestamp: ts, userId: req.auth!.user.id, action: '恢复执行', note: '人工复核后恢复执行' },
-      ],
-    };
-    db.upsertExecution(updated);
-    security.recordAudit({
-      actorType: 'human',
-      actorId: req.auth!.user.id,
-      actorName: req.auth!.user.name,
-      category: 'Agent执行',
-      entityType: 'Execution',
-      entityId: ex.id,
-      action: '恢复 Agent 执行',
-      result: '成功',
-      detail: `${req.auth!.user.name} 恢复执行实例 ${ex.id}（任务 ${wi.id}）。`,
-    });
-    res.json(updated);
   });
 
   api.post('/executions/:id/retry', security.requireAuth, security.requirePermission('execution:control'), (req, res) => {
-    const ex = db.getExecutions().find((e) => e.id === req.params.id);
-    if (!ex) {
-      res.status(404).json({ error: '未找到执行实例' });
-      return;
-    }
-    const wi = db.getWorkItems().find((w) => w.id === ex.workItemId);
-    if (!wi || !security.canControlExecution(req.auth!, wi)) {
-      security.denyWithAudit(res, req.auth!, {
-        entityType: 'Execution',
-        entityId: ex.id,
-        action: '越权重试执行被拦截',
-        detail: `${req.auth!.user.name}（${req.auth!.role.name}）尝试重试跨部门执行实例 ${ex.id}，服务端返回 403。`,
-        message: '权限不足：仅授权部门负责人或企业高管可重试该执行实例',
+    try {
+      const ex = db.getExecutions().find((e) => e.id === req.params.id);
+      if (!ex) {
+        res.status(404).json({ error: '未找到执行实例' });
+        return;
+      }
+      const wi = db.getWorkItems().find((w) => w.id === ex.workItemId);
+      if (!wi || !security.canControlExecution(req.auth!, wi)) {
+        security.denyWithAudit(res, req.auth!, {
+          entityType: 'Execution',
+          entityId: ex.id,
+          action: '越权重试执行被拦截',
+          detail: `${req.auth!.user.name}（${req.auth!.role.name}）尝试重试跨部门执行实例 ${ex.id}，服务端返回 403。`,
+          message: '权限不足：仅授权部门负责人或企业高管可重试该执行实例',
+        });
+        return;
+      }
+      const retryCheck = validateSevenElements(
+        {
+          objective: wi.objective,
+          ownerId: wi.ownerId,
+          startDate: wi.startDate,
+          dueDate: wi.dueDate,
+          priority: wi.priority,
+          acceptanceCriteria: wi.acceptanceCriteria,
+          projectId: wi.projectId,
+        },
+        { users: db.getUsers(), projects: db.getProjects() }
+      );
+      if (!retryCheck.valid) {
+        res.status(400).json({
+          error: formatSevenElementsError(retryCheck, '任务七要素不完整，禁止重试并进入进行中状态'),
+          missingFields: retryCheck.missingFields,
+          uncertainFields: retryCheck.uncertainFields,
+          validationErrors: retryCheck.validationErrors,
+        });
+        return;
+      }
+      const updated = runtime.retryExecution({
+        executionId: req.params.id,
+        actorId: req.auth!.user.id,
+        actorName: req.auth!.user.name,
       });
-      return;
+      res.json(updated);
+    } catch (err) {
+      handleRouteError(err, res);
     }
-    const retryCheck = validateSevenElements(
-      {
-        objective: wi.objective,
-        ownerId: wi.ownerId,
-        startDate: wi.startDate,
-        dueDate: wi.dueDate,
-        priority: wi.priority,
-        acceptanceCriteria: wi.acceptanceCriteria,
-        projectId: wi.projectId,
-      },
-      { users: db.getUsers(), projects: db.getProjects() }
-    );
-    if (!retryCheck.valid) {
-      res.status(400).json({
-        error: formatSevenElementsError(retryCheck, '任务七要素不完整，禁止重试并进入进行中状态'),
-        missingFields: retryCheck.missingFields,
-        uncertainFields: retryCheck.uncertainFields,
-        validationErrors: retryCheck.validationErrors,
-      });
-      return;
-    }
-    const ts = nowTimestamp();
-    const steps = ex.steps.map((s) => (s.status === '失败' ? { ...s, status: '执行中' as const, timestamp: ts } : s));
-    const updated = {
-      ...ex,
-      status: '执行中' as const,
-      retryCount: ex.retryCount + 1,
-      failureReason: undefined,
-      steps,
-      humanInterventions: [
-        ...ex.humanInterventions,
-        { id: `hi-${Date.now()}`, timestamp: ts, userId: req.auth!.user.id, action: '触发重试', note: `第 ${ex.retryCount + 1} 次重试` },
-      ],
-    };
-    db.upsertExecution(updated);
-    db.upsertWorkItem({ ...wi, status: '进行中', lastUpdatedAt: ts });
-    security.recordAudit({
-      actorType: 'human',
-      actorId: req.auth!.user.id,
-      actorName: req.auth!.user.name,
-      category: 'Agent执行',
-      entityType: 'Execution',
-      entityId: ex.id,
-      action: '重试 Agent 执行',
-      result: '成功',
-      detail: `${req.auth!.user.name} 触发执行实例 ${ex.id} 第 ${updated.retryCount} 次重试。`,
-    });
-    res.json(updated);
   });
 
   api.post('/executions/:id/takeover', security.requireAuth, security.requirePermission('execution:control'), (req, res) => {
-    const ex = db.getExecutions().find((e) => e.id === req.params.id);
-    if (!ex) {
-      res.status(404).json({ error: '未找到执行实例' });
-      return;
-    }
-    const wi = db.getWorkItems().find((w) => w.id === ex.workItemId);
-    if (!wi || !security.canControlExecution(req.auth!, wi)) {
-      security.denyWithAudit(res, req.auth!, {
-        entityType: 'Execution',
-        entityId: ex.id,
-        action: '越权人工接管执行被拦截',
-        detail: `${req.auth!.user.name}（${req.auth!.role.name}）尝试人工接管跨部门执行实例 ${ex.id}，服务端返回 403。`,
-        message: '权限不足：仅授权部门负责人或企业高管可人工接管该执行实例',
+    try {
+      const ex = db.getExecutions().find((e) => e.id === req.params.id);
+      if (!ex) {
+        res.status(404).json({ error: '未找到执行实例' });
+        return;
+      }
+      const wi = db.getWorkItems().find((w) => w.id === ex.workItemId);
+      if (!wi || !security.canControlExecution(req.auth!, wi)) {
+        security.denyWithAudit(res, req.auth!, {
+          entityType: 'Execution',
+          entityId: ex.id,
+          action: '越权人工接管执行被拦截',
+          detail: `${req.auth!.user.name}（${req.auth!.role.name}）尝试人工接管跨部门执行实例 ${ex.id}，服务端返回 403。`,
+          message: '权限不足：仅授权部门负责人或企业高管可人工接管该执行实例',
+        });
+        return;
+      }
+      const newHumanUserId = String(req.body?.newHumanUserId || req.auth!.user.id);
+      const targetHuman = db.getUsers().find((u) => u.id === newHumanUserId && u.active);
+      if (!targetHuman) {
+        res.status(400).json({ error: '指定的接管人不存在或已停用' });
+        return;
+      }
+      if (!security.canAccessDepartmentScope(req.auth!, targetHuman.departmentId)) {
+        security.denyWithAudit(res, req.auth!, {
+          entityType: 'Execution',
+          entityId: ex.id,
+          action: '越权跨部门指派接管人被拦截',
+          detail: `${req.auth!.user.name} 尝试将执行实例 ${ex.id} 移交跨部门成员 ${targetHuman.name}，服务端返回 403。`,
+          message: '数据权限不足：仅允许指派授权部门内成员接管任务',
+        });
+        return;
+      }
+      const updated = runtime.takeoverExecution({
+        executionId: req.params.id,
+        newHumanUserId,
+        note: typeof req.body?.note === 'string' ? req.body.note : undefined,
+        actorId: req.auth!.user.id,
+        actorName: req.auth!.user.name,
       });
-      return;
+      res.json(updated);
+    } catch (err) {
+      handleRouteError(err, res);
     }
-    const newHumanUserId = String(req.body?.newHumanUserId || req.auth!.user.id);
-    const targetHuman = db.getUsers().find((u) => u.id === newHumanUserId && u.active);
-    if (!targetHuman) {
-      res.status(400).json({ error: '指定的接管人不存在或已停用' });
-      return;
-    }
-    if (!security.canAccessDepartmentScope(req.auth!, targetHuman.departmentId)) {
-      security.denyWithAudit(res, req.auth!, {
-        entityType: 'Execution',
-        entityId: ex.id,
-        action: '越权跨部门指派接管人被拦截',
-        detail: `${req.auth!.user.name} 尝试将执行实例 ${ex.id} 移交跨部门成员 ${targetHuman.name}，服务端返回 403。`,
-        message: '数据权限不足：仅允许指派授权部门内成员接管任务',
-      });
-      return;
-    }
-    const takeoverCheck = validateSevenElements(
-      {
-        objective: wi.objective,
-        ownerId: wi.ownerId,
-        startDate: wi.startDate,
-        dueDate: wi.dueDate,
-        priority: wi.priority,
-        acceptanceCriteria: wi.acceptanceCriteria,
-        projectId: wi.projectId,
-      },
-      { users: db.getUsers(), projects: db.getProjects() }
-    );
-    const note = String(req.body?.note || '由人工接管后续执行');
-    const ts = nowTimestamp();
-    const updated = {
-      ...ex,
-      status: '已人工接管' as const,
-      humanInterventions: [
-        ...ex.humanInterventions,
-        { id: `hi-${Date.now()}`, timestamp: ts, userId: req.auth!.user.id, action: '人工接管', note },
-      ],
-    };
-    db.upsertExecution(updated);
-    db.upsertWorkItem({
-      ...wi,
-      assigneeType: 'human',
-      assigneeId: targetHuman.id,
-      status: takeoverCheck.valid ? '进行中' : '待确认',
-      lastUpdatedAt: ts,
-    });
-    const agent = db.getAgents().find((a) => a.id === ex.agentId);
-    if (agent) db.upsertAgent({ ...agent, status: '空闲', currentWorkItemId: null });
-    security.recordAudit({
-      actorType: 'human',
-      actorId: req.auth!.user.id,
-      actorName: req.auth!.user.name,
-      category: 'Agent执行',
-      entityType: 'Execution',
-      entityId: ex.id,
-      action: '人工接管 Agent 执行',
-      result: '成功',
-      detail: `${req.auth!.user.name} 将执行实例 ${ex.id}（任务 ${wi.id}）交由 ${targetHuman.name} 人工接管：${note}`,
-    });
-    res.json(updated);
   });
 
   api.use(

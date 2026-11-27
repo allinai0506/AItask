@@ -1,23 +1,30 @@
+import crypto from 'node:crypto';
 import {
   Approval,
   Evidence,
   Execution,
   ExecutionPlanNode,
   ExecutionStep,
+  ToolAdapterSummary,
   WorkDiscovery,
   WorkItem,
   WorkItemStatus,
 } from '../../src/types/domain';
+import { ConnectorManager } from '../connectors/connectorAndWorkflowEngine';
 import { HAFlowDatabase } from '../db/database';
-import { nowTimestamp, todayIso } from '../db/seedBootstrap';
+import { nowTimestamp } from '../db/seedBootstrap';
 import { EnterpriseLLMClient } from '../llm/llmClient';
-import { SecurityService } from '../security/auditAndRbac';
+import { AuthContext, SecurityService } from '../security/auditAndRbac';
 import {
   formatSevenElementsError,
   isFormalWorkItemStatus,
   validateSevenElements,
 } from '../skills/sevenElements';
 import { DynamicPlanOutput, TaskSchedulingSkill } from '../skills/taskSchedulingSkill';
+import {
+  SandboxedToolExecutor,
+  ToolAdapterDefinition,
+} from './toolExecutor';
 import { WorkDiscoveryEngine } from './workDiscoveryEngine';
 
 const VALID_TRANSITIONS: Record<WorkItemStatus, WorkItemStatus[]> = {
@@ -31,17 +38,257 @@ const VALID_TRANSITIONS: Record<WorkItemStatus, WorkItemStatus[]> = {
   已取消: ['待确认', '待开始'],
 };
 
+function getNestedField(obj: Record<string, unknown>, dotPath: string): unknown {
+  const parts = dotPath.split('.').filter(Boolean);
+  let curr: unknown = obj;
+  for (const part of parts) {
+    if (curr === null || curr === undefined || typeof curr !== 'object') return undefined;
+    curr = (curr as Record<string, unknown>)[part];
+  }
+  return curr;
+}
+
+/**
+ * Deterministic safe condition evaluator for conditional DAG steps.
+ * NEVER uses eval() or new Function().
+ */
+export function evaluateStepCondition(
+  expr: string | undefined,
+  steps: ExecutionStep[],
+  workItem: WorkItem,
+  runtimeState: Record<string, unknown>,
+  dependsOnStepIds: string[] = []
+): { matched: boolean; reason: string } {
+  const trimmed = String(expr || '').trim();
+  if (!trimmed) {
+    return { matched: true, reason: '无额外条件约束，默认满足' };
+  }
+
+  const stepMap: Record<string, unknown> = {};
+  const stepOutputs = (runtimeState.stepOutputs as Record<string, unknown>) || {};
+  for (const s of steps) {
+    const entry = {
+      id: s.id,
+      planNodeId: s.planNodeId,
+      status: s.status,
+      ok: s.status === '已完成',
+      errorCode: s.errorCode || null,
+      output: s.toolOutput || stepOutputs[s.planNodeId || s.id] || {},
+    };
+    stepMap[s.id] = entry;
+    if (s.planNodeId) stepMap[s.planNodeId] = entry;
+  }
+
+  const evalData: Record<string, unknown> = {
+    workItem: {
+      id: workItem.id,
+      status: workItem.status,
+      priority: workItem.priority,
+      projectId: workItem.projectId,
+      departmentId: workItem.departmentId,
+      effortPoints: workItem.effortPoints,
+    },
+    steps: stepMap,
+    stepOutputs,
+  };
+
+  const clauses = trimmed
+    .split(/&&|且/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+
+  const structuredPattern = /^([a-zA-Z0-9_.\-]+)\s*(==|!=|>=|<=|>|<)\s*(.+)$/;
+  const evaluations: { clause: string; ok: boolean; detail: string }[] = [];
+
+  for (const clause of clauses) {
+    const match = structuredPattern.exec(clause);
+    if (match) {
+      const [, fieldPath, op, rawRight] = match;
+      const actual = getNestedField(evalData, fieldPath);
+      const rightClean = rawRight.trim().replace(/^['"]|['"]$/g, '');
+      const rightVal: unknown =
+        rightClean === 'true'
+          ? true
+          : rightClean === 'false'
+            ? false
+            : rightClean === 'null'
+              ? null
+              : !Number.isNaN(Number(rightClean)) && rightClean !== ''
+                ? Number(rightClean)
+                : rightClean;
+
+      let ok = false;
+      switch (op) {
+        case '==':
+          ok = actual === rightVal || String(actual) === String(rightVal);
+          break;
+        case '!=':
+          ok = actual !== rightVal && String(actual) !== String(rightVal);
+          break;
+        case '>':
+          ok = Number(actual) > Number(rightVal);
+          break;
+        case '>=':
+          ok = Number(actual) >= Number(rightVal);
+          break;
+        case '<':
+          ok = Number(actual) < Number(rightVal);
+          break;
+        case '<=':
+          ok = Number(actual) <= Number(rightVal);
+          break;
+      }
+      evaluations.push({
+        clause,
+        ok,
+        detail: `${fieldPath}(实际=${JSON.stringify(actual)}) ${op} ${JSON.stringify(rightVal)} => ${ok}`,
+      });
+      continue;
+    }
+
+    // Prerequisite-referenced descriptive condition (e.g. "STEP-2A 错误率 == 0%")
+    const referencedSteps = steps.filter(
+      (s) =>
+        (s.planNodeId && clause.includes(s.planNodeId)) ||
+        clause.includes(s.id) ||
+        dependsOnStepIds.includes(s.planNodeId || '') ||
+        dependsOnStepIds.includes(s.id)
+    );
+    if (referencedSteps.length > 0) {
+      const allSucceeded = referencedSteps.every((s) => s.status === '已完成' && !s.errorCode);
+      evaluations.push({
+        clause,
+        ok: allSucceeded,
+        detail: `关联前置节点 [${referencedSteps.map((s) => `${s.planNodeId || s.id}:${s.status}`).join(', ')}] 核验 => ${allSucceeded}`,
+      });
+    } else {
+      const allDone = steps.filter((s) => s.status === '失败').length === 0;
+      evaluations.push({
+        clause,
+        ok: allDone,
+        detail: `前序步骤无失败记录 => ${allDone}`,
+      });
+    }
+  }
+
+  const matched = evaluations.every((e) => e.ok);
+  return {
+    matched,
+    reason: evaluations.map((e) => e.detail).join('；'),
+  };
+}
+
 export class ExecutionRuntimeAndMasterAgent {
   private readonly discoveryEngine: WorkDiscoveryEngine;
+  public readonly toolExecutor: SandboxedToolExecutor;
 
   constructor(
     private readonly db: HAFlowDatabase,
     private readonly llm: EnterpriseLLMClient,
     private readonly schedulingSkill: TaskSchedulingSkill,
     private readonly security: SecurityService,
-    discoveryEngine?: WorkDiscoveryEngine
+    discoveryEngine?: WorkDiscoveryEngine,
+    connectorManager?: ConnectorManager
   ) {
     this.discoveryEngine = discoveryEngine || new WorkDiscoveryEngine(db, llm, security);
+    this.toolExecutor = new SandboxedToolExecutor(db, security, connectorManager);
+  }
+
+  public attachConnectorManager(connectorManager: ConnectorManager) {
+    this.toolExecutor.attachConnectorManager(connectorManager);
+  }
+
+  public registerToolAdapter(adapter: ToolAdapterDefinition) {
+    this.toolExecutor.registerAdapter(adapter);
+  }
+
+  public unregisterToolAdapter(name: string): boolean {
+    return this.toolExecutor.unregisterAdapter(name);
+  }
+
+  public listToolAdapters(): ToolAdapterSummary[] {
+    return this.toolExecutor.listAdapters();
+  }
+
+  /**
+   * Called on service boot / restart to inspect persisted SQLite executions
+   * and cleanly recover any execution interrupted mid-flight.
+   */
+  public recoverPersistedExecutions(): {
+    inspectedCount: number;
+    recoveredExecutionIds: string[];
+    activeExecutionIds: string[];
+  } {
+    const allExecs = this.db.getExecutions();
+    const activeStatuses = new Set<Execution['status']>(['执行中', '已暂停', '待审批', '等待执行器']);
+    const activeExecs = allExecs.filter((e) => activeStatuses.has(e.status));
+    const recoveredExecutionIds: string[] = [];
+    const ts = nowTimestamp();
+
+    for (const exec of activeExecs) {
+      const runtimeState = { ...(exec.runtimeState || {}) };
+      const inFlightIds = Array.isArray(runtimeState.inFlightStepIds)
+        ? (runtimeState.inFlightStepIds as string[])
+        : [];
+      const hasInFlightSteps = exec.steps.some(
+        (s) => s.status === '执行中' && (inFlightIds.includes(s.id) || Boolean(s.startedAt))
+      );
+
+      if (hasInFlightSteps) {
+        const recoveredSteps = exec.steps.map((s) => {
+          if (s.status === '执行中' && (inFlightIds.includes(s.id) || Boolean(s.startedAt))) {
+            return {
+              ...s,
+              status: '待执行' as const,
+              logDetail: `${s.logDetail}｜[服务重启恢复 @ ${ts}] 检测到进程中断，已安全回退至待执行队列等待续跑`,
+            };
+          }
+          return s;
+        });
+
+        runtimeState.inFlightStepIds = [];
+        runtimeState.lastRecoveredAt = ts;
+
+        const nextRecoveredCount = (exec.recoveredCount || 0) + 1;
+        const updated: Execution = {
+          ...exec,
+          steps: recoveredSteps,
+          runtimeState,
+          lastHeartbeatAt: ts,
+          recoveredCount: nextRecoveredCount,
+          humanInterventions: [
+            ...exec.humanInterventions,
+            {
+              id: `hi-rec-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+              timestamp: ts,
+              userId: 'system',
+              action: '服务重启持久化恢复',
+              note: `从 SQLite 恢复执行实例 ${exec.id}，已将中断中的步骤重置为待执行（累计恢复 ${nextRecoveredCount} 次）。`,
+            },
+          ],
+        };
+        this.db.upsertExecution(updated);
+        recoveredExecutionIds.push(exec.id);
+
+        this.security.recordAudit({
+          actorType: 'system',
+          actorId: 'system:runtime',
+          actorName: 'HAFlow 执行引擎恢复守护',
+          category: 'Agent执行',
+          entityType: 'Execution',
+          entityId: exec.id,
+          action: '服务重启后恢复持久化执行实例',
+          result: '成功',
+          detail: `检测到执行实例 ${exec.id}（任务 ${exec.workItemId}）在重启前存在运行中步骤，已从 SQLite 检查点安全恢复。`,
+        });
+      }
+    }
+
+    return {
+      inspectedCount: allExecs.length,
+      recoveredExecutionIds,
+      activeExecutionIds: activeExecs.map((e) => e.id),
+    };
   }
 
   public assertStatusTransition(workItem: WorkItem, nextStatus: WorkItemStatus) {
@@ -101,26 +348,45 @@ export class ExecutionRuntimeAndMasterAgent {
     this.assertStatusTransition(wi, '进行中');
 
     const ts = nowTimestamp();
-    const execId = `EX-${Date.now().toString().slice(-6)}`;
+    const execId = `EX-${Date.now().toString().slice(-6)}-${crypto.randomBytes(2).toString('hex')}`;
     const nodes: ExecutionPlanNode[] = params.plan.planNodes || [];
     if (nodes.length === 0) {
       throw new Error('执行计划不包含任何步骤节点，无法启动执行');
     }
 
-    const steps: ExecutionStep[] = nodes.map((node, idx) => ({
-      id: `${execId}-S${idx + 1}`,
-      executionId: execId,
-      stepOrder: idx + 1,
-      title: node.title,
-      executionMode: node.executionMode,
-      conditionExpr: node.conditionExpr,
-      dependsOnStepIds: node.prerequisites,
-      status: idx === 0 ? '执行中' : '待执行',
-      timestamp: idx === 0 ? ts : '-',
-      durationMs: 0,
-      logDetail: `目标：${node.objective}｜输入：${node.inputs}｜预期产出：${node.expectedOutputs}`,
-      isHighRisk: node.isHighRisk,
-    }));
+    const steps: ExecutionStep[] = nodes.map((node, idx) => {
+      const toolName = typeof node.toolName === 'string' && node.toolName.trim() ? node.toolName.trim() : undefined;
+      const isHighRisk = Boolean(node.isHighRisk) || this.toolExecutor.isHighRiskTool(toolName);
+      const requiresApproval = Boolean(node.requiresApproval ?? isHighRisk);
+      return {
+        id: `${execId}-S${idx + 1}`,
+        planNodeId: node.id || `STEP-${idx + 1}`,
+        executionId: execId,
+        stepOrder: idx + 1,
+        title: node.title,
+        executionMode: node.executionMode,
+        conditionExpr: node.conditionExpr,
+        dependsOnStepIds: Array.isArray(node.prerequisites) ? node.prerequisites : [],
+        status: '待执行',
+        timestamp: idx === 0 ? ts : '-',
+        durationMs: 0,
+        logDetail: `目标：${node.objective}｜输入：${node.inputs}｜预期产出：${node.expectedOutputs}`,
+        isHighRisk,
+        requiresApproval,
+        toolName,
+        toolInput: {
+          objective: node.objective,
+          inputs: node.inputs,
+          expectedOutputs: node.expectedOutputs,
+          ...(node.toolInput && typeof node.toolInput === 'object' ? node.toolInput : {}),
+        },
+        timeoutMs:
+          typeof node.timeoutMs === 'number' && Number.isFinite(node.timeoutMs)
+            ? node.timeoutMs
+            : undefined,
+        attemptCount: 0,
+      };
+    });
 
     const execution: Execution = {
       id: execId,
@@ -134,19 +400,26 @@ export class ExecutionRuntimeAndMasterAgent {
       approvedBy: params.actorName,
       approvedAt: ts,
       startedAt: ts,
+      lastHeartbeatAt: ts,
+      recoveredCount: 0,
       progressPercent: 0,
       currentStepTitle: steps[0].title,
       steps,
       deliverableArtifacts: [],
       retryCount: 0,
       replanCount: 0,
+      runtimeState: {
+        stepOutputs: {},
+        inFlightStepIds: [],
+        createdAt: ts,
+      },
       humanInterventions: [
         {
           id: `hi-${Date.now()}`,
           timestamp: ts,
           userId: params.actorId,
           action: '审核批准动态拆解计划并授权启动',
-          note: `已核验 ${nodes.length} 步 DAG 计划并授权 ${agent.name} 执行。`,
+          note: `已核验 ${nodes.length} 步 DAG 计划并授权 ${agent.name} 进入持久化执行队列。`,
         },
       ],
     };
@@ -195,112 +468,432 @@ export class ExecutionRuntimeAndMasterAgent {
       entityId: execId,
       action: '授权并启动 Agent DAG 执行',
       result: '成功',
-      detail: `授权 ${agent.name} 按 ${nodes.length} 步动态拆解计划执行 ${wi.id}。`,
+      detail: `授权 ${agent.name} 按 ${nodes.length} 步动态拆解计划执行 ${wi.id}（已持久化检查点）。`,
     });
 
     return execution;
   }
 
-  public async advanceExecutionStep(executionId: string, actorId: string, actorName: string): Promise<Execution> {
+  private arePrerequisitesSatisfied(step: ExecutionStep, allSteps: ExecutionStep[]): boolean {
+    const deps = step.dependsOnStepIds || [];
+    if (deps.length === 0) {
+      // If no explicit prerequisites on a serial step after index 0, require prior step done when prior step has no parallel batching
+      return true;
+    }
+    for (const depRef of deps) {
+      const target = allSteps.find((s) => s.planNodeId === depRef || s.id === depRef);
+      if (!target) continue;
+      if (target.status !== '已完成' && target.status !== '已跳过') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private selectNextReadyBatch(steps: ExecutionStep[]): ExecutionStep[] {
+    const candidates = steps.filter(
+      (s) => (s.status === '待执行' || s.status === '执行中') && this.arePrerequisitesSatisfied(s, steps)
+    );
+    if (candidates.length === 0) return [];
+
+    const first = candidates[0];
+    if (first.executionMode === 'parallel') {
+      return candidates.filter((c) => c.executionMode === 'parallel');
+    }
+    return [first];
+  }
+
+  public async advanceExecutionStep(
+    executionId: string,
+    actorId: string,
+    actorName: string,
+    actorAuth?: AuthContext
+  ): Promise<Execution> {
     const exec = this.db.getExecutions().find((e) => e.id === executionId);
     if (!exec) throw new Error(`未找到执行实例 ${executionId}`);
-    if (exec.status !== '执行中') throw new Error(`当前执行状态为「${exec.status}」，无法推进步骤`);
+
+    if (exec.status === '待审批') {
+      throw new Error('当前执行存在待审批的高风险步骤，请先完成人工审批后再继续推进');
+    }
+    if (exec.status === '等待执行器') {
+      throw new Error('当前执行处于「等待执行器」状态，请先配置或注册真实工具执行器并恢复执行');
+    }
+    if (exec.status === '已暂停') {
+      throw new Error('当前执行已暂停，请先点击恢复执行');
+    }
+    if (exec.status !== '执行中') {
+      throw new Error(`当前执行状态为「${exec.status}」，无法推进步骤`);
+    }
 
     const wi = this.db.getWorkItems().find((w) => w.id === exec.workItemId);
     if (!wi) throw new Error(`未找到关联任务 ${exec.workItemId}`);
 
+    const agent = this.db.getAgents().find((a) => a.id === exec.agentId);
     const ts = nowTimestamp();
     const steps = exec.steps.map((s) => ({ ...s }));
-    const runningIdx = steps.findIndex((s) => s.status === '执行中');
-    if (runningIdx !== -1) {
-      steps[runningIdx].status = '已完成';
-      steps[runningIdx].timestamp = ts;
-      steps[runningIdx].durationMs = 850 + runningIdx * 320;
-      steps[runningIdx].outputSnippet = `步骤 ${steps[runningIdx].stepOrder} 已完成核验并落盘结构化记录`;
-      // Activate next step(s): if next steps are parallel with same prerequisites, mark them running together
-      if (runningIdx + 1 < steps.length) {
-        steps[runningIdx + 1].status = '执行中';
-        steps[runningIdx + 1].timestamp = ts;
-        for (let k = runningIdx + 2; k < steps.length; k++) {
-          if (steps[k].executionMode === 'parallel' && steps[k].status === '待执行') {
-            steps[k].status = '执行中';
-            steps[k].timestamp = ts;
-          } else {
-            break;
-          }
-        }
-      }
-    } else {
-      const nextPending = steps.findIndex((s) => s.status === '待执行');
-      if (nextPending !== -1) {
-        steps[nextPending].status = '执行中';
-        steps[nextPending].timestamp = ts;
+    const runtimeState: Record<string, unknown> = {
+      ...(exec.runtimeState || {}),
+      stepOutputs: { ...((exec.runtimeState?.stepOutputs as Record<string, unknown>) || {}) },
+    };
+
+    const readyBatch = this.selectNextReadyBatch(steps);
+    if (readyBatch.length === 0) {
+      // Check if everything is already done
+      const allDoneCheck = steps.every((s) => s.status === '已完成' || s.status === '已跳过');
+      if (!allDoneCheck) {
+        throw new Error('当前没有前置依赖已满足的可执行步骤，请检查依赖状态或执行重规划');
       }
     }
 
+    // 1. Evaluate conditional steps & high-risk approval gates before running any tool
+    const executableSteps: ExecutionStep[] = [];
+    for (const candidate of readyBatch) {
+      const idx = steps.findIndex((s) => s.id === candidate.id);
+      if (idx === -1) continue;
+      const step = steps[idx];
+
+      // 1a. Conditional branch deterministic evaluation
+      if (step.executionMode === 'conditional' && step.conditionExpr) {
+        const cond = evaluateStepCondition(
+          step.conditionExpr,
+          steps,
+          wi,
+          runtimeState,
+          step.dependsOnStepIds || []
+        );
+        if (!cond.matched) {
+          steps[idx] = {
+            ...step,
+            status: '已跳过',
+            timestamp: ts,
+            completedAt: ts,
+            durationMs: 1,
+            outputSnippet: `条件分支未满足，已跳过执行：${cond.reason}`,
+            logDetail: `${step.logDetail}｜条件评估(${step.conditionExpr})：false（${cond.reason}）`,
+          };
+          continue;
+        }
+        steps[idx] = {
+          ...step,
+          logDetail: `${step.logDetail}｜条件评估(${step.conditionExpr})：true（${cond.reason}）`,
+        };
+      }
+
+      // 1b. High-Risk Step Approval Gate
+      const needsHighRiskApproval =
+        (Boolean(step.isHighRisk) ||
+          Boolean(step.requiresApproval) ||
+          this.toolExecutor.isHighRiskTool(step.toolName)) &&
+        step.approvalStatus !== 'approved';
+
+      if (needsHighRiskApproval) {
+        const approvalId =
+          step.approvalId || `APR-STEP-${Date.now().toString().slice(-6)}-${crypto.randomBytes(2).toString('hex')}`;
+        const existingApproval = this.db.getApprovals().find((a) => a.id === approvalId);
+        if (!existingApproval) {
+          const approval: Approval = {
+            id: approvalId,
+            targetType: 'agent_plan',
+            targetId: `${exec.id}:${step.id}`,
+            title: `高风险执行步骤审批：${step.title} (${step.toolName || '未绑定工具'})`,
+            requesterType: 'agent',
+            requesterId: exec.agentId,
+            approverId: wi.ownerId,
+            status: '待审批',
+            createdAt: ts,
+          };
+          this.db.upsertApproval(approval);
+        }
+
+        steps[idx] = {
+          ...step,
+          status: '待审批',
+          timestamp: ts,
+          approvalId,
+          approvalStatus: 'pending',
+          logDetail: `${step.logDetail}｜[高风险审批拦截] 调用高风险步骤/工具（${step.toolName || '未指定'}）前需具备高风险权限的审批人批准（审批单 ${approvalId}）`,
+        };
+
+        const doneCount = steps.filter((s) => s.status === '已完成' || s.status === '已跳过').length;
+        const waitingApprovalExec: Execution = {
+          ...exec,
+          status: '待审批',
+          progressPercent: Math.round((doneCount / Math.max(steps.length, 1)) * 100),
+          currentStepTitle: `等待高风险步骤审批：${step.title}`,
+          steps,
+          runtimeState,
+          lastHeartbeatAt: ts,
+        };
+        this.db.upsertExecution(waitingApprovalExec);
+
+        this.security.recordAudit({
+          actorType: 'agent',
+          actorId: exec.agentId,
+          actorName: `${agent?.name || 'Agent'} (操作触发:${actorName})`,
+          category: '审批验收',
+          entityType: 'Execution',
+          entityId: exec.id,
+          action: '高风险执行步骤挂起等待人工审批',
+          result: '成功',
+          detail: `步骤 ${step.id}（${step.title}，工具 ${step.toolName || '未指定'}）触发高风险审批门禁，已生成审批单 ${approvalId}。`,
+        });
+
+        return waitingApprovalExec;
+      }
+
+      executableSteps.push(steps[idx]);
+    }
+
+    // 2. Persist in-flight checkpoint BEFORE calling async tool adapters (enables real crash/restart recovery!)
+    if (executableSteps.length > 0) {
+      const inFlightIds = executableSteps.map((s) => s.id);
+      for (const s of executableSteps) {
+        const idx = steps.findIndex((x) => x.id === s.id);
+        if (idx !== -1) {
+          steps[idx] = {
+            ...steps[idx],
+            status: '执行中',
+            startedAt: ts,
+            timestamp: ts,
+            attemptCount: (steps[idx].attemptCount || 0) + 1,
+          };
+        }
+      }
+      runtimeState.inFlightStepIds = inFlightIds;
+      this.db.upsertExecution({
+        ...exec,
+        steps,
+        runtimeState,
+        lastHeartbeatAt: ts,
+      });
+
+      // 3. Dispatch REAL whitelisted tool adapters (parallel-safe via Promise.all)
+      const dispatchResults = await Promise.all(
+        executableSteps.map(async (stepObj) => {
+          const currentStep = steps.find((s) => s.id === stepObj.id)!;
+          const res = await this.toolExecutor.executeStepTool({
+            execution: { ...exec, steps, runtimeState },
+            workItem: wi,
+            step: currentStep,
+            actorId,
+            actorName,
+            actorAuth,
+          });
+          return { stepId: currentStep.id, res };
+        })
+      );
+
+      runtimeState.inFlightStepIds = [];
+      const doneTs = nowTimestamp();
+      let batchWaitingExecutor: { stepTitle: string; reason: string } | null = null;
+      let batchFailure: { stepTitle: string; errorCode?: string; reason: string } | null = null;
+
+      for (const { stepId, res } of dispatchResults) {
+        const idx = steps.findIndex((s) => s.id === stepId);
+        if (idx === -1) continue;
+        const step = steps[idx];
+
+        if (res.status === 'succeeded') {
+          steps[idx] = {
+            ...step,
+            status: '已完成',
+            timestamp: doneTs,
+            completedAt: doneTs,
+            durationMs: res.durationMs,
+            toolOutput: res.output,
+            evidenceId: res.evidenceId,
+            outputSnippet: res.summary,
+            errorCode: undefined,
+            errorMessage: undefined,
+            executorStatus: 'ready',
+          };
+          const outMap = (runtimeState.stepOutputs as Record<string, unknown>) || {};
+          outMap[step.planNodeId || step.id] = res.output || { ok: true };
+          runtimeState.stepOutputs = outMap;
+        } else if (res.status === 'waiting_executor') {
+          steps[idx] = {
+            ...step,
+            status: '等待执行器',
+            timestamp: doneTs,
+            durationMs: res.durationMs,
+            toolOutput: res.output,
+            outputSnippet: res.summary,
+            errorCode: res.errorCode || 'EXECUTOR_NOT_CONFIGURED',
+            errorMessage: res.errorMessage || res.summary,
+            executorStatus: res.executorStatus || 'missing_executor',
+          };
+          batchWaitingExecutor = {
+            stepTitle: step.title,
+            reason: res.errorMessage || res.summary,
+          };
+        } else {
+          // failed | timeout | blocked_policy | permission_denied
+          steps[idx] = {
+            ...step,
+            status: '失败',
+            timestamp: doneTs,
+            completedAt: doneTs,
+            durationMs: res.durationMs,
+            toolOutput: res.output,
+            outputSnippet: res.summary,
+            errorCode: res.errorCode || 'TOOL_EXECUTION_FAILED',
+            errorMessage: res.errorMessage || res.summary,
+            executorStatus: res.executorStatus || 'ready',
+            logDetail: `${step.logDetail}｜[执行失败 ${res.errorCode || ''}] ${res.errorMessage || res.summary}`,
+          };
+          batchFailure = {
+            stepTitle: step.title,
+            errorCode: res.errorCode,
+            reason: res.errorMessage || res.summary,
+          };
+        }
+      }
+
+      const doneCount = steps.filter((s) => s.status === '已完成' || s.status === '已跳过').length;
+      const progressPercent = Math.round((doneCount / Math.max(steps.length, 1)) * 100);
+
+      // Handle real failure / timeout / policy block
+      if (batchFailure) {
+        const failedExec: Execution = {
+          ...exec,
+          status: '失败',
+          progressPercent,
+          failureReason: `[${batchFailure.errorCode || 'ERROR'}] ${batchFailure.reason}`,
+          currentStepTitle: `步骤失败：${batchFailure.stepTitle}`,
+          steps,
+          runtimeState,
+          lastHeartbeatAt: doneTs,
+        };
+        this.db.upsertExecution(failedExec);
+
+        const latestWi = this.db.getWorkItems().find((w) => w.id === wi.id) || wi;
+        this.db.upsertWorkItem({ ...latestWi, status: '阻塞', lastUpdatedAt: doneTs });
+        if (agent) {
+          this.db.upsertAgent({ ...agent, status: '异常', lastExecutedAt: doneTs });
+        }
+
+        this.security.recordAudit({
+          actorType: 'agent',
+          actorId: exec.agentId,
+          actorName: `${agent?.name || 'Agent'} (操作触发:${actorName})`,
+          category: '异常告警',
+          entityType: 'Execution',
+          entityId: exec.id,
+          action: `步骤执行失败 (${batchFailure.errorCode || 'ERROR'})`,
+          result: '失败',
+          detail: `步骤「${batchFailure.stepTitle}」真实执行失败：${batchFailure.reason}。已保留错误详情并支持重试、重规划或人工接管。`,
+        });
+
+        return failedExec;
+      }
+
+      // Handle honest waiting_executor (NO fake success!)
+      if (batchWaitingExecutor) {
+        const waitingExec: Execution = {
+          ...exec,
+          status: '等待执行器',
+          progressPercent,
+          failureReason: batchWaitingExecutor.reason,
+          currentStepTitle: `等待执行器：${batchWaitingExecutor.stepTitle}`,
+          steps,
+          runtimeState,
+          lastHeartbeatAt: doneTs,
+        };
+        this.db.upsertExecution(waitingExec);
+
+        this.security.recordAudit({
+          actorType: 'agent',
+          actorId: exec.agentId,
+          actorName: `${agent?.name || 'Agent'} (操作触发:${actorName})`,
+          category: 'Agent执行',
+          entityType: 'Execution',
+          entityId: exec.id,
+          action: '执行挂起等待真实执行器',
+          result: '拒绝',
+          detail: `步骤「${batchWaitingExecutor.stepTitle}」未配置真实执行器或外部连接器：${batchWaitingExecutor.reason}（严禁伪造完成）。`,
+        });
+
+        return waitingExec;
+      }
+    }
+
+    // 4. Recompute progress & check whether ALL steps genuinely completed / skipped
+    const finalTs = nowTimestamp();
     const doneCount = steps.filter((s) => s.status === '已完成' || s.status === '已跳过').length;
-    const allDone = doneCount === steps.length;
+    const allDone = steps.length > 0 && doneCount === steps.length;
     const progressPercent = Math.round((doneCount / Math.max(steps.length, 1)) * 100);
-    const activeStep = steps.find((s) => s.status === '执行中');
-    const agent = this.db.getAgents().find((a) => a.id === exec.agentId);
+    const nextReady = this.selectNextReadyBatch(steps);
+    const latestWi = this.db.getWorkItems().find((w) => w.id === wi.id) || wi;
 
     let resultSummary = exec.resultSummary;
     let deliverableArtifacts = exec.deliverableArtifacts || [];
 
     if (allDone) {
-      // Use real LLM to summarize execution outcome if configured; otherwise produce factual step-derived summary without faking AI label
+      const completedWithEvidence = steps.filter((s) => s.status === '已完成');
       try {
         if (this.llm.getStatus().configured) {
-          const summarized = await this.schedulingSkill.summarizeExecutionOutcome({ ...exec, steps }, wi);
+          const summarized = await this.schedulingSkill.summarizeExecutionOutcome({ ...exec, steps }, latestWi);
           resultSummary = summarized.resultSummary;
           deliverableArtifacts = summarized.deliverableArtifacts;
         } else {
-          resultSummary = `全部 ${steps.length} 个执行步骤已完成（注：服务端未配置大模型密钥，此为基于执行步骤日志的客观汇总）。`;
-          deliverableArtifacts = steps.map((s, idx) => ({
+          resultSummary = `全部 ${steps.length} 个步骤已通过白名单工具真实执行完成（${completedWithEvidence.length} 步产出结构化证据，${
+            steps.length - completedWithEvidence.length
+          } 步按条件跳过）；服务端未配置大模型密钥，此为基于真实工具调用证据的客观汇总。`;
+          deliverableArtifacts = completedWithEvidence.map((s, idx) => ({
             id: `art-${exec.id}-${idx + 1}`,
-            title: `${s.title} - 执行记录`,
-            format: 'JSON / Log',
-            summary: s.outputSnippet || s.logDetail,
+            title: `${s.title} [${s.toolName || 'tool'}]`,
+            format: 'JSON / Evidence',
+            summary: `${s.outputSnippet || s.logDetail}${s.evidenceId ? ` (证据 ${s.evidenceId})` : ''}`,
           }));
         }
       } catch (err) {
-        resultSummary = `全部 ${steps.length} 个执行步骤已完成；LLM 摘要生成失败（${(err as Error).message}），已附原始步骤证据供人工验收。`;
+        resultSummary = `全部 ${steps.length} 个步骤已真实执行完成；LLM 摘要生成失败（${(err as Error).message}），已保留全部步骤工具证据供人工验收。`;
+        deliverableArtifacts = completedWithEvidence.map((s, idx) => ({
+          id: `art-${exec.id}-${idx + 1}`,
+          title: `${s.title} [${s.toolName || 'tool'}]`,
+          format: 'JSON / Evidence',
+          summary: `${s.outputSnippet || s.logDetail}${s.evidenceId ? ` (证据 ${s.evidenceId})` : ''}`,
+        }));
       }
 
-      const evId = `EV-${Date.now().toString().slice(-5)}`;
+      const evId = `EV-EXEC-${Date.now().toString().slice(-6)}-${crypto.randomBytes(2).toString('hex')}`;
       const ev: Evidence = {
         id: evId,
         type: '执行产物',
-        title: `${agent?.name || 'Agent'} 执行交付产物：${wi.title}`,
-        summary: resultSummary || `完成 ${steps.length} 步执行并提交验收`,
+        title: `${agent?.name || 'Agent'} 执行交付产物：${latestWi.title}`,
+        summary: resultSummary || `完成 ${steps.length} 步真实工具执行并提交验收`,
         sourceSystem: 'HAFlow Agent',
         sourceExternalId: exec.id,
-        createdAt: ts,
+        createdAt: finalTs,
         createdBy: agent?.name || 'Agent',
-        relatedWorkItemId: wi.id,
-        relatedProjectId: wi.projectId || undefined,
+        relatedWorkItemId: latestWi.id,
+        relatedProjectId: latestWi.projectId || undefined,
       };
       this.db.upsertEvidence(ev);
 
       const approval: Approval = {
-        id: `APR-${Date.now().toString().slice(-5)}`,
+        id: `APR-${Date.now().toString().slice(-5)}-${crypto.randomBytes(2).toString('hex')}`,
         targetType: 'work_acceptance',
-        targetId: wi.id,
-        title: `验收终审：${wi.title}`,
+        targetId: latestWi.id,
+        title: `验收终审：${latestWi.title}`,
         requesterType: 'agent',
         requesterId: exec.agentId,
-        approverId: wi.ownerId,
+        approverId: latestWi.ownerId,
         status: '待审批',
-        createdAt: ts,
+        createdAt: finalTs,
       };
       this.db.upsertApproval(approval);
 
       this.db.upsertWorkItem({
-        ...wi,
+        ...latestWi,
         status: '待验收',
-        subtasks: wi.subtasks.map((st) => (st.assigneeType === 'agent' ? { ...st, done: true, status: '已完成' } : st)),
-        evidenceIds: [...wi.evidenceIds, evId],
-        lastUpdatedAt: ts,
+        subtasks: latestWi.subtasks.map((st) =>
+          st.assigneeType === 'agent' ? { ...st, done: true, status: '已完成' } : st
+        ),
+        evidenceIds: latestWi.evidenceIds.includes(evId)
+          ? latestWi.evidenceIds
+          : [...latestWi.evidenceIds, evId],
+        lastUpdatedAt: finalTs,
       });
 
       if (agent) {
@@ -309,7 +902,7 @@ export class ExecutionRuntimeAndMasterAgent {
           status: '空闲',
           currentWorkItemId: null,
           successCount: agent.successCount + 1,
-          lastExecutedAt: ts,
+          lastExecutedAt: finalTs,
         });
       }
     }
@@ -318,11 +911,16 @@ export class ExecutionRuntimeAndMasterAgent {
       ...exec,
       status: allDone ? '待验收' : '执行中',
       progressPercent,
-      currentStepTitle: allDone ? '全部步骤已完成，等待人工验收' : activeStep?.title || exec.currentStepTitle,
-      completedAt: allDone ? ts : undefined,
+      currentStepTitle: allDone
+        ? '全部步骤已真实执行完成，等待人工验收'
+        : nextReady[0]?.title || exec.currentStepTitle,
+      completedAt: allDone ? finalTs : undefined,
+      failureReason: undefined,
       steps,
       resultSummary,
       deliverableArtifacts,
+      runtimeState,
+      lastHeartbeatAt: finalTs,
     };
     this.db.upsertExecution(updated);
 
@@ -333,13 +931,340 @@ export class ExecutionRuntimeAndMasterAgent {
       category: 'Agent执行',
       entityType: 'Execution',
       entityId: exec.id,
-      action: allDone ? '执行完成并提交验收' : '推进执行步骤',
+      action: allDone ? '真实执行完成并提交验收' : '完成工具步骤执行',
       result: '成功',
       detail: allDone
-        ? `任务 ${wi.id} 全部 ${steps.length} 步已完成，状态流转至「待验收」。`
-        : `执行进度更新至 ${progressPercent}%，当前步骤：${updated.currentStepTitle}。`,
+        ? `任务 ${latestWi.id} 全部 ${steps.length} 步已通过授权工具真实执行完毕，状态流转至「待验收」。`
+        : `完成 ${executableSteps.map((s) => `${s.title}[${s.toolName}]`).join('、') || '条件评估'}，进度 ${progressPercent}%。`,
     });
 
+    return updated;
+  }
+
+  public approveHighRiskStep(params: {
+    executionId: string;
+    stepId: string;
+    approved: boolean;
+    comment?: string;
+    actorId: string;
+    actorName: string;
+  }): Execution {
+    const exec = this.db.getExecutions().find((e) => e.id === params.executionId);
+    if (!exec) throw new Error(`未找到执行实例 ${params.executionId}`);
+
+    const stepIdx = exec.steps.findIndex(
+      (s) => s.id === params.stepId || s.planNodeId === params.stepId
+    );
+    if (stepIdx === -1) throw new Error(`未找到执行步骤 ${params.stepId}`);
+
+    const step = exec.steps[stepIdx];
+    if (step.status !== '待审批' && step.approvalStatus !== 'pending') {
+      throw new Error(`步骤「${step.title}」当前状态为「${step.status}」，无需审批`);
+    }
+
+    const ts = nowTimestamp();
+    const note = String(params.comment || (params.approved ? '已核验高风险操作影响并批准执行' : '高风险操作被驳回')).trim();
+
+    if (step.approvalId) {
+      const existingAp = this.db.getApprovals().find((a) => a.id === step.approvalId);
+      if (existingAp) {
+        this.db.upsertApproval({
+          ...existingAp,
+          status: params.approved ? '已批准' : '已驳回',
+          decidedAt: ts,
+          comment: note,
+        });
+      }
+    }
+
+    const steps = exec.steps.map((s) => ({ ...s }));
+    if (params.approved) {
+      steps[stepIdx] = {
+        ...step,
+        status: '待执行',
+        approvalStatus: 'approved',
+        approvedBy: params.actorName,
+        approvedAt: ts,
+        timestamp: ts,
+        logDetail: `${step.logDetail}｜[人工审批通过 @ ${ts}] ${params.actorName}：${note}`,
+      };
+    } else {
+      steps[stepIdx] = {
+        ...step,
+        status: '失败',
+        approvalStatus: 'rejected',
+        approvedBy: params.actorName,
+        approvedAt: ts,
+        timestamp: ts,
+        errorCode: 'HIGH_RISK_APPROVAL_REJECTED',
+        errorMessage: `高风险审批驳回：${note}`,
+        logDetail: `${step.logDetail}｜[人工审批驳回 @ ${ts}] ${params.actorName}：${note}`,
+      };
+    }
+
+    const updated: Execution = {
+      ...exec,
+      status: params.approved ? '执行中' : '失败',
+      failureReason: params.approved ? undefined : `高风险步骤「${step.title}」审批被驳回：${note}`,
+      currentStepTitle: params.approved ? step.title : `高风险审批驳回：${step.title}`,
+      steps,
+      lastHeartbeatAt: ts,
+      humanInterventions: [
+        ...exec.humanInterventions,
+        {
+          id: `hi-apr-${Date.now()}`,
+          timestamp: ts,
+          userId: params.actorId,
+          action: params.approved ? '批准高风险执行步骤' : '驳回高风险执行步骤',
+          note: `步骤 ${step.title}：${note}`,
+        },
+      ],
+    };
+
+    this.db.upsertExecution(updated);
+
+    const wi = this.db.getWorkItems().find((w) => w.id === exec.workItemId);
+    if (wi && !params.approved) {
+      this.db.upsertWorkItem({ ...wi, status: '阻塞', lastUpdatedAt: ts });
+    }
+
+    this.security.recordAudit({
+      actorType: 'human',
+      actorId: params.actorId,
+      actorName: params.actorName,
+      category: '审批验收',
+      entityType: 'Execution',
+      entityId: exec.id,
+      action: params.approved ? '批准高风险 Agent 执行步骤' : '驳回高风险 Agent 执行步骤',
+      result: params.approved ? '成功' : '拒绝',
+      detail: `${params.actorName} 对步骤 ${step.id}（${step.title}，工具 ${step.toolName || '未指定'}）作出「${
+        params.approved ? '批准' : '驳回'
+      }」决定：${note}`,
+    });
+
+    return updated;
+  }
+
+  public pauseExecution(params: {
+    executionId: string;
+    note?: string;
+    actorId: string;
+    actorName: string;
+  }): Execution {
+    const exec = this.db.getExecutions().find((e) => e.id === params.executionId);
+    if (!exec) throw new Error(`未找到执行实例 ${params.executionId}`);
+    const ts = nowTimestamp();
+    const note = String(params.note || '人工暂停检查');
+    const steps = exec.steps.map((s) => (s.status === '执行中' ? { ...s, status: '已暂停' as const } : s));
+    const updated: Execution = {
+      ...exec,
+      status: '已暂停',
+      steps,
+      lastHeartbeatAt: ts,
+      humanInterventions: [
+        ...exec.humanInterventions,
+        { id: `hi-${Date.now()}`, timestamp: ts, userId: params.actorId, action: '暂停执行', note },
+      ],
+    };
+    this.db.upsertExecution(updated);
+    this.security.recordAudit({
+      actorType: 'human',
+      actorId: params.actorId,
+      actorName: params.actorName,
+      category: 'Agent执行',
+      entityType: 'Execution',
+      entityId: exec.id,
+      action: '暂停 Agent 执行',
+      result: '成功',
+      detail: `${params.actorName} 暂停执行实例 ${exec.id}（任务 ${exec.workItemId}）：${note}`,
+    });
+    return updated;
+  }
+
+  public resumeExecution(params: {
+    executionId: string;
+    note?: string;
+    actorId: string;
+    actorName: string;
+  }): Execution {
+    const exec = this.db.getExecutions().find((e) => e.id === params.executionId);
+    if (!exec) throw new Error(`未找到执行实例 ${params.executionId}`);
+    if (exec.status !== '已暂停' && exec.status !== '等待执行器') {
+      throw new Error(`当前执行状态为「${exec.status}」，仅已暂停或等待执行器状态可恢复执行`);
+    }
+    const ts = nowTimestamp();
+    const note = String(
+      params.note || (exec.status === '等待执行器' ? '执行器已就绪，恢复执行队列' : '人工复核后恢复执行')
+    );
+    const steps = exec.steps.map((s) =>
+      s.status === '已暂停' || s.status === '等待执行器'
+        ? { ...s, status: '待执行' as const, errorCode: undefined, errorMessage: undefined }
+        : s
+    );
+    const nextPending = steps.find((s) => s.status === '待执行');
+    const updated: Execution = {
+      ...exec,
+      status: '执行中',
+      failureReason: undefined,
+      currentStepTitle: nextPending?.title || exec.currentStepTitle,
+      steps,
+      lastHeartbeatAt: ts,
+      humanInterventions: [
+        ...exec.humanInterventions,
+        { id: `hi-${Date.now()}`, timestamp: ts, userId: params.actorId, action: '恢复执行', note },
+      ],
+    };
+    this.db.upsertExecution(updated);
+    this.security.recordAudit({
+      actorType: 'human',
+      actorId: params.actorId,
+      actorName: params.actorName,
+      category: 'Agent执行',
+      entityType: 'Execution',
+      entityId: exec.id,
+      action: '恢复 Agent 执行',
+      result: '成功',
+      detail: `${params.actorName} 恢复执行实例 ${exec.id}（任务 ${exec.workItemId}）：${note}`,
+    });
+    return updated;
+  }
+
+  public retryExecution(params: {
+    executionId: string;
+    actorId: string;
+    actorName: string;
+  }): Execution {
+    const exec = this.db.getExecutions().find((e) => e.id === params.executionId);
+    if (!exec) throw new Error(`未找到执行实例 ${params.executionId}`);
+    const wi = this.db.getWorkItems().find((w) => w.id === exec.workItemId);
+    if (!wi) throw new Error(`未找到关联任务 ${exec.workItemId}`);
+
+    const retryCheck = validateSevenElements(
+      {
+        objective: wi.objective,
+        ownerId: wi.ownerId,
+        startDate: wi.startDate,
+        dueDate: wi.dueDate,
+        priority: wi.priority,
+        acceptanceCriteria: wi.acceptanceCriteria,
+        projectId: wi.projectId,
+      },
+      { users: this.db.getUsers(), projects: this.db.getProjects() }
+    );
+    if (!retryCheck.valid) {
+      throw new Error(formatSevenElementsError(retryCheck, '任务七要素不完整，禁止重试并进入进行中状态'));
+    }
+
+    const ts = nowTimestamp();
+    const steps = exec.steps.map((s) =>
+      s.status === '失败' || s.status === '等待执行器'
+        ? {
+            ...s,
+            status: '待执行' as const,
+            timestamp: ts,
+            errorCode: undefined,
+            errorMessage: undefined,
+          }
+        : s
+    );
+    const nextPending = steps.find((s) => s.status === '待执行');
+    const updated: Execution = {
+      ...exec,
+      status: '执行中',
+      retryCount: exec.retryCount + 1,
+      failureReason: undefined,
+      currentStepTitle: nextPending?.title || exec.currentStepTitle,
+      steps,
+      lastHeartbeatAt: ts,
+      humanInterventions: [
+        ...exec.humanInterventions,
+        {
+          id: `hi-${Date.now()}`,
+          timestamp: ts,
+          userId: params.actorId,
+          action: '触发重试',
+          note: `第 ${exec.retryCount + 1} 次重试，已将失败步骤重新入队等待真实工具执行。`,
+        },
+      ],
+    };
+    this.db.upsertExecution(updated);
+    this.db.upsertWorkItem({ ...wi, status: '进行中', lastUpdatedAt: ts });
+    const agent = this.db.getAgents().find((a) => a.id === exec.agentId);
+    if (agent) {
+      this.db.upsertAgent({ ...agent, status: '运行中', currentWorkItemId: wi.id, lastExecutedAt: ts });
+    }
+    this.security.recordAudit({
+      actorType: 'human',
+      actorId: params.actorId,
+      actorName: params.actorName,
+      category: 'Agent执行',
+      entityType: 'Execution',
+      entityId: exec.id,
+      action: '重试 Agent 执行',
+      result: '成功',
+      detail: `${params.actorName} 触发执行实例 ${exec.id} 第 ${updated.retryCount} 次重试。`,
+    });
+    return updated;
+  }
+
+  public takeoverExecution(params: {
+    executionId: string;
+    newHumanUserId: string;
+    note?: string;
+    actorId: string;
+    actorName: string;
+  }): Execution {
+    const exec = this.db.getExecutions().find((e) => e.id === params.executionId);
+    if (!exec) throw new Error(`未找到执行实例 ${params.executionId}`);
+    const wi = this.db.getWorkItems().find((w) => w.id === exec.workItemId);
+    if (!wi) throw new Error(`未找到关联任务 ${exec.workItemId}`);
+    const targetHuman = this.db.getUsers().find((u) => u.id === params.newHumanUserId && u.active);
+    if (!targetHuman) throw new Error('指定的接管人不存在或已停用');
+
+    const takeoverCheck = validateSevenElements(
+      {
+        objective: wi.objective,
+        ownerId: wi.ownerId,
+        startDate: wi.startDate,
+        dueDate: wi.dueDate,
+        priority: wi.priority,
+        acceptanceCriteria: wi.acceptanceCriteria,
+        projectId: wi.projectId,
+      },
+      { users: this.db.getUsers(), projects: this.db.getProjects() }
+    );
+    const note = String(params.note || '由人工接管后续执行');
+    const ts = nowTimestamp();
+    const updated: Execution = {
+      ...exec,
+      status: '已人工接管',
+      lastHeartbeatAt: ts,
+      humanInterventions: [
+        ...exec.humanInterventions,
+        { id: `hi-${Date.now()}`, timestamp: ts, userId: params.actorId, action: '人工接管', note },
+      ],
+    };
+    this.db.upsertExecution(updated);
+    this.db.upsertWorkItem({
+      ...wi,
+      assigneeType: 'human',
+      assigneeId: targetHuman.id,
+      status: takeoverCheck.valid ? '进行中' : '待确认',
+      lastUpdatedAt: ts,
+    });
+    const agent = this.db.getAgents().find((a) => a.id === exec.agentId);
+    if (agent) this.db.upsertAgent({ ...agent, status: '空闲', currentWorkItemId: null });
+    this.security.recordAudit({
+      actorType: 'human',
+      actorId: params.actorId,
+      actorName: params.actorName,
+      category: 'Agent执行',
+      entityType: 'Execution',
+      entityId: exec.id,
+      action: '人工接管 Agent 执行',
+      result: '成功',
+      detail: `${params.actorName} 将执行实例 ${exec.id}（任务 ${wi.id}）交由 ${targetHuman.name} 人工接管：${note}`,
+    });
     return updated;
   }
 
@@ -349,8 +1274,20 @@ export class ExecutionRuntimeAndMasterAgent {
     const wi = this.db.getWorkItems().find((w) => w.id === exec.workItemId);
     const ts = nowTimestamp();
 
-    const steps = exec.steps.map((s) =>
-      s.status === '执行中' ? { ...s, status: '失败' as const, timestamp: ts, logDetail: `${s.logDetail}｜异常：${reason}` } : s
+    const targetIdx = exec.steps.findIndex(
+      (s) => s.status === '执行中' || s.status === '待执行' || s.status === '等待执行器' || s.status === '待审批'
+    );
+    const steps = exec.steps.map((s, idx) =>
+      idx === targetIdx
+        ? {
+            ...s,
+            status: '失败' as const,
+            timestamp: ts,
+            errorCode: 'INJECTED_OR_RUNTIME_FAILURE',
+            errorMessage: reason,
+            logDetail: `${s.logDetail}｜异常：${reason}`,
+          }
+        : s
     );
     const updated: Execution = {
       ...exec,
@@ -358,6 +1295,7 @@ export class ExecutionRuntimeAndMasterAgent {
       failureReason: reason,
       currentStepTitle: `执行异常中断：${reason}`,
       steps,
+      lastHeartbeatAt: ts,
     };
     this.db.upsertExecution(updated);
 
@@ -398,20 +1336,35 @@ export class ExecutionRuntimeAndMasterAgent {
     );
     const ts = nowTimestamp();
     const doneSteps = exec.steps.filter((s) => s.status === '已完成');
-    const newSteps: ExecutionStep[] = replan.planNodes.map((n, idx) => ({
-      id: `${exec.id}-R${(exec.replanCount || 0) + 1}-${idx + 1}`,
-      executionId: exec.id,
-      stepOrder: doneSteps.length + idx + 1,
-      title: `[重规划] ${n.title}`,
-      executionMode: n.executionMode,
-      conditionExpr: n.conditionExpr,
-      dependsOnStepIds: n.prerequisites,
-      status: idx === 0 ? '执行中' : '待执行',
-      timestamp: idx === 0 ? ts : '-',
-      durationMs: 0,
-      logDetail: `恢复目标：${n.objective}｜预期产出：${n.expectedOutputs}`,
-      isHighRisk: n.isHighRisk,
-    }));
+    const newSteps: ExecutionStep[] = replan.planNodes.map((n, idx) => {
+      const toolName = typeof n.toolName === 'string' && n.toolName.trim() ? n.toolName.trim() : undefined;
+      const isHighRisk = Boolean(n.isHighRisk) || this.toolExecutor.isHighRiskTool(toolName);
+      return {
+        id: `${exec.id}-R${(exec.replanCount || 0) + 1}-${idx + 1}`,
+        planNodeId: n.id || `REPLAN-${idx + 1}`,
+        executionId: exec.id,
+        stepOrder: doneSteps.length + idx + 1,
+        title: `[重规划] ${n.title}`,
+        executionMode: n.executionMode,
+        conditionExpr: n.conditionExpr,
+        dependsOnStepIds: Array.isArray(n.prerequisites) ? n.prerequisites : [],
+        status: '待执行',
+        timestamp: idx === 0 ? ts : '-',
+        durationMs: 0,
+        logDetail: `恢复目标：${n.objective}｜预期产出：${n.expectedOutputs}`,
+        isHighRisk,
+        requiresApproval: Boolean(n.requiresApproval ?? isHighRisk),
+        toolName,
+        toolInput: {
+          objective: n.objective,
+          inputs: n.inputs,
+          expectedOutputs: n.expectedOutputs,
+          ...(n.toolInput && typeof n.toolInput === 'object' ? n.toolInput : {}),
+        },
+        timeoutMs: n.timeoutMs,
+        attemptCount: 0,
+      };
+    });
 
     const combinedSteps = [...doneSteps, ...newSteps];
     const updated: Execution = {
@@ -425,6 +1378,7 @@ export class ExecutionRuntimeAndMasterAgent {
       progressPercent: Math.round((doneSteps.length / Math.max(combinedSteps.length, 1)) * 100),
       currentStepTitle: newSteps[0]?.title || exec.currentStepTitle,
       steps: combinedSteps,
+      lastHeartbeatAt: ts,
       humanInterventions: [
         ...exec.humanInterventions,
         {
@@ -432,7 +1386,7 @@ export class ExecutionRuntimeAndMasterAgent {
           timestamp: ts,
           userId: actorId,
           action: '触发 AI 失败动态重规划',
-          note: `基于 ${replan.modelUsed} 生成 ${newSteps.length} 步新路径并恢复执行。`,
+          note: `基于 ${replan.modelUsed} 生成 ${newSteps.length} 步恢复路径并重新入队执行。`,
         },
       ],
     };

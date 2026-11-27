@@ -1,11 +1,39 @@
 import { Schema, Type } from '@google/genai';
 import { Execution, ExecutionPlanNode, WorkItem } from '../../src/types/domain';
+import { isForbiddenArbitraryCommandTool } from '../agents/toolExecutor';
 import { HAFlowDatabase } from '../db/database';
 import { nowTimestamp, todayIso } from '../db/seedBootstrap';
 import { EnterpriseLLMClient } from '../llm/llmClient';
 import { SecurityService } from '../security/auditAndRbac';
 import { recommendAssignees } from './assigneeMatcher';
 import { validateSevenElements } from './sevenElements';
+
+const DEFAULT_WHITELIST_TOOLS_PROMPT = [
+  'db.workitem.inspect (读取并核查任务基线、项目与子任务状态)',
+  'db.dependency.audit (审计任务上下游前置依赖与关联风险告警)',
+  'db.signal.correlate (检索关联的多源原始信号与外部追踪号)',
+  'db.workitem.update_subtask (将子任务执行进度真实落库 SQLite)',
+  'db.deliverable.generate (汇总真实步骤输出与证据生成可验收交付物)',
+  'connector.writeback (高风险：调用真实外部连接器回写状态，需审批且外部凭据就绪)',
+  'connector.notify (高风险：调用真实外部通知连接器发送消息，需审批且外部凭据就绪)',
+];
+
+function inferSafeInternalTool(node: ExecutionPlanNode, idx: number, total: number): string {
+  const text = `${node.title} ${node.objective} ${node.expectedOutputs}`.toLowerCase();
+  if (idx === total - 1 || /验收|归档|交付|报告|汇总|打包/.test(text)) {
+    return 'db.deliverable.generate';
+  }
+  if (/依赖|阻塞|风险|图谱|前置/.test(text)) {
+    return 'db.dependency.audit';
+  }
+  if (/信号|日志|样例|来源|邮件|钉钉|飞书|采集|拉取/.test(text)) {
+    return 'db.signal.correlate';
+  }
+  if (/更新|落库|核对|确认|签字|子任务|压测|重构|执行|复核/.test(text) && idx > 0) {
+    return 'db.workitem.update_subtask';
+  }
+  return 'db.workitem.inspect';
+}
 
 export interface DynamicPlanOutput {
   planSummary: string;
@@ -39,6 +67,13 @@ const PLAN_SCHEMA: Schema = {
           executionMode: { type: Type.STRING, description: 'serial | parallel | conditional' },
           conditionExpr: { type: Type.STRING, nullable: true },
           isHighRisk: { type: Type.BOOLEAN },
+          requiresApproval: { type: Type.BOOLEAN, nullable: true },
+          toolName: {
+            type: Type.STRING,
+            nullable: true,
+            description: '必须从服务端白名单工具适配器中选择，禁止填写 shell/bash/cmd/exec 等任意命令工具',
+          },
+          timeoutMs: { type: Type.NUMBER, nullable: true },
         },
         required: [
           'id',
@@ -152,8 +187,10 @@ export class TaskSchedulingSkill {
 请针对给定工作事项，动态生成高质量、可执行的多步骤 DAG 拆解计划（3~5 个子任务节点）。
 要求：
 1. 必须按实际业务依赖合理编排 executionMode：支持 serial（串行）、parallel（并行，相同前置可同时推进）、conditional（条件分支，填写 conditionExpr）。
-2. 每个节点必须完整包含：id(如 STEP-1)、title、objective、inputs、expectedOutputs、assigneeType(human/agent)、assigneeId(仅能从下方提供的候选人ID或Agent ID中选择)、startDate、dueDate（必须落在主任务 ${wi.startDate} ~ ${wi.dueDate} 区间内，且 startDate <= dueDate）、prerequisites(依赖节点id数组)、acceptanceCriteria、isHighRisk。
-3. 严禁套用空泛模板，所有节点目标、输入、预期产出和验收标准必须紧扣该任务的真实业务上下文。`;
+2. 每个节点必须完整包含：id(如 STEP-1)、title、objective、inputs、expectedOutputs、assigneeType(human/agent)、assigneeId(仅能从下方提供的候选人ID或Agent ID中选择)、startDate、dueDate（必须落在主任务 ${wi.startDate} ~ ${wi.dueDate} 区间内，且 startDate <= dueDate）、prerequisites(依赖节点id数组)、acceptanceCriteria、isHighRisk、requiresApproval、toolName、timeoutMs。
+3. toolName 必须从以下明确授权的服务端白名单工具适配器中选择（严禁使用 shell/bash/cmd/exec/eval 等无约束命令）：
+${DEFAULT_WHITELIST_TOOLS_PROMPT.map((t) => `   - ${t}`).join('\n')}
+4. 严禁套用空泛模板，所有节点目标、输入、预期产出和验收标准必须紧扣该任务的真实业务上下文。`;
 
     const userPrompt = `【主工作事项】
 ID: ${wi.id}
@@ -179,8 +216,9 @@ ${agentList}`;
 
     const validUserIds = new Set(users.map((u) => u.id));
     const validAgentIds = new Set(agents.map((a) => a.id));
+    const rawNodes = llmRes.data.nodes || [];
 
-    const planNodes: ExecutionPlanNode[] = (llmRes.data.nodes || []).map((n, idx) => {
+    const planNodes: ExecutionPlanNode[] = rawNodes.map((n, idx) => {
       const aType: 'human' | 'agent' = n.assigneeType === 'agent' ? 'agent' : 'human';
       let aId = n.assigneeId;
       if (aType === 'agent' && !validAgentIds.has(aId)) aId = 'agt-exec';
@@ -190,6 +228,15 @@ ${agentList}`;
       const dDate = /^\d{4}-\d{2}-\d{2}$/.test(n.dueDate) && n.dueDate >= sDate ? n.dueDate : wi.dueDate;
       const mode: ExecutionPlanNode['executionMode'] =
         n.executionMode === 'parallel' || n.executionMode === 'conditional' ? n.executionMode : 'serial';
+
+      const rawTool = typeof n.toolName === 'string' ? n.toolName.trim() : '';
+      const resolvedTool = rawTool
+        ? isForbiddenArbitraryCommandTool(rawTool)
+          ? rawTool // Preserve verbatim so Runtime explicitly blocks & audits forbidden command attempts
+          : rawTool
+        : inferSafeInternalTool(n, idx, rawNodes.length);
+      const isHighRisk =
+        Boolean(n.isHighRisk) || resolvedTool === 'connector.writeback' || resolvedTool === 'connector.notify';
 
       return {
         id: n.id || `STEP-${idx + 1}`,
@@ -205,7 +252,20 @@ ${agentList}`;
         acceptanceCriteria: n.acceptanceCriteria,
         executionMode: mode,
         conditionExpr: n.conditionExpr || undefined,
-        isHighRisk: Boolean(n.isHighRisk),
+        isHighRisk,
+        requiresApproval: Boolean(n.requiresApproval ?? isHighRisk),
+        toolName: resolvedTool,
+        toolInput: {
+          workItemId: wi.id,
+          projectId: wi.projectId ?? null,
+          objective: n.objective,
+          expectedOutputs: n.expectedOutputs,
+          ...(n.toolInput && typeof n.toolInput === 'object' ? n.toolInput : {}),
+        },
+        timeoutMs:
+          typeof n.timeoutMs === 'number' && Number.isFinite(n.timeoutMs)
+            ? Math.min(60_000, Math.max(500, n.timeoutMs))
+            : 15_000,
       };
     });
 
@@ -271,15 +331,25 @@ ${agentList}`;
       );
     }
 
+    const failedStepsSummary = execution.steps
+      .filter((s) => s.status === '失败' || s.status === '等待执行器')
+      .map(
+        (s) =>
+          `${s.title}(工具:${s.toolName || '未绑定'}, 错误码:${s.errorCode || '无'}, 详情:${s.errorMessage || s.logDetail})`
+      )
+      .join('；');
+
     const systemInstruction = `你是 HAFlow「任务调度推进 Skill Agent」，负责执行失败或阻塞后的智能重规划。
-请分析失败原因和已完成步骤，输出避开故障点或引入人工/回退校验的恢复执行 DAG（2~4 个恢复节点），支持 serial/parallel/conditional。`;
+请分析失败原因、故障工具和已完成步骤，输出避开故障点或引入人工/回退校验的恢复执行 DAG（2~4 个恢复节点），支持 serial/parallel/conditional。
+每个节点的 toolName 必须从白名单工具适配器中选择：
+${DEFAULT_WHITELIST_TOOLS_PROMPT.map((t) => `- ${t}`).join('\n')}`;
 
     const userPrompt = `【失败任务】${workItem.id} - ${workItem.title}
 目标：${workItem.objective}
 起止日期：${workItem.startDate} ~ ${workItem.dueDate}
 原计划摘要：${execution.planSummary}
-失败步骤与原因：${failureContext}
-已完成步骤：${execution.steps.filter((s) => s.status === '已完成').map((s) => s.title).join('、') || '无'}
+失败步骤与原因：${failureContext}${failedStepsSummary ? `\n结构化故障节点：${failedStepsSummary}` : ''}
+已完成步骤：${execution.steps.filter((s) => s.status === '已完成').map((s) => `${s.title}(证据:${s.evidenceId || '无'})`).join('、') || '无'}
 可用成员ID：${users.map((u) => `${u.id}(${u.name})`).join(', ')}
 可用Agent：${agents.filter((a) => a.tier === 'specialist').map((a) => `${a.id}(${a.name})`).join(', ')}`;
 
@@ -291,12 +361,17 @@ ${agentList}`;
 
     const validUserIds = new Set(users.map((u) => u.id));
     const validAgentIds = new Set(agents.map((a) => a.id));
+    const rawReplanNodes = llmRes.data.nodes || [];
 
-    const planNodes: ExecutionPlanNode[] = (llmRes.data.nodes || []).map((n, idx) => {
+    const planNodes: ExecutionPlanNode[] = rawReplanNodes.map((n, idx) => {
       const aType: 'human' | 'agent' = n.assigneeType === 'agent' ? 'agent' : 'human';
       let aId = n.assigneeId;
       if (aType === 'agent' && !validAgentIds.has(aId)) aId = 'agt-exec';
       if (aType === 'human' && !validUserIds.has(aId)) aId = workItem.ownerId;
+      const rawTool = typeof n.toolName === 'string' ? n.toolName.trim() : '';
+      const resolvedTool = rawTool || inferSafeInternalTool(n, idx, rawReplanNodes.length);
+      const isHighRisk =
+        Boolean(n.isHighRisk) || resolvedTool === 'connector.writeback' || resolvedTool === 'connector.notify';
       return {
         id: n.id || `REPLAN-${idx + 1}`,
         title: n.title,
@@ -312,7 +387,21 @@ ${agentList}`;
         executionMode:
           n.executionMode === 'parallel' || n.executionMode === 'conditional' ? n.executionMode : 'serial',
         conditionExpr: n.conditionExpr || undefined,
-        isHighRisk: Boolean(n.isHighRisk),
+        isHighRisk,
+        requiresApproval: Boolean(n.requiresApproval ?? isHighRisk),
+        toolName: resolvedTool,
+        toolInput: {
+          workItemId: workItem.id,
+          projectId: workItem.projectId ?? null,
+          replanFor: failureContext,
+          objective: n.objective,
+          expectedOutputs: n.expectedOutputs,
+          ...(n.toolInput && typeof n.toolInput === 'object' ? n.toolInput : {}),
+        },
+        timeoutMs:
+          typeof n.timeoutMs === 'number' && Number.isFinite(n.timeoutMs)
+            ? Math.min(60_000, Math.max(500, n.timeoutMs))
+            : 15_000,
       };
     });
 

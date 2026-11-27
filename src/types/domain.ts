@@ -347,20 +347,47 @@ export interface TaskDependency {
   note?: string;
 }
 
+export type ExecutionStepStatus =
+  | '待执行'
+  | '执行中'
+  | '待审批'
+  | '等待执行器'
+  | '已完成'
+  | '失败'
+  | '已暂停'
+  | '已跳过';
+
 export interface ExecutionStep {
   id: string;
+  planNodeId?: string;
   executionId: string;
   stepOrder: number;
   title: string;
   executionMode?: 'serial' | 'parallel' | 'conditional';
   conditionExpr?: string;
   dependsOnStepIds?: string[];
-  status: '待执行' | '执行中' | '已完成' | '失败' | '已暂停' | '已跳过';
+  status: ExecutionStepStatus;
   timestamp: string;
+  startedAt?: string;
+  completedAt?: string;
   durationMs: number;
   logDetail: string;
   outputSnippet?: string;
   isHighRisk?: boolean;
+  requiresApproval?: boolean;
+  approvalId?: string;
+  approvalStatus?: 'pending' | 'approved' | 'rejected';
+  approvedBy?: string;
+  approvedAt?: string;
+  toolName?: string;
+  toolInput?: Record<string, unknown>;
+  toolOutput?: Record<string, unknown>;
+  evidenceId?: string;
+  errorCode?: string;
+  errorMessage?: string;
+  timeoutMs?: number;
+  attemptCount?: number;
+  executorStatus?: 'ready' | 'missing_executor' | 'unconfigured_connector' | 'blocked_policy';
 }
 
 export interface ExecutionPlanNode {
@@ -378,13 +405,46 @@ export interface ExecutionPlanNode {
   executionMode: 'serial' | 'parallel' | 'conditional';
   conditionExpr?: string;
   isHighRisk?: boolean;
+  requiresApproval?: boolean;
+  toolName?: string;
+  toolInput?: Record<string, unknown>;
+  timeoutMs?: number;
+}
+
+export interface ExecutionStepInvocation {
+  id: string;
+  executionId: string;
+  stepId: string;
+  attemptNo: number;
+  toolName: string;
+  toolInput: Record<string, unknown>;
+  status: 'succeeded' | 'failed' | 'timeout' | 'waiting_executor' | 'blocked_policy' | 'permission_denied';
+  startedAt: string;
+  completedAt: string;
+  durationMs: number;
+  output?: Record<string, unknown>;
+  evidenceId?: string;
+  errorCode?: string;
+  errorMessage?: string;
+  actorId: string;
+  actorName: string;
+}
+
+export interface ToolAdapterSummary {
+  name: string;
+  displayName: string;
+  description: string;
+  riskLevel: 'standard' | 'high';
+  requiredPermissions: string[];
+  requiresExternalConnector: boolean;
+  defaultTimeoutMs: number;
 }
 
 export interface Execution {
   id: string;
   workItemId: string;
   agentId: string;
-  status: '待审批' | '执行中' | '已暂停' | '待验收' | '已完成' | '失败' | '已人工接管';
+  status: '待审批' | '执行中' | '已暂停' | '等待执行器' | '待验收' | '已完成' | '失败' | '已人工接管';
   planSummary: string;
   proposedSubtasks: string[];
   planNodes?: ExecutionPlanNode[];
@@ -406,6 +466,9 @@ export interface Execution {
   retryCount: number;
   replanCount?: number;
   failureReason?: string;
+  runtimeState?: Record<string, unknown>;
+  lastHeartbeatAt?: string;
+  recoveredCount?: number;
   humanInterventions: {
     id: string;
     timestamp: string;

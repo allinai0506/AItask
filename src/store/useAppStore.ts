@@ -278,6 +278,7 @@ export interface AppState {
   // Executions
   startAgentExecution: (workItemId: string, agentId: string, customPlan?: DynamicPlanDraft) => Promise<Execution | null>;
   advanceExecutionStep: (executionId: string) => Promise<void>;
+  approveExecutionStep: (executionId: string, stepId: string, approved: boolean, comment?: string) => Promise<void>;
   failExecutionStep: (executionId: string, reason: string) => Promise<void>;
   replanFailedExecution: (executionId: string) => Promise<void>;
   pauseExecution: (executionId: string, note?: string) => Promise<void>;
@@ -990,6 +991,25 @@ export const useAppStore = create<AppState>()((set, get) => ({
     try {
       await apiRequest(`/executions/${executionId}/advance`, { method: 'POST' });
       await get().refreshBootstrap();
+    } catch (err) {
+      get().showToast(errText(err), 'warning');
+    } finally {
+      set({ busyAction: null });
+    }
+  },
+
+  approveExecutionStep: async (executionId, stepId, approved, comment) => {
+    set({ busyAction: `approve:${executionId}:${stepId}` });
+    try {
+      await apiRequest(`/executions/${executionId}/steps/${stepId}/approve`, {
+        method: 'POST',
+        body: { approved, comment },
+      });
+      await get().refreshBootstrap();
+      get().showToast(
+        approved ? '已批准高风险执行步骤，可继续推进执行' : '已驳回高风险执行步骤并记录审计日志',
+        approved ? 'success' : 'warning'
+      );
     } catch (err) {
       get().showToast(errText(err), 'warning');
     } finally {

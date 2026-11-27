@@ -10,6 +10,7 @@ import {
   Department,
   Evidence,
   Execution,
+  ExecutionStepInvocation,
   MetricDefinition,
   Organization,
   Project,
@@ -145,6 +146,7 @@ export class HAFlowDatabase {
       'discoveries',
       'approvals',
       'evidence',
+      'execution_step_invocations',
       'executions',
       'task_dependencies',
       'work_items',
@@ -549,9 +551,70 @@ export class HAFlowDatabase {
         retryCount: Number(r.retry_count),
         replanCount: Number(r.replan_count || 0),
         failureReason: r.failure_reason ? String(r.failure_reason) : undefined,
+        runtimeState: parseJson(r.runtime_state_json, {}),
+        lastHeartbeatAt: r.last_heartbeat_at ? String(r.last_heartbeat_at) : undefined,
+        recoveredCount: Number(r.recovered_count || 0),
         humanInterventions: parseJson(r.human_interventions_json, []),
       })
     );
+  }
+
+  public getStepInvocations(executionId?: string, limit = 100): ExecutionStepInvocation[] {
+    const rows = executionId
+      ? (this.db
+          .prepare(
+            'SELECT * FROM execution_step_invocations WHERE execution_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?'
+          )
+          .all(executionId, limit) as Record<string, unknown>[])
+      : (this.db
+          .prepare('SELECT * FROM execution_step_invocations ORDER BY started_at DESC, rowid DESC LIMIT ?')
+          .all(limit) as Record<string, unknown>[]);
+    return rows.map((r) => ({
+      id: String(r.id),
+      executionId: String(r.execution_id),
+      stepId: String(r.step_id),
+      attemptNo: Number(r.attempt_no || 1),
+      toolName: String(r.tool_name),
+      toolInput: parseJson(r.tool_input_json, {}),
+      status: r.status as ExecutionStepInvocation['status'],
+      startedAt: String(r.started_at),
+      completedAt: String(r.completed_at),
+      durationMs: Number(r.duration_ms || 0),
+      output: r.output_json ? parseJson(r.output_json, undefined) : undefined,
+      evidenceId: r.evidence_id ? String(r.evidence_id) : undefined,
+      errorCode: r.error_code ? String(r.error_code) : undefined,
+      errorMessage: r.error_message ? String(r.error_message) : undefined,
+      actorId: String(r.actor_id),
+      actorName: String(r.actor_name),
+    }));
+  }
+
+  public insertStepInvocation(inv: ExecutionStepInvocation) {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO execution_step_invocations
+        (id, execution_id, step_id, attempt_no, tool_name, tool_input_json, status, started_at, completed_at,
+         duration_ms, output_json, evidence_id, error_code, error_message, actor_id, actor_name)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        inv.id,
+        inv.executionId,
+        inv.stepId,
+        inv.attemptNo,
+        inv.toolName,
+        JSON.stringify(inv.toolInput ?? {}),
+        inv.status,
+        inv.startedAt,
+        inv.completedAt,
+        inv.durationMs,
+        inv.output ? JSON.stringify(inv.output) : null,
+        inv.evidenceId ?? null,
+        inv.errorCode ?? null,
+        inv.errorMessage ?? null,
+        inv.actorId,
+        inv.actorName
+      );
   }
 
   public getEvidence(): Evidence[] {
@@ -1103,8 +1166,8 @@ export class HAFlowDatabase {
         (id, work_item_id, agent_id, status, plan_summary, proposed_subtasks_json, plan_nodes_json,
          high_risk_warning, approved_by, approved_at, started_at, completed_at, progress_percent,
          current_step_title, steps_json, result_summary, deliverable_artifacts_json, retry_count,
-         replan_count, failure_reason, human_interventions_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         replan_count, failure_reason, runtime_state_json, last_heartbeat_at, recovered_count, human_interventions_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         ex.id,
@@ -1127,6 +1190,9 @@ export class HAFlowDatabase {
         ex.retryCount,
         ex.replanCount ?? 0,
         ex.failureReason ?? null,
+        JSON.stringify(ex.runtimeState ?? {}),
+        ex.lastHeartbeatAt ?? null,
+        ex.recoveredCount ?? 0,
         JSON.stringify(ex.humanInterventions)
       );
   }
