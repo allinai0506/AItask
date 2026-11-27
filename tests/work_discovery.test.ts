@@ -156,11 +156,12 @@ describe('AI Proactive Work Discovery (Real-DB Analysis, Multi-Source, Recurring
     if (!addr || typeof addr === 'string') throw new Error('Failed to bind discovery test server');
     baseUrl = `http://127.0.0.1:${addr.port}`;
 
-    const execLogin = await apiReq(baseUrl, 'POST', '/api/auth/login', undefined, { userId: 'usr-shen' });
+    const testPwd = process.env.DEMO_USER_PASSWORD || 'Haflow@2026';
+    const execLogin = await apiReq(baseUrl, 'POST', '/api/auth/login', undefined, { userId: 'usr-shen', password: testPwd });
     assert.equal(execLogin.status, 200);
     execToken = String(execLogin.data.token);
 
-    const memberLogin = await apiReq(baseUrl, 'POST', '/api/auth/login', undefined, { userId: 'usr-he' });
+    const memberLogin = await apiReq(baseUrl, 'POST', '/api/auth/login', undefined, { userId: 'usr-he', password: testPwd });
     assert.equal(memberLogin.status, 200);
     memberToken = String(memberLogin.data.token);
 
@@ -522,7 +523,11 @@ describe('AI Proactive Work Discovery (Real-DB Analysis, Multi-Source, Recurring
       if (!addr || typeof addr === 'string') throw new Error('Failed to bind strict discovery server');
       const strictUrl = `http://127.0.0.1:${addr.port}`;
 
-      const login = await apiReq(strictUrl, 'POST', '/api/auth/login', undefined, { userId: 'usr-shen' });
+      const login = await apiReq(strictUrl, 'POST', '/api/auth/login', undefined, {
+        userId: 'usr-shen',
+        password: process.env.DEMO_USER_PASSWORD || 'Haflow@2026',
+      });
+      assert.equal(login.status, 200);
       const token = String(login.data.token);
 
       const synthFail = await apiReq(strictUrl, 'POST', '/api/discoveries/synthesize', token);

@@ -292,15 +292,16 @@ describe('E2E Enterprise Scenarios (7 End-to-End Business Loops)', () => {
     baseUrl = `http://127.0.0.1:${addr.port}`;
 
     // Real server-side login for 3 distinct RBAC roles (EXECUTIVE: usr-shen, DEPT_LEAD: usr-zhou, MEMBER: usr-he)
-    const execLogin = await apiReq(baseUrl, 'POST', '/api/auth/login', undefined, { userId: 'usr-shen' });
+    const testPwd = process.env.DEMO_USER_PASSWORD || 'Haflow@2026';
+    const execLogin = await apiReq(baseUrl, 'POST', '/api/auth/login', undefined, { userId: 'usr-shen', password: testPwd });
     assert.equal(execLogin.status, 200);
     execToken = String(execLogin.data.token);
 
-    const leadLogin = await apiReq(baseUrl, 'POST', '/api/auth/login', undefined, { userId: 'usr-zhou' });
+    const leadLogin = await apiReq(baseUrl, 'POST', '/api/auth/login', undefined, { userId: 'usr-zhou', password: testPwd });
     assert.equal(leadLogin.status, 200);
     leadToken = String(leadLogin.data.token);
 
-    const memberLogin = await apiReq(baseUrl, 'POST', '/api/auth/login', undefined, { userId: 'usr-he' });
+    const memberLogin = await apiReq(baseUrl, 'POST', '/api/auth/login', undefined, { userId: 'usr-he', password: testPwd });
     assert.equal(memberLogin.status, 200);
     memberToken = String(memberLogin.data.token);
   });
@@ -592,7 +593,11 @@ describe('E2E Enterprise Scenarios (7 End-to-End Business Loops)', () => {
       if (!addr || typeof addr === 'string') throw new Error('Failed to bind strict test server');
       const strictUrl = `http://127.0.0.1:${addr.port}`;
 
-      const login = await apiReq(strictUrl, 'POST', '/api/auth/login', undefined, { userId: 'usr-lin' });
+      const login = await apiReq(strictUrl, 'POST', '/api/auth/login', undefined, {
+        userId: 'usr-lin',
+        password: process.env.DEMO_USER_PASSWORD || 'Haflow@2026',
+      });
+      assert.equal(login.status, 200);
       const token = String(login.data.token);
 
       // Health honestly reports configured: false

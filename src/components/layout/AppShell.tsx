@@ -7,7 +7,9 @@ import {
   CheckSquare,
   Compass,
   Inbox,
+  KeyRound,
   LayoutDashboard,
+  LogOut,
   Menu,
   Monitor,
   Plug,
@@ -17,7 +19,7 @@ import {
   Smartphone,
   X,
 } from 'lucide-react';
-import { ReactNode, useEffect, useState } from 'react';
+import { FormEvent, ReactNode, useEffect, useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import { NavModule, ViewportMode } from '../../types/domain';
 import { CreateWorkItemModal } from '../shared/CreateWorkItemModal';
@@ -85,7 +87,10 @@ export function AppShell({ children }: { children: ReactNode }) {
     users,
     currentUserId,
     currentRole,
-    setCurrentUser,
+    authStatus,
+    logout,
+    changePassword,
+    busyAction,
     selectedWorkItemId,
     selectedProjectId,
     toastMessage,
@@ -98,6 +103,11 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [passwordModalOpen, setPasswordModalOpen] = useState(false);
+  const [currPwd, setCurrPwd] = useState('');
+  const [newPwd, setNewPwd] = useState('');
+  const [confirmPwd, setConfirmPwd] = useState('');
+  const [pwdError, setPwdError] = useState<string | null>(null);
   const [pdaNote, setPdaNote] = useState('');
 
   const pendingInboxCount = signals.filter(
@@ -145,13 +155,22 @@ export function AppShell({ children }: { children: ReactNode }) {
                 操作员：{currentUser?.name}（{currentRole?.name || '成员'}）
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setViewportMode('pc')}
-              className="px-3 py-2 text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-md text-white"
-            >
-              返回 PC 端
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setViewportMode('pc')}
+                className="px-2.5 py-2 text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-md text-white"
+              >
+                返回 PC 端
+              </button>
+              <button
+                type="button"
+                onClick={() => void logout()}
+                className="px-2.5 py-2 text-xs font-semibold bg-red-950/70 hover:bg-red-900 border border-red-800 rounded-md text-red-200"
+              >
+                退出
+              </button>
+            </div>
           </header>
 
           <div className="p-4 space-y-4 flex-1 overflow-y-auto">
@@ -301,36 +320,56 @@ export function AppShell({ children }: { children: ReactNode }) {
         ))}
       </nav>
 
-      <div className="p-3 border-t border-slate-200 space-y-2.5 shrink-0 bg-slate-50/60">
-        <div className="px-2">
-          <label className="block text-[11px] text-slate-400 mb-1">
-            服务端认证身份 · {currentRole?.name || '加载中'}
-          </label>
-          <select
-            value={currentUserId}
-            onChange={(e) => void setCurrentUser(e.target.value)}
-            className="w-full text-xs text-slate-800 bg-white border border-slate-200 rounded px-2 py-1.5 font-medium"
-          >
-            {users.map((u) => (
-              <option key={u.id} value={u.id}>
-                {u.name} · {u.title}
-              </option>
-            ))}
-          </select>
+      <div className="p-3 border-t border-slate-200 space-y-2.5 shrink-0 bg-slate-50/70">
+        <div className="px-2 space-y-0.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-900 truncate">
+              {currentUser?.name || '已认证用户'}
+            </span>
+            <span className="text-[11px] text-blue-700 font-medium shrink-0">
+              {currentRole?.name || '成员'}
+            </span>
+          </div>
+          <div className="text-[11px] text-slate-500 truncate">{currentUser?.title}</div>
+          <div className="text-[11px] font-mono text-slate-400 truncate">{currentUser?.email}</div>
         </div>
-        <div className="flex items-center justify-between px-2 pt-1">
-          <span className="text-[11px] text-slate-400 truncate">{currentUser?.email}</span>
-          {permissions.includes('org:manage') && (
+
+        <div className="flex items-center justify-between gap-1.5 px-2 pt-1.5 border-t border-slate-200/80">
+          <button
+            type="button"
+            onClick={() => {
+              setPwdError(null);
+              setCurrPwd('');
+              setNewPwd('');
+              setConfirmPwd('');
+              setPasswordModalOpen(true);
+            }}
+            className="inline-flex items-center gap-1 text-[11px] text-slate-600 hover:text-slate-900 whitespace-nowrap"
+          >
+            <KeyRound className="w-3 h-3" />
+            <span>改密</span>
+          </button>
+
+          {permissions.includes('org:manage') && authStatus?.allowTestAccounts && (
             <button
               type="button"
               onClick={() => void resetDemoData()}
-              title="重置服务端 SQLite 基准数据"
-              className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-900 whitespace-nowrap shrink-0"
+              title="重置开发测试环境 SQLite 基准数据"
+              className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-900 whitespace-nowrap"
             >
               <RotateCcw className="w-3 h-3" />
               <span>重置库</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => void logout()}
+            className="inline-flex items-center gap-1 text-[11px] font-medium text-red-600 hover:text-red-700 whitespace-nowrap"
+          >
+            <LogOut className="w-3 h-3" />
+            <span>退出登录</span>
+          </button>
         </div>
       </div>
     </div>
@@ -442,6 +481,95 @@ export function AppShell({ children }: { children: ReactNode }) {
         defaultProjectId={activeModule === 'projects' ? selectedProjectId : null}
         onClose={() => setCreateModalOpen(false)}
       />
+
+      {passwordModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/40 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-lg w-full max-w-sm shadow-xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-900">修改登录密码</h3>
+              <button
+                type="button"
+                onClick={() => setPasswordModalOpen(false)}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form
+              onSubmit={async (e: FormEvent) => {
+                e.preventDefault();
+                setPwdError(null);
+                if (newPwd !== confirmPwd) {
+                  setPwdError('两次输入的新密码不一致');
+                  return;
+                }
+                const res = await changePassword(currPwd, newPwd);
+                if (res.ok) {
+                  setPasswordModalOpen(false);
+                } else {
+                  setPwdError(res.error || '修改密码失败');
+                }
+              }}
+              className="p-5 space-y-3.5"
+            >
+              {pwdError && (
+                <div className="bg-red-50 border border-red-200 text-red-700 text-xs rounded px-3 py-2">
+                  {pwdError}
+                </div>
+              )}
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">当前密码</label>
+                <input
+                  type="password"
+                  value={currPwd}
+                  onChange={(e) => setCurrPwd(e.target.value)}
+                  required
+                  autoComplete="current-password"
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">新密码（至少 8 位，含字母和数字）</label>
+                <input
+                  type="password"
+                  value={newPwd}
+                  onChange={(e) => setNewPwd(e.target.value)}
+                  required
+                  autoComplete="new-password"
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">确认新密码</label>
+                <input
+                  type="password"
+                  value={confirmPwd}
+                  onChange={(e) => setConfirmPwd(e.target.value)}
+                  required
+                  autoComplete="new-password"
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setPasswordModalOpen(false)}
+                  className="px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-100 rounded-md"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={busyAction === 'auth:change-password'}
+                  className="px-3.5 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 rounded-md"
+                >
+                  {busyAction === 'auth:change-password' ? '提交中...' : '确认修改'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

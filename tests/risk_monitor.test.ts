@@ -92,11 +92,12 @@ describe('Automated Risk Monitor (7-Type Detection, Real Connector Dispatch, Hon
     if (!addr || typeof addr === 'string') throw new Error('Failed to bind risk test server');
     baseUrl = `http://127.0.0.1:${addr.port}`;
 
-    const execLogin = await apiReq(baseUrl, 'POST', '/api/auth/login', undefined, { userId: 'usr-shen' });
+    const testPwd = process.env.DEMO_USER_PASSWORD || 'Haflow@2026';
+    const execLogin = await apiReq(baseUrl, 'POST', '/api/auth/login', undefined, { userId: 'usr-shen', password: testPwd });
     assert.equal(execLogin.status, 200);
     execToken = String(execLogin.data.token);
 
-    const memberLogin = await apiReq(baseUrl, 'POST', '/api/auth/login', undefined, { userId: 'usr-he' });
+    const memberLogin = await apiReq(baseUrl, 'POST', '/api/auth/login', undefined, { userId: 'usr-he', password: testPwd });
     assert.equal(memberLogin.status, 200);
     memberToken = String(memberLogin.data.token);
   });

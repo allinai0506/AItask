@@ -93,6 +93,7 @@ export class HAFlowDatabase {
 
   public resetToSeedData() {
     const tables = [
+      'auth_login_attempts',
       'workflow_runs',
       'workflows',
       'idempotency_keys',
@@ -170,8 +171,8 @@ export class HAFlowDatabase {
       const insUser = this.db.prepare(
         `INSERT INTO users (id, name, email, password_hash, title, department_id, role_id, initials, avatar_color,
           weekly_capacity_points, available_hours_per_week, skills_json, responsibilities_json,
-          historical_on_time_rate, historical_completed_count, active)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          historical_on_time_rate, historical_completed_count, active, is_demo_account, must_change_password)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const u of bundle.users) {
         insUser.run(
@@ -190,7 +191,9 @@ export class HAFlowDatabase {
           JSON.stringify(u.responsibilities ?? []),
           u.historicalOnTimeRate ?? 92,
           u.historicalCompletedCount ?? 20,
-          u.active ? 1 : 0
+          u.active ? 1 : 0,
+          u.isDemoAccount ? 1 : 0,
+          u.mustChangePassword ? 1 : 0
         );
       }
 
@@ -279,7 +282,11 @@ export class HAFlowDatabase {
     }));
   }
 
-  public getUserWithPasswordByIdOrEmail(identifier: string): (User & { passwordHash: string }) | null {
+  public getUserWithPasswordByIdOrEmail(identifier: string): (User & {
+    passwordHash: string;
+    isDemoAccount: boolean;
+    mustChangePassword: boolean;
+  }) | null {
     const r = this.db
       .prepare('SELECT * FROM users WHERE id = ? OR lower(email) = lower(?) LIMIT 1')
       .get(identifier, identifier) as Record<string, unknown> | undefined;
@@ -288,7 +295,9 @@ export class HAFlowDatabase {
       id: String(r.id),
       name: String(r.name),
       email: String(r.email),
-      passwordHash: String(r.password_hash),
+      passwordHash: String(r.password_hash ?? ''),
+      isDemoAccount: Boolean(r.is_demo_account),
+      mustChangePassword: Boolean(r.must_change_password),
       title: String(r.title),
       departmentId: String(r.department_id),
       roleId: String(r.role_id),
@@ -302,6 +311,24 @@ export class HAFlowDatabase {
       historicalCompletedCount: Number(r.historical_completed_count),
       active: Boolean(r.active),
     };
+  }
+
+  public updateUserPasswordHash(
+    userId: string,
+    passwordHash: string,
+    opts?: { clearDemoFlags?: boolean }
+  ) {
+    if (opts?.clearDemoFlags) {
+      this.db
+        .prepare(
+          'UPDATE users SET password_hash = ?, is_demo_account = 0, must_change_password = 0 WHERE id = ?'
+        )
+        .run(passwordHash, userId);
+    } else {
+      this.db
+        .prepare('UPDATE users SET password_hash = ? WHERE id = ?')
+        .run(passwordHash, userId);
+    }
   }
 
   public getAgents(): Agent[] {

@@ -1,5 +1,6 @@
 // Memory-only auth token store (never written to localStorage/sessionStorage per security rules)
 let memoryAuthToken: string | null = null;
+let onUnauthorizedHandler: ((message: string) => void) | null = null;
 
 export function setMemoryAuthToken(token: string | null) {
   memoryAuthToken = token;
@@ -7,6 +8,10 @@ export function setMemoryAuthToken(token: string | null) {
 
 export function getMemoryAuthToken(): string | null {
   return memoryAuthToken;
+}
+
+export function setOnUnauthorizedHandler(handler: ((message: string) => void) | null) {
+  onUnauthorizedHandler = handler;
 }
 
 export class ApiRequestError extends Error {
@@ -55,6 +60,15 @@ export async function apiRequest<T>(
 
   if (!resp.ok) {
     const errMsg = typeof parsed.error === 'string' ? parsed.error : `请求失败 (HTTP ${resp.status})`;
+    if (
+      resp.status === 401 &&
+      path !== '/auth/login' &&
+      path !== '/auth/claim-admin' &&
+      path !== '/auth/status'
+    ) {
+      memoryAuthToken = null;
+      onUnauthorizedHandler?.(errMsg);
+    }
     throw new ApiRequestError(errMsg, resp.status, parsed);
   }
 

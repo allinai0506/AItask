@@ -44,15 +44,16 @@ describe('Low-Code Workflow Engine (Edges, Validation, Branching, Human Approval
     if (!addr || typeof addr === 'string') throw new Error('Failed to bind workflow test server');
     baseUrl = `http://127.0.0.1:${addr.port}`;
 
-    const execLogin = await apiReq(baseUrl, 'POST', '/api/auth/login', undefined, { userId: 'usr-shen' });
+    const testPwd = process.env.DEMO_USER_PASSWORD || 'Haflow@2026';
+    const execLogin = await apiReq(baseUrl, 'POST', '/api/auth/login', undefined, { userId: 'usr-shen', password: testPwd });
     assert.equal(execLogin.status, 200);
     execToken = String(execLogin.data.token);
 
-    const leadLogin = await apiReq(baseUrl, 'POST', '/api/auth/login', undefined, { userId: 'usr-zhou' });
+    const leadLogin = await apiReq(baseUrl, 'POST', '/api/auth/login', undefined, { userId: 'usr-zhou', password: testPwd });
     assert.equal(leadLogin.status, 200);
     leadToken = String(leadLogin.data.token);
 
-    const memberLogin = await apiReq(baseUrl, 'POST', '/api/auth/login', undefined, { userId: 'usr-he' });
+    const memberLogin = await apiReq(baseUrl, 'POST', '/api/auth/login', undefined, { userId: 'usr-he', password: testPwd });
     assert.equal(memberLogin.status, 200);
     memberToken = String(memberLogin.data.token);
   });

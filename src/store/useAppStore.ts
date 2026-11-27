@@ -71,6 +71,21 @@ export interface LLMStatusInfo {
   message: string;
 }
 
+export interface AuthRuntimeStatus {
+  mode: 'production' | 'development' | 'test';
+  allowTestAccounts: boolean;
+  requiresAdminClaim: boolean;
+  sessionTtlMinutes: number;
+  sessionIdleMinutes: number;
+  demoAccounts?: Array<{
+    id: string;
+    name: string;
+    email: string;
+    title: string;
+    roleName: string;
+  }>;
+}
+
 interface BootstrapPayload {
   organization: Organization;
   departments: Department[];
@@ -101,6 +116,9 @@ interface BootstrapPayload {
 export interface AppState {
   activeModule: NavModule;
   viewportMode: ViewportMode;
+  isAuthenticated: boolean;
+  authStatus: AuthRuntimeStatus | null;
+  authError: string | null;
   currentUserId: string;
   currentRole: Role | null;
   permissions: string[];
@@ -140,7 +158,12 @@ export interface AppState {
   transactions: TransactionRecord[];
   personalSummaries: Record<string, PersonalSummaryReport>;
 
-  initSession: (userId?: string) => Promise<void>;
+  checkAuthStatus: () => Promise<void>;
+  loginWithPassword: (identifier: string, password: string) => Promise<boolean>;
+  logout: () => Promise<void>;
+  handleUnauthorized: (message?: string) => void;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<{ ok: boolean; error?: string }>;
+  claimProductionAdmin: (newPassword: string) => Promise<{ ok: boolean; adminEmail?: string; error?: string }>;
   refreshBootstrap: () => Promise<void>;
   setViewportMode: (mode: ViewportMode) => void;
   navigate: (
@@ -156,7 +179,6 @@ export interface AppState {
       filterProjectId?: string | null;
     }
   ) => void;
-  setCurrentUser: (userId: string) => Promise<void>;
   clearWorkItemFilters: () => void;
   showToast: (text: string, tone?: 'info' | 'success' | 'warning') => void;
   clearToast: () => void;
@@ -278,7 +300,10 @@ const errText = (err: unknown) => (err instanceof Error ? err.message : String(e
 export const useAppStore = create<AppState>()((set, get) => ({
   activeModule: 'dashboard',
   viewportMode: 'pc',
-  currentUserId: 'usr-lin',
+  isAuthenticated: false,
+  authStatus: null,
+  authError: null,
+  currentUserId: '',
   currentRole: null,
   permissions: [],
   isBootstrapping: true,
@@ -287,15 +312,15 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
   selectedWorkItemId: null,
   selectedProjectId: null,
-  selectedSignalId: 'SIG-2026-091',
-  selectedDiscoveryId: 'DISC-301',
-  selectedRiskId: 'RISK-401',
+  selectedSignalId: null,
+  selectedDiscoveryId: null,
+  selectedRiskId: null,
   workItemFilterDeptId: null,
   workItemFilterOwnerId: null,
   workItemFilterProjectId: null,
   toastMessage: null,
 
-  // Initial SSR-safe placeholder state overwritten immediately on initSession() from SQLite API
+  // Fallback shapes overwritten on authenticated /bootstrap load (UI is gated by isAuthenticated)
   organization: SEED_ORGANIZATION,
   departments: SEED_DEPARTMENTS,
   roles: SEED_ROLES,
@@ -318,13 +343,32 @@ export const useAppStore = create<AppState>()((set, get) => ({
   transactions: [],
   personalSummaries: {},
 
-  initSession: async (userId = 'usr-lin') => {
-    set({ isBootstrapping: true });
+  checkAuthStatus: async () => {
     try {
-      const loginRes = await apiRequest<{ token: string; user: User; role: Role; permissions: string[] }>(
-        '/auth/login',
-        { method: 'POST', body: { userId } }
-      );
+      const status = await apiRequest<AuthRuntimeStatus>('/auth/status');
+      set({ authStatus: status });
+    } catch (err) {
+      set({
+        authError: `无法连接认证服务：${errText(err)}`,
+      });
+    } finally {
+      set({ isBootstrapping: false });
+    }
+  },
+
+  loginWithPassword: async (identifier, password) => {
+    set({ busyAction: 'auth:login', authError: null });
+    try {
+      const loginRes = await apiRequest<{
+        token: string;
+        user: User;
+        role: Role;
+        permissions: string[];
+        passwordMigrated?: boolean;
+      }>('/auth/login', {
+        method: 'POST',
+        body: { identifier, password },
+      });
       setMemoryAuthToken(loginRes.token);
       set({
         currentUserId: loginRes.user.id,
@@ -332,12 +376,101 @@ export const useAppStore = create<AppState>()((set, get) => ({
         permissions: loginRes.permissions,
       });
       await get().refreshBootstrap();
-    } catch (err) {
       set({
-        toastMessage: { id: Date.now(), text: `服务端初始化失败：${errText(err)}`, tone: 'warning' },
+        isAuthenticated: true,
+        authError: null,
+        activeModule: 'dashboard',
+        toastMessage: {
+          id: Date.now(),
+          text: loginRes.passwordMigrated
+            ? `欢迎回来，${loginRes.user.name}。您的密码已自动升级为独立随机盐安全哈希。`
+            : `欢迎回来，${loginRes.user.name}（${loginRes.role.name}）`,
+          tone: 'success',
+        },
       });
+      return true;
+    } catch (err) {
+      setMemoryAuthToken(null);
+      set({
+        isAuthenticated: false,
+        currentUserId: '',
+        currentRole: null,
+        permissions: [],
+        authError: errText(err),
+      });
+      return false;
     } finally {
-      set({ isBootstrapping: false });
+      set({ busyAction: null });
+    }
+  },
+
+  logout: async () => {
+    try {
+      await apiRequest('/auth/logout', { method: 'POST' });
+    } catch {
+      // Ignore error if session was already expired or revoked server-side
+    }
+    setMemoryAuthToken(null);
+    set({
+      isAuthenticated: false,
+      currentUserId: '',
+      currentRole: null,
+      permissions: [],
+      authError: null,
+      activeModule: 'dashboard',
+      viewportMode: 'pc',
+      selectedWorkItemId: null,
+      selectedProjectId: null,
+      toastMessage: null,
+    });
+    await get().checkAuthStatus();
+  },
+
+  handleUnauthorized: (message) => {
+    setMemoryAuthToken(null);
+    set({
+      isAuthenticated: false,
+      currentUserId: '',
+      currentRole: null,
+      permissions: [],
+      authError: message || '服务端会话已失效或超时，请重新登录',
+      viewportMode: 'pc',
+      toastMessage: null,
+    });
+    if (!get().authStatus) {
+      void get().checkAuthStatus();
+    }
+  },
+
+  changePassword: async (currentPassword, newPassword) => {
+    set({ busyAction: 'auth:change-password' });
+    try {
+      await apiRequest('/auth/change-password', {
+        method: 'POST',
+        body: { currentPassword, newPassword },
+      });
+      get().showToast('密码已更新，其余历史会话已自动失效', 'success');
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: errText(err) };
+    } finally {
+      set({ busyAction: null });
+    }
+  },
+
+  claimProductionAdmin: async (newPassword) => {
+    set({ busyAction: 'auth:claim-admin', authError: null });
+    try {
+      const res = await apiRequest<{ ok: boolean; adminEmail: string }>('/auth/claim-admin', {
+        method: 'POST',
+        body: { newPassword },
+      });
+      await get().checkAuthStatus();
+      return { ok: true, adminEmail: res.adminEmail };
+    } catch (err) {
+      return { ok: false, error: errText(err) };
+    } finally {
+      set({ busyAction: null });
     }
   },
 
@@ -422,29 +555,6 @@ export const useAppStore = create<AppState>()((set, get) => ({
             ? state.workItemFilterProjectId
             : null,
     })),
-
-  setCurrentUser: async (userId) => {
-    try {
-      const loginRes = await apiRequest<{ token: string; user: User; role: Role; permissions: string[] }>(
-        '/auth/login',
-        { method: 'POST', body: { userId } }
-      );
-      setMemoryAuthToken(loginRes.token);
-      set({
-        currentUserId: loginRes.user.id,
-        currentRole: loginRes.role,
-        permissions: loginRes.permissions,
-        toastMessage: {
-          id: Date.now(),
-          text: `已切换服务端身份：${loginRes.user.name}（${loginRes.role.name}）`,
-          tone: 'info',
-        },
-      });
-      await get().refreshBootstrap();
-    } catch (err) {
-      get().showToast(`身份切换失败：${errText(err)}`, 'warning');
-    }
-  },
 
   clearWorkItemFilters: () =>
     set({ workItemFilterDeptId: null, workItemFilterOwnerId: null, workItemFilterProjectId: null }),

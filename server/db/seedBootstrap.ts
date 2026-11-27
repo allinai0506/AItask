@@ -37,8 +37,47 @@ export function nowTimestamp(): string {
   return new Date().toISOString().slice(0, 16).replace('T', ' ');
 }
 
-export function hashPassword(password: string, salt = 'haflow-v2-enterprise'): string {
-  return crypto.scryptSync(password, salt, 32).toString('hex');
+const LEGACY_STATIC_SALT = 'haflow-v2-enterprise';
+
+export const DEV_DEMO_PASSWORD = process.env.DEMO_USER_PASSWORD || 'Haflow@2026';
+
+export function hashLegacyPassword(password: string): string {
+  return crypto.scryptSync(password, LEGACY_STATIC_SALT, 32).toString('hex');
+}
+
+export function hashPasswordWithSalt(password: string, explicitSalt?: string): string {
+  const salt = explicitSalt || crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 32).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+export function verifyPasswordHash(
+  password: string,
+  storedHash: string
+): { valid: boolean; needsMigration: boolean } {
+  if (!storedHash) return { valid: false, needsMigration: false };
+  if (storedHash.startsWith('scrypt$')) {
+    const parts = storedHash.split('$');
+    if (parts.length !== 3 || !parts[1] || !parts[2]) {
+      return { valid: false, needsMigration: false };
+    }
+    const derived = crypto.scryptSync(password, parts[1], 32);
+    const expected = Buffer.from(parts[2], 'hex');
+    if (derived.length !== expected.length) return { valid: false, needsMigration: false };
+    return { valid: crypto.timingSafeEqual(derived, expected), needsMigration: false };
+  }
+
+  // Compatible legacy static-salt verification -> trigger automatic migration on success
+  const legacyDerived = Buffer.from(hashLegacyPassword(password), 'hex');
+  const expected = Buffer.from(storedHash, 'hex');
+  if (legacyDerived.length !== expected.length) return { valid: false, needsMigration: false };
+  const valid = crypto.timingSafeEqual(legacyDerived, expected);
+  return { valid, needsMigration: valid };
+}
+
+/** @deprecated Use hashPasswordWithSalt for all new hashes */
+export function hashPassword(password: string, salt?: string): string {
+  return hashPasswordWithSalt(password, salt);
 }
 
 // Rebase any legacy prototype date string ('2026-11-xx') relative to current server date
@@ -143,8 +182,15 @@ const USER_SKILLS_MAP: Record<
   },
 };
 
-export function buildEnrichedUsers(): (User & { passwordHash: string })[] {
-  const defaultHash = hashPassword('haflow123');
+export function buildEnrichedUsers(): (User & {
+  passwordHash: string;
+  isDemoAccount: boolean;
+  mustChangePassword: boolean;
+})[] {
+  const isProd = process.env.NODE_ENV === 'production';
+  const prodAdminPass = (process.env.ADMIN_INITIAL_PASSWORD || '').trim();
+  const devPass = process.env.DEMO_USER_PASSWORD || 'Haflow@2026';
+
   return SEED_USERS.map((u) => {
     const extra = USER_SKILLS_MAP[u.id] || {
       skills: ['任务协同'],
@@ -153,6 +199,16 @@ export function buildEnrichedUsers(): (User & { passwordHash: string })[] {
       onTimeRate: 92,
       completed: 15,
     };
+
+    // In production, if ADMIN_INITIAL_PASSWORD is provided, initialize usr-shen with it (not a demo account).
+    // Otherwise leave passwordHash empty so admin must claim a strong password via first-run setup.
+    const isProdConfiguredAdmin = isProd && u.id === 'usr-shen' && prodAdminPass.length >= 12;
+    const passwordHash = isProdConfiguredAdmin
+      ? hashPasswordWithSalt(prodAdminPass)
+      : isProd
+        ? ''
+        : hashPasswordWithSalt(devPass);
+
     return {
       ...u,
       availableHoursPerWeek: extra.availableHours,
@@ -160,7 +216,10 @@ export function buildEnrichedUsers(): (User & { passwordHash: string })[] {
       responsibilities: extra.responsibilities,
       historicalOnTimeRate: extra.onTimeRate,
       historicalCompletedCount: extra.completed,
-      passwordHash: defaultHash,
+      // Unique per-user random salt!
+      passwordHash,
+      isDemoAccount: !isProdConfiguredAdmin,
+      mustChangePassword: !isProdConfiguredAdmin,
     };
   });
 }

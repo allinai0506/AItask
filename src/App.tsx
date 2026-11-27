@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { LoginView } from './components/auth/LoginView';
 import { AppShell } from './components/layout/AppShell';
 import { AgentsView } from './components/modules/AgentsView';
 import { AnalyticsView } from './components/modules/AnalyticsView';
@@ -10,16 +11,25 @@ import { OrganizationView } from './components/modules/OrganizationView';
 import { ProjectsView } from './components/modules/ProjectsView';
 import { RisksView } from './components/modules/RisksView';
 import { WorkItemsView } from './components/modules/WorkItemsView';
+import { setOnUnauthorizedHandler } from './services/apiClient';
 import { useAppStore } from './store/useAppStore';
 
 export default function App() {
   const activeModule = useAppStore((state) => state.activeModule);
-  const initSession = useAppStore((state) => state.initSession);
+  const isAuthenticated = useAppStore((state) => state.isAuthenticated);
   const isBootstrapping = useAppStore((state) => state.isBootstrapping);
+  const checkAuthStatus = useAppStore((state) => state.checkAuthStatus);
+  const handleUnauthorized = useAppStore((state) => state.handleUnauthorized);
 
   useEffect(() => {
-    void initSession('usr-lin');
-  }, [initSession]);
+    setOnUnauthorizedHandler((msg) => {
+      handleUnauthorized(msg);
+    });
+    void checkAuthStatus();
+    return () => {
+      setOnUnauthorizedHandler(null);
+    };
+  }, [checkAuthStatus, handleUnauthorized]);
 
   const renderModule = () => {
     switch (activeModule) {
@@ -53,10 +63,14 @@ export default function App() {
       <div className="min-h-screen bg-[#F8F9FB] flex items-center justify-center">
         <div className="bg-white border border-slate-200 rounded-lg px-6 py-5 text-center space-y-2">
           <div className="text-sm font-semibold text-slate-900">HAFlow 企业级任务调度中枢</div>
-          <div className="text-xs text-slate-500">正在建立服务端会话并加载 SQLite 实时数据中台...</div>
+          <div className="text-xs text-slate-500">正在检查服务端认证配置...</div>
         </div>
       </div>
     );
+  }
+
+  if (!isAuthenticated) {
+    return <LoginView />;
   }
 
   return <AppShell>{renderModule()}</AppShell>;

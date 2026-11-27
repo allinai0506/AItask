@@ -10,7 +10,7 @@ import { HAFlowDatabase } from './db/database';
 import { nowTimestamp, todayIso } from './db/seedBootstrap';
 import { defaultLLMClient, EnterpriseLLMClient } from './llm/llmClient';
 import { createIntegrationAndAnalyticsRouter, handleRouteError } from './routes/integrationAndAnalyticsRoutes';
-import { SecurityService } from './security/auditAndRbac';
+import { isProductionEnv, SecurityService } from './security/auditAndRbac';
 import { recommendAssignees } from './skills/assigneeMatcher';
 import { FieldCollectionSkill } from './skills/fieldCollectionSkill';
 import { validateSevenElements } from './skills/sevenElements';
@@ -58,8 +58,12 @@ export function createHAFlowApp(options?: {
     });
   });
 
-  // ---- Auth (Real Server-Side Session Issuance) ----
-  api.get('/auth/directory', (_req, res) => {
+  // ---- Auth (Real Server-Side Password Authentication, Logout, Lockout & Session Management) ----
+  api.get('/auth/status', (_req, res) => {
+    res.json(security.getAuthRuntimeStatus());
+  });
+
+  api.get('/auth/directory', security.requireAuth, (_req, res) => {
     const roles = db.getRoles();
     const departments = db.getDepartments();
     const users = db.getUsers().map((u) => ({
@@ -77,18 +81,58 @@ export function createHAFlowApp(options?: {
   });
 
   api.post('/auth/login', (req, res) => {
-    const identifier = String(req.body?.userId || req.body?.email || '').trim();
-    const password = req.body?.password !== undefined ? String(req.body.password) : undefined;
-    if (!identifier) {
-      res.status(400).json({ error: '请提供用户 ID 或企业邮箱' });
+    const identifier = String(req.body?.identifier || req.body?.email || req.body?.userId || '').trim();
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const clientIp = String(req.ip || req.socket?.remoteAddress || 'unknown');
+    const result = security.login(identifier, password, clientIp);
+    if (!result.ok) {
+      res.status(result.status).json({
+        error: result.error,
+        code: result.code,
+        retryAfterSeconds: result.retryAfterSeconds,
+        remainingAttempts: result.remainingAttempts,
+      });
       return;
     }
-    const result = security.login(identifier, password);
-    if (!result) {
-      res.status(401).json({ error: '账号或密码错误，服务端拒绝签发会话' });
+    res.json({
+      token: result.token,
+      user: result.user,
+      role: result.role,
+      permissions: result.permissions,
+      expiresAt: result.expiresAt,
+      passwordMigrated: result.passwordMigrated,
+    });
+  });
+
+  api.post('/auth/logout', security.requireAuth, (req, res) => {
+    security.logout(req.auth!.token, { id: req.auth!.user.id, name: req.auth!.user.name });
+    res.json({ ok: true });
+  });
+
+  api.post('/auth/change-password', security.requireAuth, (req, res) => {
+    const currentPassword = String(req.body?.currentPassword || '');
+    const newPassword = String(req.body?.newPassword || '');
+    const result = security.changePassword({
+      userId: req.auth!.user.id,
+      currentPassword,
+      newPassword,
+      currentToken: req.auth!.token,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
       return;
     }
-    res.json(result);
+    res.json({ ok: true });
+  });
+
+  api.post('/auth/claim-admin', (req, res) => {
+    const newPassword = String(req.body?.newPassword || '');
+    const result = security.claimProductionAdmin(newPassword);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.status(201).json({ ok: true, adminEmail: result.adminEmail });
   });
 
   api.get('/auth/me', security.requireAuth, (req, res) => {
@@ -131,6 +175,21 @@ export function createHAFlowApp(options?: {
   });
 
   api.post('/admin/reset', security.requireAuth, security.requirePermission('org:manage'), (req, res) => {
+    if (isProductionEnv()) {
+      security.recordAudit({
+        actorType: 'human',
+        actorId: req.auth!.user.id,
+        actorName: req.auth!.user.name,
+        category: '权限变更',
+        entityType: 'Auth',
+        entityId: 'SYSTEM',
+        action: '生产环境拦截数据库重置请求',
+        result: '拒绝',
+        detail: `${req.auth!.user.name} 尝试在生产环境重置数据库，服务端已强制拒绝。`,
+      });
+      res.status(403).json({ error: '生产环境禁止执行演示数据库重置操作' });
+      return;
+    }
     db.resetToSeedData();
     security.recordAudit({
       actorType: 'human',
