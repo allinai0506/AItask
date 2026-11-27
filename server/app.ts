@@ -1,4 +1,6 @@
 import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
 import { Evidence, Priority, SevenElementsDraft, WorkItem, WorkItemStatus } from '../src/types/domain';
 import { ExecutionRuntimeAndMasterAgent } from './agents/executionRuntime';
 import { AutomatedRiskMonitor } from './agents/riskMonitor';
@@ -11,6 +13,7 @@ import { nowTimestamp, todayIso } from './db/seedBootstrap';
 import { defaultLLMClient, EnterpriseLLMClient } from './llm/llmClient';
 import { createIntegrationAndAnalyticsRouter, handleRouteError } from './routes/integrationAndAnalyticsRoutes';
 import { isProductionEnv, SecurityService } from './security/auditAndRbac';
+import { validateRuntimeSecurityConfig } from './security/runtimeConfig';
 import { recommendAssignees } from './skills/assigneeMatcher';
 import { FieldCollectionSkill } from './skills/fieldCollectionSkill';
 import {
@@ -26,7 +29,10 @@ export function createHAFlowApp(options?: {
   dbPath?: string;
   llmClient?: EnterpriseLLMClient;
   fetchImpl?: typeof fetch;
+  isShuttingDown?: () => boolean;
+  checkStaticAssets?: boolean;
 }) {
+  const startedAtMs = Date.now();
   const db = new HAFlowDatabase(options?.dbPath);
   const llm = options?.llmClient || defaultLLMClient;
   const security = new SecurityService(db);
@@ -45,10 +51,12 @@ export function createHAFlowApp(options?: {
     discoveryEngine,
     connectorManager
   );
-  runtime.recoverPersistedExecutions();
+  const recoveryReport = runtime.recoverPersistedExecutions();
   const riskMonitor = new AutomatedRiskMonitor(db, security, connectorManager);
   const workflowEngine = new WorkflowEngine(db, connectorManager, security);
   const analytics = new AnalyticsService(db, llm);
+
+  const checkDraining = () => Boolean(options?.isShuttingDown?.());
 
   const app = express();
   app.use(
@@ -62,14 +70,182 @@ export function createHAFlowApp(options?: {
 
   const api = express.Router();
 
-  // ---- Health & LLM Status ----
-  api.get('/health', (_req, res) => {
-    res.json({
-      ok: true,
-      dbPath: db.dbPath,
-      serverDate: todayIso(),
-      llm: llm.getStatus(),
+  // ---- Health, Liveness & Readiness Probes ----
+  api.get('/health/live', (_req, res) => {
+    const draining = checkDraining();
+    res.status(draining ? 503 : 200).json({
+      ok: !draining,
+      status: draining ? 'shutting_down' : 'alive',
+      uptimeSeconds: Math.floor((Date.now() - startedAtMs) / 1000),
+      checkedAt: nowTimestamp(),
     });
+  });
+
+  api.get('/health/ready', (_req, res) => {
+    const draining = checkDraining();
+    const dbDiag = db.getPersistenceDiagnostics({ runIntegrityCheck: false });
+    const distIndexPath = path.resolve(process.cwd(), 'dist', 'index.html');
+    const staticAssetsOk = !options?.checkStaticAssets || !isProductionEnv() || fs.existsSync(distIndexPath);
+    const ready = !draining && dbDiag.ok && staticAssetsOk;
+    res.status(ready ? 200 : 503).json({
+      ok: ready,
+      status: draining ? 'draining' : ready ? 'ready' : 'not_ready',
+      uptimeSeconds: Math.floor((Date.now() - startedAtMs) / 1000),
+      db: {
+        ok: dbDiag.ok,
+        persistenceMode: dbDiag.persistenceMode,
+        journalMode: dbDiag.journalMode,
+        appliedMigrationsCount: dbDiag.appliedMigrationsCount,
+        latestMigration: dbDiag.latestMigration,
+      },
+      staticAssetsOk,
+      checkedAt: dbDiag.checkedAt,
+    });
+  });
+
+  api.get('/health', (_req, res) => {
+    const draining = checkDraining();
+    const dbDiag = db.getPersistenceDiagnostics({ runIntegrityCheck: false });
+    const securityConfig = validateRuntimeSecurityConfig({
+      dbPath: db.dbPath,
+      strictProduction: false,
+    });
+    const distIndexPath = path.resolve(process.cwd(), 'dist', 'index.html');
+    const staticAssetsOk = !options?.checkStaticAssets || !isProductionEnv() || fs.existsSync(distIndexPath);
+    const ok = !draining && dbDiag.ok && staticAssetsOk;
+
+    res.status(ok ? 200 : 503).json({
+      ok,
+      status: draining ? 'draining' : ok ? 'healthy' : 'degraded',
+      env: isProductionEnv() ? 'production' : process.env.NODE_ENV || 'development',
+      uptimeSeconds: Math.floor((Date.now() - startedAtMs) / 1000),
+      dbPath: isProductionEnv() ? dbDiag.dbFileName : db.dbPath,
+      serverDate: todayIso(),
+      persistence: {
+        ok: dbDiag.ok,
+        mode: dbDiag.persistenceMode,
+        journalMode: dbDiag.journalMode,
+        foreignKeys: dbDiag.foreignKeys,
+        synchronousMode: dbDiag.synchronousMode,
+        busyTimeoutMs: dbDiag.busyTimeoutMs,
+        appliedMigrationsCount: dbDiag.appliedMigrationsCount,
+        latestMigration: dbDiag.latestMigration,
+        dbSizeBytes: dbDiag.dbSizeBytes,
+        walSizeBytes: dbDiag.walSizeBytes,
+      },
+      recovery: recoveryReport,
+      llm: llm.getStatus(),
+      securityPosture: {
+        ok: securityConfig.ok,
+        demoAccountsDisabled: securityConfig.summary.demoAccountsDisabled,
+        strictWebhookSignature: securityConfig.summary.strictWebhookSignature,
+        adminInitialPasswordConfigured: securityConfig.summary.adminInitialPasswordConfigured,
+        warningCount: securityConfig.warnings.length,
+        errorCount: securityConfig.errors.length,
+      },
+    });
+  });
+
+  // ---- Database Persistence, Backup & Verification (EXECUTIVE / org:manage only) ----
+  api.get('/admin/db/status', security.requireAuth, security.requirePermission('org:manage'), (_req, res) => {
+    const diagnostics = db.getPersistenceDiagnostics({ runIntegrityCheck: true });
+    const securityConfig = validateRuntimeSecurityConfig({
+      dbPath: db.dbPath,
+      strictProduction: isProductionEnv(),
+    });
+    const backups = db.listBackups().map((b) => ({
+      backupId: b.backupId,
+      fileName: b.fileName,
+      createdAt: b.createdAt,
+      label: b.label,
+      sizeBytes: b.sizeBytes,
+      sha256: b.sha256,
+      appliedMigrationsCount: b.appliedMigrationsCount,
+      latestMigration: b.latestMigration,
+      auditLogCount: b.auditLogCount,
+      workItemCount: b.workItemCount,
+      integrityOk: b.integrityOk,
+    }));
+    res.json({
+      diagnostics,
+      securityConfig,
+      recovery: recoveryReport,
+      backups,
+    });
+  });
+
+  api.post('/admin/db/backup', security.requireAuth, security.requirePermission('org:manage'), (req, res) => {
+    try {
+      const label = typeof req.body?.label === 'string' ? req.body.label : 'manual';
+      const meta = db.createBackup({ label });
+      security.recordAudit({
+        actorType: 'human',
+        actorId: req.auth!.user.id,
+        actorName: req.auth!.user.name,
+        category: '系统集成',
+        entityType: 'System',
+        entityId: meta.backupId,
+        action: '执行 SQLite 在线热备份',
+        result: '成功',
+        detail: `已生成校验通过的快照 ${meta.fileName}（${meta.sizeBytes} 字节，SHA-256: ${meta.sha256.slice(0, 12)}…，含 ${meta.workItemCount} 条任务与 ${meta.auditLogCount} 条审计记录）。`,
+      });
+      res.status(201).json({
+        backupId: meta.backupId,
+        fileName: meta.fileName,
+        createdAt: meta.createdAt,
+        label: meta.label,
+        sizeBytes: meta.sizeBytes,
+        sha256: meta.sha256,
+        appliedMigrationsCount: meta.appliedMigrationsCount,
+        latestMigration: meta.latestMigration,
+        auditLogCount: meta.auditLogCount,
+        workItemCount: meta.workItemCount,
+        integrityOk: meta.integrityOk,
+      });
+    } catch (err) {
+      handleRouteError(err, res);
+    }
+  });
+
+  api.post('/admin/db/verify-backup', security.requireAuth, security.requirePermission('org:manage'), (req, res) => {
+    try {
+      const fileName = String(req.body?.fileName || '').trim();
+      if (!fileName) {
+        res.status(400).json({ error: '缺少必要参数 fileName' });
+        return;
+      }
+      const result = db.verifyBackup(fileName);
+      security.recordAudit({
+        actorType: 'human',
+        actorId: req.auth!.user.id,
+        actorName: req.auth!.user.name,
+        category: '系统集成',
+        entityType: 'System',
+        entityId: fileName,
+        action: '校验数据库备份快照完整性',
+        result: result.valid ? '成功' : '失败',
+        detail: result.valid
+          ? `备份 ${fileName} 通过 SHA-256 与 SQLite integrity_check（迁移数 ${result.appliedMigrationsCount}，审计记录 ${result.auditLogCount} 条）。`
+          : `备份 ${fileName} 校验失败：${result.errors.join('；')}`,
+      });
+      res.status(result.valid ? 200 : 422).json({
+        valid: result.valid,
+        fileName: result.fileName,
+        sizeBytes: result.sizeBytes,
+        sha256: result.sha256,
+        checksumMatched: result.checksumMatched,
+        integrityOk: result.integrityOk,
+        requiredTablesPresent: result.requiredTablesPresent,
+        missingTables: result.missingTables,
+        appliedMigrationsCount: result.appliedMigrationsCount,
+        latestMigration: result.latestMigration,
+        auditLogCount: result.auditLogCount,
+        workItemCount: result.workItemCount,
+        errors: result.errors,
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
   });
 
   // ---- Auth (Real Server-Side Password Authentication, Logout, Lockout & Session Management) ----
@@ -1857,6 +2033,30 @@ export function createHAFlowApp(options?: {
 
   app.use('/api', api);
 
+  // Global Express fault-tolerance middleware: handle malformed JSON and unexpected errors without crashing process
+  app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    if (
+      err &&
+      typeof err === 'object' &&
+      'type' in err &&
+      (err as { type?: string }).type === 'entity.parse.failed'
+    ) {
+      res.status(400).json({ error: '请求体 JSON 格式错误，请检查语法后重试' });
+      return;
+    }
+    const status =
+      err && typeof err === 'object' && 'status' in err && typeof (err as { status?: number }).status === 'number'
+        ? Number((err as { status: number }).status)
+        : 500;
+    const message =
+      status >= 500 && isProductionEnv()
+        ? '服务器内部异常，请稍后重试或检查服务端日志'
+        : err instanceof Error
+          ? err.message
+          : '服务器处理请求时发生异常';
+    res.status(status).json({ error: message });
+  });
+
   return {
     app,
     db,
@@ -1871,5 +2071,6 @@ export function createHAFlowApp(options?: {
     workflowEngine,
     txManager,
     analytics,
+    recoveryReport,
   };
 }

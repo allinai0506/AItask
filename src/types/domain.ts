@@ -533,7 +533,7 @@ export interface AuditEvent {
     | '系统集成'
     | '权限变更'
     | '异常告警';
-  entityType: 'Signal' | 'WorkItem' | 'Project' | 'Execution' | 'Discovery' | 'Risk' | 'Source' | 'Workflow' | 'Auth' | 'Transaction';
+  entityType: 'Signal' | 'WorkItem' | 'Project' | 'Execution' | 'Discovery' | 'Risk' | 'Source' | 'Workflow' | 'Auth' | 'Transaction' | 'System';
   entityId: string;
   action: string;
   result?: '成功' | '拒绝' | '失败';

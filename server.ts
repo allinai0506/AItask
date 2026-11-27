@@ -1,44 +1,43 @@
-import 'dotenv/config';
-import express from 'express';
+import fs from 'node:fs';
 import path from 'node:path';
-import { createServer as createViteServer } from 'vite';
-import { createHAFlowApp } from './server/app';
+import { pathToFileURL } from 'node:url';
 
-const PORT = Number(process.env.PORT) || 3000;
+async function loadRuntimeEntry(): Promise<{ startHAFlowServer: () => Promise<unknown> }> {
+  const isProd =
+    (process.env.NODE_ENV || '').trim().toLowerCase() === 'production' ||
+    (process.env.APP_ENV || '').trim().toLowerCase() === 'production';
+  const builtEntry = path.resolve(process.cwd(), 'dist', 'server-runtime.mjs');
 
-async function startServer() {
-  const { app, riskMonitor } = createHAFlowApp();
-
-  // Automated background risk monitor cycle every 5 minutes (unreferenced so clean shutdown works)
-  const riskTimer = setInterval(() => {
-    try {
-      riskMonitor.scanAndFollowUp({ autoRemind: true });
-    } catch {
-      // Background scan errors are logged internally and must not crash the server
-    }
-  }, 5 * 60 * 1000);
-  riskTimer.unref();
-
-  if (process.env.NODE_ENV === 'production') {
-    const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
-  } else {
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
+  if (isProd && fs.existsSync(builtEntry)) {
+    return (await import(pathToFileURL(builtEntry).href)) as {
+      startHAFlowServer: () => Promise<unknown>;
+    };
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`HAFlow Enterprise Task Hub running at http://0.0.0.0:${PORT}`);
-  });
+  try {
+    const tsxApi = (await import('tsx/esm/api')) as {
+      tsImport: (specifier: string, parentUrl: string) => Promise<unknown>;
+    };
+    return (await tsxApi.tsImport('./server/runtimeEntry.ts', import.meta.url)) as {
+      startHAFlowServer: () => Promise<unknown>;
+    };
+  } catch (err) {
+    if (fs.existsSync(builtEntry)) {
+      return (await import(pathToFileURL(builtEntry).href)) as {
+        startHAFlowServer: () => Promise<unknown>;
+      };
+    }
+    throw new Error(
+      `无法加载服务端入口：请先运行 "npm run build" 生成 dist/server-runtime.mjs，或在开发环境下安装 tsx。原始错误: ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    );
+  }
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start HAFlow server:', err);
-  process.exit(1);
-});
+loadRuntimeEntry()
+  .then(({ startHAFlowServer }) => startHAFlowServer())
+  .catch((err) => {
+    console.error('Failed to start HAFlow server:', err instanceof Error ? err.message : err);
+    process.exit(1);
+  });

@@ -1,4 +1,5 @@
 import { GoogleGenAI, Schema } from '@google/genai';
+import { isPlaceholderSecretValue, readConfiguredSecret } from '../security/runtimeConfig';
 
 export interface LLMCallOptions {
   systemInstruction: string;
@@ -42,7 +43,7 @@ export class EnterpriseLLMClient {
   public getStatus(): LLMProviderStatus {
     const provider = (process.env.LLM_PROVIDER || 'gemini') as 'gemini' | 'openai_compatible';
     if (provider === 'openai_compatible') {
-      const configured = Boolean(process.env.LLM_BASE_URL && process.env.LLM_MODEL);
+      const configured = Boolean((process.env.LLM_BASE_URL || '').trim() && (process.env.LLM_MODEL || '').trim());
       return {
         provider: 'openai_compatible',
         model: process.env.LLM_MODEL || '未配置私有模型',
@@ -55,7 +56,9 @@ export class EnterpriseLLMClient {
     }
 
     const model = process.env.LLM_MODEL || 'gemini-4-hydrogen';
-    const configured = Boolean(process.env.GEMINI_API_KEY);
+    const rawKey = (process.env.GEMINI_API_KEY || '').trim();
+    const isPlaceholder = isPlaceholderSecretValue(rawKey);
+    const configured = Boolean(readConfiguredSecret('GEMINI_API_KEY'));
     return {
       provider: 'gemini',
       model,
@@ -63,7 +66,9 @@ export class EnterpriseLLMClient {
       privateMode: false,
       message: configured
         ? `已配置服务端 Gemini 模型 (${model})`
-        : '服务端未配置 GEMINI_API_KEY，请在运行环境 Secrets 中配置后启用真实 AI 能力',
+        : isPlaceholder
+          ? '检测到 GEMINI_API_KEY 仍为示例占位符，请在运行环境 Secrets 中替换为真实密钥'
+          : '服务端未配置 GEMINI_API_KEY，请在运行环境 Secrets 中配置后启用真实 AI 能力',
     };
   }
 
@@ -109,8 +114,12 @@ export class EnterpriseLLMClient {
   }
 
   private async callGemini<T>(options: LLMCallOptions, model: string): Promise<T> {
+    const apiKey = readConfiguredSecret('GEMINI_API_KEY');
+    if (!apiKey) {
+      throw new LLMConfigurationError('服务端未配置有效的 GEMINI_API_KEY');
+    }
     const ai = new GoogleGenAI({
-      apiKey: process.env.GEMINI_API_KEY,
+      apiKey,
       httpOptions: {
         headers: {
           'User-Agent': 'aistudio-build',
@@ -141,15 +150,19 @@ export class EnterpriseLLMClient {
   }
 
   private async callOpenAICompatible<T>(options: LLMCallOptions, model: string): Promise<T> {
-    const baseUrl = (process.env.LLM_BASE_URL || '').replace(/\/$/, '');
-    const apiKey = process.env.LLM_API_KEY || 'local-private-key';
+    const baseUrl = (process.env.LLM_BASE_URL || '').trim().replace(/\/$/, '');
+    const apiKey = readConfiguredSecret('LLM_API_KEY');
+
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (apiKey) {
+      headers.Authorization = `Bearer ${apiKey}`;
+    }
 
     const resp = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
+      headers,
       body: JSON.stringify({
         model,
         response_format: { type: 'json_object' },

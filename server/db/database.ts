@@ -28,6 +28,12 @@ import {
   WorkflowRun,
 } from '../../src/types/domain';
 import { buildRebasedSeedBundle, nowTimestamp } from './seedBootstrap';
+import {
+  isProductionMode,
+  resolveBackupDir,
+  resolveBackupRetentionCount,
+  resolveDbPath,
+} from '../security/runtimeConfig';
 
 export class ProductionResetForbiddenError extends Error {
   constructor(message = '生产环境禁止执行演示数据库重置操作') {
@@ -36,10 +42,159 @@ export class ProductionResetForbiddenError extends Error {
   }
 }
 
+export interface DatabasePersistenceDiagnostics {
+  ok: boolean;
+  persistenceMode: 'sqlite_file' | 'memory';
+  dbFileName: string;
+  journalMode: string;
+  foreignKeys: boolean;
+  synchronousMode: number;
+  busyTimeoutMs: number;
+  appliedMigrationsCount: number;
+  latestMigration: string | null;
+  appliedMigrations: string[];
+  dbSizeBytes: number;
+  walSizeBytes: number;
+  integrityOk: boolean | null;
+  checkedAt: string;
+  error?: string;
+}
+
+export interface DatabaseBackupMetadata {
+  backupId: string;
+  fileName: string;
+  filePath: string;
+  createdAt: string;
+  label: string;
+  sizeBytes: number;
+  sha256: string;
+  appliedMigrationsCount: number;
+  latestMigration: string | null;
+  auditLogCount: number;
+  workItemCount: number;
+  integrityOk: boolean;
+}
+
+export interface DatabaseBackupVerificationResult {
+  valid: boolean;
+  fileName: string;
+  filePath: string;
+  sizeBytes: number;
+  sha256: string;
+  checksumMatched: boolean | null;
+  integrityOk: boolean;
+  requiredTablesPresent: boolean;
+  missingTables: string[];
+  appliedMigrationsCount: number;
+  latestMigration: string | null;
+  auditLogCount: number;
+  workItemCount: number;
+  errors: string[];
+}
+
+export interface DatabaseRestoreResult {
+  ok: true;
+  restoredFrom: string;
+  targetDbPath: string;
+  preRestoreBackupPath: string | null;
+  appliedMigrationsCount: number;
+  latestMigration: string | null;
+  auditLogCount: number;
+  workItemCount: number;
+  integrityOk: true;
+  restoredAt: string;
+}
+
+const BACKUP_FILE_REGEX = /^[a-zA-Z0-9._-]+\.sqlite$/;
+const REQUIRED_CORE_TABLES = [
+  'schema_migrations',
+  'organizations',
+  'departments',
+  'roles',
+  'users',
+  'projects',
+  'work_items',
+  'audit_logs',
+];
+
+function sha256File(filePath: string): string {
+  const hash = crypto.createHash('sha256');
+  hash.update(fs.readFileSync(filePath));
+  return hash.digest('hex');
+}
+
+function confineBackupPath(backupDir: string, fileName: string): string {
+  const baseDir = path.resolve(backupDir);
+  if (!BACKUP_FILE_REGEX.test(fileName)) {
+    throw new Error('非法的备份文件名：仅允许字母、数字、点、连字符与下划线，且必须以 .sqlite 结尾');
+  }
+  const resolved = path.resolve(baseDir, fileName);
+  if (!resolved.startsWith(baseDir + path.sep)) {
+    throw new Error('拒绝路径穿越：备份文件路径超出受限备份目录');
+  }
+  return resolved;
+}
+
+function inspectSqliteFile(filePath: string): {
+  integrityOk: boolean;
+  requiredTablesPresent: boolean;
+  missingTables: string[];
+  appliedMigrationsCount: number;
+  latestMigration: string | null;
+  auditLogCount: number;
+  workItemCount: number;
+} {
+  const roDb = new DatabaseSync(filePath, { readOnly: true });
+  try {
+    const checkRow = roDb.prepare('PRAGMA integrity_check').get() as { integrity_check?: string } | undefined;
+    const integrityOk = checkRow?.integrity_check === 'ok';
+    const tableRows = roDb
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+      .all() as { name: string }[];
+    const tableSet = new Set(tableRows.map((r) => r.name));
+    const missingTables = REQUIRED_CORE_TABLES.filter((t) => !tableSet.has(t));
+    const requiredTablesPresent = missingTables.length === 0;
+
+    let appliedMigrationsCount = 0;
+    let latestMigration: string | null = null;
+    if (tableSet.has('schema_migrations')) {
+      const migs = roDb
+        .prepare('SELECT version FROM schema_migrations ORDER BY version ASC')
+        .all() as { version: string }[];
+      appliedMigrationsCount = migs.length;
+      latestMigration = migs.length > 0 ? migs[migs.length - 1].version : null;
+    }
+
+    let auditLogCount = 0;
+    if (tableSet.has('audit_logs')) {
+      auditLogCount = Number(
+        (roDb.prepare('SELECT COUNT(*) AS cnt FROM audit_logs').get() as { cnt: number }).cnt
+      );
+    }
+
+    let workItemCount = 0;
+    if (tableSet.has('work_items')) {
+      workItemCount = Number(
+        (roDb.prepare('SELECT COUNT(*) AS cnt FROM work_items').get() as { cnt: number }).cnt
+      );
+    }
+
+    return {
+      integrityOk,
+      requiredTablesPresent,
+      missingTables,
+      appliedMigrationsCount,
+      latestMigration,
+      auditLogCount,
+      workItemCount,
+    };
+  } finally {
+    roDb.close();
+  }
+}
+
 export function isProductionRuntime(): boolean {
-  const nodeEnv = (process.env.NODE_ENV || '').trim().toLowerCase();
-  const appEnv = (process.env.APP_ENV || '').trim().toLowerCase();
-  return nodeEnv === 'production' || appEnv === 'production';
+  return isProductionMode();
 }
 
 function computeAuditEntryHash(ev: AuditEvent, prevHash: string): string {
@@ -73,20 +228,51 @@ function parseJson<T>(raw: unknown, fallback: T): T {
 export class HAFlowDatabase {
   public readonly db: DatabaseSync;
   public readonly dbPath: string;
+  private closed = false;
 
   constructor(dbPath?: string) {
-    this.dbPath = dbPath || process.env.DB_PATH || path.resolve(process.cwd(), 'data', 'haflow.sqlite');
+    this.dbPath = resolveDbPath(dbPath);
     if (this.dbPath !== ':memory:') {
       fs.mkdirSync(path.dirname(this.dbPath), { recursive: true });
     }
     this.db = new DatabaseSync(this.dbPath);
-    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+    this.db.exec(
+      'PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY;'
+    );
     this.runMigrations();
     this.ensureSeeded();
   }
 
+  public isClosed(): boolean {
+    return this.closed;
+  }
+
+  public checkpointWal(): { busy: number; log: number; checkpointed: number } | null {
+    if (this.closed || this.dbPath === ':memory:') return null;
+    try {
+      const row = this.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() as
+        | { busy?: number; log?: number; checkpointed?: number }
+        | undefined;
+      return {
+        busy: Number(row?.busy ?? 0),
+        log: Number(row?.log ?? 0),
+        checkpointed: Number(row?.checkpointed ?? 0),
+      };
+    } catch {
+      return null;
+    }
+  }
+
   public close() {
-    this.db.close();
+    if (this.closed) return;
+    try {
+      if (this.dbPath !== ':memory:') {
+        this.checkpointWal();
+      }
+    } finally {
+      this.closed = true;
+      this.db.close();
+    }
   }
 
   private runMigrations() {
@@ -1694,5 +1880,403 @@ export class HAFlowDatabase {
         VALUES (?, ?, ?, ?, 'COMPLETED', NULL, ?)`
       )
       .run(key, operation, JSON.stringify(response), nowIso, nowIso);
+  }
+
+  // ---- SQLite Persistence Diagnostics, Online Hot Backup (VACUUM INTO) & Verified Restore ----
+
+  public getAppliedMigrations(): string[] {
+    const rows = this.db
+      .prepare('SELECT version FROM schema_migrations ORDER BY version ASC')
+      .all() as { version: string }[];
+    return rows.map((r) => r.version);
+  }
+
+  public getPersistenceDiagnostics(options?: { runIntegrityCheck?: boolean }): DatabasePersistenceDiagnostics {
+    const checkedAt = nowTimestamp();
+    if (this.closed) {
+      return {
+        ok: false,
+        persistenceMode: this.dbPath === ':memory:' ? 'memory' : 'sqlite_file',
+        dbFileName: this.dbPath === ':memory:' ? ':memory:' : path.basename(this.dbPath),
+        journalMode: 'closed',
+        foreignKeys: false,
+        synchronousMode: 0,
+        busyTimeoutMs: 0,
+        appliedMigrationsCount: 0,
+        latestMigration: null,
+        appliedMigrations: [],
+        dbSizeBytes: 0,
+        walSizeBytes: 0,
+        integrityOk: false,
+        checkedAt,
+        error: '数据库连接已关闭',
+      };
+    }
+
+    try {
+      this.db.prepare('SELECT 1 AS alive').get();
+      const jm = this.db.prepare('PRAGMA journal_mode').get() as { journal_mode?: string } | undefined;
+      const fk = this.db.prepare('PRAGMA foreign_keys').get() as { foreign_keys?: number } | undefined;
+      const sync = this.db.prepare('PRAGMA synchronous').get() as { synchronous?: number } | undefined;
+      const bt = this.db.prepare('PRAGMA busy_timeout').get() as { timeout?: number } | undefined;
+      const appliedMigrations = this.getAppliedMigrations();
+
+      let integrityOk: boolean | null = null;
+      if (options?.runIntegrityCheck) {
+        const qc = this.db.prepare('PRAGMA quick_check').get() as { quick_check?: string } | undefined;
+        integrityOk = qc?.quick_check === 'ok';
+      }
+
+      let dbSizeBytes = 0;
+      let walSizeBytes = 0;
+      if (this.dbPath !== ':memory:') {
+        if (fs.existsSync(this.dbPath)) {
+          dbSizeBytes = fs.statSync(this.dbPath).size;
+        }
+        const walPath = `${this.dbPath}-wal`;
+        if (fs.existsSync(walPath)) {
+          walSizeBytes = fs.statSync(walPath).size;
+        }
+      }
+
+      return {
+        ok: integrityOk !== false,
+        persistenceMode: this.dbPath === ':memory:' ? 'memory' : 'sqlite_file',
+        dbFileName: this.dbPath === ':memory:' ? ':memory:' : path.basename(this.dbPath),
+        journalMode: String(jm?.journal_mode || 'unknown'),
+        foreignKeys: Number(fk?.foreign_keys ?? 0) === 1,
+        synchronousMode: Number(sync?.synchronous ?? 0),
+        busyTimeoutMs: Number(bt?.timeout ?? 0),
+        appliedMigrationsCount: appliedMigrations.length,
+        latestMigration: appliedMigrations.length > 0 ? appliedMigrations[appliedMigrations.length - 1] : null,
+        appliedMigrations,
+        dbSizeBytes,
+        walSizeBytes,
+        integrityOk,
+        checkedAt,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        persistenceMode: this.dbPath === ':memory:' ? 'memory' : 'sqlite_file',
+        dbFileName: this.dbPath === ':memory:' ? ':memory:' : path.basename(this.dbPath),
+        journalMode: 'error',
+        foreignKeys: false,
+        synchronousMode: 0,
+        busyTimeoutMs: 0,
+        appliedMigrationsCount: 0,
+        latestMigration: null,
+        appliedMigrations: [],
+        dbSizeBytes: 0,
+        walSizeBytes: 0,
+        integrityOk: false,
+        checkedAt,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  public createBackup(options?: {
+    label?: string;
+    backupDir?: string;
+    retentionCount?: number;
+  }): DatabaseBackupMetadata {
+    if (this.closed) {
+      throw new Error('数据库已关闭，无法执行热备份');
+    }
+
+    const baseDir = resolveBackupDir(this.dbPath, options?.backupDir);
+    fs.mkdirSync(baseDir, { recursive: true });
+
+    const safeLabel = (options?.label || 'manual')
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .slice(0, 32) || 'manual';
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const rand = crypto.randomBytes(3).toString('hex');
+    const backupId = `bkp-${stamp}-${safeLabel}-${rand}`;
+    const fileName = `${backupId}.sqlite`;
+    const targetPath = confineBackupPath(baseDir, fileName);
+
+    // SQLite VACUUM INTO creates an atomic, transactionally consistent standalone snapshot
+    // safe during concurrent WAL writes without requiring external CLI binaries.
+    const escapedTargetPath = targetPath.replace(/'/g, "''");
+    if (/[\r\n\0]/.test(escapedTargetPath)) {
+      throw new Error('备份目标路径包含非法控制字符');
+    }
+    this.db.exec(`VACUUM INTO '${escapedTargetPath}'`);
+
+    const stat = fs.statSync(targetPath);
+    const sha256 = sha256File(targetPath);
+    const inspected = inspectSqliteFile(targetPath);
+    if (!inspected.integrityOk || !inspected.requiredTablesPresent) {
+      fs.rmSync(targetPath, { force: true });
+      throw new Error('备份文件完整性校验失败，已自动清理受损快照');
+    }
+
+    const metadata: DatabaseBackupMetadata = {
+      backupId,
+      fileName,
+      filePath: targetPath,
+      createdAt: nowTimestamp(),
+      label: safeLabel,
+      sizeBytes: stat.size,
+      sha256,
+      appliedMigrationsCount: inspected.appliedMigrationsCount,
+      latestMigration: inspected.latestMigration,
+      auditLogCount: inspected.auditLogCount,
+      workItemCount: inspected.workItemCount,
+      integrityOk: true,
+    };
+
+    const metaPath = `${targetPath}.meta.json`;
+    fs.writeFileSync(metaPath, JSON.stringify(metadata, null, 2), 'utf8');
+
+    // Prune older snapshots beyond retention count (never prune pre-restore safety snapshots)
+    const retention = resolveBackupRetentionCount(options?.retentionCount);
+    const allBackups = this.listBackups(baseDir).filter((b) => !b.fileName.startsWith('pre-restore-'));
+    if (allBackups.length > retention) {
+      const toRemove = allBackups.slice(retention);
+      for (const old of toRemove) {
+        fs.rmSync(old.filePath, { force: true });
+        fs.rmSync(`${old.filePath}.meta.json`, { force: true });
+      }
+    }
+
+    return metadata;
+  }
+
+  public listBackups(backupDir?: string): DatabaseBackupMetadata[] {
+    const baseDir = resolveBackupDir(this.dbPath, backupDir);
+    if (!fs.existsSync(baseDir)) return [];
+
+    const entries = fs
+      .readdirSync(baseDir)
+      .filter((f) => BACKUP_FILE_REGEX.test(f));
+
+    const results: DatabaseBackupMetadata[] = [];
+    for (const fileName of entries) {
+      const filePath = confineBackupPath(baseDir, fileName);
+      const metaPath = `${filePath}.meta.json`;
+      if (fs.existsSync(metaPath)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as DatabaseBackupMetadata;
+          results.push({ ...parsed, fileName, filePath });
+          continue;
+        } catch {
+          // Fall through to stat-based inspection
+        }
+      }
+      const stat = fs.statSync(filePath);
+      results.push({
+        backupId: fileName.replace(/\.sqlite$/, ''),
+        fileName,
+        filePath,
+        createdAt: stat.mtime.toISOString(),
+        label: 'snapshot',
+        sizeBytes: stat.size,
+        sha256: sha256File(filePath),
+        appliedMigrationsCount: 0,
+        latestMigration: null,
+        auditLogCount: 0,
+        workItemCount: 0,
+        integrityOk: true,
+      });
+    }
+
+    return results.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  public verifyBackup(fileName: string, backupDir?: string): DatabaseBackupVerificationResult {
+    const baseDir = resolveBackupDir(this.dbPath, backupDir);
+    const filePath = confineBackupPath(baseDir, fileName);
+    const errors: string[] = [];
+
+    if (!fs.existsSync(filePath)) {
+      return {
+        valid: false,
+        fileName,
+        filePath,
+        sizeBytes: 0,
+        sha256: '',
+        checksumMatched: false,
+        integrityOk: false,
+        requiredTablesPresent: false,
+        missingTables: [...REQUIRED_CORE_TABLES],
+        appliedMigrationsCount: 0,
+        latestMigration: null,
+        auditLogCount: 0,
+        workItemCount: 0,
+        errors: [`备份文件不存在: ${fileName}`],
+      };
+    }
+
+    const sizeBytes = fs.statSync(filePath).size;
+    const sha256 = sha256File(filePath);
+    let checksumMatched: boolean | null = null;
+    const metaPath = `${filePath}.meta.json`;
+    if (fs.existsSync(metaPath)) {
+      try {
+        const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as Partial<DatabaseBackupMetadata>;
+        if (meta.sha256) {
+          checksumMatched = meta.sha256 === sha256;
+          if (!checksumMatched) {
+            errors.push('SHA-256 校验和不匹配：备份文件可能已被篡改或损坏');
+          }
+        }
+      } catch {
+        checksumMatched = false;
+        errors.push('备份元数据文件 (.meta.json) 损坏，无法核验校验和');
+      }
+    }
+
+    try {
+      const inspected = inspectSqliteFile(filePath);
+      if (!inspected.integrityOk) {
+        errors.push('SQLite PRAGMA integrity_check 未通过');
+      }
+      if (!inspected.requiredTablesPresent) {
+        errors.push(`缺少必要核心表: ${inspected.missingTables.join(', ')}`);
+      }
+      return {
+        valid: errors.length === 0,
+        fileName,
+        filePath,
+        sizeBytes,
+        sha256,
+        checksumMatched,
+        integrityOk: inspected.integrityOk,
+        requiredTablesPresent: inspected.requiredTablesPresent,
+        missingTables: inspected.missingTables,
+        appliedMigrationsCount: inspected.appliedMigrationsCount,
+        latestMigration: inspected.latestMigration,
+        auditLogCount: inspected.auditLogCount,
+        workItemCount: inspected.workItemCount,
+        errors,
+      };
+    } catch (err) {
+      errors.push(`无法作为有效 SQLite 数据库打开: ${err instanceof Error ? err.message : String(err)}`);
+      return {
+        valid: false,
+        fileName,
+        filePath,
+        sizeBytes,
+        sha256,
+        checksumMatched,
+        integrityOk: false,
+        requiredTablesPresent: false,
+        missingTables: [...REQUIRED_CORE_TABLES],
+        appliedMigrationsCount: 0,
+        latestMigration: null,
+        auditLogCount: 0,
+        workItemCount: 0,
+        errors,
+      };
+    }
+  }
+
+  public static restoreFromBackup(options: {
+    backupFileName?: string;
+    backupPath?: string;
+    targetDbPath?: string;
+    backupDir?: string;
+  }): DatabaseRestoreResult {
+    const resolvedTarget = resolveDbPath(options.targetDbPath);
+    if (resolvedTarget === ':memory:') {
+      throw new Error('无法将备份恢复到内存数据库 (:memory:)');
+    }
+
+    const baseBackupDir = resolveBackupDir(resolvedTarget, options.backupDir);
+    let resolvedBackupPath: string;
+    if (options.backupFileName) {
+      resolvedBackupPath = confineBackupPath(baseBackupDir, options.backupFileName);
+    } else if (options.backupPath) {
+      const candidate = path.resolve(options.backupPath);
+      if (!fs.existsSync(candidate)) {
+        throw new Error(`备份文件不存在: ${candidate}`);
+      }
+      resolvedBackupPath = candidate;
+    } else {
+      throw new Error('必须指定 backupFileName 或 backupPath');
+    }
+
+    if (!fs.existsSync(resolvedBackupPath)) {
+      throw new Error(`备份文件不存在: ${resolvedBackupPath}`);
+    }
+
+    // 1. Verify checksum (if sidecar exists) and SQLite integrity BEFORE touching target DB
+    const metaPath = `${resolvedBackupPath}.meta.json`;
+    if (fs.existsSync(metaPath)) {
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as Partial<DatabaseBackupMetadata>;
+      const actualSha = sha256File(resolvedBackupPath);
+      if (meta.sha256 && meta.sha256 !== actualSha) {
+        throw new Error('恢复已中止：备份文件 SHA-256 校验和不匹配，文件可能已损坏或被篡改');
+      }
+    }
+
+    const preCheck = inspectSqliteFile(resolvedBackupPath);
+    if (!preCheck.integrityOk) {
+      throw new Error('恢复已中止：备份文件未通过 SQLite PRAGMA integrity_check 完整性校验');
+    }
+    if (!preCheck.requiredTablesPresent) {
+      throw new Error(
+        `恢复已中止：备份文件缺少核心表 (${preCheck.missingTables.join(', ')})`
+      );
+    }
+
+    // 2. Create automatic pre-restore safety snapshot of existing DB if present
+    fs.mkdirSync(path.dirname(resolvedTarget), { recursive: true });
+    let preRestoreBackupPath: string | null = null;
+    if (fs.existsSync(resolvedTarget)) {
+      fs.mkdirSync(baseBackupDir, { recursive: true });
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const safetyFile = confineBackupPath(
+        baseBackupDir,
+        `pre-restore-${stamp}-${crypto.randomBytes(3).toString('hex')}.sqlite`
+      );
+      try {
+        const currentDb = new DatabaseSync(resolvedTarget);
+        try {
+          const escapedSafety = safetyFile.replace(/'/g, "''");
+          currentDb.exec(`VACUUM INTO '${escapedSafety}'`);
+        } finally {
+          currentDb.close();
+        }
+      } catch {
+        fs.copyFileSync(resolvedTarget, safetyFile);
+      }
+      preRestoreBackupPath = safetyFile;
+    }
+
+    // 3. Stage copy into target directory, remove stale WAL/SHM sidecars, atomically rename
+    const stagedPath = `${resolvedTarget}.restore-staging-${process.pid}-${Date.now()}`;
+    fs.copyFileSync(resolvedBackupPath, stagedPath);
+    try {
+      fs.rmSync(`${resolvedTarget}-wal`, { force: true });
+      fs.rmSync(`${resolvedTarget}-shm`, { force: true });
+      fs.renameSync(stagedPath, resolvedTarget);
+    } catch (err) {
+      fs.rmSync(stagedPath, { force: true });
+      throw err;
+    }
+
+    // 4. Re-open restored DB to verify integrity & schema post-restore
+    const postCheck = inspectSqliteFile(resolvedTarget);
+    if (!postCheck.integrityOk || !postCheck.requiredTablesPresent) {
+      throw new Error('恢复后校验失败：请使用 pre-restore 安全快照回退');
+    }
+
+    return {
+      ok: true,
+      restoredFrom: resolvedBackupPath,
+      targetDbPath: resolvedTarget,
+      preRestoreBackupPath,
+      appliedMigrationsCount: postCheck.appliedMigrationsCount,
+      latestMigration: postCheck.latestMigration,
+      auditLogCount: postCheck.auditLogCount,
+      workItemCount: postCheck.workItemCount,
+      integrityOk: true,
+      restoredAt: nowTimestamp(),
+    };
   }
 }
