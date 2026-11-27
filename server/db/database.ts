@@ -944,12 +944,8 @@ export class HAFlowDatabase {
     return parseJson<Record<string, unknown> | null>(r.context_json, null);
   }
 
-  public getTransactions(limit = 50): TransactionRecord[] {
-    return (
-      this.db
-        .prepare('SELECT * FROM transaction_journal ORDER BY created_at DESC, id DESC LIMIT ?')
-        .all(limit) as Record<string, unknown>[]
-    ).map((r) => ({
+  private mapTransactionRow(r: Record<string, unknown>): TransactionRecord {
+    return {
       id: String(r.id),
       idempotencyKey: String(r.idempotency_key),
       operation: String(r.operation),
@@ -960,11 +956,45 @@ export class HAFlowDatabase {
       status: r.status as TransactionRecord['status'],
       retryCount: Number(r.retry_count),
       maxRetries: Number(r.max_retries),
+      externalDelivered:
+        r.external_delivered === null || r.external_delivered === undefined
+          ? null
+          : Number(r.external_delivered) === 1,
+      externalMode: r.external_mode ? String(r.external_mode) : undefined,
+      externalReceiptId: r.external_receipt_id ? String(r.external_receipt_id) : undefined,
+      compensationStatus: (r.compensation_status as TransactionRecord['compensationStatus']) || '未触发',
+      compensationVerified: Number(r.compensation_verified || 0) === 1,
       compensationAction: r.compensation_action ? String(r.compensation_action) : undefined,
+      compensationError: r.compensation_error ? String(r.compensation_error) : undefined,
+      compensationEvidence: r.compensation_evidence ? String(r.compensation_evidence) : undefined,
+      backoffMsTotal: Number(r.backoff_ms_total || 0),
+      leaseExpiresAt: r.lease_expires_at ? String(r.lease_expires_at) : undefined,
       errorDetail: r.error_detail ? String(r.error_detail) : undefined,
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),
-    }));
+    };
+  }
+
+  public getTransactions(limit = 50): TransactionRecord[] {
+    return (
+      this.db
+        .prepare('SELECT * FROM transaction_journal ORDER BY created_at DESC, id DESC LIMIT ?')
+        .all(limit) as Record<string, unknown>[]
+    ).map((r) => this.mapTransactionRow(r));
+  }
+
+  public getTransactionById(id: string): TransactionRecord | null {
+    const r = this.db.prepare('SELECT * FROM transaction_journal WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    return r ? this.mapTransactionRow(r) : null;
+  }
+
+  public getTransactionByIdempotencyKey(key: string): TransactionRecord | null {
+    const r = this.db
+      .prepare('SELECT * FROM transaction_journal WHERE idempotency_key = ? ORDER BY updated_at DESC, id DESC LIMIT 1')
+      .get(key) as Record<string, unknown> | undefined;
+    return r ? this.mapTransactionRow(r) : null;
   }
 
   // ---- Writers ----
@@ -1436,8 +1466,10 @@ export class HAFlowDatabase {
       .prepare(
         `INSERT OR REPLACE INTO transaction_journal
         (id, idempotency_key, operation, source_system, target_system, entity_type, entity_id,
-         status, retry_count, max_retries, compensation_action, error_detail, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         status, retry_count, max_retries, external_delivered, external_mode, external_receipt_id,
+         compensation_status, compensation_verified, compensation_action, compensation_error,
+         compensation_evidence, backoff_ms_total, lease_expires_at, error_detail, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         tx.id,
@@ -1450,7 +1482,20 @@ export class HAFlowDatabase {
         tx.status,
         tx.retryCount,
         tx.maxRetries,
+        tx.externalDelivered === null || tx.externalDelivered === undefined
+          ? null
+          : tx.externalDelivered
+            ? 1
+            : 0,
+        tx.externalMode ?? null,
+        tx.externalReceiptId ?? null,
+        tx.compensationStatus ?? '未触发',
+        tx.compensationVerified ? 1 : 0,
         tx.compensationAction ?? null,
+        tx.compensationError ?? null,
+        tx.compensationEvidence ?? null,
+        tx.backoffMsTotal ?? 0,
+        tx.leaseExpiresAt ?? null,
         tx.errorDetail ?? null,
         tx.createdAt,
         tx.updatedAt
@@ -1458,15 +1503,182 @@ export class HAFlowDatabase {
   }
 
   public getIdempotencyRecord(key: string): { responseJson: string } | null {
-    const r = this.db.prepare('SELECT response_json FROM idempotency_keys WHERE key = ?').get(key) as
-      | { response_json: string }
-      | undefined;
+    const r = this.db
+      .prepare("SELECT response_json FROM idempotency_keys WHERE key = ? AND status = 'COMPLETED'")
+      .get(key) as { response_json: string } | undefined;
     return r ? { responseJson: r.response_json } : null;
   }
 
-  public saveIdempotencyRecord(key: string, operation: string, response: unknown) {
+  public getIdempotencyKeyEntry(key: string): {
+    key: string;
+    operation: string;
+    responseJson: string;
+    createdAt: string;
+    status: 'IN_PROGRESS' | 'COMPLETED' | 'PENDING_CONFIG' | 'FAILED' | 'COMPENSATED' | 'COMPENSATION_FAILED';
+    txId?: string;
+    lockedAt?: string;
+    leaseExpiresAt?: string;
+    updatedAt?: string;
+  } | null {
+    const r = this.db.prepare('SELECT * FROM idempotency_keys WHERE key = ?').get(key) as
+      | Record<string, unknown>
+      | undefined;
+    if (!r) return null;
+    return {
+      key: String(r.key),
+      operation: String(r.operation),
+      responseJson: String(r.response_json),
+      createdAt: String(r.created_at),
+      status: (String(r.status || 'COMPLETED') as
+        | 'IN_PROGRESS'
+        | 'COMPLETED'
+        | 'PENDING_CONFIG'
+        | 'FAILED'
+        | 'COMPENSATED'
+        | 'COMPENSATION_FAILED'),
+      txId: r.tx_id ? String(r.tx_id) : undefined,
+      lockedAt: r.locked_at ? String(r.locked_at) : undefined,
+      leaseExpiresAt: r.lease_expires_at ? String(r.lease_expires_at) : undefined,
+      updatedAt: r.updated_at ? String(r.updated_at) : undefined,
+    };
+  }
+
+  public getAllIdempotencyKeys(limit = 300) {
+    const rows = this.db
+      .prepare('SELECT * FROM idempotency_keys ORDER BY created_at DESC LIMIT ?')
+      .all(limit) as Record<string, unknown>[];
+    return rows.map((r) => ({
+      key: String(r.key),
+      operation: String(r.operation),
+      responseJson: String(r.response_json),
+      createdAt: String(r.created_at),
+      status: String(r.status || 'COMPLETED') as
+        | 'IN_PROGRESS'
+        | 'COMPLETED'
+        | 'PENDING_CONFIG'
+        | 'FAILED'
+        | 'COMPENSATED'
+        | 'COMPENSATION_FAILED',
+      txId: r.tx_id ? String(r.tx_id) : undefined,
+      lockedAt: r.locked_at ? String(r.locked_at) : undefined,
+      leaseExpiresAt: r.lease_expires_at ? String(r.lease_expires_at) : undefined,
+      updatedAt: r.updated_at ? String(r.updated_at) : undefined,
+    }));
+  }
+
+  public tryClaimIdempotencyKey(params: {
+    key: string;
+    operation: string;
+    txId: string;
+    nowIso: string;
+    leaseExpiresAt: string;
+  }): {
+    claimed: boolean;
+    existing: ReturnType<HAFlowDatabase['getIdempotencyKeyEntry']>;
+  } {
+    const res = this.db
+      .prepare(
+        `INSERT OR IGNORE INTO idempotency_keys
+        (key, operation, response_json, created_at, status, tx_id, locked_at, lease_expires_at, updated_at)
+        VALUES (?, ?, '{}', ?, 'IN_PROGRESS', ?, ?, ?, ?)`
+      )
+      .run(
+        params.key,
+        params.operation,
+        params.nowIso,
+        params.txId,
+        params.nowIso,
+        params.leaseExpiresAt,
+        params.nowIso
+      );
+    if (Number(res.changes) === 1) {
+      return { claimed: true, existing: null };
+    }
+    return { claimed: false, existing: this.getIdempotencyKeyEntry(params.key) };
+  }
+
+  public tryTakeoverIdempotencyKey(params: {
+    key: string;
+    operation: string;
+    txId: string;
+    nowIso: string;
+    leaseExpiresAt: string;
+  }): boolean {
+    const res = this.db
+      .prepare(
+        `UPDATE idempotency_keys
+         SET operation = ?, response_json = '{}', status = 'IN_PROGRESS', tx_id = ?,
+             locked_at = ?, lease_expires_at = ?, updated_at = ?
+         WHERE key = ?
+           AND (
+             (status = 'IN_PROGRESS' AND (lease_expires_at IS NULL OR lease_expires_at <= ?))
+             OR status IN ('FAILED', 'COMPENSATED', 'COMPENSATION_FAILED', 'PENDING_CONFIG')
+           )`
+      )
+      .run(
+        params.operation,
+        params.txId,
+        params.nowIso,
+        params.leaseExpiresAt,
+        params.nowIso,
+        params.key,
+        params.nowIso
+      );
+    return Number(res.changes) === 1;
+  }
+
+  public extendIdempotencyLease(params: {
+    key: string;
+    txId: string;
+    nowIso: string;
+    leaseExpiresAt: string;
+  }): boolean {
+    const res = this.db
+      .prepare(
+        `UPDATE idempotency_keys
+         SET lease_expires_at = ?, updated_at = ?
+         WHERE key = ? AND tx_id = ? AND status = 'IN_PROGRESS'`
+      )
+      .run(params.leaseExpiresAt, params.nowIso, params.key, params.txId);
+    return Number(res.changes) === 1;
+  }
+
+  public finalizeIdempotencyKey(params: {
+    key: string;
+    txId: string;
+    status: 'COMPLETED' | 'PENDING_CONFIG' | 'FAILED' | 'COMPENSATED' | 'COMPENSATION_FAILED';
+    response?: unknown;
+    nowIso: string;
+  }) {
+    const serialized = params.response === undefined ? '{}' : JSON.stringify(params.response);
     this.db
-      .prepare('INSERT OR IGNORE INTO idempotency_keys (key, operation, response_json, created_at) VALUES (?, ?, ?, ?)')
-      .run(key, operation, JSON.stringify(response), nowTimestamp());
+      .prepare(
+        `UPDATE idempotency_keys
+         SET status = ?, response_json = ?, lease_expires_at = NULL, updated_at = ?
+         WHERE key = ? AND tx_id = ?`
+      )
+      .run(params.status, serialized, params.nowIso, params.key, params.txId);
+  }
+
+  public releaseStaleIdempotencyKey(key: string, nowIso: string): boolean {
+    const res = this.db
+      .prepare(
+        `UPDATE idempotency_keys
+         SET status = 'FAILED', lease_expires_at = NULL, updated_at = ?
+         WHERE key = ? AND status = 'IN_PROGRESS' AND (lease_expires_at IS NULL OR lease_expires_at <= ?)`
+      )
+      .run(nowIso, key, nowIso);
+    return Number(res.changes) === 1;
+  }
+
+  public saveIdempotencyRecord(key: string, operation: string, response: unknown) {
+    const nowIso = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO idempotency_keys
+        (key, operation, response_json, created_at, status, lease_expires_at, updated_at)
+        VALUES (?, ?, ?, ?, 'COMPLETED', NULL, ?)`
+      )
+      .run(key, operation, JSON.stringify(response), nowIso, nowIso);
   }
 }

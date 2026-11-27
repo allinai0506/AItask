@@ -800,6 +800,27 @@ export interface WorkflowRun {
   errorMessage?: string;
 }
 
+export type TransactionStatus =
+  | '执行中'
+  | '重试中'
+  | '已完成'
+  | '待外部配置'
+  | '失败'
+  | '已补偿回滚'
+  | '补偿失败';
+
+export type CompensationStatus = '未触发' | '无需补偿' | '已补偿' | '补偿失败';
+
+export interface CompensationResult {
+  executed: boolean;
+  verified: boolean;
+  summary: string;
+  actionsTaken: string[];
+  affectedEntityIds?: string[];
+  evidenceId?: string;
+  error?: string;
+}
+
 export interface TransactionRecord {
   id: string;
   idempotencyKey: string;
@@ -808,13 +829,60 @@ export interface TransactionRecord {
   targetSystem: string;
   entityType: string;
   entityId: string;
-  status: '已完成' | '重试中' | '失败' | '已补偿回滚';
+  status: TransactionStatus;
   retryCount: number;
   maxRetries: number;
+  externalDelivered?: boolean | null;
+  externalMode?: string;
+  externalReceiptId?: string;
+  compensationStatus?: CompensationStatus;
+  compensationVerified?: boolean;
   compensationAction?: string;
+  compensationError?: string;
+  compensationEvidence?: string;
+  backoffMsTotal?: number;
+  leaseExpiresAt?: string;
   errorDetail?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ConsistencyIssue {
+  id: string;
+  severity: '高' | '中' | '低';
+  category:
+    | 'stale_in_flight'
+    | 'compensation_failed'
+    | 'unverified_compensation'
+    | 'external_status_mismatch'
+    | 'idempotency_drift'
+    | 'pending_external_config'
+    | 'orphan_signal'
+    | 'inconsistent_work_item';
+  entityType: 'Transaction' | 'IdempotencyKey' | 'Signal' | 'WorkItem';
+  entityId: string;
+  summary: string;
+  suggestedAction: string;
+}
+
+export interface ConsistencyCheckReport {
+  checkedAt: string;
+  healthy: boolean;
+  totalTransactions: number;
+  inProgressCount: number;
+  completedCount: number;
+  pendingConfigCount: number;
+  compensatedCount: number;
+  compensationFailedCount: number;
+  failedCount: number;
+  staleInFlightCount: number;
+  externalMismatchCount: number;
+  unverifiedCompensationCount: number;
+  idempotencyDriftCount: number;
+  recoveredStaleLocks: number;
+  orphanSignals: number;
+  inconsistentWorkItems: string[];
+  issues: ConsistencyIssue[];
 }
 
 export interface PersonalSummaryReport {

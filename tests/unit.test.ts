@@ -272,7 +272,7 @@ describe('Unit Tests - Cross-System Transaction Idempotency & Compensation (REQ-
     assert.deepEqual(second.result, first.result);
   });
 
-  it('retries failed action and triggers automatic compensation rollback when retries are exhausted', async () => {
+  it('retries failed action and triggers automatic verified compensation rollback when retries are exhausted', async () => {
     let attempts = 0;
     let compensated = false;
     await assert.rejects(
@@ -285,13 +285,34 @@ describe('Unit Tests - Cross-System Transaction Idempotency & Compensation (REQ-
           entityType: 'WorkItem',
           entityId: 'WI-1001',
           maxRetries: 1,
+          baseBackoffMs: 20,
           action: async () => {
             attempts += 1;
             throw new Error('SAP OData 504 Gateway Timeout');
           },
-          compensate: async (err) => {
+          compensate: async (err, ctx) => {
             compensated = true;
-            return `已自动回滚本地状态并标记待人工补推（原因：${err.message}）`;
+            const evidenceId = `ev-unit-comp-${ctx.txId}`;
+            db.upsertEvidence({
+              id: evidenceId,
+              type: '系统日志',
+              title: 'SAP 回写失败补偿凭证',
+              summary: `原异常：${err.message}`,
+              sourceSystem: 'SAP',
+              sourceExternalId: ctx.txId,
+              createdAt: '2026-11-27 10:00:00',
+              createdBy: '林致远',
+              relatedWorkItemId: 'WI-1001',
+            });
+            const verified = db.getEvidence().some((e) => e.id === evidenceId);
+            return {
+              executed: true,
+              verified,
+              summary: `已自动回滚本地同步状态并写入补偿凭证 ${evidenceId}（原因：${err.message}）`,
+              actionsTaken: [`写入补偿凭证 ${evidenceId}`],
+              affectedEntityIds: ['WI-1001'],
+              evidenceId,
+            };
           },
           actorId: 'usr-lin',
           actorName: '林致远',
@@ -302,6 +323,9 @@ describe('Unit Tests - Cross-System Transaction Idempotency & Compensation (REQ-
 
     assert.equal(attempts, 2); // initial + 1 retry
     assert.equal(compensated, true);
+    const tx = db.getTransactionByIdempotencyKey('idem-unit-comp-002');
+    assert.equal(tx?.status, '已补偿回滚');
+    assert.equal(tx?.compensationVerified, true);
     const consistency = txManager.checkConsistency();
     assert.ok(consistency.compensatedCount >= 1);
     assert.equal(consistency.orphanSignals, 0);

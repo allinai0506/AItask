@@ -9,7 +9,12 @@ import {
   WebhookSignatureError,
   WorkflowEngine,
 } from '../connectors/connectorAndWorkflowEngine';
-import { executeFieldMapping, TransactionManager } from '../connectors/mappingAndTransaction';
+import {
+  executeFieldMapping,
+  TransactionCompensationError,
+  TransactionConcurrencyError,
+  TransactionManager,
+} from '../connectors/mappingAndTransaction';
 import { HAFlowDatabase, ProductionResetForbiddenError } from '../db/database';
 import { nowTimestamp, todayIso } from '../db/seedBootstrap';
 import { EnterpriseLLMClient, LLMConfigurationError, LLMInvocationError } from '../llm/llmClient';
@@ -59,6 +64,25 @@ export function handleRouteError(err: unknown, res: express.Response) {
   }
   if (err instanceof ProductionResetForbiddenError) {
     res.status(403).json({ error: err.message, code: 'PRODUCTION_RESET_FORBIDDEN' });
+    return;
+  }
+  if (err instanceof TransactionConcurrencyError) {
+    res.status(409).json({
+      error: err.message,
+      code: err.code,
+      idempotencyKey: err.idempotencyKey,
+      activeTxId: err.activeTxId,
+    });
+    return;
+  }
+  if (err instanceof TransactionCompensationError) {
+    res.status(500).json({
+      error: err.message,
+      code: err.code,
+      transaction: err.transaction,
+      originalError: err.originalError.message,
+      compensationError: err.compensationError.message,
+    });
     return;
   }
   const msg = err instanceof Error ? err.message : String(err);
@@ -394,6 +418,120 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
       consistency: txManager.checkConsistency(),
     });
   });
+
+  router.post(
+    '/transactions/consistency-check',
+    security.requireAuth,
+    security.requirePermission('connector:manage'),
+    (req, res) => {
+      try {
+        const autoRecoverStaleLocks = Boolean(req.body?.autoRecoverStaleLocks);
+        const report = txManager.checkConsistency({
+          autoRecoverStaleLocks,
+          actorId: req.auth!.user.id,
+          actorName: req.auth!.user.name,
+        });
+        security.recordAudit({
+          actorType: 'human',
+          actorId: req.auth!.user.id,
+          actorName: req.auth!.user.name,
+          category: '系统集成',
+          entityType: 'Transaction',
+          entityId: 'consistency-check',
+          action: autoRecoverStaleLocks ? '执行跨系统一致性巡检并回收超时租约' : '执行跨系统一致性巡检',
+          result: report.healthy ? '成功' : '失败',
+          detail: `共巡检 ${report.totalTransactions} 条事务，发现异常项 ${report.issues.length} 个（超时未结 ${report.staleInFlightCount}、补偿失败 ${report.compensationFailedCount}、外部状态不一致 ${report.externalMismatchCount}、未验证回滚 ${report.unverifiedCompensationCount}、幂等漂移 ${report.idempotencyDriftCount}，自动回收租约 ${report.recoveredStaleLocks} 个）。`,
+        });
+        res.json({
+          transactions: db.getTransactions(50),
+          consistency: report,
+        });
+      } catch (err) {
+        handleRouteError(err, res);
+      }
+    }
+  );
+
+  router.post(
+    '/transactions/:id/reconcile-compensation',
+    security.requireAuth,
+    security.requirePermission('connector:manage'),
+    async (req, res) => {
+      try {
+        const txId = String(req.params.id || '').trim();
+        const note = typeof req.body?.note === 'string' ? req.body.note.trim() : '';
+        const updatedTx = await txManager.reconcileCompensation({
+          txId,
+          actorId: req.auth!.user.id,
+          actorName: req.auth!.user.name,
+          compensate: async (tx) => {
+            const actionsTaken: string[] = [];
+            const affectedEntityIds: string[] = [tx.id, tx.entityId];
+
+            // 1. Persist verified reconciliation evidence record in SQLite
+            const evidenceId = `ev-reconcile-${tx.id}-${Date.now().toString().slice(-4)}`;
+            const existingWi = db.getWorkItems().find((w) => w.id === tx.entityId);
+            const matchedSource = db
+              .getSources()
+              .find((s) => s.name === tx.targetSystem || s.name === tx.sourceSystem);
+
+            db.upsertEvidence({
+              id: evidenceId,
+              type: '验收记录',
+              title: `跨系统事务人工对账与补偿确认：${tx.id}`,
+              summary: `管理员 ${req.auth!.user.name} 完成事务 ${tx.id}（${tx.operation}，${tx.sourceSystem} -> ${tx.targetSystem}）跨系统状态核对与真实补偿回滚。${note ? `核对说明：${note}` : ''}`,
+              sourceSystem: matchedSource?.name || 'HAFlow Agent',
+              sourceExternalId: tx.id,
+              createdAt: nowTimestamp(),
+              createdBy: req.auth!.user.name,
+              relatedWorkItemId: existingWi?.id,
+              relatedProjectId: existingWi?.projectId ?? undefined,
+            });
+            actionsTaken.push(`写入对账补偿凭证 ${evidenceId}`);
+
+            // 2. If target connector was in '同步异常', record reconciliation log on connector
+            if (matchedSource && matchedSource.connectionStatus === '同步异常') {
+              db.upsertSource({
+                ...matchedSource,
+                recentSyncLogs: [
+                  {
+                    id: `log-reconcile-${Date.now()}`,
+                    timestamp: nowTimestamp(),
+                    status: '成功' as const,
+                    eventsFetched: 0,
+                    latencyMs: 0,
+                    message: `事务 ${tx.id} 已由 ${req.auth!.user.name} 完成人工补偿对账（凭证 ${evidenceId}）`,
+                  },
+                  ...matchedSource.recentSyncLogs,
+                ].slice(0, 15),
+              });
+              affectedEntityIds.push(matchedSource.id);
+              actionsTaken.push(`更新连接器 ${matchedSource.name} 对账日志`);
+            }
+
+            // 3. Verify SQLite writes succeeded
+            const verifiedEvidence = db.getEvidence().some((e) => e.id === evidenceId);
+            return {
+              executed: true,
+              verified: verifiedEvidence,
+              summary: `已完成跨系统事务 ${tx.id} 补偿对账并落盘核验凭证 ${evidenceId}${note ? `（${note}）` : ''}`,
+              actionsTaken,
+              affectedEntityIds,
+              evidenceId,
+              error: verifiedEvidence ? undefined : '对账凭证落盘校验失败',
+            };
+          },
+        });
+        res.json({
+          transaction: updatedTx,
+          transactions: db.getTransactions(50),
+          consistency: txManager.checkConsistency(),
+        });
+      } catch (err) {
+        handleRouteError(err, res);
+      }
+    }
+  );
 
   // ---- Analytics & AI Personal Summary (Strictly Data-Scoped) ----
   router.get('/analytics/diagnostics', security.requireAuth, security.requirePermission('analytics:self'), (req, res) => {

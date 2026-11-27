@@ -474,16 +474,76 @@ export class ConnectorManager {
           message: successMsg,
         };
       },
-      compensate: async (err) => {
+      compensate: async (err, txCtx) => {
+        const actionsTaken: string[] = [];
+        const affectedEntityIds: string[] = [source.id, params.entityId];
+
+        // 1. Real SQLite mutation: transition connector source state to '同步异常' and record failed run
         this.recordConnectorRun(
           source,
           '失败',
           0,
           Date.now() - started,
-          `重试耗尽触发补偿：${err.message}`,
+          `重试耗尽触发真实补偿（事务 ${txCtx.txId}）：${err.message}`,
           '同步异常'
         );
-        return `已记录 ${source.name} 外发失败补偿条目并保持本地同步状态为待补推（原异常：${err.message}）`;
+        actionsTaken.push(`将连接器 ${source.name}(${source.id}) 同步状态更新为「同步异常」并落盘失败运行记录`);
+
+        // 2. Real SQLite mutation: persist compensation evidence linked to entity
+        const evidenceId = `ev-comp-${txCtx.txId}`;
+        const existingWorkItem = this.db.getWorkItems().find((w) => w.id === params.entityId);
+        this.db.upsertEvidence({
+          id: evidenceId,
+          type: '系统日志',
+          title: `跨系统外发失败补偿凭证：${source.name} (${params.entityId})`,
+          summary: `事务 ${txCtx.txId}（操作 ${txCtx.operation}）经 ${txCtx.attempts} 次尝试仍未送达外部系统，已回退连接器同步状态并登记待补推凭证。原异常：${err.message}`,
+          sourceSystem: source.name,
+          sourceExternalId: txCtx.txId,
+          createdAt: nowTimestamp(),
+          createdBy: params.actorName,
+          relatedWorkItemId: existingWorkItem?.id,
+          relatedProjectId: existingWorkItem?.projectId ?? undefined,
+        });
+        actionsTaken.push(`落盘补偿审计凭证 ${evidenceId}`);
+
+        // 3. Real SQLite mutation: create high-priority risk alert for manual/scheduled re-push if WorkItem exists
+        let riskId: string | undefined;
+        if (existingWorkItem) {
+          riskId = `risk-sync-${txCtx.txId}`;
+          this.db.upsertRiskAlert({
+            id: riskId,
+            workItemId: existingWorkItem.id,
+            riskType: '执行失败',
+            severity: '中',
+            title: `外部系统状态回写失败（已补偿登记）：${source.name}`,
+            reason: `任务 ${existingWorkItem.title} 向 ${source.name} 执行 ${params.kind} 失败（${err.message}），已触发补偿并标记待补推。`,
+            aiSuggestion: `请检查连接器「${source.name}」连通性后，使用原幂等键 ${txCtx.idempotencyKey} 重新推送状态。`,
+            detectedAt: nowTimestamp(),
+            status: '待处理',
+            actionsTaken: [],
+          });
+          affectedEntityIds.push(riskId);
+          actionsTaken.push(`为任务 ${existingWorkItem.id} 创建同步失败风险告警 ${riskId}`);
+        }
+
+        // 4. Verify persisted SQLite mutations before claiming rollback succeeded
+        const verifiedSource = this.db.getSources().find((s) => s.id === source.id);
+        const verifiedEvidence = this.db.getEvidence().find((e) => e.id === evidenceId);
+        const verifiedRisk = riskId ? this.db.getRiskAlerts().some((r) => r.id === riskId) : true;
+        const verified =
+          Boolean(verifiedSource && verifiedSource.connectionStatus === '同步异常') &&
+          Boolean(verifiedEvidence) &&
+          verifiedRisk;
+
+        return {
+          executed: true,
+          verified,
+          summary: `已完成 ${source.name} 外发失败真实补偿（更新连接器状态为同步异常、写入凭证 ${evidenceId}${riskId ? ` 及告警 ${riskId}` : ''}），本地与外部状态已对齐待补推`,
+          actionsTaken,
+          affectedEntityIds,
+          evidenceId,
+          error: verified ? undefined : '补偿后落盘校验未通过（SQLite 状态核验不一致）',
+        };
       },
     });
 

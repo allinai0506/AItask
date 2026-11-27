@@ -21,6 +21,8 @@ import { apiRequest } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
 import {
   ConnectorProtocol,
+  ConsistencyCheckReport,
+  TransactionRecord,
   WORKFLOW_NODE_TYPES,
   WorkflowDefinition,
   WorkflowEdge,
@@ -102,6 +104,81 @@ export function IntegrationsView() {
   const [selectedSourceId, setSelectedSourceId] = useState(sources[0]?.id || 'src-dingtalk');
   const selectedSource = sources.find((s) => s.id === selectedSourceId) || sources[0];
   const [diagnostics, setDiagnostics] = useState<Record<string, ConnectorDiagnostic>>({});
+  const [liveTransactions, setLiveTransactions] = useState<TransactionRecord[]>(transactions);
+  const [consistencyReport, setConsistencyReport] = useState<ConsistencyCheckReport | null>(null);
+  const [consistencyBusy, setConsistencyBusy] = useState(false);
+  const [reconcilingTxId, setReconcilingTxId] = useState<string | null>(null);
+  const [txNotice, setTxNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setLiveTransactions(transactions);
+  }, [transactions]);
+
+  useEffect(() => {
+    if (tab !== 'transactions') return;
+    let active = true;
+    apiRequest<{ transactions: TransactionRecord[]; consistency: ConsistencyCheckReport }>('/transactions')
+      .then((res) => {
+        if (!active) return;
+        setLiveTransactions(res.transactions || []);
+        setConsistencyReport(res.consistency || null);
+      })
+      .catch(() => {
+        // Non-blocking refresh
+      });
+    return () => {
+      active = false;
+    };
+  }, [tab]);
+
+  const handleRunConsistencyCheck = async (autoRecoverStaleLocks = false) => {
+    setConsistencyBusy(true);
+    setTxNotice(null);
+    try {
+      const res = await apiRequest<{ transactions: TransactionRecord[]; consistency: ConsistencyCheckReport }>(
+        '/transactions/consistency-check',
+        {
+          method: 'POST',
+          body: JSON.stringify({ autoRecoverStaleLocks }),
+        }
+      );
+      setLiveTransactions(res.transactions || []);
+      setConsistencyReport(res.consistency);
+      setTxNotice(
+        res.consistency.healthy
+          ? `巡检完成：跨系统事务状态一致（共检查 ${res.consistency.totalTransactions} 条事务${
+              res.consistency.recoveredStaleLocks > 0 ? `，已回收 ${res.consistency.recoveredStaleLocks} 个超时租约` : ''
+            }）。`
+          : `巡检发现 ${res.consistency.issues.length} 项待关注异常，请按下方建议核查处置。`
+      );
+    } catch (err) {
+      setTxNotice(err instanceof Error ? err.message : '一致性巡检失败');
+    } finally {
+      setConsistencyBusy(false);
+    }
+  };
+
+  const handleReconcileCompensation = async (txId: string) => {
+    setReconcilingTxId(txId);
+    setTxNotice(null);
+    try {
+      const res = await apiRequest<{
+        transaction: TransactionRecord;
+        transactions: TransactionRecord[];
+        consistency: ConsistencyCheckReport;
+      }>(`/transactions/${txId}/reconcile-compensation`, {
+        method: 'POST',
+        body: JSON.stringify({ note: '控制台管理员人工核验并执行补偿对账' }),
+      });
+      setLiveTransactions(res.transactions || []);
+      setConsistencyReport(res.consistency);
+      setTxNotice(`事务 ${res.transaction.id} 已完成真实补偿对账并落盘核验凭证。`);
+    } catch (err) {
+      setTxNotice(err instanceof Error ? err.message : '补偿对账失败');
+    } finally {
+      setReconcilingTxId(null);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -1201,16 +1278,111 @@ export function IntegrationsView() {
 
       {/* ================= TAB 4: CROSS-SYSTEM TRANSACTIONS ================= */}
       {tab === 'transactions' && (
-        <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
-          <div className="flex items-center justify-between">
+        <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-sm font-bold text-slate-900">跨系统事务一致性、幂等防重与补偿日志 ({transactions.length})</h2>
+              <h2 className="text-sm font-bold text-slate-900">
+                跨系统事务一致性、原子幂等占位与真实补偿日志 ({liveTransactions.length})
+              </h2>
               <p className="text-xs text-slate-500">
-                所有外部 Webhook 入站与状态回写均受 Idempotency-Key 幂等保护，重试耗尽自动触发补偿回滚并留存事务流水
+                执行前原子占位防并发重入、指数退避限次重试、外部送达状态如实落盘，且仅经验证的真实补偿动作才允许标记已回滚
               </p>
             </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={consistencyBusy}
+                onClick={() => handleRunConsistencyCheck(false)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${consistencyBusy ? 'animate-spin' : ''}`} />
+                执行跨系统一致性巡检
+              </button>
+              <button
+                type="button"
+                disabled={consistencyBusy}
+                onClick={() => handleRunConsistencyCheck(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                <ShieldAlert className="w-3.5 h-3.5" />
+                巡检并回收超时租约
+              </button>
+            </div>
           </div>
-          {transactions.length === 0 ? (
+
+          {txNotice && (
+            <div className="text-xs px-3 py-2 rounded border border-slate-200 bg-slate-50 text-slate-700">
+              {txNotice}
+            </div>
+          )}
+
+          {consistencyReport && (
+            <div
+              className={`rounded-lg border p-3.5 space-y-2.5 ${
+                consistencyReport.healthy
+                  ? 'border-emerald-200 bg-emerald-50/50'
+                  : 'border-amber-200 bg-amber-50/60'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold">
+                  {consistencyReport.healthy ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                  ) : (
+                    <ShieldAlert className="w-4 h-4 text-amber-600" />
+                  )}
+                  <span className={consistencyReport.healthy ? 'text-emerald-800' : 'text-amber-900'}>
+                    {consistencyReport.healthy
+                      ? '跨系统一致性巡检通过'
+                      : `跨系统一致性巡检发现 ${consistencyReport.issues.length} 项异常`}
+                  </span>
+                  <span className="text-[11px] font-normal text-slate-500">
+                    巡检时间：{consistencyReport.checkedAt}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-slate-700">
+                  <span>已完成: {consistencyReport.completedCount}</span>
+                  <span>待外部配置: {consistencyReport.pendingConfigCount}</span>
+                  <span>已验证回滚: {consistencyReport.compensatedCount}</span>
+                  <span className={consistencyReport.compensationFailedCount > 0 ? 'text-red-700 font-semibold' : ''}>
+                    补偿失败: {consistencyReport.compensationFailedCount}
+                  </span>
+                  <span className={consistencyReport.staleInFlightCount > 0 ? 'text-amber-700 font-semibold' : ''}>
+                    超时未结: {consistencyReport.staleInFlightCount}
+                  </span>
+                  <span className={consistencyReport.externalMismatchCount > 0 ? 'text-red-700 font-semibold' : ''}>
+                    外部状态漂移: {consistencyReport.externalMismatchCount}
+                  </span>
+                </div>
+              </div>
+
+              {consistencyReport.issues.length > 0 && (
+                <div className="space-y-1.5 pt-1 border-t border-amber-200/70">
+                  {consistencyReport.issues.slice(0, 8).map((issue) => (
+                    <div key={issue.id} className="text-xs flex items-start justify-between gap-3">
+                      <div className="text-slate-800">
+                        <span
+                          className={`inline-block font-mono font-semibold mr-1.5 ${
+                            issue.severity === '高'
+                              ? 'text-red-700'
+                              : issue.severity === '中'
+                                ? 'text-amber-700'
+                                : 'text-slate-600'
+                          }`}
+                        >
+                          [{issue.severity}]
+                        </span>
+                        {issue.summary}
+                      </div>
+                      <span className="text-[11px] text-slate-500 shrink-0">{issue.suggestedAction}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {liveTransactions.length === 0 ? (
             <div className="text-xs text-slate-400 py-8 text-center">
               暂无跨系统事务流水；请在「低代码流程编排」或「字段映射测试台」触发运行后观察实时事务记录。
             </div>
@@ -1221,17 +1393,18 @@ export function IntegrationsView() {
                   <tr>
                     <th className="py-2">事务 ID / 幂等键</th>
                     <th className="py-2">操作链路</th>
-                    <th className="py-2">状态</th>
-                    <th className="py-2 text-right">重试</th>
-                    <th className="py-2">补偿/异常详情</th>
+                    <th className="py-2">事务与外部送达状态</th>
+                    <th className="py-2 text-right">重试 / 退避</th>
+                    <th className="py-2">补偿校验与异常详情</th>
+                    <th className="py-2 text-right">对账操作</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {transactions.map((tx) => (
+                  {liveTransactions.map((tx) => (
                     <tr key={tx.id}>
                       <td className="py-2.5 font-mono">
                         <div className="font-semibold text-slate-900">{tx.id}</div>
-                        <div className="text-[11px] text-slate-400">{tx.idempotencyKey}</div>
+                        <div className="text-[11px] text-slate-400 break-all max-w-[220px]">{tx.idempotencyKey}</div>
                       </td>
                       <td className="py-2.5">
                         <div className="font-medium text-slate-800">{tx.operation}</div>
@@ -1239,24 +1412,60 @@ export function IntegrationsView() {
                           {tx.sourceSystem} → {tx.targetSystem} ({tx.entityId})
                         </div>
                       </td>
-                      <td className="py-2.5 font-mono font-semibold">
-                        <span
-                          className={
-                            tx.status === '已完成'
-                              ? 'text-emerald-700'
-                              : tx.status === '已补偿回滚'
-                                ? 'text-amber-700'
-                                : 'text-red-600'
-                          }
-                        >
-                          {tx.status}
-                        </span>
+                      <td className="py-2.5">
+                        <div className="font-mono font-semibold">
+                          <span
+                            className={
+                              tx.status === '已完成'
+                                ? 'text-emerald-700'
+                                : tx.status === '待外部配置' || tx.status === '执行中' || tx.status === '重试中'
+                                  ? 'text-blue-700'
+                                  : tx.status === '已补偿回滚'
+                                    ? 'text-amber-700'
+                                    : 'text-red-600'
+                            }
+                          >
+                            {tx.status}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {tx.externalDelivered === true
+                            ? `外部已送达${tx.externalReceiptId ? ` (${tx.externalReceiptId})` : ''}`
+                            : tx.externalDelivered === false
+                              ? `外部未送达${tx.externalMode ? ` [${tx.externalMode}]` : ''}`
+                              : '内部持久化事务'}
+                        </div>
                       </td>
                       <td className="py-2.5 text-right font-mono tabular-nums">
-                        {tx.retryCount}/{tx.maxRetries}
+                        <div>
+                          {tx.retryCount}/{tx.maxRetries}
+                        </div>
+                        <div className="text-[11px] text-slate-400">{tx.backoffMsTotal || 0} ms</div>
                       </td>
                       <td className="py-2.5 text-slate-600 max-w-xs">
-                        {tx.compensationAction || tx.errorDetail || '一致落盘'}
+                        {tx.status === '已补偿回滚' && (
+                          <div className="text-[11px] font-medium text-emerald-700 mb-0.5">
+                            {tx.compensationVerified ? '真实补偿已核验' : '未验证回滚'}
+                          </div>
+                        )}
+                        {tx.status === '补偿失败' && tx.compensationError && (
+                          <div className="text-[11px] font-medium text-red-600 mb-0.5">
+                            补偿异常：{tx.compensationError}
+                          </div>
+                        )}
+                        <div>{tx.compensationAction || tx.errorDetail || '一致落盘'}</div>
+                      </td>
+                      <td className="py-2.5 text-right">
+                        {(tx.status === '补偿失败' || tx.status === '失败') && (
+                          <button
+                            type="button"
+                            disabled={reconcilingTxId === tx.id}
+                            onClick={() => handleReconcileCompensation(tx.id)}
+                            className="px-2.5 py-1 text-[11px] font-medium rounded border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                          >
+                            {reconcilingTxId === tx.id ? '对账中...' : '执行补偿对账'}
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))}
