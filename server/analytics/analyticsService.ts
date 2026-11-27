@@ -29,25 +29,57 @@ export class AnalyticsService {
     private readonly llm: EnterpriseLLMClient
   ) {}
 
-  public getDiagnosticsSnapshot() {
+  public getDiagnosticsSnapshot(authCtx?: { user: { id: string; departmentId: string }; role: { code: string } }) {
     const org = this.db.getOrganization();
-    const departments = this.db.getDepartments();
-    const users = this.db.getUsers();
-    const projects = this.db.getProjects();
-    const workItems = this.db.getWorkItems();
-    const executions = this.db.getExecutions();
-    const riskAlerts = this.db.getRiskAlerts();
-    const dependencies = this.db.getDependencies();
+    const allDepartments = this.db.getDepartments();
+    const allUsers = this.db.getUsers();
+    const allProjects = this.db.getProjects();
+    const allWorkItems = this.db.getWorkItems();
+    const allExecutions = this.db.getExecutions();
+    const allRiskAlerts = this.db.getRiskAlerts();
+    const allDependencies = this.db.getDependencies();
+
+    const isEnterprise = !authCtx || authCtx.role.code === 'EXECUTIVE';
+    const isDeptLead = authCtx?.role.code === 'DEPT_LEAD';
+    const userDeptId = authCtx?.user.departmentId;
+
+    const departments = isEnterprise
+      ? allDepartments
+      : allDepartments.filter((d) => d.id === userDeptId);
+    const projects = isEnterprise
+      ? allProjects
+      : allProjects.filter((p) => p.departmentId === userDeptId);
+    const workItems = isEnterprise
+      ? allWorkItems
+      : allWorkItems.filter((w) => w.departmentId === userDeptId);
+    const workItemIds = new Set(workItems.map((w) => w.id));
+    const executions = isEnterprise
+      ? allExecutions
+      : allExecutions.filter((e) => workItemIds.has(e.workItemId));
+    const riskAlerts = isEnterprise
+      ? allRiskAlerts
+      : allRiskAlerts.filter((r) => workItemIds.has(r.workItemId));
+    const dependencies = isEnterprise
+      ? allDependencies
+      : allDependencies.filter((d) => workItemIds.has(d.fromWorkItemId) && workItemIds.has(d.toWorkItemId));
+
+    // Personal performance data isolation:
+    // EXECUTIVE -> all users; DEPT_LEAD -> own dept users; MEMBER / INTEGRATION_ADMIN -> self ONLY
+    const visibleUsersForPersonalMetrics = isEnterprise
+      ? allUsers
+      : isDeptLead
+        ? allUsers.filter((u) => u.departmentId === userDeptId)
+        : allUsers.filter((u) => u.id === authCtx?.user.id);
 
     const activeItems = workItems.filter((w) => w.status !== '已完成' && w.status !== '已取消');
     const completedItems = workItems.filter((w) => w.status === '已完成');
     const overdueItems = activeItems.filter((w) => isOverdue(w));
 
-    // 1. Personal Value Contribution Ranking
-    const personalRanking = users
+    // 1. Personal Value Contribution Ranking (strictly scoped)
+    const personalRanking = visibleUsersForPersonalMetrics
       .map((u) => {
         const wl = getUserWorkload(u, workItems);
-        const dept = departments.find((d) => d.id === u.departmentId);
+        const dept = allDepartments.find((d) => d.id === u.departmentId);
         return {
           userId: u.id,
           userName: u.name,
@@ -65,12 +97,13 @@ export class AnalyticsService {
       })
       .sort((a, b) => b.valueContributionScore - a.valueContributionScore);
 
-    // 2. Department Efficiency Ranking
+    // 2. Department Efficiency Ranking (strictly scoped)
+    const deptUsersPool = isEnterprise ? allUsers : allUsers.filter((u) => u.departmentId === userDeptId);
     const departmentRanking = departments
       .map((d) => ({
         departmentId: d.id,
         departmentName: d.name,
-        ...getDepartmentStats(d, workItems, users, executions),
+        ...getDepartmentStats(d, workItems, deptUsersPool, executions),
       }))
       .sort((a, b) => b.efficiencyIndex - a.efficiencyIndex);
 
@@ -78,20 +111,22 @@ export class AnalyticsService {
     const frequentIssues = getFrequentIssueDistribution(riskAlerts);
 
     // 4. Strategic Alignment & Deviation Tasks
-    const strategicGoals = org.strategicGoals.map((goal) => {
-      const linkedProjects = projects.filter((p) => p.strategicGoalId === goal.id);
-      const linkedItems = workItems.filter(
-        (w) => w.status !== '已取消' && w.projectId && linkedProjects.some((p) => p.id === w.projectId)
-      );
-      const done = linkedItems.filter((w) => w.status === '已完成').length;
-      return {
-        ...goal,
-        projectCount: linkedProjects.length,
-        taskCount: linkedItems.length,
-        completedCount: done,
-        progressPercent: linkedItems.length === 0 ? 0 : Math.round((done / linkedItems.length) * 100),
-      };
-    });
+    const strategicGoals = org.strategicGoals
+      .filter((goal) => isEnterprise || goal.ownerDeptId === userDeptId || projects.some((p) => p.strategicGoalId === goal.id))
+      .map((goal) => {
+        const linkedProjects = projects.filter((p) => p.strategicGoalId === goal.id);
+        const linkedItems = workItems.filter(
+          (w) => w.status !== '已取消' && w.projectId && linkedProjects.some((p) => p.id === w.projectId)
+        );
+        const done = linkedItems.filter((w) => w.status === '已完成').length;
+        return {
+          ...goal,
+          projectCount: linkedProjects.length,
+          taskCount: linkedItems.length,
+          completedCount: done,
+          progressPercent: linkedItems.length === 0 ? 0 : Math.round((done / linkedItems.length) * 100),
+        };
+      });
 
     const deviationTasks = getStrategicDeviationTasks(workItems, projects).map((w) => ({
       id: w.id,
@@ -107,8 +142,8 @@ export class AnalyticsService {
           : '核心战略高优任务已延期',
     }));
 
-    // 5. Cross-Department Collaboration Bottlenecks
-    const crossDeptCollab = getCrossDeptCollaboration(projects, workItems, departments);
+    // 5. Cross-Department Collaboration Bottlenecks (only visible within authorized scope)
+    const crossDeptCollab = isEnterprise ? getCrossDeptCollaboration(projects, workItems, departments) : [];
     const blockingBottlenecks = dependencies
       .filter((d) => d.type === 'blocks')
       .map((d) => {
@@ -119,10 +154,10 @@ export class AnalyticsService {
           dependencyId: d.id,
           blockerId: from.id,
           blockerTitle: from.title,
-          blockerDept: departments.find((dp) => dp.id === from.departmentId)?.name || from.departmentId,
+          blockerDept: allDepartments.find((dp) => dp.id === from.departmentId)?.name || from.departmentId,
           blockedId: to.id,
           blockedTitle: to.title,
-          blockedDept: departments.find((dp) => dp.id === to.departmentId)?.name || to.departmentId,
+          blockedDept: allDepartments.find((dp) => dp.id === to.departmentId)?.name || to.departmentId,
           crossDepartment: from.departmentId !== to.departmentId,
           note: d.note || '前置阻塞依赖未释放',
         };
@@ -134,6 +169,7 @@ export class AnalyticsService {
 
     return {
       generatedAt: nowTimestamp(),
+      dataScope: isEnterprise ? 'enterprise' : isDeptLead ? 'department' : 'self',
       summary: {
         totalWorkItems: workItems.filter((w) => w.status !== '已取消').length,
         completedCount: completedItems.length,

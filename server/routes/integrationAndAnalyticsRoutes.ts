@@ -61,13 +61,28 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
   const { db, security, discoveryEngine, riskMonitor, connectorManager, workflowEngine, txManager, analytics } = svc;
 
   // ---- Risks & Automated Follow-up ----
-  router.get('/risks/notifications', security.requireAuth, (req, res) => {
+  router.get('/risks/notifications', security.requireAuth, security.requirePermission('risk:read'), (req, res) => {
     const riskId = typeof req.query.riskId === 'string' ? req.query.riskId : undefined;
     const limit = Math.min(200, Number(req.query.limit) || 80);
-    res.json({ notifications: db.getRiskNotifications(riskId, limit) });
+    const allNotifications = db.getRiskNotifications(riskId, limit);
+    if (req.auth!.role.code === 'EXECUTIVE') {
+      res.json({ notifications: allNotifications });
+      return;
+    }
+    const allowedWiIds = new Set(
+      db.getWorkItems().filter((w) => security.canReadWorkItem(req.auth!, w)).map((w) => w.id)
+    );
+    const allowedRiskIds = new Set(
+      db.getRiskAlerts().filter((r) => allowedWiIds.has(r.workItemId)).map((r) => r.id)
+    );
+    res.json({
+      notifications: allNotifications.filter(
+        (n) => allowedRiskIds.has(n.riskId) || allowedWiIds.has(n.workItemId)
+      ),
+    });
   });
 
-  router.post('/risks/scan', security.requireAuth, async (req, res) => {
+  router.post('/risks/scan', security.requireAuth, security.requirePermission('risk:scan'), async (req, res) => {
     try {
       const summary = await riskMonitor.scanAndFollowUp({
         autoRemind: Boolean(req.body?.autoRemind),
@@ -76,6 +91,7 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
           req.body?.cooldownMinutes !== undefined ? Number(req.body.cooldownMinutes) : undefined,
         actorId: req.auth!.user.id,
         actorName: req.auth!.user.name,
+        allowedDepartmentIds: security.getAuthorizedDepartmentIds(req.auth!),
       });
       res.json(summary);
     } catch (err) {
@@ -83,7 +99,7 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
     }
   });
 
-  router.post('/risks/:id/action', security.requireAuth, async (req, res) => {
+  router.post('/risks/:id/action', security.requireAuth, security.requirePermission('risk:manage'), async (req, res) => {
     try {
       const updated = await riskMonitor.executeRiskAction({
         riskId: req.params.id,
@@ -106,14 +122,14 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
   });
 
   // ---- Connectors, Adapters, Mapping Engine & Webhooks ----
-  router.get('/connectors/diagnostics', security.requireAuth, (_req, res) => {
+  router.get('/connectors/diagnostics', security.requireAuth, security.requirePermission('connector:read'), (_req, res) => {
     res.json({
       connectors: connectorManager.getDiagnostics(),
       adapters: connectorManager.listSupportedAdapters(),
     });
   });
 
-  router.post('/connectors/:id/test-mapping', security.requireAuth, (req, res) => {
+  router.post('/connectors/:id/test-mapping', security.requireAuth, security.requirePermission('connector:manage'), (req, res) => {
     try {
       const source = db.getSources().find((s) => s.id === req.params.id || s.code === req.params.id);
       if (!source) {
@@ -218,10 +234,20 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
 
   router.post('/webhooks/:connectorCode', async (req, res) => {
     try {
-      // Allow either authenticated operator OR external vendor webhook with verified cryptographic signature
+      // Allow either authorized integration operator (connector:manage) OR external vendor webhook with verified cryptographic signature
       const authHeader = req.headers.authorization || '';
       const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
       const authCtx = token ? security.resolveSession(token) : null;
+      if (authCtx && !security.hasPermission(authCtx, 'connector:manage')) {
+        security.denyWithAudit(res, authCtx, {
+          entityType: 'Source',
+          entityId: req.params.connectorCode,
+          action: '越权手动触发 Webhook 入站被拦截',
+          detail: `${authCtx.user.name}（${authCtx.role.name}）不具备 connector:manage 权限，禁止手动触发 ${req.params.connectorCode} Webhook，服务端返回 403。`,
+          message: '权限不足：仅系统集成管理员或企业高管可手动触发连接器 Webhook',
+        });
+        return;
+      }
       const rawBody = (req as express.Request & { rawBody?: string }).rawBody ?? JSON.stringify(req.body || {});
 
       const result = await connectorManager.ingestWebhook({
@@ -243,7 +269,7 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
   });
 
   // ---- Low-Code Visual Workflows ----
-  router.get('/workflows', security.requireAuth, (_req, res) => {
+  router.get('/workflows', security.requireAuth, security.requirePermission('workflow:read'), (_req, res) => {
     res.json({ workflows: db.getWorkflows(), runs: db.getWorkflowRuns(30) });
   });
 
@@ -324,42 +350,58 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
     }
   );
 
-  router.post('/workflow-runs/:runId/approve', security.requireAuth, async (req, res) => {
-    try {
-      const approved = Boolean(req.body?.approved);
-      const comment = typeof req.body?.comment === 'string' ? req.body.comment : undefined;
-      const run = await workflowEngine.resolveWorkflowApproval({
-        runId: req.params.runId,
-        approved,
-        comment,
-        actorId: req.auth!.user.id,
-        actorName: req.auth!.user.name,
-        actorRoleCode: req.auth!.role.code,
-      });
-      res.json(run);
-    } catch (err) {
-      handleRouteError(err, res);
+  router.post(
+    '/workflow-runs/:runId/approve',
+    security.requireAuth,
+    security.requirePermission('workflow:approve'),
+    async (req, res) => {
+      try {
+        const approved = Boolean(req.body?.approved);
+        const comment = typeof req.body?.comment === 'string' ? req.body.comment : undefined;
+        const run = await workflowEngine.resolveWorkflowApproval({
+          runId: req.params.runId,
+          approved,
+          comment,
+          actorId: req.auth!.user.id,
+          actorName: req.auth!.user.name,
+          actorRoleCode: req.auth!.role.code,
+        });
+        res.json(run);
+      } catch (err) {
+        handleRouteError(err, res);
+      }
     }
-  });
+  );
 
   // ---- Cross-System Transactions & Consistency ----
-  router.get('/transactions', security.requireAuth, (_req, res) => {
+  router.get('/transactions', security.requireAuth, security.requirePermission('transaction:read'), (_req, res) => {
     res.json({
       transactions: db.getTransactions(50),
       consistency: txManager.checkConsistency(),
     });
   });
 
-  // ---- Analytics & AI Personal Summary ----
-  router.get('/analytics/diagnostics', security.requireAuth, (_req, res) => {
-    res.json(analytics.getDiagnosticsSnapshot());
+  // ---- Analytics & AI Personal Summary (Strictly Data-Scoped) ----
+  router.get('/analytics/diagnostics', security.requireAuth, security.requirePermission('analytics:self'), (req, res) => {
+    res.json(analytics.getDiagnosticsSnapshot(req.auth!));
   });
 
-  router.post('/analytics/personal-summary', security.requireAuth, async (req, res) => {
+  router.post('/analytics/personal-summary', security.requireAuth, security.requirePermission('analytics:self'), async (req, res) => {
     try {
       const targetUserId = String(req.body?.userId || req.auth!.user.id);
-      if (targetUserId !== req.auth!.user.id && !security.hasPermission(req.auth!, 'analytics:department')) {
-        res.status(403).json({ error: '权限不足：无法生成他人的个人价值总结报告' });
+      const targetUser = db.getUsers().find((u) => u.id === targetUserId);
+      if (!targetUser) {
+        res.status(404).json({ error: `未找到成员 ${targetUserId}` });
+        return;
+      }
+      if (!security.canReadPersonalData(req.auth!, targetUser)) {
+        security.denyWithAudit(res, req.auth!, {
+          entityType: 'Auth',
+          entityId: targetUserId,
+          action: '越权读取他人个人数据被拦截',
+          detail: `${req.auth!.user.name}（${req.auth!.role.name}）尝试读取 ${targetUser.name}（${targetUser.departmentId}）的个人价值总结报告，服务端返回 403。`,
+          message: '数据权限不足：无权读取其他部门或他人的个人工作总结与个人数据',
+        });
         return;
       }
       const report = await analytics.generatePersonalSummaryWithLLM(targetUserId);
@@ -369,7 +411,7 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
     }
   });
 
-  // ---- Audit Logs ----
+  // ---- Audit Logs (Strictly Data-Scoped by Role) ----
   router.get(
     '/audit-logs',
     security.requireAuth,
@@ -377,7 +419,15 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
     (req, res) => {
       const category = typeof req.query.category === 'string' ? req.query.category : undefined;
       const limit = Math.min(300, Number(req.query.limit) || 120);
-      res.json({ logs: db.getAuditLogs(limit, category) });
+      const rawLogs = db.getAuditLogs(limit, category);
+      const scopedLogs = security.filterAuditLogs(
+        req.auth!,
+        rawLogs,
+        db.getUsers(),
+        db.getWorkItems(),
+        db.getProjects()
+      );
+      res.json({ logs: scopedLogs });
     }
   );
 
@@ -419,19 +469,20 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
     }
   };
 
-  router.get('/discoveries/analysis', security.requireAuth, (_req, res) => {
+  router.get('/discoveries/analysis', security.requireAuth, security.requirePermission('discovery:read'), (req, res) => {
     try {
-      res.json(discoveryEngine.analyzeRealDatabase());
+      res.json(discoveryEngine.analyzeRealDatabase(req.auth!));
     } catch (err) {
       handleRouteError(err, res);
     }
   });
 
-  router.post('/discoveries/synthesize', security.requireAuth, async (req, res) => {
+  router.post('/discoveries/synthesize', security.requireAuth, security.requirePermission('discovery:synthesize'), async (req, res) => {
     try {
       const result = await discoveryEngine.synthesizeDiscoveriesWithLLM(
         req.auth!.user.id,
-        req.auth!.user.name
+        req.auth!.user.name,
+        req.auth!
       );
       res.status(201).json(result);
     } catch (err) {
@@ -448,6 +499,25 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
         const disc = db.getDiscoveries().find((d) => d.id === req.params.id);
         if (!disc) {
           res.status(404).json({ error: '未找到工作发现' });
+          return;
+        }
+        if (
+          !security.canReadDiscovery(
+            req.auth!,
+            disc,
+            db.getSignals(),
+            db.getWorkItems(),
+            db.getProjects(),
+            db.getUsers()
+          )
+        ) {
+          security.denyWithAudit(res, req.auth!, {
+            entityType: 'Discovery',
+            entityId: disc.id,
+            action: '越权审批跨部门工作发现被拦截',
+            detail: `${req.auth!.user.name} 尝试审批未授权范围的工作发现 ${disc.id}，服务端返回 403。`,
+            message: '数据权限不足：无权审批其他部门的工作发现',
+          });
           return;
         }
         if (disc.status !== '待评估') {
@@ -486,6 +556,16 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
           res.status(400).json({
             error: '项目立项要素校验未通过，请补齐真实信息后再批准立项',
             validationErrors: projectErrors,
+          });
+          return;
+        }
+        if (!security.canManageDepartment(req.auth!, projectDeptId)) {
+          security.denyWithAudit(res, req.auth!, {
+            entityType: 'Project',
+            entityId: disc.id,
+            action: '越权跨部门立项审批被拦截',
+            detail: `${req.auth!.user.name}（${req.auth!.role.name}）尝试批准在未授权部门 ${projectDeptId} 立项，服务端返回 403。`,
+            message: '数据权限不足：部门负责人仅允许在授权所属部门内审批立项',
           });
           return;
         }
@@ -735,6 +815,29 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
         const departmentId = String(
           incoming.departmentId || baseDraft?.departmentId || owner?.departmentId || req.auth!.user.departmentId
         );
+        if (!security.canManageDepartment(req.auth!, departmentId)) {
+          security.denyWithAudit(res, req.auth!, {
+            entityType: 'Discovery',
+            entityId: disc.id,
+            action: '越权跨部门审批发现转任务被拦截',
+            detail: `${req.auth!.user.name} 尝试审批发现 ${disc.id} 在未授权部门 ${departmentId} 建单，服务端返回 403。`,
+            message: '数据权限不足：部门负责人仅允许在授权所属部门内审批建单',
+          });
+          return;
+        }
+        if (projectId) {
+          const prj = projects.find((p) => p.id === projectId);
+          if (prj && !security.canManageDepartment(req.auth!, prj.departmentId)) {
+            security.denyWithAudit(res, req.auth!, {
+              entityType: 'Discovery',
+              entityId: disc.id,
+              action: '越权关联跨部门项目建单被拦截',
+              detail: `${req.auth!.user.name} 尝试审批发现关联跨部门项目 ${prj.id}，服务端返回 403。`,
+              message: '数据权限不足：无权将审批建单关联至其他部门项目',
+            });
+            return;
+          }
+        }
         const ts = nowTimestamp();
         const wiId = `WI-${1015 + db.getWorkItems().length}`;
         const evId = `EV-${300 + db.getEvidence().length + 1}`;
@@ -834,6 +937,16 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
           res.status(404).json({ error: '未找到目标关联工作事项' });
           return;
         }
+        if (!security.canManageDepartment(req.auth!, targetWi.departmentId)) {
+          security.denyWithAudit(res, req.auth!, {
+            entityType: 'Discovery',
+            entityId: disc.id,
+            action: '越权将工作发现关联跨部门任务被拦截',
+            detail: `${req.auth!.user.name} 尝试将发现 ${disc.id} 归并至跨部门任务 ${targetWi.id}，服务端返回 403。`,
+            message: '数据权限不足：无权操作其他部门的工作事项',
+          });
+          return;
+        }
 
         const ts = nowTimestamp();
         const evId = `EV-${300 + db.getEvidence().length + 1}`;
@@ -901,6 +1014,25 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
         res.status(404).json({ error: '未找到工作发现' });
         return;
       }
+      if (
+        !security.canReadDiscovery(
+          req.auth!,
+          disc,
+          db.getSignals(),
+          db.getWorkItems(),
+          db.getProjects(),
+          db.getUsers()
+        )
+      ) {
+        security.denyWithAudit(res, req.auth!, {
+          entityType: 'Discovery',
+          entityId: disc.id,
+          action: '越权忽略跨部门工作发现被拦截',
+          detail: `${req.auth!.user.name} 尝试驳回跨部门工作发现 ${disc.id}，服务端返回 403。`,
+          message: '数据权限不足：无权审批或驳回其他部门的工作发现',
+        });
+        return;
+      }
       if (disc.status !== '待评估') {
         res.status(409).json({ error: `该工作发现当前状态为「${disc.status}」，不可重复忽略` });
         return;
@@ -929,13 +1061,24 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
     }
   );
 
-  // ---- Projects ----
+  // ---- Projects (Strict Department Object-Level Authorization) ----
   router.post(
     '/projects',
     security.requireAuth,
     security.requirePermission('project:write'),
     (req, res) => {
       try {
+        const targetDepartmentId = String(req.body.departmentId || req.auth!.user.departmentId);
+        if (!security.canManageDepartment(req.auth!, targetDepartmentId)) {
+          security.denyWithAudit(res, req.auth!, {
+            entityType: 'Project',
+            entityId: 'NEW',
+            action: '越权跨部门创建项目被拦截',
+            detail: `${req.auth!.user.name}（${req.auth!.role.name}）尝试在未授权部门 ${targetDepartmentId} 创建项目，服务端返回 403。`,
+            message: '数据权限不足：部门负责人仅允许在授权所属部门内创建项目',
+          });
+          return;
+        }
         const prjId = `PRJ-${101 + db.getProjects().length}`;
         const prj: Project = {
           id: prjId,
@@ -943,7 +1086,7 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
           name: String(req.body.name || '').trim(),
           objective: String(req.body.objective || '').trim(),
           ownerId: String(req.body.ownerId || req.auth!.user.id),
-          departmentId: String(req.body.departmentId || req.auth!.user.departmentId),
+          departmentId: targetDepartmentId,
           memberIds: [String(req.body.ownerId || req.auth!.user.id)],
           startDate: String(req.body.startDate || todayIso()),
           endDate: String(req.body.endDate || todayIso()),
@@ -990,25 +1133,50 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
         res.status(404).json({ error: '未找到项目' });
         return;
       }
+      if (!security.canManageProject(req.auth!, prj)) {
+        security.denyWithAudit(res, req.auth!, {
+          entityType: 'Project',
+          entityId: prj.id,
+          action: '越权变更跨部门项目状态被拦截',
+          detail: `${req.auth!.user.name}（${req.auth!.role.name}）尝试修改跨部门项目 ${prj.id}（所属 ${prj.departmentId}）状态，服务端返回 403。`,
+          message: '数据权限不足：无权修改其他部门的项目状态',
+        });
+        return;
+      }
       const updated: Project = { ...prj, status: req.body.status };
       db.upsertProject(updated);
+      security.recordAudit({
+        actorType: 'human',
+        actorId: req.auth!.user.id,
+        actorName: req.auth!.user.name,
+        category: '任务编辑',
+        entityType: 'Project',
+        entityId: prj.id,
+        action: '更新项目状态',
+        result: '成功',
+        detail: `${req.auth!.user.name} 将项目 ${prj.id} 状态更新为「${updated.status}」。`,
+      });
       res.json(updated);
     }
   );
 
-  // ---- Smart Assignee Recommendation standalone helper ----
-  router.post('/assignees/recommend', security.requireAuth, (req, res) => {
+  // ---- Smart Assignee Recommendation standalone helper (Scoped to Authorized Department) ----
+  router.post('/assignees/recommend', security.requireAuth, security.requirePermission('workitem:read'), (req, res) => {
+    const isEnterprise = req.auth!.role.code === 'EXECUTIVE';
+    const candidateUsers = isEnterprise
+      ? db.getUsers()
+      : db.getUsers().filter((u) => u.departmentId === req.auth!.user.departmentId);
     const result = recommendAssignees({
       title: String(req.body?.title || ''),
       objective: String(req.body?.objective || ''),
       requiredSkills: Array.isArray(req.body?.requiredSkills) ? req.body.requiredSkills : undefined,
-      departmentId: req.body?.departmentId,
+      departmentId: isEnterprise ? req.body?.departmentId : req.auth!.user.departmentId,
       projectId: req.body?.projectId,
       estimatedEffortPoints: Number(req.body?.estimatedEffortPoints) || 5,
-      users: db.getUsers(),
+      users: candidateUsers,
       departments: db.getDepartments(),
-      projects: db.getProjects(),
-      workItems: db.getWorkItems(),
+      projects: db.getProjects().filter((p) => security.canReadProject(req.auth!, p)),
+      workItems: db.getWorkItems().filter((w) => security.canReadWorkItem(req.auth!, w)),
     });
     res.json(result);
   });

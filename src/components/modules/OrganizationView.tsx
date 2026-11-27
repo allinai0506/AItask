@@ -27,6 +27,7 @@ export function OrganizationView() {
     events,
     currentRole,
     permissions,
+    rbacMatrix,
     navigate,
   } = useAppStore();
 
@@ -149,29 +150,91 @@ export function OrganizationView() {
       )}
 
       {tab === 'rbac' && (
-        <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+        <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-5">
           <div className="text-xs text-slate-600 bg-blue-50/50 border border-blue-200 rounded p-3">
-            <strong>服务端强制鉴权说明：</strong>
-            所有写操作、审批验收、高风险 Agent 启动、连接器/低代码管理及审计查询均由 Express 中间件按内存 Bearer Token 校验角色与部门数据范围，越权请求直接返回 HTTP 403 并记入审计日志（绝非前端隐藏）。
+            <strong>服务端强制鉴权与数据权限隔离说明：</strong>
+            所有读/写接口、Bootstrap 初始化数据、执行控制（暂停/恢复/重试/接管）、审批验收、风险处置、连接器/低代码管理及审计日志均由 Express 服务端按认证会话校验「角色 × 资源 × 操作 × 数据范围」，越权访问一律返回 HTTP 403 并写入只追加审计日志。
           </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {roles.map((r) => (
-              <div key={r.id} className="border border-slate-200 rounded-lg p-4 space-y-2 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-900">{r.name}</span>
-                  <span className="font-mono text-indigo-700">{r.code}</span>
+            {roles.map((r) => {
+              const policy = rbacMatrix.find((m) => m.roleCode === r.code);
+              return (
+                <div key={r.id} className="border border-slate-200 rounded-lg p-4 space-y-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-slate-900">{r.name}</span>
+                    <span className="font-mono text-indigo-700">{r.code}</span>
+                  </div>
+                  <p className="text-slate-600">{r.description}</p>
+                  {policy && (
+                    <div className="text-[11px] text-slate-700 bg-slate-50 border border-slate-200 rounded px-2.5 py-1.5">
+                      数据范围：<span className="font-semibold text-slate-900">{policy.dataScopeLabel}</span>
+                    </div>
+                  )}
+                  <div className="text-[11px] text-slate-500 pt-1">
+                    高风险 Agent 授权：{r.canApproveHighRiskAgent ? '允许' : '禁止 (403)'} ｜ AI 发现立项审批：
+                    {r.canApproveDiscovery ? '允许' : '禁止 (403)'}
+                  </div>
+                  <div className="pt-2 border-t border-slate-100 text-[11px] text-slate-700">
+                    权限范围：{r.permissions.join(' · ')}
+                  </div>
                 </div>
-                <p className="text-slate-600">{r.description}</p>
-                <div className="text-[11px] text-slate-500 pt-1">
-                  高风险 Agent 授权：{r.canApproveHighRiskAgent ? '允许' : '禁止 (403)'} ｜ AI 发现立项审批：
-                  {r.canApproveDiscovery ? '允许' : '禁止 (403)'}
-                </div>
-                <div className="pt-2 border-t border-slate-100 text-[11px] text-slate-700">
-                  权限范围：{r.permissions.join(' · ')}
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
+
+          {rbacMatrix.length > 0 && (
+            <div className="space-y-2">
+              <h2 className="text-sm font-bold text-slate-900">角色 × 资源 × 操作权限矩阵（服务端权威策略）</h2>
+              <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                    <tr>
+                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap">资源域</th>
+                      {rbacMatrix.map((entry) => (
+                        <th key={entry.roleCode} className="py-2.5 px-3 font-semibold min-w-[200px]">
+                          <div>{entry.roleName}</div>
+                          <div className="font-mono text-[10px] text-indigo-700 font-normal">
+                            {entry.roleCode} · {entry.dataScopeLabel}
+                          </div>
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {Object.keys(rbacMatrix[0].resources).map((resourceKey) => (
+                      <tr key={resourceKey} className="align-top hover:bg-slate-50/70">
+                        <td className="py-2.5 px-3 font-mono font-semibold text-slate-800 whitespace-nowrap">
+                          {resourceKey}
+                        </td>
+                        {rbacMatrix.map((entry) => {
+                          const cell = entry.resources[resourceKey];
+                          const hasActions = cell && cell.actions.length > 0;
+                          return (
+                            <td key={`${entry.roleCode}-${resourceKey}`} className="py-2.5 px-3">
+                              {hasActions ? (
+                                <div className="space-y-1">
+                                  <div className="font-mono text-[11px] text-emerald-800 break-words">
+                                    {cell.actions.join(', ')}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500">{cell.scopeRule}</div>
+                                </div>
+                              ) : (
+                                <div className="space-y-0.5">
+                                  <div className="font-semibold text-[11px] text-red-600">禁止 (403)</div>
+                                  <div className="text-[11px] text-slate-400">{cell?.scopeRule || '无权访问'}</div>
+                                </div>
+                              )}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -197,7 +260,7 @@ export function OrganizationView() {
 
           {!permissions.includes('audit:read') ? (
             <div className="bg-amber-50 border border-amber-200 rounded p-4 text-xs text-amber-900">
-              当前角色「{currentRole?.name}」不具备 <code>audit:read</code> 审计查询权限，服务端已隔离审计数据。请切换至部门负责人、集成管理员或企业高管查看。
+              当前角色「{currentRole?.name}」不具备 <code>audit:read</code> 审计查询权限，服务端已隔离审计数据。请使用具备审计权限的账号（部门负责人、集成管理员或企业高管）重新登录查看。
             </div>
           ) : (
             <div className="overflow-x-auto max-h-[560px] overflow-y-auto">

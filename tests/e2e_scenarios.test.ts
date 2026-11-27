@@ -311,7 +311,7 @@ describe('E2E Enterprise Scenarios (7 End-to-End Business Loops)', () => {
   });
 
   it('Scenario 1: Meeting minutes upload -> multi-task extraction -> incomplete 7-element blocked -> human completion -> formal WorkItem in SQLite', async () => {
-    const upload = await apiReq(baseUrl, 'POST', '/api/signals/upload-minutes', leadToken, {
+    const upload = await apiReq(baseUrl, 'POST', '/api/signals/upload-minutes', execToken, {
       fileName: 'Q4_华东大客户交付周会纪要.md',
       sourceSystem: '腾讯会议',
       title: '华东大客户 Q4 交付周会纪要',
@@ -327,7 +327,7 @@ describe('E2E Enterprise Scenarios (7 End-to-End Business Loops)', () => {
 
     // Draft 0 is missing acceptanceCriteria -> converting without completing MUST fail with HTTP 400
     const draft0 = analysis.extractedDrafts[0];
-    const blockedConvert = await apiReq(baseUrl, 'POST', `/api/signals/${signal.id}/convert`, leadToken, {
+    const blockedConvert = await apiReq(baseUrl, 'POST', `/api/signals/${signal.id}/convert`, execToken, {
       draft: draft0,
       projectId: draft0.projectId,
     });
@@ -339,7 +339,7 @@ describe('E2E Enterprise Scenarios (7 End-to-End Business Loops)', () => {
       ...draft0,
       acceptanceCriteria: '5000 条单据异步导出 P99 耗时 < 8 秒，错误率 0%，财务金额零分差',
     };
-    const okConvert = await apiReq(baseUrl, 'POST', `/api/signals/${signal.id}/convert`, leadToken, {
+    const okConvert = await apiReq(baseUrl, 'POST', `/api/signals/${signal.id}/convert`, execToken, {
       draft: completedDraft,
       projectId: 'PRJ-101',
     });
@@ -360,7 +360,7 @@ describe('E2E Enterprise Scenarios (7 End-to-End Business Loops)', () => {
       baseUrl,
       'POST',
       `/api/workitems/${createdWorkItemId}/recommend-assignees`,
-      leadToken,
+      execToken,
       { requiredSkills: ['高并发接口', '后端开发'] }
     );
     assert.equal(matchRes.status, 200);
@@ -368,7 +368,7 @@ describe('E2E Enterprise Scenarios (7 End-to-End Business Loops)', () => {
     assert.ok(matchRes.data.recommendedUserId);
 
     // 2. Dynamic DAG decomposition via TaskSchedulingSkill
-    const planRes = await apiReq(baseUrl, 'POST', `/api/workitems/${createdWorkItemId}/plan`, leadToken);
+    const planRes = await apiReq(baseUrl, 'POST', `/api/workitems/${createdWorkItemId}/plan`, execToken);
     assert.equal(planRes.status, 200);
     const planNodes = planRes.data.planNodes as Array<{ id: string; executionMode: string; prerequisites: string[] }>;
     assert.equal(planNodes.length, 4);
@@ -377,7 +377,7 @@ describe('E2E Enterprise Scenarios (7 End-to-End Business Loops)', () => {
     assert.ok(planNodes.some((n) => n.executionMode === 'conditional'));
 
     // 3. Human approves edited plan & starts execution
-    const startRes = await apiReq(baseUrl, 'POST', '/api/executions/start', leadToken, {
+    const startRes = await apiReq(baseUrl, 'POST', '/api/executions/start', execToken, {
       workItemId: createdWorkItemId,
       agentId: 'agt-exec',
       plan: planRes.data,
@@ -388,7 +388,7 @@ describe('E2E Enterprise Scenarios (7 End-to-End Business Loops)', () => {
     // 4. Advance all DAG steps until 待验收 (with deliverable artifacts generated)
     let currentExec = startRes.data as { status: string; deliverableArtifacts?: unknown[] };
     for (let i = 0; i < 6 && currentExec.status !== '待验收'; i++) {
-      const adv = await apiReq(baseUrl, 'POST', `/api/executions/${execId}/advance`, leadToken);
+      const adv = await apiReq(baseUrl, 'POST', `/api/executions/${execId}/advance`, execToken);
       assert.equal(adv.status, 200);
       currentExec = adv.data as { status: string; deliverableArtifacts?: unknown[] };
     }
@@ -396,7 +396,7 @@ describe('E2E Enterprise Scenarios (7 End-to-End Business Loops)', () => {
     assert.ok((currentExec.deliverableArtifacts || []).length >= 1);
 
     // 5. Human final acceptance -> WorkItem transitions to 已完成
-    const acceptRes = await apiReq(baseUrl, 'POST', `/api/workitems/${createdWorkItemId}/accept`, leadToken, {
+    const acceptRes = await apiReq(baseUrl, 'POST', `/api/workitems/${createdWorkItemId}/accept`, execToken, {
       approved: true,
       note: '已复核压测报告与财务对账签字单，准予验收闭环。',
     });
@@ -405,7 +405,7 @@ describe('E2E Enterprise Scenarios (7 End-to-End Business Loops)', () => {
   });
 
   it('Scenario 3: Failure injection -> Automated 7-class risk scan & reminders -> AI dynamic replanning -> recovery', async () => {
-    // Create a clean work item to test failure + replanning loop
+    // Create a clean work item inside usr-zhou's own department project (PRJ-102, dept-sales)
     const wiRes = await apiReq(baseUrl, 'POST', '/api/workitems', leadToken, {
       title: 'SAP 供应商对账单自动拉取接口重构',
       objective: '通过 SAP OData 接口自动拉取应付账单并落库校验',
@@ -414,7 +414,7 @@ describe('E2E Enterprise Scenarios (7 End-to-End Business Loops)', () => {
       dueDate: shiftDate(4),
       priority: 'P1',
       acceptanceCriteria: '接口稳定拉取 1000 条单据无超时且账目一致',
-      projectId: 'PRJ-101',
+      projectId: 'PRJ-102',
     });
     assert.equal(wiRes.status, 201);
     const wiId = String(wiRes.data.id);

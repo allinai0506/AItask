@@ -12,7 +12,7 @@ import {
 import { HAFlowDatabase } from '../db/database';
 import { nowTimestamp, todayIso } from '../db/seedBootstrap';
 import { EnterpriseLLMClient } from '../llm/llmClient';
-import { SecurityService } from '../security/auditAndRbac';
+import { AuthContext, SecurityService } from '../security/auditAndRbac';
 
 const VALID_CATEGORIES: WorkDiscovery['category'][] = [
   '潜在专项项目',
@@ -286,12 +286,30 @@ export class WorkDiscoveryEngine {
    * Pure deterministic analysis of real SQLite signals, work items, and task dependencies.
    * Produces factual multi-source correlations, recurring issue clusters, and dependency chains.
    */
-  public analyzeRealDatabase(): DiscoveryGraphAnalysis {
-    const signals = this.db.getSignals();
-    const workItems = this.db.getWorkItems();
-    const dependencies = this.db.getDependencies();
-    const projects = this.db.getProjects();
-    const executions = this.db.getExecutions();
+  public analyzeRealDatabase(authCtx?: AuthContext): DiscoveryGraphAnalysis {
+    const allSignals = this.db.getSignals();
+    const allWorkItems = this.db.getWorkItems();
+    const allDependencies = this.db.getDependencies();
+    const allProjects = this.db.getProjects();
+    const allExecutions = this.db.getExecutions();
+    const allUsers = this.db.getUsers();
+    const isEnterprise = !authCtx || authCtx.role.code === 'EXECUTIVE';
+    const workItems = isEnterprise
+      ? allWorkItems
+      : allWorkItems.filter((w) => this.security.canReadWorkItem(authCtx!, w));
+    const wiIds = new Set(workItems.map((w) => w.id));
+    const projects = isEnterprise
+      ? allProjects
+      : allProjects.filter((p) => this.security.canReadProject(authCtx!, p));
+    const signals = isEnterprise
+      ? allSignals
+      : allSignals.filter((s) => this.security.canReadSignal(authCtx!, s, allUsers, allWorkItems, allProjects));
+    const dependencies = isEnterprise
+      ? allDependencies
+      : allDependencies.filter((d) => wiIds.has(d.fromWorkItemId) && wiIds.has(d.toWorkItemId));
+    const executions = isEnterprise
+      ? allExecutions
+      : allExecutions.filter((e) => wiIds.has(e.workItemId));
     const today = todayIso();
 
     const sigTokens = new Map<string, Set<string>>();
@@ -755,18 +773,33 @@ export class WorkDiscoveryEngine {
    */
   public async synthesizeDiscoveriesWithLLM(
     actorId: string,
-    actorName: string
+    actorName: string,
+    authCtx?: AuthContext
   ): Promise<DiscoverySynthesisResult> {
-    const signals = this.db.getSignals();
-    const workItems = this.db.getWorkItems();
-    const dependencies = this.db.getDependencies();
-    const projects = this.db.getProjects();
+    const allSignals = this.db.getSignals();
+    const allWorkItems = this.db.getWorkItems();
+    const allDependencies = this.db.getDependencies();
+    const allProjects = this.db.getProjects();
     const evidenceList = this.db.getEvidence();
     const existingDiscoveries = this.db.getDiscoveries();
     const users = this.db.getUsers();
     const roles = this.db.getRoles();
+    const isEnterprise = !authCtx || authCtx.role.code === 'EXECUTIVE';
+    const workItems = isEnterprise
+      ? allWorkItems
+      : allWorkItems.filter((w) => this.security.canReadWorkItem(authCtx!, w));
+    const wiIds = new Set(workItems.map((w) => w.id));
+    const projects = isEnterprise
+      ? allProjects
+      : allProjects.filter((p) => this.security.canReadProject(authCtx!, p));
+    const signals = isEnterprise
+      ? allSignals
+      : allSignals.filter((s) => this.security.canReadSignal(authCtx!, s, users, allWorkItems, allProjects));
+    const dependencies = isEnterprise
+      ? allDependencies
+      : allDependencies.filter((d) => wiIds.has(d.fromWorkItemId) && wiIds.has(d.toWorkItemId));
 
-    const dbAnalysis = this.analyzeRealDatabase();
+    const dbAnalysis = this.analyzeRealDatabase(authCtx);
 
     const signalsMap = new Map(signals.map((s) => [s.id, s]));
     const workItemsMap = new Map(workItems.map((w) => [w.id, w]));

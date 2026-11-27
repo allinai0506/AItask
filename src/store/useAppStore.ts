@@ -86,6 +86,14 @@ export interface AuthRuntimeStatus {
   }>;
 }
 
+export interface RoleMatrixEntry {
+  roleCode: string;
+  roleName: string;
+  dataScope: string;
+  dataScopeLabel: string;
+  resources: Record<string, { actions: string[]; scopeRule: string }>;
+}
+
 interface BootstrapPayload {
   organization: Organization;
   departments: Department[];
@@ -111,6 +119,7 @@ interface BootstrapPayload {
   currentUser: User;
   currentRole: Role;
   permissions: string[];
+  rbacMatrix?: RoleMatrixEntry[];
 }
 
 export interface AppState {
@@ -122,6 +131,7 @@ export interface AppState {
   currentUserId: string;
   currentRole: Role | null;
   permissions: string[];
+  rbacMatrix: RoleMatrixEntry[];
   isBootstrapping: boolean;
   busyAction: string | null;
   llmStatus: LLMStatusInfo | null;
@@ -306,6 +316,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   currentUserId: '',
   currentRole: null,
   permissions: [],
+  rbacMatrix: [],
   isBootstrapping: true,
   busyAction: null,
   llmStatus: null,
@@ -501,6 +512,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       currentUserId: data.currentUser.id,
       currentRole: data.currentRole,
       permissions: data.permissions,
+      rbacMatrix: data.rbacMatrix || [],
       selectedSignalId:
         state.selectedSignalId && data.signals.some((s) => s.id === state.selectedSignalId)
           ? state.selectedSignalId

@@ -40,16 +40,23 @@ export class AutomatedRiskMonitor {
     cooldownMinutes?: number;
     actorId?: string;
     actorName?: string;
+    allowedDepartmentIds?: string[] | null;
   }): Promise<RiskScanSummary> {
     const today = getTodayStr();
     const soonDate = addDaysStr(2, today);
     const ts = nowTimestamp();
-    const workItems = this.db.getWorkItems();
+    const allWorkItems = this.db.getWorkItems();
+    const allowedDepts = params?.allowedDepartmentIds ? new Set(params.allowedDepartmentIds) : null;
+    const workItems = allowedDepts
+      ? allWorkItems.filter((w) => allowedDepts.has(w.departmentId))
+      : allWorkItems;
+    const scopedWorkItemIds = new Set(workItems.map((w) => w.id));
     const dependencies = this.db.getDependencies();
     const executions = this.db.getExecutions();
     const approvals = this.db.getApprovals();
     const evidence = this.db.getEvidence();
-    const users = this.db.getUsers();
+    const allUsers = this.db.getUsers();
+    const users = allowedDepts ? allUsers.filter((u) => allowedDepts.has(u.departmentId)) : allUsers;
     const existingRisks = this.db.getRiskAlerts();
 
     const newlyDetected: RiskAlert[] = [];
@@ -217,14 +224,16 @@ export class AutomatedRiskMonitor {
     // 8. Real Automated Follow-Up & Auto-Escalation through Notification Connector
     if (params?.autoRemind) {
       const cooldownMinutes = params.cooldownMinutes ?? DEFAULT_COOLDOWN_MINUTES;
-      const activeRisks = this.db.getRiskAlerts().filter((r) => r.status !== '已缓解');
+      const activeRisks = this.db
+        .getRiskAlerts()
+        .filter((r) => r.status !== '已缓解' && (!allowedDepts || scopedWorkItemIds.has(r.workItemId)));
       const actorId = params.actorId || 'agt-followup';
       const actorName = params.actorName || 'FlowPilot · 自动跟进闭环';
 
       for (const risk of activeRisks) {
         const wi = workItems.find((w) => w.id === risk.workItemId);
-        const owner = this.resolveOwnerRecipient(wi, users);
-        const escalationTarget = this.resolveEscalationRecipient(wi, owner, users);
+        const owner = this.resolveOwnerRecipient(wi, allUsers);
+        const escalationTarget = this.resolveEscalationRecipient(wi, owner, allUsers);
 
         let updatedRisk = risk;
         let deliveredAny = false;
@@ -286,7 +295,9 @@ export class AutomatedRiskMonitor {
       }
     }
 
-    const totalActive = this.db.getRiskAlerts().filter((r) => r.status !== '已缓解').length;
+    const totalActive = this.db
+      .getRiskAlerts()
+      .filter((r) => r.status !== '已缓解' && (!allowedDepts || scopedWorkItemIds.has(r.workItemId))).length;
     const deliveredCount = notificationsDispatched.filter((n) => n.deliveryStatus === '发送成功').length;
     const pendingConfigCount = notificationsDispatched.filter((n) => n.deliveryStatus === '待配置连接器').length;
     const failedCount = notificationsDispatched.filter((n) => n.deliveryStatus === '发送失败').length;
@@ -333,16 +344,13 @@ export class AutomatedRiskMonitor {
     const wi = this.db.getWorkItems().find((w) => w.id === risk.workItemId);
     const users = this.db.getUsers();
 
-    // Server-side object-level authorization for mutating risk interventions
-    if (
-      params.actorAuth &&
-      wi &&
-      ['重新分配', '人工接管', 'Agent重试', '暂停执行', '补齐标准'].includes(params.actionType)
-    ) {
-      const allowed =
-        this.security.canModifyWorkItem(params.actorAuth, wi.ownerId, wi.assigneeId, wi.departmentId) ||
-        params.actorAuth.role.code === 'INTEGRATION_ADMIN';
-      if (!allowed) {
+    // Server-side object-level authorization for ALL risk disposal actions
+    if (params.actorAuth) {
+      const hasRiskPerm = this.security.hasPermission(params.actorAuth, 'risk:manage');
+      const withinScope = wi
+        ? this.security.canManageDepartment(params.actorAuth, wi.departmentId)
+        : params.actorAuth.role.code === 'EXECUTIVE';
+      if (!hasRiskPerm || !withinScope) {
         this.security.recordAudit({
           actorType: 'human',
           actorId: params.actorId,
@@ -350,11 +358,11 @@ export class AutomatedRiskMonitor {
           category: '权限变更',
           entityType: 'Risk',
           entityId: risk.id,
-          action: `风险干预越权拦截 (${params.actionType})`,
+          action: `风险处置越权拦截 (${params.actionType})`,
           result: '拒绝',
-          detail: `${params.actorName} 无权对跨部门或非本人负责的任务 ${wi.id} 执行「${params.actionType}」。`,
+          detail: `${params.actorName}（${params.actorAuth.role.name}）无权对任务 ${risk.workItemId} 执行「${params.actionType}」风险处置，服务端已返回 403。`,
         });
-        throw new Error(`权限不足：无权对任务 ${wi.id} 执行「${params.actionType}」风险干预操作`);
+        throw new Error(`权限不足：当前角色无权对任务 ${risk.workItemId} 执行「${params.actionType}」风险处置操作`);
       }
     }
 
