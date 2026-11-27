@@ -522,14 +522,25 @@ export function AgentsView() {
               {activeExec.steps.map((st) => (
                 <div
                   key={st.id}
-                  className="border border-slate-200 rounded-md p-3 flex items-start justify-between gap-3 text-xs"
+                  className={`border rounded-md p-3 flex items-start justify-between gap-3 text-xs ${
+                    st.status === '已阻断'
+                      ? 'border-rose-200 bg-rose-50/40'
+                      : st.status === '已跳过'
+                        ? 'border-slate-200 bg-slate-50/50'
+                        : 'border-slate-200'
+                  }`}
                 >
                   <div className="space-y-1 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-slate-400">#{st.stepOrder}</span>
+                      <span className="font-mono text-slate-400">
+                        {st.planNodeId || `#${st.stepOrder}`}
+                      </span>
                       <span className="font-semibold text-slate-900">{st.title}</span>
                       {st.executionMode && (
                         <span className="font-mono text-[10px] text-indigo-600">{st.executionMode}</span>
+                      )}
+                      {typeof st.topoLevel === 'number' && (
+                        <span className="font-mono text-[10px] text-slate-500">L{st.topoLevel}</span>
                       )}
                       {st.toolName && (
                         <span className="font-mono text-[10px] text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">
@@ -542,21 +553,36 @@ export function AgentsView() {
                         </span>
                       )}
                     </div>
+                    {((st.dependsOnStepIds && st.dependsOnStepIds.length > 0) || st.conditionExpr) && (
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[10px] text-slate-500">
+                        {st.dependsOnStepIds && st.dependsOnStepIds.length > 0 && (
+                          <span>前置依赖：{st.dependsOnStepIds.join(', ')}</span>
+                        )}
+                        {st.conditionExpr && <span>条件：{st.conditionExpr}</span>}
+                      </div>
+                    )}
                     <p className="text-slate-600">{st.logDetail}</p>
+                    {st.blockedByStepIds && st.blockedByStepIds.length > 0 && (
+                      <p className="text-rose-700 font-mono text-[11px]">
+                        依赖阻断来源：{st.blockedByStepIds.join('、')}
+                      </p>
+                    )}
                     {st.outputSnippet && (
                       <p
                         className={`font-mono text-[11px] ${
-                          st.status === '失败'
+                          st.status === '失败' || st.status === '已阻断'
                             ? 'text-red-700'
                             : st.status === '等待执行器'
                               ? 'text-amber-700'
-                              : 'text-emerald-700'
+                              : st.status === '已跳过'
+                                ? 'text-slate-500'
+                                : 'text-emerald-700'
                         }`}
                       >
                         {st.outputSnippet}
                       </p>
                     )}
-                    {st.errorMessage && (
+                    {st.errorMessage && st.status !== '已阻断' && (
                       <p className="text-red-700 font-mono text-[11px]">
                         [{st.errorCode || 'ERROR'}] {st.errorMessage}
                       </p>
@@ -593,11 +619,13 @@ export function AgentsView() {
                           ? 'text-emerald-700 font-semibold'
                           : st.status === '失败'
                             ? 'text-red-600 font-semibold'
-                            : st.status === '等待执行器' || st.status === '待审批'
-                              ? 'text-amber-700 font-semibold'
-                              : st.status === '执行中'
-                                ? 'text-blue-600 font-semibold'
-                                : 'text-slate-400'
+                            : st.status === '已阻断'
+                              ? 'text-rose-700 font-semibold'
+                              : st.status === '等待执行器' || st.status === '待审批'
+                                ? 'text-amber-700 font-semibold'
+                                : st.status === '执行中'
+                                  ? 'text-blue-600 font-semibold'
+                                  : 'text-slate-400'
                       }
                     >
                       {st.status}

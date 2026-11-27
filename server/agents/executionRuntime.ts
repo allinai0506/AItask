@@ -22,6 +22,19 @@ import {
 } from '../skills/sevenElements';
 import { DynamicPlanOutput, TaskSchedulingSkill } from '../skills/taskSchedulingSkill';
 import {
+  evaluateDagConditionExpression,
+  UnsafeConditionExpressionError,
+} from './dagConditionParser';
+import {
+  computeDagProgress,
+  propagateConditionalSkips,
+  propagateFailureBlocking,
+  selectNextDagReadyBatch,
+  unblockRecoveredSteps,
+  validateExecutionPlanDag,
+  validateExecutionStepsDag,
+} from './dagScheduler';
+import {
   SandboxedToolExecutor,
   ToolAdapterDefinition,
 } from './toolExecutor';
@@ -38,19 +51,9 @@ const VALID_TRANSITIONS: Record<WorkItemStatus, WorkItemStatus[]> = {
   已取消: ['待确认', '待开始'],
 };
 
-function getNestedField(obj: Record<string, unknown>, dotPath: string): unknown {
-  const parts = dotPath.split('.').filter(Boolean);
-  let curr: unknown = obj;
-  for (const part of parts) {
-    if (curr === null || curr === undefined || typeof curr !== 'object') return undefined;
-    curr = (curr as Record<string, unknown>)[part];
-  }
-  return curr;
-}
-
 /**
  * Deterministic safe condition evaluator for conditional DAG steps.
- * NEVER uses eval() or new Function().
+ * Delegates to the zero-eval recursive-descent AST parser in dagConditionParser.ts.
  */
 export function evaluateStepCondition(
   expr: string | undefined,
@@ -59,123 +62,8 @@ export function evaluateStepCondition(
   runtimeState: Record<string, unknown>,
   dependsOnStepIds: string[] = []
 ): { matched: boolean; reason: string } {
-  const trimmed = String(expr || '').trim();
-  if (!trimmed) {
-    return { matched: true, reason: '无额外条件约束，默认满足' };
-  }
-
-  const stepMap: Record<string, unknown> = {};
-  const stepOutputs = (runtimeState.stepOutputs as Record<string, unknown>) || {};
-  for (const s of steps) {
-    const entry = {
-      id: s.id,
-      planNodeId: s.planNodeId,
-      status: s.status,
-      ok: s.status === '已完成',
-      errorCode: s.errorCode || null,
-      output: s.toolOutput || stepOutputs[s.planNodeId || s.id] || {},
-    };
-    stepMap[s.id] = entry;
-    if (s.planNodeId) stepMap[s.planNodeId] = entry;
-  }
-
-  const evalData: Record<string, unknown> = {
-    workItem: {
-      id: workItem.id,
-      status: workItem.status,
-      priority: workItem.priority,
-      projectId: workItem.projectId,
-      departmentId: workItem.departmentId,
-      effortPoints: workItem.effortPoints,
-    },
-    steps: stepMap,
-    stepOutputs,
-  };
-
-  const clauses = trimmed
-    .split(/&&|且/)
-    .map((c) => c.trim())
-    .filter(Boolean);
-
-  const structuredPattern = /^([a-zA-Z0-9_.\-]+)\s*(==|!=|>=|<=|>|<)\s*(.+)$/;
-  const evaluations: { clause: string; ok: boolean; detail: string }[] = [];
-
-  for (const clause of clauses) {
-    const match = structuredPattern.exec(clause);
-    if (match) {
-      const [, fieldPath, op, rawRight] = match;
-      const actual = getNestedField(evalData, fieldPath);
-      const rightClean = rawRight.trim().replace(/^['"]|['"]$/g, '');
-      const rightVal: unknown =
-        rightClean === 'true'
-          ? true
-          : rightClean === 'false'
-            ? false
-            : rightClean === 'null'
-              ? null
-              : !Number.isNaN(Number(rightClean)) && rightClean !== ''
-                ? Number(rightClean)
-                : rightClean;
-
-      let ok = false;
-      switch (op) {
-        case '==':
-          ok = actual === rightVal || String(actual) === String(rightVal);
-          break;
-        case '!=':
-          ok = actual !== rightVal && String(actual) !== String(rightVal);
-          break;
-        case '>':
-          ok = Number(actual) > Number(rightVal);
-          break;
-        case '>=':
-          ok = Number(actual) >= Number(rightVal);
-          break;
-        case '<':
-          ok = Number(actual) < Number(rightVal);
-          break;
-        case '<=':
-          ok = Number(actual) <= Number(rightVal);
-          break;
-      }
-      evaluations.push({
-        clause,
-        ok,
-        detail: `${fieldPath}(实际=${JSON.stringify(actual)}) ${op} ${JSON.stringify(rightVal)} => ${ok}`,
-      });
-      continue;
-    }
-
-    // Prerequisite-referenced descriptive condition (e.g. "STEP-2A 错误率 == 0%")
-    const referencedSteps = steps.filter(
-      (s) =>
-        (s.planNodeId && clause.includes(s.planNodeId)) ||
-        clause.includes(s.id) ||
-        dependsOnStepIds.includes(s.planNodeId || '') ||
-        dependsOnStepIds.includes(s.id)
-    );
-    if (referencedSteps.length > 0) {
-      const allSucceeded = referencedSteps.every((s) => s.status === '已完成' && !s.errorCode);
-      evaluations.push({
-        clause,
-        ok: allSucceeded,
-        detail: `关联前置节点 [${referencedSteps.map((s) => `${s.planNodeId || s.id}:${s.status}`).join(', ')}] 核验 => ${allSucceeded}`,
-      });
-    } else {
-      const allDone = steps.filter((s) => s.status === '失败').length === 0;
-      evaluations.push({
-        clause,
-        ok: allDone,
-        detail: `前序步骤无失败记录 => ${allDone}`,
-      });
-    }
-  }
-
-  const matched = evaluations.every((e) => e.ok);
-  return {
-    matched,
-    reason: evaluations.map((e) => e.detail).join('；'),
-  };
+  const res = evaluateDagConditionExpression(expr, steps, workItem, runtimeState, dependsOnStepIds);
+  return { matched: res.matched, reason: res.reason };
 }
 
 export class ExecutionRuntimeAndMasterAgent {
@@ -249,11 +137,15 @@ export class ExecutionRuntimeAndMasterAgent {
         runtimeState.inFlightStepIds = [];
         runtimeState.lastRecoveredAt = ts;
 
+        const progress = computeDagProgress(recoveredSteps);
+        const nextReady = selectNextDagReadyBatch(recoveredSteps);
         const nextRecoveredCount = (exec.recoveredCount || 0) + 1;
         const updated: Execution = {
           ...exec,
+          progressPercent: progress.progressPercent,
+          currentStepTitle: nextReady[0]?.title || exec.currentStepTitle,
           steps: recoveredSteps,
-          runtimeState,
+          runtimeState: { ...runtimeState, dagProgress: progress },
           lastHeartbeatAt: ts,
           recoveredCount: nextRecoveredCount,
           humanInterventions: [
@@ -354,21 +246,30 @@ export class ExecutionRuntimeAndMasterAgent {
       throw new Error('执行计划不包含任何步骤节点，无法启动执行');
     }
 
+    // Strict DAG topological validation: reject cycles, missing prerequisites, self-loops, duplicate IDs, and unsafe condition expressions
+    const dagCheck = validateExecutionPlanDag(nodes);
+    if (!dagCheck.valid) {
+      throw new Error(`执行计划 DAG 拓扑校验失败：${dagCheck.errors.join('；')}`);
+    }
+
     const steps: ExecutionStep[] = nodes.map((node, idx) => {
+      const planNodeId = (node.id || `STEP-${idx + 1}`).trim();
       const toolName = typeof node.toolName === 'string' && node.toolName.trim() ? node.toolName.trim() : undefined;
       const isHighRisk = Boolean(node.isHighRisk) || this.toolExecutor.isHighRiskTool(toolName);
       const requiresApproval = Boolean(node.requiresApproval ?? isHighRisk);
+      const topoLevel = dagCheck.levelByNodeId[planNodeId] ?? 0;
       return {
         id: `${execId}-S${idx + 1}`,
-        planNodeId: node.id || `STEP-${idx + 1}`,
+        planNodeId,
         executionId: execId,
         stepOrder: idx + 1,
+        topoLevel,
         title: node.title,
         executionMode: node.executionMode,
         conditionExpr: node.conditionExpr,
         dependsOnStepIds: Array.isArray(node.prerequisites) ? node.prerequisites : [],
         status: '待执行',
-        timestamp: idx === 0 ? ts : '-',
+        timestamp: topoLevel === 0 ? ts : '-',
         durationMs: 0,
         logDetail: `目标：${node.objective}｜输入：${node.inputs}｜预期产出：${node.expectedOutputs}`,
         isHighRisk,
@@ -388,6 +289,9 @@ export class ExecutionRuntimeAndMasterAgent {
       };
     });
 
+    const initialReady = selectNextDagReadyBatch(steps);
+    const initialProgress = computeDagProgress(steps);
+
     const execution: Execution = {
       id: execId,
       workItemId: wi.id,
@@ -402,8 +306,8 @@ export class ExecutionRuntimeAndMasterAgent {
       startedAt: ts,
       lastHeartbeatAt: ts,
       recoveredCount: 0,
-      progressPercent: 0,
-      currentStepTitle: steps[0].title,
+      progressPercent: initialProgress.progressPercent,
+      currentStepTitle: initialReady[0]?.title || steps[0].title,
       steps,
       deliverableArtifacts: [],
       retryCount: 0,
@@ -411,6 +315,9 @@ export class ExecutionRuntimeAndMasterAgent {
       runtimeState: {
         stepOutputs: {},
         inFlightStepIds: [],
+        topologicalOrder: dagCheck.topologicalOrder,
+        entryNodeIds: dagCheck.entryNodeIds,
+        dagProgress: initialProgress,
         createdAt: ts,
       },
       humanInterventions: [
@@ -419,7 +326,7 @@ export class ExecutionRuntimeAndMasterAgent {
           timestamp: ts,
           userId: params.actorId,
           action: '审核批准动态拆解计划并授权启动',
-          note: `已核验 ${nodes.length} 步 DAG 计划并授权 ${agent.name} 进入持久化执行队列。`,
+          note: `已通过 DAG 拓扑与依赖环校验（${nodes.length} 节点，入口：${dagCheck.entryNodeIds.join('、')}）并授权 ${agent.name} 进入持久化执行队列。`,
         },
       ],
     };
@@ -474,33 +381,8 @@ export class ExecutionRuntimeAndMasterAgent {
     return execution;
   }
 
-  private arePrerequisitesSatisfied(step: ExecutionStep, allSteps: ExecutionStep[]): boolean {
-    const deps = step.dependsOnStepIds || [];
-    if (deps.length === 0) {
-      // If no explicit prerequisites on a serial step after index 0, require prior step done when prior step has no parallel batching
-      return true;
-    }
-    for (const depRef of deps) {
-      const target = allSteps.find((s) => s.planNodeId === depRef || s.id === depRef);
-      if (!target) continue;
-      if (target.status !== '已完成' && target.status !== '已跳过') {
-        return false;
-      }
-    }
-    return true;
-  }
-
   private selectNextReadyBatch(steps: ExecutionStep[]): ExecutionStep[] {
-    const candidates = steps.filter(
-      (s) => (s.status === '待执行' || s.status === '执行中') && this.arePrerequisitesSatisfied(s, steps)
-    );
-    if (candidates.length === 0) return [];
-
-    const first = candidates[0];
-    if (first.executionMode === 'parallel') {
-      return candidates.filter((c) => c.executionMode === 'parallel');
-    }
-    return [first];
+    return selectNextDagReadyBatch(steps);
   }
 
   public async advanceExecutionStep(
@@ -530,17 +412,22 @@ export class ExecutionRuntimeAndMasterAgent {
 
     const agent = this.db.getAgents().find((a) => a.id === exec.agentId);
     const ts = nowTimestamp();
-    const steps = exec.steps.map((s) => ({ ...s }));
+    let steps = exec.steps.map((s) => ({ ...s }));
     const runtimeState: Record<string, unknown> = {
       ...(exec.runtimeState || {}),
       stepOutputs: { ...((exec.runtimeState?.stepOutputs as Record<string, unknown>) || {}) },
     };
 
+    // First cascade any downstream conditional skips whose ALL prerequisites were already skipped
+    steps = propagateConditionalSkips(steps, ts).steps;
+
     const readyBatch = this.selectNextReadyBatch(steps);
     if (readyBatch.length === 0) {
-      // Check if everything is already done
-      const allDoneCheck = steps.every((s) => s.status === '已完成' || s.status === '已跳过');
-      if (!allDoneCheck) {
+      const progressNow = computeDagProgress(steps);
+      if (!progressNow.allTerminalSuccess) {
+        if (progressNow.failed > 0 || progressNow.blocked > 0) {
+          throw new Error('当前 DAG 存在失败节点及其依赖阻断的下游节点，请先重试或触发 AI 动态重规划');
+        }
         throw new Error('当前没有前置依赖已满足的可执行步骤，请检查依赖状态或执行重规划');
       }
     }
@@ -552,15 +439,65 @@ export class ExecutionRuntimeAndMasterAgent {
       if (idx === -1) continue;
       const step = steps[idx];
 
-      // 1a. Conditional branch deterministic evaluation
+      // Strict idempotency guard: NEVER re-execute a completed, skipped, or blocked node
+      if (step.status === '已完成' || step.status === '已跳过' || step.status === '已阻断') {
+        continue;
+      }
+
+      // 1a. Conditional branch safe AST evaluation (ZERO eval / Function)
       if (step.executionMode === 'conditional' && step.conditionExpr) {
-        const cond = evaluateStepCondition(
-          step.conditionExpr,
-          steps,
-          wi,
-          runtimeState,
-          step.dependsOnStepIds || []
-        );
+        let cond: { matched: boolean; reason: string };
+        try {
+          cond = evaluateStepCondition(
+            step.conditionExpr,
+            steps,
+            wi,
+            runtimeState,
+            step.dependsOnStepIds || []
+          );
+        } catch (err) {
+          const errCode =
+            err instanceof UnsafeConditionExpressionError ? err.code : 'UNSAFE_CONDITION_EXPRESSION';
+          const errMsg = err instanceof Error ? err.message : '条件表达式解析失败';
+          steps[idx] = {
+            ...step,
+            status: '失败',
+            timestamp: ts,
+            completedAt: ts,
+            errorCode: errCode,
+            errorMessage: errMsg,
+            outputSnippet: errMsg,
+            logDetail: `${step.logDetail}｜[安全条件解析拦截] ${errMsg}`,
+          };
+          const propagated = propagateFailureBlocking(steps, ts);
+          steps = propagated.steps;
+          const progress = computeDagProgress(steps);
+          const failedExec: Execution = {
+            ...exec,
+            status: '失败',
+            progressPercent: progress.progressPercent,
+            failureReason: `[${errCode}] ${errMsg}`,
+            currentStepTitle: `条件表达式安全拦截：${step.title}`,
+            steps,
+            runtimeState: { ...runtimeState, dagProgress: progress },
+            lastHeartbeatAt: ts,
+          };
+          this.db.upsertExecution(failedExec);
+          this.db.upsertWorkItem({ ...wi, status: '阻塞', lastUpdatedAt: ts });
+          this.security.recordAudit({
+            actorType: 'agent',
+            actorId: exec.agentId,
+            actorName: `${agent?.name || 'Agent'} (操作触发:${actorName})`,
+            category: '异常告警',
+            entityType: 'Execution',
+            entityId: exec.id,
+            action: `条件表达式安全拦截 (${errCode})`,
+            result: '拒绝',
+            detail: `步骤「${step.title}」条件表达式未通过安全解析：${errMsg}，已阻断 ${propagated.newlyBlockedStepIds.length} 个下游依赖节点。`,
+          });
+          return failedExec;
+        }
+
         if (!cond.matched) {
           steps[idx] = {
             ...step,
@@ -571,6 +508,8 @@ export class ExecutionRuntimeAndMasterAgent {
             outputSnippet: `条件分支未满足，已跳过执行：${cond.reason}`,
             logDetail: `${step.logDetail}｜条件评估(${step.conditionExpr})：false（${cond.reason}）`,
           };
+          // Cascade-skip downstream nodes whose ALL prerequisites are skipped
+          steps = propagateConditionalSkips(steps, ts).steps;
           continue;
         }
         steps[idx] = {
@@ -614,14 +553,14 @@ export class ExecutionRuntimeAndMasterAgent {
           logDetail: `${step.logDetail}｜[高风险审批拦截] 调用高风险步骤/工具（${step.toolName || '未指定'}）前需具备高风险权限的审批人批准（审批单 ${approvalId}）`,
         };
 
-        const doneCount = steps.filter((s) => s.status === '已完成' || s.status === '已跳过').length;
+        const progress = computeDagProgress(steps);
         const waitingApprovalExec: Execution = {
           ...exec,
           status: '待审批',
-          progressPercent: Math.round((doneCount / Math.max(steps.length, 1)) * 100),
+          progressPercent: progress.progressPercent,
           currentStepTitle: `等待高风险步骤审批：${step.title}`,
           steps,
-          runtimeState,
+          runtimeState: { ...runtimeState, dagProgress: progress },
           lastHeartbeatAt: ts,
         };
         this.db.upsertExecution(waitingApprovalExec);
@@ -749,19 +688,19 @@ export class ExecutionRuntimeAndMasterAgent {
         }
       }
 
-      const doneCount = steps.filter((s) => s.status === '已完成' || s.status === '已跳过').length;
-      const progressPercent = Math.round((doneCount / Math.max(steps.length, 1)) * 100);
-
-      // Handle real failure / timeout / policy block
+      // Handle real failure / timeout / policy block — propagate transitive dependency blocking!
       if (batchFailure) {
+        const propagated = propagateFailureBlocking(steps, doneTs);
+        steps = propagated.steps;
+        const progress = computeDagProgress(steps);
         const failedExec: Execution = {
           ...exec,
           status: '失败',
-          progressPercent,
+          progressPercent: progress.progressPercent,
           failureReason: `[${batchFailure.errorCode || 'ERROR'}] ${batchFailure.reason}`,
           currentStepTitle: `步骤失败：${batchFailure.stepTitle}`,
           steps,
-          runtimeState,
+          runtimeState: { ...runtimeState, dagProgress: progress },
           lastHeartbeatAt: doneTs,
         };
         this.db.upsertExecution(failedExec);
@@ -781,7 +720,7 @@ export class ExecutionRuntimeAndMasterAgent {
           entityId: exec.id,
           action: `步骤执行失败 (${batchFailure.errorCode || 'ERROR'})`,
           result: '失败',
-          detail: `步骤「${batchFailure.stepTitle}」真实执行失败：${batchFailure.reason}。已保留错误详情并支持重试、重规划或人工接管。`,
+          detail: `步骤「${batchFailure.stepTitle}」真实执行失败：${batchFailure.reason}；已自动阻断 ${propagated.newlyBlockedStepIds.length} 个下游依赖节点并支持重试、动态重规划或人工接管。`,
         });
 
         return failedExec;
@@ -789,14 +728,15 @@ export class ExecutionRuntimeAndMasterAgent {
 
       // Handle honest waiting_executor (NO fake success!)
       if (batchWaitingExecutor) {
+        const progress = computeDagProgress(steps);
         const waitingExec: Execution = {
           ...exec,
           status: '等待执行器',
-          progressPercent,
+          progressPercent: progress.progressPercent,
           failureReason: batchWaitingExecutor.reason,
           currentStepTitle: `等待执行器：${batchWaitingExecutor.stepTitle}`,
           steps,
-          runtimeState,
+          runtimeState: { ...runtimeState, dagProgress: progress },
           lastHeartbeatAt: doneTs,
         };
         this.db.upsertExecution(waitingExec);
@@ -817,13 +757,15 @@ export class ExecutionRuntimeAndMasterAgent {
       }
     }
 
-    // 4. Recompute progress & check whether ALL steps genuinely completed / skipped
+    // 4. Recompute DAG progress & check whether ALL steps genuinely reached terminal success/skip
     const finalTs = nowTimestamp();
-    const doneCount = steps.filter((s) => s.status === '已完成' || s.status === '已跳过').length;
-    const allDone = steps.length > 0 && doneCount === steps.length;
-    const progressPercent = Math.round((doneCount / Math.max(steps.length, 1)) * 100);
+    steps = propagateConditionalSkips(steps, finalTs).steps;
+    const progressSummary = computeDagProgress(steps);
+    const allDone = progressSummary.allTerminalSuccess;
+    const progressPercent = progressSummary.progressPercent;
     const nextReady = this.selectNextReadyBatch(steps);
     const latestWi = this.db.getWorkItems().find((w) => w.id === wi.id) || wi;
+    runtimeState.dagProgress = progressSummary;
 
     let resultSummary = exec.resultSummary;
     let deliverableArtifacts = exec.deliverableArtifacts || [];
@@ -977,7 +919,7 @@ export class ExecutionRuntimeAndMasterAgent {
       }
     }
 
-    const steps = exec.steps.map((s) => ({ ...s }));
+    let steps = exec.steps.map((s) => ({ ...s }));
     if (params.approved) {
       steps[stepIdx] = {
         ...step,
@@ -1000,14 +942,18 @@ export class ExecutionRuntimeAndMasterAgent {
         errorMessage: `高风险审批驳回：${note}`,
         logDetail: `${step.logDetail}｜[人工审批驳回 @ ${ts}] ${params.actorName}：${note}`,
       };
+      steps = propagateFailureBlocking(steps, ts).steps;
     }
 
+    const progress = computeDagProgress(steps);
     const updated: Execution = {
       ...exec,
       status: params.approved ? '执行中' : '失败',
+      progressPercent: progress.progressPercent,
       failureReason: params.approved ? undefined : `高风险步骤「${step.title}」审批被驳回：${note}`,
       currentStepTitle: params.approved ? step.title : `高风险审批驳回：${step.title}`,
       steps,
+      runtimeState: { ...(exec.runtimeState || {}), dagProgress: progress },
       lastHeartbeatAt: ts,
       humanInterventions: [
         ...exec.humanInterventions,
@@ -1056,10 +1002,13 @@ export class ExecutionRuntimeAndMasterAgent {
     const ts = nowTimestamp();
     const note = String(params.note || '人工暂停检查');
     const steps = exec.steps.map((s) => (s.status === '执行中' ? { ...s, status: '已暂停' as const } : s));
+    const progress = computeDagProgress(steps);
     const updated: Execution = {
       ...exec,
       status: '已暂停',
+      progressPercent: progress.progressPercent,
       steps,
+      runtimeState: { ...(exec.runtimeState || {}), dagProgress: progress },
       lastHeartbeatAt: ts,
       humanInterventions: [
         ...exec.humanInterventions,
@@ -1101,13 +1050,16 @@ export class ExecutionRuntimeAndMasterAgent {
         ? { ...s, status: '待执行' as const, errorCode: undefined, errorMessage: undefined }
         : s
     );
-    const nextPending = steps.find((s) => s.status === '待执行');
+    const progress = computeDagProgress(steps);
+    const nextReady = this.selectNextReadyBatch(steps);
     const updated: Execution = {
       ...exec,
       status: '执行中',
+      progressPercent: progress.progressPercent,
       failureReason: undefined,
-      currentStepTitle: nextPending?.title || exec.currentStepTitle,
+      currentStepTitle: nextReady[0]?.title || exec.currentStepTitle,
       steps,
+      runtimeState: { ...(exec.runtimeState || {}), dagProgress: progress },
       lastHeartbeatAt: ts,
       humanInterventions: [
         ...exec.humanInterventions,
@@ -1156,7 +1108,7 @@ export class ExecutionRuntimeAndMasterAgent {
     }
 
     const ts = nowTimestamp();
-    const steps = exec.steps.map((s) =>
+    const resetFailedSteps = exec.steps.map((s) =>
       s.status === '失败' || s.status === '等待执行器'
         ? {
             ...s,
@@ -1167,14 +1119,19 @@ export class ExecutionRuntimeAndMasterAgent {
           }
         : s
     );
-    const nextPending = steps.find((s) => s.status === '待执行');
+    // Unblock downstream '已阻断' nodes whose failed ancestors are now being retried, while keeping '已完成' immutable
+    const steps = unblockRecoveredSteps(resetFailedSteps);
+    const progress = computeDagProgress(steps);
+    const nextReady = this.selectNextReadyBatch(steps);
     const updated: Execution = {
       ...exec,
       status: '执行中',
+      progressPercent: progress.progressPercent,
       retryCount: exec.retryCount + 1,
       failureReason: undefined,
-      currentStepTitle: nextPending?.title || exec.currentStepTitle,
+      currentStepTitle: nextReady[0]?.title || exec.currentStepTitle,
       steps,
+      runtimeState: { ...(exec.runtimeState || {}), dagProgress: progress },
       lastHeartbeatAt: ts,
       humanInterventions: [
         ...exec.humanInterventions,
@@ -1183,7 +1140,7 @@ export class ExecutionRuntimeAndMasterAgent {
           timestamp: ts,
           userId: params.actorId,
           action: '触发重试',
-          note: `第 ${exec.retryCount + 1} 次重试，已将失败步骤重新入队等待真实工具执行。`,
+          note: `第 ${exec.retryCount + 1} 次重试，已将失败步骤重新入队并解除其下游依赖阻断（已完成步骤保持不变）。`,
         },
       ],
     };
@@ -1274,11 +1231,15 @@ export class ExecutionRuntimeAndMasterAgent {
     const wi = this.db.getWorkItems().find((w) => w.id === exec.workItemId);
     const ts = nowTimestamp();
 
-    const targetIdx = exec.steps.findIndex(
-      (s) => s.status === '执行中' || s.status === '待执行' || s.status === '等待执行器' || s.status === '待审批'
-    );
-    const steps = exec.steps.map((s, idx) =>
-      idx === targetIdx
+    const readyNow = this.selectNextReadyBatch(exec.steps);
+    const targetStepId =
+      readyNow[0]?.id ||
+      exec.steps.find(
+        (s) => s.status === '执行中' || s.status === '待执行' || s.status === '等待执行器' || s.status === '待审批'
+      )?.id;
+
+    let steps = exec.steps.map((s) =>
+      s.id === targetStepId
         ? {
             ...s,
             status: '失败' as const,
@@ -1289,12 +1250,18 @@ export class ExecutionRuntimeAndMasterAgent {
           }
         : s
     );
+    const propagated = propagateFailureBlocking(steps, ts);
+    steps = propagated.steps;
+    const progress = computeDagProgress(steps);
+
     const updated: Execution = {
       ...exec,
       status: '失败',
+      progressPercent: progress.progressPercent,
       failureReason: reason,
       currentStepTitle: `执行异常中断：${reason}`,
       steps,
+      runtimeState: { ...(exec.runtimeState || {}), dagProgress: progress },
       lastHeartbeatAt: ts,
     };
     this.db.upsertExecution(updated);
@@ -1316,7 +1283,7 @@ export class ExecutionRuntimeAndMasterAgent {
       entityId: exec.id,
       action: '执行步骤失败中断',
       result: '失败',
-      detail: `执行 ${exec.id} 发生异常：${reason}，已将任务 ${exec.workItemId} 置为阻塞并等待重规划或人工接管。`,
+      detail: `执行 ${exec.id} 发生异常：${reason}，已自动阻断 ${propagated.newlyBlockedStepIds.length} 个下游依赖节点，并将任务 ${exec.workItemId} 置为阻塞。`,
     });
 
     return updated;
@@ -1335,19 +1302,44 @@ export class ExecutionRuntimeAndMasterAgent {
       actorName
     );
     const ts = nowTimestamp();
-    const doneSteps = exec.steps.filter((s) => s.status === '已完成');
-    const newSteps: ExecutionStep[] = replan.planNodes.map((n, idx) => {
+    const nextVersion = (exec.replanCount || 0) + 1;
+
+    // Strictly preserve ALL completed & skipped steps verbatim — they will NEVER be re-executed!
+    const preservedSteps = exec.steps.filter((s) => s.status === '已完成' || s.status === '已跳过');
+    const preservedNodeIds = new Set(preservedSteps.map((s) => (s.planNodeId || s.id).trim()));
+
+    // Ensure unique node IDs for newly replanned nodes (never collide with preserved completed nodes)
+    const idRemap = new Map<string, string>();
+    const rawNewNodes = replan.planNodes || [];
+    const seenNewIds = new Set<string>();
+    const normalizedNewNodes = rawNewNodes.map((n, idx) => {
+      const origId = (n.id || `REPLAN-${nextVersion}-${idx + 1}`).trim();
+      let safeId = origId;
+      if (preservedNodeIds.has(safeId) || seenNewIds.has(safeId)) {
+        safeId = `${origId}-R${nextVersion}-${idx + 1}`;
+      }
+      idRemap.set(origId, safeId);
+      seenNewIds.add(safeId);
+      return { ...n, id: safeId };
+    });
+
+    const validAllIds = new Set<string>([...preservedNodeIds, ...seenNewIds]);
+    const newSteps: ExecutionStep[] = normalizedNewNodes.map((n, idx) => {
       const toolName = typeof n.toolName === 'string' && n.toolName.trim() ? n.toolName.trim() : undefined;
       const isHighRisk = Boolean(n.isHighRisk) || this.toolExecutor.isHighRiskTool(toolName);
+      // Remap prerequisites: keep valid references to preserved completed steps or new recovery steps, drop discarded failed IDs
+      const remappedPrereqs = (Array.isArray(n.prerequisites) ? n.prerequisites : [])
+        .map((dep) => idRemap.get(dep) || dep)
+        .filter((dep) => validAllIds.has(dep) && dep !== n.id);
       return {
-        id: `${exec.id}-R${(exec.replanCount || 0) + 1}-${idx + 1}`,
-        planNodeId: n.id || `REPLAN-${idx + 1}`,
+        id: `${exec.id}-R${nextVersion}-${idx + 1}`,
+        planNodeId: n.id,
         executionId: exec.id,
-        stepOrder: doneSteps.length + idx + 1,
+        stepOrder: preservedSteps.length + idx + 1,
         title: `[重规划] ${n.title}`,
         executionMode: n.executionMode,
         conditionExpr: n.conditionExpr,
-        dependsOnStepIds: Array.isArray(n.prerequisites) ? n.prerequisites : [],
+        dependsOnStepIds: remappedPrereqs,
         status: '待执行',
         timestamp: idx === 0 ? ts : '-',
         durationMs: 0,
@@ -1366,18 +1358,36 @@ export class ExecutionRuntimeAndMasterAgent {
       };
     });
 
-    const combinedSteps = [...doneSteps, ...newSteps];
+    const combinedRaw = [...preservedSteps, ...newSteps];
+    const mergedDag = validateExecutionStepsDag(combinedRaw);
+    if (!mergedDag.valid) {
+      throw new Error(`动态重规划生成的 DAG 拓扑校验失败：${mergedDag.errors.join('；')}`);
+    }
+
+    const combinedSteps = combinedRaw.map((s) => ({
+      ...s,
+      topoLevel: mergedDag.levelByNodeId[(s.planNodeId || s.id).trim()] ?? s.topoLevel ?? 0,
+    }));
+
+    const progress = computeDagProgress(combinedSteps);
+    const nextReady = this.selectNextReadyBatch(combinedSteps);
+
     const updated: Execution = {
       ...exec,
       status: '执行中',
-      planSummary: `[动态重规划 v${(exec.replanCount || 0) + 1}] ${replan.planSummary}`,
-      planNodes: replan.planNodes,
+      planSummary: `[动态重规划 v${nextVersion}] ${replan.planSummary}`,
+      planNodes: normalizedNewNodes,
       failureReason: undefined,
-      replanCount: (exec.replanCount || 0) + 1,
+      replanCount: nextVersion,
       retryCount: exec.retryCount + 1,
-      progressPercent: Math.round((doneSteps.length / Math.max(combinedSteps.length, 1)) * 100),
-      currentStepTitle: newSteps[0]?.title || exec.currentStepTitle,
+      progressPercent: progress.progressPercent,
+      currentStepTitle: nextReady[0]?.title || newSteps[0]?.title || exec.currentStepTitle,
       steps: combinedSteps,
+      runtimeState: {
+        ...(exec.runtimeState || {}),
+        topologicalOrder: mergedDag.topologicalOrder,
+        dagProgress: progress,
+      },
       lastHeartbeatAt: ts,
       humanInterventions: [
         ...exec.humanInterventions,
@@ -1386,7 +1396,7 @@ export class ExecutionRuntimeAndMasterAgent {
           timestamp: ts,
           userId: actorId,
           action: '触发 AI 失败动态重规划',
-          note: `基于 ${replan.modelUsed} 生成 ${newSteps.length} 步恢复路径并重新入队执行。`,
+          note: `保留 ${preservedSteps.length} 个已完成/已跳过节点不重复执行，并基于 ${replan.modelUsed} 接入 ${newSteps.length} 步恢复 DAG。`,
         },
       ],
     };

@@ -335,12 +335,23 @@ ${agentList}`;
       .filter((s) => s.status === '失败' || s.status === '等待执行器')
       .map(
         (s) =>
-          `${s.title}(工具:${s.toolName || '未绑定'}, 错误码:${s.errorCode || '无'}, 详情:${s.errorMessage || s.logDetail})`
+          `${s.planNodeId || s.id}:${s.title}(工具:${s.toolName || '未绑定'}, 错误码:${s.errorCode || '无'}, 详情:${s.errorMessage || s.logDetail})`
       )
       .join('；');
 
+    const blockedStepsSummary = execution.steps
+      .filter((s) => s.status === '已阻断')
+      .map((s) => `${s.planNodeId || s.id}:${s.title}(被[${(s.blockedByStepIds || []).join(',')}]阻断)`)
+      .join('；');
+
+    const completedStepsSummary = execution.steps
+      .filter((s) => s.status === '已完成')
+      .map((s) => `${s.planNodeId || s.id}:${s.title}(证据:${s.evidenceId || '无'})`)
+      .join('、');
+
     const systemInstruction = `你是 HAFlow「任务调度推进 Skill Agent」，负责执行失败或阻塞后的智能重规划。
-请分析失败原因、故障工具和已完成步骤，输出避开故障点或引入人工/回退校验的恢复执行 DAG（2~4 个恢复节点），支持 serial/parallel/conditional。
+请分析失败原因、故障工具、被依赖阻断的下游节点和已完成步骤，输出避开故障点或引入回退校验的恢复执行 DAG（2~4 个恢复节点），支持 serial/parallel/conditional。
+严禁重复规划已完成步骤；恢复节点的 prerequisites 可引用已完成节点 ID 或前序恢复节点 ID，严禁出现循环依赖。
 每个节点的 toolName 必须从白名单工具适配器中选择：
 ${DEFAULT_WHITELIST_TOOLS_PROMPT.map((t) => `- ${t}`).join('\n')}`;
 
@@ -348,8 +359,8 @@ ${DEFAULT_WHITELIST_TOOLS_PROMPT.map((t) => `- ${t}`).join('\n')}`;
 目标：${workItem.objective}
 起止日期：${workItem.startDate} ~ ${workItem.dueDate}
 原计划摘要：${execution.planSummary}
-失败步骤与原因：${failureContext}${failedStepsSummary ? `\n结构化故障节点：${failedStepsSummary}` : ''}
-已完成步骤：${execution.steps.filter((s) => s.status === '已完成').map((s) => `${s.title}(证据:${s.evidenceId || '无'})`).join('、') || '无'}
+失败步骤与原因：${failureContext}${failedStepsSummary ? `\n结构化故障节点：${failedStepsSummary}` : ''}${blockedStepsSummary ? `\n因前置失败被阻断的下游节点：${blockedStepsSummary}` : ''}
+已完成步骤（保留不重复执行）：${completedStepsSummary || '无'}
 可用成员ID：${users.map((u) => `${u.id}(${u.name})`).join(', ')}
 可用Agent：${agents.filter((a) => a.tier === 'specialist').map((a) => `${a.id}(${a.name})`).join(', ')}`;
 

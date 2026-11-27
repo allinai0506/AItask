@@ -354,6 +354,7 @@ export type ExecutionStepStatus =
   | '等待执行器'
   | '已完成'
   | '失败'
+  | '已阻断'
   | '已暂停'
   | '已跳过';
 
@@ -362,10 +363,12 @@ export interface ExecutionStep {
   planNodeId?: string;
   executionId: string;
   stepOrder: number;
+  topoLevel?: number;
   title: string;
   executionMode?: 'serial' | 'parallel' | 'conditional';
   conditionExpr?: string;
   dependsOnStepIds?: string[];
+  blockedByStepIds?: string[];
   status: ExecutionStepStatus;
   timestamp: string;
   startedAt?: string;
