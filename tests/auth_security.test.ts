@@ -278,4 +278,74 @@ describe('P0 Authentication Security & Session Hardening Suite', () => {
       else process.env.ADMIN_INITIAL_PASSWORD = prevAdminPwd;
     }
   });
+
+  it('7. Blocks identity impersonation via forged headers (X-User-Id/X-Role) or spoofed body actorId/userId', async () => {
+    // 1. Forged executive headers WITHOUT valid Bearer token MUST be rejected with 401
+    const spoofedUnauth = await fetch(`${baseUrl}/api/audit-logs`, {
+      method: 'GET',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-User-Id': 'usr-shen',
+        'X-Role': 'EXECUTIVE',
+        'X-Actor-Id': 'usr-shen',
+      },
+    });
+    assert.equal(spoofedUnauth.status, 401, '伪造身份请求头不得绕过服务端令牌认证');
+
+    // 2. Forged Bearer token MUST be rejected with 401
+    const fakeTokenRes = await apiReq(baseUrl, 'GET', '/api/auth/me', 'forged-executive-token-000000');
+    assert.equal(fakeTokenRes.status, 401);
+
+    // 3. Authenticated MEMBER (usr-sun) sending forged X-User-Id=usr-shen & body actorId=usr-shen
+    //    MUST still be resolved strictly as usr-sun, denied privileged endpoints (403), and audited as usr-sun!
+    const memberLogin = await apiReq(baseUrl, 'POST', '/api/auth/login', undefined, {
+      identifier: 'sun.yue@xinghai.cn',
+      password: DEV_DEMO_PASSWORD,
+    });
+    assert.equal(memberLogin.status, 200);
+    const memberToken = String(memberLogin.data.token);
+
+    const escalatedAuditAttempt = await fetch(`${baseUrl}/api/audit-logs`, {
+      method: 'GET',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${memberToken}`,
+        'X-User-Id': 'usr-shen',
+        'X-Role': 'EXECUTIVE',
+      },
+    });
+    assert.equal(escalatedAuditAttempt.status, 403, '普通员工伪造高管请求头仍必须被拦截 403');
+
+    // Spoofing userId=usr-shen on personal summary endpoint MUST be blocked with 403
+    const spoofSummary = await apiReq(baseUrl, 'POST', '/api/analytics/personal-summary', memberToken, {
+      userId: 'usr-shen',
+      actorId: 'usr-shen',
+    });
+    assert.equal(spoofSummary.status, 403, '普通员工不得冒充读取企业高管个人数据');
+
+    // Spoofing actorId/actorName when submitting a signal MUST record real authenticated user (usr-sun), NOT usr-shen
+    const spoofSignalResp = await fetch(`${baseUrl}/api/signals/ingest`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${memberToken}`,
+        'X-User-Id': 'usr-shen',
+      },
+      body: JSON.stringify({
+        title: '身份冒充防伪造信号验证',
+        rawContent: '验证服务端仅信任会话令牌绑定的真实操作者身份',
+        sourceSystem: '人工提交',
+        actorId: 'usr-shen',
+        actorName: '沈明哲',
+      }),
+    });
+    assert.equal(spoofSignalResp.status, 201);
+    const createdSig = (await spoofSignalResp.json()) as { id: string };
+    const sigAudit = haflow.db
+      .getAuditLogs(20)
+      .find((ev) => ev.entityType === 'Signal' && ev.entityId === createdSig.id);
+    assert.ok(sigAudit, '提交信号必须落盘审计记录');
+    assert.equal(sigAudit.actorId, 'usr-sun', '审计记录中的操作者必须为真实认证用户 usr-sun，绝非伪造的 usr-shen');
+    assert.notEqual(sigAudit.actorName, '沈明哲');
+  });
 });

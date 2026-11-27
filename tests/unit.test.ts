@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { after, describe, it } from 'node:test';
 import { HAFlowDatabase } from '../server/db/database';
 import { shiftDate, todayIso } from '../server/db/seedBootstrap';
 import { SecurityService } from '../server/security/auditAndRbac';
 import { executeFieldMapping, TransactionManager } from '../server/connectors/mappingAndTransaction';
+import { evaluateConditionConfig, validateWorkflowDefinition } from '../server/connectors/workflowValidator';
 import { recommendAssignees } from '../server/skills/assigneeMatcher';
 import { validateSevenElements } from '../server/skills/sevenElements';
-import { FieldMapping } from '../src/types/domain';
+import { FieldMapping, WORKFLOW_NODE_TYPES } from '../src/types/domain';
 
 describe('Unit Tests - Strict Seven Elements Validation (REQ-003)', () => {
   const db = new HAFlowDatabase(':memory:');
@@ -14,6 +15,7 @@ describe('Unit Tests - Strict Seven Elements Validation (REQ-003)', () => {
   const projects = db.getProjects();
   const today = todayIso();
   const nextWeek = shiftDate(7);
+  after(() => db.close());
 
   it('passes when all 7 required elements are complete, valid, and consistent', () => {
     const res = validateSevenElements(
@@ -99,6 +101,7 @@ describe('Unit Tests - Smart Assignee Matching Algorithm (REQ-006)', () => {
   const departments = db.getDepartments();
   const projects = db.getProjects();
   const workItems = db.getWorkItems();
+  after(() => db.close());
 
   it('ranks domain-matched available engineers/finance specialists at the top with score breakdown', () => {
     const res = recommendAssignees({
@@ -233,6 +236,7 @@ describe('Unit Tests - Cross-System Transaction Idempotency & Compensation (REQ-
   const db = new HAFlowDatabase(':memory:');
   const security = new SecurityService(db);
   const txManager = new TransactionManager(db, security);
+  after(() => db.close());
 
   it('deduplicates repeated calls with the same idempotencyKey', async () => {
     let execCount = 0;
@@ -329,5 +333,87 @@ describe('Unit Tests - Cross-System Transaction Idempotency & Compensation (REQ-
     const consistency = txManager.checkConsistency();
     assert.ok(consistency.compensatedCount >= 1);
     assert.equal(consistency.orphanSignals, 0);
+  });
+});
+
+describe('Unit Tests - Canonical Workflow Node Validation & Safe Condition Evaluator', () => {
+  const db = new HAFlowDatabase(':memory:');
+  const sources = db.getSources();
+  after(() => db.close());
+
+  it('validates canonical WORKFLOW_NODE_TYPES, required node configs, explicit edges, and rejects cycles/invalid types', () => {
+    assert.ok(WORKFLOW_NODE_TYPES.includes('trigger'));
+    assert.ok(WORKFLOW_NODE_TYPES.includes('mapping'));
+    assert.ok(WORKFLOW_NODE_TYPES.includes('condition'));
+    assert.ok(WORKFLOW_NODE_TYPES.includes('approval'));
+    assert.ok(WORKFLOW_NODE_TYPES.includes('action'));
+    assert.ok(WORKFLOW_NODE_TYPES.includes('exception'));
+    assert.ok(WORKFLOW_NODE_TYPES.includes('target'));
+
+    const validResult = validateWorkflowDefinition(
+      {
+        name: '标准跨系统条件与补偿流程',
+        sourceConnectorId: 'src-yonyou',
+        targetConnectorId: 'src-sap',
+        nodes: [
+          { id: 'n1', type: 'trigger', label: '用友触发器', config: { eventType: 'invoice_sync' } },
+          { id: 'n2', type: 'mapping', label: '字段映射', config: { sourceConnectorId: 'src-yonyou' } },
+          { id: 'n3', type: 'condition', label: '高优先级判断', config: { field: 'priority', operator: 'in', value: ['P0', 'P1'] } },
+          { id: 'n4', type: 'target', label: '写入 SAP', config: { connectorId: 'src-sap', writebackStatus: '已同步' } },
+          { id: 'n5', type: 'exception', label: '失败补偿', config: { maxRetries: 2, compensationAction: 'rollback_all' } },
+        ],
+        edges: [
+          { id: 'e1', source: 'n1', target: 'n2', branch: 'default' },
+          { id: 'e2', source: 'n2', target: 'n3', branch: 'default' },
+          { id: 'e3', source: 'n3', target: 'n4', branch: 'true' },
+          { id: 'e4', source: 'n4', target: 'n5', branch: 'on_error' },
+        ],
+      },
+      sources
+    );
+    assert.equal(validResult.valid, true, `预期有效工作流通过校验，实际错误：${validResult.errors.join('；')}`);
+    assert.equal(validResult.normalizedEdges.length, 4);
+
+    // Reject missing condition config & unknown node type
+    const invalidResult = validateWorkflowDefinition(
+      {
+        name: '缺陷流程',
+        sourceConnectorId: 'src-yonyou',
+        targetConnectorId: 'src-sap',
+        nodes: [
+          { id: 'n1', type: 'trigger', label: '触发器', config: {} },
+          { id: 'n2', type: 'condition', label: '缺少字段条件', config: { operator: 'eq' } },
+          { id: 'n3', type: 'invalid_node' as never, label: '非法节点', config: {} },
+        ],
+        edges: [
+          { id: 'e1', source: 'n1', target: 'n2', branch: 'default' },
+          { id: 'e2', source: 'n2', target: 'n3', branch: 'true' },
+        ],
+      },
+      sources
+    );
+    assert.equal(invalidResult.valid, false);
+    assert.ok(invalidResult.errors.some((e) => e.includes('config.field')));
+    assert.ok(invalidResult.errors.some((e) => e.includes('非法类型')));
+  });
+
+  it('evaluates nested condition operators safely without eval()', () => {
+    const r1 = evaluateConditionConfig(
+      { field: 'order.amount', operator: 'gte', value: 10000 },
+      { order: { amount: 25000 } }
+    );
+    assert.equal(r1.matched, true);
+
+    const r2 = evaluateConditionConfig(
+      { field: 'priority', operator: 'in', value: ['P0', 'P1'] },
+      { priority: 'P2' }
+    );
+    assert.equal(r2.matched, false);
+
+    const r3 = evaluateConditionConfig(
+      { field: 'title', operator: 'contains', value: 'ERP' },
+      { title: '用友 ERP 对账异常' }
+    );
+    assert.equal(r3.matched, true);
   });
 });

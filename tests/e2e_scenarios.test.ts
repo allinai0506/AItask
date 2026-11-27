@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { createHAFlowApp } from '../server/app';
+import { HAFlowDatabase } from '../server/db/database';
 import { shiftDate, todayIso } from '../server/db/seedBootstrap';
 import { EnterpriseLLMClient, LLMCallOptions, LLMCallResult } from '../server/llm/llmClient';
 
@@ -274,6 +278,7 @@ async function apiReq(
 
 describe('E2E Enterprise Scenarios (7 End-to-End Business Loops)', () => {
   let server: http.Server;
+  let mainDb: HAFlowDatabase;
   let baseUrl = '';
   let execToken = '';
   let leadToken = '';
@@ -285,6 +290,7 @@ describe('E2E Enterprise Scenarios (7 End-to-End Business Loops)', () => {
       dbPath: ':memory:',
       llmClient: new DeterministicTestLLMClient(),
     });
+    mainDb = haflow.db;
     server = http.createServer(haflow.app);
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
     const addr = server.address();
@@ -308,6 +314,7 @@ describe('E2E Enterprise Scenarios (7 End-to-End Business Loops)', () => {
 
   after(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    mainDb.close();
   });
 
   it('Scenario 1: Meeting minutes upload -> multi-task extraction -> incomplete 7-element blocked -> human completion -> formal WorkItem in SQLite', async () => {
@@ -437,10 +444,17 @@ describe('E2E Enterprise Scenarios (7 End-to-End Business Loops)', () => {
     assert.equal(failRes.status, 200);
     assert.equal(failRes.data.status, '失败');
 
-    // Run automated risk scanner with autoRemind=true
+    // Run automated risk scanner with autoRemind=true and verify ALL canonical RiskScanSummary fields
     const scanRes = await apiReq(baseUrl, 'POST', '/api/risks/scan', leadToken, { autoRemind: true });
     assert.equal(scanRes.status, 200);
-    assert.ok(Number(scanRes.data.totalActiveRisks) >= 1);
+    assert.equal(typeof scanRes.data.scannedWorkItems, 'number');
+    assert.ok(Number(scanRes.data.scannedWorkItems) >= 1, 'scannedWorkItems 应统计已扫描任务数');
+    assert.equal(typeof scanRes.data.newlyDetectedCount, 'number');
+    assert.ok(Number(scanRes.data.totalActiveRisks) >= 1, 'totalActiveRisks 应包含新增执行失败风险');
+    assert.ok(Array.isArray(scanRes.data.detectedRisks));
+    assert.ok(Array.isArray(scanRes.data.autoActionsExecuted));
+    assert.ok(Array.isArray(scanRes.data.notificationsDispatched));
+    assert.equal(typeof scanRes.data.skippedDuplicateCount, 'number');
 
     // Trigger AI dynamic replanning to recover from failure
     const replanRes = await apiReq(baseUrl, 'POST', `/api/executions/${execId}/replan`, leadToken);
@@ -483,22 +497,52 @@ describe('E2E Enterprise Scenarios (7 End-to-End Business Loops)', () => {
     assert.equal(wb.data.mode, 'external_env_required');
     assert.equal(wb.data.delivered, false);
 
-    // 3. Low-Code workflow save -> publish -> run with target failure -> automatic compensation rollback
+    // 3. Low-Code workflow save (canonical WORKFLOW_NODE_TYPES + complete configs + explicit edges)
+    //    -> publish -> run with target failure -> real condition branching + automatic compensation rollback
     const wfSave = await apiReq(baseUrl, 'POST', '/api/workflows', execToken, {
       name: 'E2E 跨系统财务回写与补偿流',
-      description: '接收用友单据 -> 字段映射 -> 写入 SAP -> 失败自动补偿',
+      description: '接收用友单据 -> 字段映射 -> 严重等级条件判断 -> 创建收件箱信号 -> 写入 SAP -> 失败自动补偿回滚',
       status: '草稿',
       triggerType: 'webhook',
       sourceConnectorId: 'src-yonyou',
       targetConnectorId: 'src-sap',
       nodes: [
-        { id: 'n1', type: 'trigger', label: '用友 Webhook 触发', config: {} },
-        { id: 'n2', type: 'mapping', label: '字段映射校验', config: {} },
-        { id: 'n3', type: 'exception', label: '异常重试与补偿', config: { maxRetries: 2 } },
-        { id: 'n4', type: 'target', label: '写入 SAP 凭证', config: { connectorId: 'src-sap', writebackStatus: '已同步' } },
+        { id: 'n1', type: 'trigger', label: '用友 Webhook 触发', config: { eventType: 'yonyou_reconcile' } },
+        { id: 'n2', type: 'mapping', label: '字段映射校验', config: { sourceConnectorId: 'src-yonyou' } },
+        {
+          id: 'n3',
+          type: 'condition',
+          label: '高优先级异常分流',
+          config: { field: 'priority', operator: 'in', value: ['P0', 'P1'] },
+        },
+        {
+          id: 'n4',
+          type: 'action',
+          label: '创建异常收件箱信号',
+          config: { actionType: 'create_signal', sourceSystem: '用友ERP' },
+        },
+        {
+          id: 'n5',
+          type: 'target',
+          label: '写入 SAP 凭证',
+          config: { connectorId: 'src-sap', writebackStatus: '已同步' },
+        },
+        {
+          id: 'n6',
+          type: 'exception',
+          label: '异常重试与业务补偿',
+          config: { maxRetries: 2, compensationAction: 'rollback_all' },
+        },
+      ],
+      edges: [
+        { id: 'e1', source: 'n1', target: 'n2', branch: 'default' },
+        { id: 'e2', source: 'n2', target: 'n3', branch: 'default' },
+        { id: 'e3', source: 'n3', target: 'n4', branch: 'true', label: '高优异常进入回写' },
+        { id: 'e4', source: 'n4', target: 'n5', branch: 'default' },
+        { id: 'e5', source: 'n5', target: 'n6', branch: 'on_error', label: 'SAP 失败触发真实补偿' },
       ],
     });
-    assert.equal(wfSave.status, 201);
+    assert.equal(wfSave.status, 201, `合法工作流应保存成功，实际：${JSON.stringify(wfSave.data)}`);
     const wfId = String(wfSave.data.id);
 
     const wfPub = await apiReq(baseUrl, 'POST', `/api/workflows/${wfId}/publish`, execToken);
@@ -512,6 +556,9 @@ describe('E2E Enterprise Scenarios (7 End-to-End Business Loops)', () => {
     assert.equal(wfRun.status, 200);
     assert.equal(wfRun.data.status, '已补偿');
     assert.ok(wfRun.data.errorMessage);
+    const nodeLogs = wfRun.data.nodeLogs as Array<{ nodeId: string; nodeType: string; status: string }>;
+    assert.ok(nodeLogs.some((l) => l.nodeId === 'n3' && l.nodeType === 'condition' && l.status === '成功'));
+    assert.ok(nodeLogs.some((l) => l.nodeId === 'n6' && l.nodeType === 'exception' && l.status === '补偿'));
 
     const txCheck = await apiReq(baseUrl, 'GET', '/api/transactions', execToken);
     assert.equal(txCheck.status, 200);
@@ -579,42 +626,116 @@ describe('E2E Enterprise Scenarios (7 End-to-End Business Loops)', () => {
     assert.ok(logs.some((l) => l.result === '拒绝'), 'Server audit log must record 403 RBAC denials');
   });
 
-  it('Scenario 7: Real LLM fail-closed behavior (503 when unconfigured, zero fake AI) + SQLite persistence check', async () => {
+  it('Scenario 7: Real LLM fail-closed behavior (503 when unconfigured, zero fake AI) + real file-backed SQLite restart persistence', async () => {
     const savedGeminiKey = process.env.GEMINI_API_KEY;
     const savedProvider = process.env.LLM_PROVIDER;
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'haflow-e2e-s7-'));
+    const sqliteFilePath = path.join(tmpDir, 'scenario7-persist.sqlite');
+
+    let server1: http.Server | null = null;
+    let app1: ReturnType<typeof createHAFlowApp> | null = null;
+    let server2: http.Server | null = null;
+    let app2: ReturnType<typeof createHAFlowApp> | null = null;
+
     try {
       delete process.env.GEMINI_API_KEY;
       process.env.LLM_PROVIDER = 'gemini';
 
-      const strictApp = createHAFlowApp({ dbPath: ':memory:' });
-      const strictServer = http.createServer(strictApp.app);
-      await new Promise<void>((resolve) => strictServer.listen(0, '127.0.0.1', () => resolve()));
-      const addr = strictServer.address();
-      if (!addr || typeof addr === 'string') throw new Error('Failed to bind strict test server');
-      const strictUrl = `http://127.0.0.1:${addr.port}`;
+      // Boot 1 on REAL file-backed SQLite database (NOT :memory:)
+      app1 = createHAFlowApp({ dbPath: sqliteFilePath });
+      server1 = http.createServer(app1.app);
+      await new Promise<void>((resolve) => server1!.listen(0, '127.0.0.1', () => resolve()));
+      const addr1 = server1.address();
+      if (!addr1 || typeof addr1 === 'string') throw new Error('Failed to bind strict test server 1');
+      const url1 = `http://127.0.0.1:${addr1.port}`;
 
-      const login = await apiReq(strictUrl, 'POST', '/api/auth/login', undefined, {
+      const login = await apiReq(url1, 'POST', '/api/auth/login', undefined, {
         userId: 'usr-lin',
         password: process.env.DEMO_USER_PASSWORD || 'Haflow@2026',
       });
       assert.equal(login.status, 200);
       const token = String(login.data.token);
 
-      // Health honestly reports configured: false
-      const health = await apiReq(strictUrl, 'GET', '/api/health');
+      // Health honestly reports configured: false and file-backed WAL mode
+      const health = await apiReq(url1, 'GET', '/api/health');
       assert.equal(health.status, 200);
       assert.equal((health.data.llm as { configured: boolean }).configured, false);
+      assert.equal((health.data.persistence as { mode: string }).mode, 'sqlite_file');
+      assert.equal((health.data.persistence as { journalMode: string }).journalMode.toLowerCase(), 'wal');
 
       // Calling AI signal analysis without key MUST return 503 LLM_NOT_CONFIGURED (never fake AI!)
-      const boot = await apiReq(strictUrl, 'GET', '/api/bootstrap', token);
+      const boot = await apiReq(url1, 'GET', '/api/bootstrap', token);
       assert.equal(boot.status, 200);
       const firstSigId = (boot.data.signals as Array<{ id: string }>)[0].id;
-      const failClosed = await apiReq(strictUrl, 'POST', `/api/signals/${firstSigId}/analyze`, token);
+      const failClosed = await apiReq(url1, 'POST', `/api/signals/${firstSigId}/analyze`, token);
       assert.equal(failClosed.status, 503);
       assert.equal(failClosed.data.code, 'LLM_NOT_CONFIGURED');
 
-      await new Promise<void>((resolve) => strictServer.close(() => resolve()));
+      // Persist real business work item & signal before simulating service restart
+      const persistedSig = await apiReq(url1, 'POST', '/api/signals/ingest', token, {
+        title: 'Scenario 7 重启持久化核验信号',
+        rawContent: '验证落盘 SQLite 文件在完整重启后数据与会话均不丢失',
+        sourceSystem: '人工提交',
+      });
+      assert.equal(persistedSig.status, 201);
+      const savedSigId = String(persistedSig.data.id);
+
+      const persistedWi = await apiReq(url1, 'POST', '/api/workitems', token, {
+        title: 'Scenario 7 文件型 SQLite 重启持久化任务',
+        description: '验证磁盘持久化与 WAL Checkpoint',
+        objective: '重启后能完整读取该任务与原登录会话',
+        ownerId: 'usr-lin',
+        assigneeType: 'human',
+        assigneeId: 'usr-lin',
+        departmentId: 'dept-prod',
+        startDate: todayIso(),
+        dueDate: shiftDate(5),
+        priority: 'P1',
+        acceptanceCriteria: '重启实例可读取原任务且审计链完整',
+        projectId: 'PRJ-101',
+      });
+      assert.equal(persistedWi.status, 201);
+      const savedWiId = String(persistedWi.data.id);
+      const auditCountBefore = app1.db.getAuditLogCount();
+
+      // Cleanly shut down instance 1 and close SQLite (triggers WAL checkpoint)
+      await new Promise<void>((resolve) => server1!.close(() => resolve()));
+      server1 = null;
+      app1.db.close();
+      app1 = null;
+      assert.ok(fs.existsSync(sqliteFilePath) && fs.statSync(sqliteFilePath).size > 0);
+
+      // Boot 2 against the SAME SQLite file on disk
+      app2 = createHAFlowApp({ dbPath: sqliteFilePath });
+      server2 = http.createServer(app2.app);
+      await new Promise<void>((resolve) => server2!.listen(0, '127.0.0.1', () => resolve()));
+      const addr2 = server2.address();
+      if (!addr2 || typeof addr2 === 'string') throw new Error('Failed to bind strict test server 2');
+      const url2 = `http://127.0.0.1:${addr2.port}`;
+
+      // Original Bearer session token, WorkItem, Signal, and append-only audit chain must all survive restart!
+      const meAfterRestart = await apiReq(url2, 'GET', '/api/auth/me', token);
+      assert.equal(meAfterRestart.status, 200, '重启后原有 SQLite 会话令牌必须依然有效');
+
+      const wiAfterRestart = await apiReq(url2, 'GET', `/api/workitems/${savedWiId}`, token);
+      assert.equal(wiAfterRestart.status, 200);
+      assert.equal(wiAfterRestart.data.title, 'Scenario 7 文件型 SQLite 重启持久化任务');
+
+      const bootAfterRestart = await apiReq(url2, 'GET', '/api/bootstrap', token);
+      assert.equal(bootAfterRestart.status, 200);
+      assert.ok(
+        (bootAfterRestart.data.signals as Array<{ id: string }>).some((s) => s.id === savedSigId),
+        '重启后新提交的收件箱信号必须完整保留'
+      );
+
+      assert.ok(app2.db.getAuditLogCount() >= auditCountBefore);
+      assert.equal(app2.db.verifyAuditLogIntegrity().chainValid, true);
     } finally {
+      if (server1) await new Promise<void>((resolve) => server1!.close(() => resolve()));
+      if (app1) app1.db.close();
+      if (server2) await new Promise<void>((resolve) => server2!.close(() => resolve()));
+      if (app2) app2.db.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
       if (savedGeminiKey !== undefined) process.env.GEMINI_API_KEY = savedGeminiKey;
       if (savedProvider !== undefined) process.env.LLM_PROVIDER = savedProvider;
       else delete process.env.LLM_PROVIDER;
