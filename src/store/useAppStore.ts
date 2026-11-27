@@ -313,7 +313,7 @@ export interface AppState {
   decideWorkflowApproval: (runId: string, approved: boolean, comment?: string) => Promise<WorkflowRun | null>;
 
   // Analytics Personal Summary
-  generatePersonalSummaryWithAI: (userId?: string) => Promise<PersonalSummaryReport | null>;
+  generatePersonalSummaryWithAI: (userId?: string, includeDemo?: boolean) => Promise<PersonalSummaryReport | null>;
 
   resetDemoData: () => Promise<void>;
 }
@@ -1264,13 +1264,13 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
   },
 
-  generatePersonalSummaryWithAI: async (userId) => {
+  generatePersonalSummaryWithAI: async (userId, includeDemo = false) => {
     set({ busyAction: 'personal-summary' });
     try {
       const targetId = userId || get().currentUserId;
       const report = await apiRequest<PersonalSummaryReport>('/analytics/personal-summary', {
         method: 'POST',
-        body: { userId: targetId },
+        body: { userId: targetId, includeDemo },
       });
       set((s) => ({ personalSummaries: { ...s.personalSummaries, [targetId]: report } }));
       get().showToast(`已生成真实 AI 个人工作总结与价值台账 (${report.llmModel})`, 'success');

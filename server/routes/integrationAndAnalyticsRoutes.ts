@@ -533,14 +533,89 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
     }
   );
 
-  // ---- Analytics & AI Personal Summary (Strictly Data-Scoped) ----
+  // ---- 4 Management Dashboards & Analytics (Real SQLite, Transparent Formulas, Strict RBAC & Provenance) ----
+  const parseIncludeDemo = (raw: unknown): boolean => raw === 'true' || raw === '1' || raw === true;
+
+  router.get('/dashboards/personal', security.requireAuth, security.requirePermission('analytics:self'), (req, res) => {
+    try {
+      const includeDemo = parseIncludeDemo(req.query.includeDemo);
+      res.json(analytics.getPersonalDashboard(req.auth!, { includeDemo }));
+    } catch (err) {
+      handleRouteError(err, res);
+    }
+  });
+
+  router.get(
+    '/dashboards/department',
+    security.requireAuth,
+    security.requirePermission('analytics:department'),
+    (req, res) => {
+      try {
+        const includeDemo = parseIncludeDemo(req.query.includeDemo);
+        const requestedDeptId =
+          typeof req.query.departmentId === 'string' && req.query.departmentId.trim()
+            ? req.query.departmentId.trim()
+            : undefined;
+
+        if (
+          requestedDeptId &&
+          req.auth!.role.code !== 'EXECUTIVE' &&
+          requestedDeptId !== req.auth!.user.departmentId
+        ) {
+          security.denyWithAudit(res, req.auth!, {
+            entityType: 'Auth',
+            entityId: requestedDeptId,
+            action: '越权读取跨部门管理看板被拦截',
+            detail: `${req.auth!.user.name}（${req.auth!.role.name}，所属部门 ${req.auth!.user.departmentId}）尝试访问部门 ${requestedDeptId} 的管理看板，服务端返回 403。`,
+            message: '数据权限不足：部门负责人仅可查看所属授权部门的管理看板',
+          });
+          return;
+        }
+
+        res.json(analytics.getDepartmentDashboard(req.auth!, { departmentId: requestedDeptId, includeDemo }));
+      } catch (err) {
+        handleRouteError(err, res);
+      }
+    }
+  );
+
+  router.get(
+    '/dashboards/strategic',
+    security.requireAuth,
+    security.requirePermission('analytics:enterprise'),
+    (req, res) => {
+      try {
+        const includeDemo = parseIncludeDemo(req.query.includeDemo);
+        res.json(analytics.getStrategicDashboard(req.auth!, { includeDemo }));
+      } catch (err) {
+        handleRouteError(err, res);
+      }
+    }
+  );
+
+  router.get(
+    '/dashboards/diagnostics',
+    security.requireAuth,
+    security.requirePermission('analytics:self'),
+    (req, res) => {
+      try {
+        const includeDemo = parseIncludeDemo(req.query.includeDemo);
+        res.json(analytics.getDiagnosticsSnapshot(req.auth!, { includeDemo }));
+      } catch (err) {
+        handleRouteError(err, res);
+      }
+    }
+  );
+
   router.get('/analytics/diagnostics', security.requireAuth, security.requirePermission('analytics:self'), (req, res) => {
-    res.json(analytics.getDiagnosticsSnapshot(req.auth!));
+    const includeDemo = parseIncludeDemo(req.query.includeDemo);
+    res.json(analytics.getDiagnosticsSnapshot(req.auth!, { includeDemo }));
   });
 
   router.post('/analytics/personal-summary', security.requireAuth, security.requirePermission('analytics:self'), async (req, res) => {
     try {
       const targetUserId = String(req.body?.userId || req.auth!.user.id);
+      const includeDemo = parseIncludeDemo(req.body?.includeDemo);
       const targetUser = db.getUsers().find((u) => u.id === targetUserId);
       if (!targetUser) {
         res.status(404).json({ error: `未找到成员 ${targetUserId}` });
@@ -556,7 +631,7 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
         });
         return;
       }
-      const report = await analytics.generatePersonalSummaryWithLLM(targetUserId);
+      const report = await analytics.generatePersonalSummaryWithLLM(targetUserId, { includeDemo });
       res.json(report);
     } catch (err) {
       handleRouteError(err, res);

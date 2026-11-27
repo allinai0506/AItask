@@ -26,11 +26,11 @@ export function isApproaching(wi: WorkItem, today = getTodayStr()): boolean {
   return wi.dueDate > today && wi.dueDate <= horizon;
 }
 
-export function getProjectProgress(projectId: string, workItems: WorkItem[]) {
+export function getProjectProgress(projectId: string, workItems: WorkItem[], today = getTodayStr()) {
   const valid = workItems.filter((w) => w.projectId === projectId && w.status !== '已取消');
   const completed = valid.filter((w) => w.status === '已完成').length;
   const blocked = valid.filter((w) => w.status === '阻塞').length;
-  const overdue = valid.filter((w) => isOverdue(w)).length;
+  const overdue = valid.filter((w) => isOverdue(w, today)).length;
   const percent = valid.length === 0 ? 0 : Math.round((completed / valid.length) * 100);
   return { total: valid.length, completed, blocked, overdue, percent };
 }
@@ -56,10 +56,16 @@ export function getUserWorkload(user: User, workItems: WorkItem[]) {
   const activePoints = active.reduce((acc, w) => acc + w.effortPoints, 0);
   const loadPercent = Math.round((activePoints / Math.max(user.weeklyCapacityPoints, 1)) * 100);
   const completedPoints = completed.reduce((acc, w) => acc + w.effortPoints, 0);
+  const highComplexityCompletedCount = completed.filter((w) => w.complexity === '高').length;
+
+  // Honest DB-only onTimeRate: NEVER substitute static historical seed rate or fake 100% when completed === 0
+  const onTimeRate =
+    completed.length === 0 ? null : Math.round((onTimeCompleted.length / completed.length) * 100);
+
+  // Strictly matches disclosed formula:
+  // 已完成工作量点数 × 1.4 + (实测按期交付率 ?? 0) × 0.3 + 高复杂度完成任务数 × 10
   const valueContributionScore = Math.round(
-    completedPoints * 1.4 +
-      (completed.length === 0 ? (user.historicalOnTimeRate ?? 90) * 0.2 : (onTimeCompleted.length / completed.length) * 30) +
-      ownedOrAssigned.filter((w) => w.complexity === '高' && w.status === '已完成').length * 10
+    completedPoints * 1.4 + (onTimeRate ?? 0) * 0.3 + highComplexityCompletedCount * 10
   );
 
   return {
@@ -69,10 +75,13 @@ export function getUserWorkload(user: User, workItems: WorkItem[]) {
     loadPercent,
     totalCount: ownedOrAssigned.length,
     completedCount: completed.length,
-    onTimeRate: completed.length === 0 ? (user.historicalOnTimeRate ?? 100) : Math.round((onTimeCompleted.length / completed.length) * 100),
+    onTimeCompletedCount: onTimeCompleted.length,
+    onTimeRate,
+    agentCollabCount: agentAssisted.length,
     agentCollabRate:
       ownedOrAssigned.length === 0 ? 0 : Math.round((agentAssisted.length / ownedOrAssigned.length) * 100),
     highComplexityCount: ownedOrAssigned.filter((w) => w.complexity === '高').length,
+    highComplexityCompletedCount,
     valueContributionScore,
   };
 }
@@ -81,23 +90,34 @@ export function getDepartmentStats(
   dept: Department,
   workItems: WorkItem[],
   users: User[],
-  executions: Execution[]
+  executions: Execution[],
+  today = getTodayStr()
 ) {
   const deptItems = workItems.filter((w) => w.departmentId === dept.id && w.status !== '已取消');
   const activeItems = deptItems.filter((w) => w.status !== '已完成');
   const completedItems = deptItems.filter((w) => w.status === '已完成');
-  const overdueItems = activeItems.filter((w) => isOverdue(w));
+  const overdueItems = activeItems.filter((w) => isOverdue(w, today));
   const blockedItems = activeItems.filter((w) => w.status === '阻塞');
   const agentItems = deptItems.filter((w) => w.assigneeType === 'agent');
   const deptUsers = users.filter((u) => u.departmentId === dept.id);
   const deptExecs = executions.filter((ex) => deptItems.some((w) => w.id === ex.workItemId));
 
-  const completionRate = deptItems.length === 0 ? 0 : Math.round((completedItems.length / deptItems.length) * 100);
-  const overdueRate = activeItems.length === 0 ? 0 : Math.round((overdueItems.length / activeItems.length) * 100);
-  const efficiencyIndex = Math.max(
-    0,
-    Math.min(100, Math.round(completionRate * 0.55 + (100 - overdueRate) * 0.3 + Math.min(agentItems.length * 10, 15)))
-  );
+  const completionRate =
+    deptItems.length === 0 ? 0 : Math.round((completedItems.length / deptItems.length) * 100);
+  const overdueRate =
+    activeItems.length === 0 ? 0 : Math.round((overdueItems.length / activeItems.length) * 100);
+
+  // Honest DB-only efficiencyIndex: when department has 0 valid work items, return null instead of a fabricated 30
+  const efficiencyIndex =
+    deptItems.length === 0
+      ? null
+      : Math.max(
+          0,
+          Math.min(
+            100,
+            Math.round(completionRate * 0.55 + (100 - overdueRate) * 0.3 + Math.min(agentItems.length * 10, 15))
+          )
+        );
 
   return {
     total: deptItems.length,
@@ -114,12 +134,17 @@ export function getDepartmentStats(
   };
 }
 
-export function getCrossDeptCollaboration(projects: Project[], workItems: WorkItem[], departments: Department[]) {
+export function getCrossDeptCollaboration(
+  projects: Project[],
+  workItems: WorkItem[],
+  departments: Department[],
+  today = getTodayStr()
+) {
   return projects.map((prj) => {
     const items = workItems.filter((w) => w.projectId === prj.id && w.status !== '已取消');
     const deptIds = Array.from(new Set(items.map((w) => w.departmentId)));
     const deptNames = deptIds.map((id) => departments.find((d) => d.id === id)?.name || id);
-    const prog = getProjectProgress(prj.id, workItems);
+    const prog = getProjectProgress(prj.id, workItems, today);
     return {
       project: prj,
       involvedDepartments: deptNames,
@@ -129,12 +154,12 @@ export function getCrossDeptCollaboration(projects: Project[], workItems: WorkIt
   });
 }
 
-export function getStrategicDeviationTasks(workItems: WorkItem[], projects: Project[]) {
+export function getStrategicDeviationTasks(workItems: WorkItem[], projects: Project[], today = getTodayStr()) {
   const projectMap = new Map(projects.map((p) => [p.id, p]));
   return workItems.filter((w) => {
     if (w.status === '已完成' || w.status === '已取消') return false;
     const unaligned = !w.projectId || !projectMap.get(w.projectId)?.strategicGoalId;
-    const criticalRisk = (w.priority === 'P0' || w.priority === 'P1') && (isOverdue(w) || w.status === '阻塞');
+    const criticalRisk = (w.priority === 'P0' || w.priority === 'P1') && (isOverdue(w, today) || w.status === '阻塞');
     return unaligned || criticalRisk;
   });
 }

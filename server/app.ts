@@ -194,8 +194,26 @@ export function createHAFlowApp(options?: {
       transactions: db.getTransactions(40),
     });
 
+    const rawOrg = db.getOrganization();
+    const scopedOrg =
+      req.auth!.role.code === 'EXECUTIVE'
+        ? rawOrg
+        : req.auth!.role.code === 'DEPT_LEAD'
+          ? {
+              ...rawOrg,
+              strategicGoals: rawOrg.strategicGoals.filter(
+                (g) =>
+                  g.ownerDeptId === req.auth!.user.departmentId ||
+                  filtered.projects.some((p) => p.strategicGoalId === g.id)
+              ),
+            }
+          : {
+              ...rawOrg,
+              strategicGoals: [],
+            };
+
     res.json({
-      organization: db.getOrganization(),
+      organization: scopedOrg,
       departments: filtered.departments,
       roles: db.getRoles(),
       users: filtered.users,

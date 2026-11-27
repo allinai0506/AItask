@@ -5,114 +5,424 @@ import {
   Building2,
   CheckCircle2,
   Clock,
+  Database,
   Gauge,
+  Info,
+  Lock,
+  RefreshCw,
+  ShieldAlert,
   Sparkles,
   Target,
   User as UserIcon,
   Users,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { apiRequest } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
 import {
-  getCrossDeptCollaboration,
-  getDepartmentStats,
-  getFrequentIssueDistribution,
-  getProjectProgress,
-  getStrategicDeviationTasks,
-  getTodayStr,
-  getUserWorkload,
-  isApproaching,
-  isDueToday,
-  isOverdue,
-} from '../../utils/metrics';
+  Approval,
+  DashboardDataProvenance,
+  Department,
+  MetricFormulaTransparency,
+  WorkItem,
+} from '../../types/domain';
 import { PriorityBadge, StatusBadge } from '../shared/StatusLabels';
 
 type DashboardTab = 'personal' | 'department' | 'strategic' | 'diagnostics';
 
+interface PersonalDashboardData {
+  dashboard: 'personal';
+  generatedAt: string;
+  serverDate: string;
+  dataScope: 'self';
+  dataProvenance: DashboardDataProvenance;
+  user: {
+    id: string;
+    name: string;
+    title: string;
+    departmentId: string;
+    departmentName: string;
+    weeklyCapacityPoints: number;
+  };
+  kpis: {
+    activeCount: number;
+    dueTodayCount: number;
+    approachingCount: number;
+    overdueCount: number;
+    agentRunningCount: number;
+    pendingApprovalCount: number;
+    completedCount: number;
+    totalScopedCount: number;
+    evidenceCount: number;
+    loadPercent: number;
+    activePoints: number;
+    completedPoints: number;
+    onTimeRate: number | null;
+    agentCollabRate: number;
+    valueContributionScore: number;
+  };
+  activeItems: WorkItem[];
+  pendingApprovals: Approval[];
+  recentCompleted: WorkItem[];
+  valueLedger: Array<{
+    category: string;
+    totalCount: number;
+    completedCount: number;
+    effortPoints: number;
+    onTimeRate: number | null;
+  }>;
+  formulas: MetricFormulaTransparency[];
+}
+
+interface DepartmentDashboardData {
+  dashboard: 'department';
+  generatedAt: string;
+  serverDate: string;
+  dataScope: 'enterprise' | 'department';
+  dataProvenance: DashboardDataProvenance;
+  department: Department;
+  availableDepartments: Array<{ id: string; code: string; name: string; description: string }>;
+  stats: {
+    total: number;
+    active: number;
+    completed: number;
+    overdue: number;
+    blocked: number;
+    agentCount: number;
+    completionRate: number;
+    overdueRate: number;
+    efficiencyIndex: number | null;
+    memberCount: number;
+    executionCount: number;
+  };
+  memberWorkloads: Array<{
+    userId: string;
+    name: string;
+    title: string;
+    weeklyCapacityPoints: number;
+    activeCount: number;
+    activePoints: number;
+    loadPercent: number;
+    completedCount: number;
+    completedPoints: number;
+    onTimeRate: number | null;
+    agentCollabRate: number;
+    valueContributionScore: number;
+  }>;
+  blockedOrOverdueItems: WorkItem[];
+  projectProgress: Array<{
+    id: string;
+    code: string;
+    name: string;
+    status: string;
+    priority: string;
+    progress: { total: number; completed: number; blocked: number; overdue: number; percent: number };
+  }>;
+  formulas: MetricFormulaTransparency[];
+}
+
+interface StrategicDashboardData {
+  dashboard: 'strategic';
+  generatedAt: string;
+  serverDate: string;
+  dataScope: 'enterprise';
+  dataProvenance: DashboardDataProvenance;
+  organization: { id: string; name: string; code: string; industry: string };
+  kpis: {
+    totalValidItems: number;
+    activeWorkCount: number;
+    completedCount: number;
+    completionRate: number | null;
+    strategicCoverageRate: number | null;
+    strategicLinkedCount: number;
+    onTimeAcceptanceRate: number | null;
+    onTimeCompletedCount: number;
+    overdueCount: number;
+    deviationTaskCount: number;
+    activeRiskCount: number;
+    evidenceCount: number;
+  };
+  strategicGoals: Array<{
+    id: string;
+    title: string;
+    quarter: string;
+    targetMetric: string;
+    projectCount: number;
+    taskCount: number;
+    completedCount: number;
+    progressPercent: number;
+  }>;
+  deviationTasks: Array<{
+    id: string;
+    title: string;
+    priority: WorkItem['priority'];
+    status: WorkItem['status'];
+    dueDate: string;
+    departmentId: string;
+    departmentName: string;
+    reason: string;
+  }>;
+  crossDeptCollab: Array<{
+    project: { id: string; code: string; name: string };
+    involvedDepartments: string[];
+    deptCount: number;
+    progress: { total: number; completed: number; percent: number };
+  }>;
+  formulas: MetricFormulaTransparency[];
+}
+
+interface DiagnosticsDashboardData {
+  dashboard: 'diagnostics';
+  generatedAt: string;
+  serverDate: string;
+  dataScope: 'enterprise' | 'department' | 'self';
+  dataProvenance: DashboardDataProvenance;
+  summary: {
+    totalWorkItems: number;
+    completedCount: number;
+    activeCount: number;
+    overdueCount: number;
+    completionRate: number | null;
+    onTimeAcceptanceRate: number | null;
+    agentSuccessRate: number | null;
+    activeRiskCount: number;
+    evidenceCount: number;
+  };
+  formulas: MetricFormulaTransparency[];
+  personalRanking: Array<{
+    userId: string;
+    userName: string;
+    title: string;
+    departmentId: string;
+    departmentName: string;
+    completedCount: number;
+    completedPoints: number;
+    activeCount: number;
+    loadPercent: number;
+    onTimeRate: number | null;
+    agentCollabRate: number;
+    valueContributionScore: number;
+  }>;
+  departmentRanking: Array<{
+    departmentId: string;
+    departmentName: string;
+    total: number;
+    completionRate: number;
+    overdueRate: number;
+    efficiencyIndex: number | null;
+  }>;
+  frequentIssues: Array<{ type: string; total: number; active: number }>;
+  blockingBottlenecks: Array<{
+    dependencyId: string;
+    blockerId: string;
+    blockerTitle: string;
+    blockerStatus: string;
+    blockerDept: string;
+    blockedId: string;
+    blockedTitle: string;
+    blockedStatus: string;
+    blockedDept: string;
+    crossDepartment: boolean;
+    note: string;
+  }>;
+}
+
+const SCOPE_LABELS: Record<'enterprise' | 'department' | 'self', string> = {
+  enterprise: '全企业授权视图',
+  department: '所属部门授权视图',
+  self: '仅本人数据视图',
+};
+
+function ProvenanceBanner({
+  provenance,
+  includeDemo,
+  onToggleDemo,
+}: {
+  provenance: DashboardDataProvenance;
+  includeDemo: boolean;
+  onToggleDemo: () => void;
+}) {
+  const isDemoVisible = provenance.containsDemoSeedData;
+  const toneClass = isDemoVisible
+    ? 'bg-amber-50 border-amber-300 text-amber-900'
+    : provenance.mode === 'empty'
+      ? 'bg-slate-50 border-slate-200 text-slate-700'
+      : 'bg-emerald-50/70 border-emerald-200 text-emerald-900';
+
+  return (
+    <div className={`border rounded-lg px-4 py-3 text-xs flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 ${toneClass}`}>
+      <div className="flex items-start gap-2">
+        {isDemoVisible ? (
+          <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+        ) : (
+          <Database className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+        )}
+        <div className="space-y-0.5">
+          <div className="font-semibold">
+            {isDemoVisible
+              ? '演示种子样本预览（非真实经营结果）'
+              : provenance.mode === 'empty'
+                ? '真实业务数据模式（当前权限范围内暂无真实新增业务记录）'
+                : '真实数据库统计模式（已隔离初始化演示种子数据）'}
+          </div>
+          <div className="opacity-90">{provenance.disclaimer}</div>
+          <div className="text-[11px] font-mono opacity-80">
+            数据源：{provenance.databaseSource} · 真实任务 {provenance.liveWorkItemCount} 条 · 演示种子任务{' '}
+            {provenance.seedDemoWorkItemCount} 条（{includeDemo ? '当前已临时纳入预览' : '默认已严格排除'}）
+          </div>
+        </div>
+      </div>
+
+      {provenance.demoPreviewAllowed && provenance.seedDemoWorkItemCount > 0 && (
+        <button
+          type="button"
+          onClick={onToggleDemo}
+          className={`shrink-0 px-3 py-1.5 rounded text-xs font-medium border transition-colors ${
+            includeDemo
+              ? 'bg-amber-700 text-white border-amber-700 hover:bg-amber-800'
+              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+          }`}
+        >
+          {includeDemo ? '切回纯真实业务数据' : '预览初始化演示样本（非经营结果）'}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function FormulaAuditPanel({ formulas }: { formulas: MetricFormulaTransparency[] }) {
+  return (
+    <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-2.5">
+      <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+        <Info className="w-3.5 h-3.5 text-blue-600" />
+        <span>透明指标计算口径与实时分子分母核验</span>
+      </div>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+        {formulas.map((f) => (
+          <div key={f.id} className="border border-slate-200/80 rounded-md p-3 bg-slate-50/70 text-xs space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-slate-900">{f.name}</span>
+              <span className="font-mono font-bold text-blue-700">{f.currentValue}</span>
+            </div>
+            <div className="font-mono text-[11px] text-slate-700">公式：{f.formula}</div>
+            <div className="font-mono text-[11px] text-slate-500">
+              实时口径代入：{f.inputsSummary}（表：{f.sourceTable}）
+            </div>
+            {f.caveat && <div className="text-[11px] text-slate-500">说明：{f.caveat}</div>}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function DashboardView() {
   const {
-    organization,
-    departments,
-    users,
-    workItems,
-    projects,
-    executions,
-    approvals,
-    riskAlerts,
-    dependencies,
     currentUserId,
+    currentRole,
+    permissions,
     personalSummaries,
     busyAction,
+    workItems,
+    projects,
+    approvals,
     generatePersonalSummaryWithAI,
     navigate,
   } = useAppStore();
 
+  const canViewDept = permissions.includes('analytics:department');
+  const canViewEnterprise = permissions.includes('analytics:enterprise');
+
   const [tab, setTab] = useState<DashboardTab>('personal');
-  const todayStr = getTodayStr();
-  const currentUser = users.find((u) => u.id === currentUserId) || users[0];
-  const [selectedDeptId, setSelectedDeptId] = useState(currentUser?.departmentId || 'dept-prod');
+  const [includeDemo, setIncludeDemo] = useState(false);
+  const [selectedDeptId, setSelectedDeptId] = useState<string>('');
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [personalData, setPersonalData] = useState<PersonalDashboardData | null>(null);
+  const [deptData, setDeptData] = useState<DepartmentDashboardData | null>(null);
+  const [strategicData, setStrategicData] = useState<StrategicDashboardData | null>(null);
+  const [diagData, setDiagData] = useState<DiagnosticsDashboardData | null>(null);
+
+  // If user switches account/role and current tab is no longer authorized, fall back to personal
+  useEffect(() => {
+    if (tab === 'department' && !canViewDept) setTab('personal');
+    if (tab === 'strategic' && !canViewEnterprise) setTab('personal');
+  }, [tab, canViewDept, canViewEnterprise]);
+
+  const loadActiveDashboard = useCallback(async () => {
+    setLoading(true);
+    setErrorMsg(null);
+    const qsDemo = `includeDemo=${includeDemo ? 'true' : 'false'}`;
+    try {
+      if (tab === 'personal') {
+        const res = await apiRequest<PersonalDashboardData>(`/dashboards/personal?${qsDemo}`);
+        setPersonalData(res);
+      } else if (tab === 'department') {
+        const deptQs = selectedDeptId ? `&departmentId=${encodeURIComponent(selectedDeptId)}` : '';
+        const res = await apiRequest<DepartmentDashboardData>(`/dashboards/department?${qsDemo}${deptQs}`);
+        setDeptData(res);
+        if (!selectedDeptId && res.department?.id) {
+          setSelectedDeptId(res.department.id);
+        }
+      } else if (tab === 'strategic') {
+        const res = await apiRequest<StrategicDashboardData>(`/dashboards/strategic?${qsDemo}`);
+        setStrategicData(res);
+      } else {
+        const res = await apiRequest<DiagnosticsDashboardData>(`/dashboards/diagnostics?${qsDemo}`);
+        setDiagData(res);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '看板数据加载失败');
+    } finally {
+      setLoading(false);
+    }
+  }, [tab, includeDemo, selectedDeptId]);
+
+  useEffect(() => {
+    void loadActiveDashboard();
+  }, [loadActiveDashboard, currentUserId, workItems.length, projects.length, approvals.length]);
+
   const personalReport = personalSummaries[currentUserId];
 
-  // 1. Personal metrics
-  const myItems = workItems.filter(
-    (w) =>
-      w.status !== '已取消' &&
-      (w.ownerId === currentUserId || (w.assigneeType === 'human' && w.assigneeId === currentUserId))
-  );
-  const myActive = myItems.filter((w) => w.status !== '已完成');
-  const myDueToday = myActive.filter((w) => isDueToday(w, todayStr));
-  const myApproaching = myActive.filter((w) => isApproaching(w, todayStr));
-  const myOverdue = myActive.filter((w) => isOverdue(w, todayStr));
-  const myAgentRunning = workItems.filter(
-    (w) => w.ownerId === currentUserId && w.assigneeType === 'agent' && (w.status === '进行中' || w.status === '待验收')
-  );
-  const myPendingApprovals = approvals.filter((a) => a.status === '待审批' && a.approverId === currentUserId);
-  const myRecentCompleted = myItems.filter((w) => w.status === '已完成');
-  const myWorkload = currentUser ? getUserWorkload(currentUser, workItems) : null;
+  const activeProvenance = useMemo(() => {
+    if (tab === 'personal') return personalData?.dataProvenance || null;
+    if (tab === 'department') return deptData?.dataProvenance || null;
+    if (tab === 'strategic') return strategicData?.dataProvenance || null;
+    return diagData?.dataProvenance || null;
+  }, [tab, personalData, deptData, strategicData, diagData]);
 
-  // 2. Department metrics
-  const activeDept = departments.find((d) => d.id === selectedDeptId) || departments[0];
-  const deptStats = getDepartmentStats(activeDept, workItems, users, executions);
-  const deptMembers = users.filter((u) => u.departmentId === activeDept.id);
-  const deptProjects = projects.filter((p) => p.departmentId === activeDept.id);
-  const deptBlockedItems = workItems.filter(
-    (w) => w.departmentId === activeDept.id && (w.status === '阻塞' || isOverdue(w, todayStr))
-  );
+  const activeServerDate =
+    (tab === 'personal' && personalData?.serverDate) ||
+    (tab === 'department' && deptData?.serverDate) ||
+    (tab === 'strategic' && strategicData?.serverDate) ||
+    (tab === 'diagnostics' && diagData?.serverDate) ||
+    '';
 
-  // 3. Enterprise Strategic metrics
-  const validItems = workItems.filter((w) => w.status !== '已取消');
-  const totalCompleted = validItems.filter((w) => w.status === '已完成').length;
-  const totalOverdue = validItems.filter((w) => isOverdue(w, todayStr)).length;
-  const activeRisks = riskAlerts.filter((r) => r.status !== '已缓解');
-  const deviationTasks = getStrategicDeviationTasks(workItems, projects);
-  const crossDept = getCrossDeptCollaboration(projects, workItems, departments);
-
-  // 4. Org Value Diagnostics
-  const personalRanking = users
-    .map((u) => ({
-      user: u,
-      deptName: departments.find((d) => d.id === u.departmentId)?.name || u.departmentId,
-      wl: getUserWorkload(u, workItems),
-    }))
-    .sort((a, b) => b.wl.valueContributionScore - a.wl.valueContributionScore);
-
-  const deptRanking = departments
-    .map((d) => ({
-      dept: d,
-      stats: getDepartmentStats(d, workItems, users, executions),
-    }))
-    .sort((a, b) => b.stats.efficiencyIndex - a.stats.efficiencyIndex);
-
-  const frequentIssues = getFrequentIssueDistribution(riskAlerts);
-  const crossDeptBottlenecks = dependencies
-    .filter((d) => d.type === 'blocks')
-    .map((d) => {
-      const from = workItems.find((w) => w.id === d.fromWorkItemId);
-      const to = workItems.find((w) => w.id === d.toWorkItemId);
-      if (!from || !to || from.status === '已完成') return null;
-      return { dep: d, from, to };
-    })
-    .filter((x): x is NonNullable<typeof x> => Boolean(x));
+  const tabs: Array<{
+    id: DashboardTab;
+    label: string;
+    icon: typeof UserIcon;
+    allowed: boolean;
+    requiredRoleHint?: string;
+  }> = [
+    { id: 'personal', label: '1. 个人工作台', icon: UserIcon, allowed: true },
+    {
+      id: 'department',
+      label: '2. 部门管理看板',
+      icon: Users,
+      allowed: canViewDept,
+      requiredRoleHint: '需部门负责人或企业高管权限',
+    },
+    {
+      id: 'strategic',
+      label: '3. 企业战略看板',
+      icon: Target,
+      allowed: canViewEnterprise,
+      requiredRoleHint: '仅企业高管可访问',
+    },
+    { id: 'diagnostics', label: '4. 组织价值诊断看板', icon: Gauge, allowed: true },
+  ];
 
   return (
     <div className="space-y-5">
@@ -121,47 +431,107 @@ export function DashboardView() {
         <div>
           <h1 className="text-lg font-bold text-slate-900">四大管理看板 Dashboard</h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            实时服务端日期 <span className="font-mono">{todayStr}</span> · 员工个人 / 部门管理 / 企业战略 / 组织价值诊断均直连统一 SQLite 数据模型
+            当前角色：<span className="font-semibold text-slate-700">{currentRole?.name || '未登录'}</span>
+            {activeServerDate && (
+              <>
+                {' '}
+                · 服务端日期 <span className="font-mono">{activeServerDate}</span>
+              </>
+            )}{' '}
+            · 所有指标均由后端按 RBAC 权限实时查询 SQLite 数据库计算
           </p>
         </div>
 
-        <div className="inline-flex flex-wrap bg-white border border-slate-200 rounded-md p-1 gap-1 self-start">
-          {[
-            { id: 'personal', label: '1. 员工个人看板', icon: UserIcon },
-            { id: 'department', label: '2. 部门管理看板', icon: Users },
-            { id: 'strategic', label: '3. 企业战略看板', icon: Target },
-            { id: 'diagnostics', label: '4. 组织价值诊断看板', icon: Gauge },
-          ].map((item) => {
-            const Icon = item.icon;
-            const active = tab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setTab(item.id as DashboardTab)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded transition-colors ${
-                  active ? 'bg-slate-900 text-white font-medium' : 'text-slate-600 hover:bg-slate-100'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
+        <div className="flex flex-wrap items-center gap-2 self-start">
+          <div className="inline-flex flex-wrap bg-white border border-slate-200 rounded-md p-1 gap-1">
+            {tabs.map((item) => {
+              const Icon = item.icon;
+              const active = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={!item.allowed}
+                  title={item.allowed ? item.label : item.requiredRoleHint}
+                  onClick={() => item.allowed && setTab(item.id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded transition-colors ${
+                    !item.allowed
+                      ? 'text-slate-400 cursor-not-allowed bg-slate-50'
+                      : active
+                        ? 'bg-slate-900 text-white font-medium'
+                        : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  {item.allowed ? <Icon className="w-3.5 h-3.5" /> : <Lock className="w-3 h-3" />}
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadActiveDashboard()}
+            disabled={loading}
+            className="inline-flex items-center gap-1 px-2.5 py-2 text-xs bg-white border border-slate-200 rounded-md text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>刷新</span>
+          </button>
         </div>
       </div>
 
-      {/* ================= 1. PERSONAL DASHBOARD ================= */}
-      {tab === 'personal' && (
+      {/* Explicit Data Provenance Banner */}
+      {activeProvenance && (
+        <ProvenanceBanner
+          provenance={activeProvenance}
+          includeDemo={includeDemo}
+          onToggleDemo={() => setIncludeDemo((v) => !v)}
+        />
+      )}
+
+      {errorMsg && (
+        <div className="bg-red-50 border border-red-200 rounded-lg px-4 py-3 text-xs text-red-700 flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
+      {/* ================= 1. PERSONAL WORKBENCH DASHBOARD ================= */}
+      {tab === 'personal' && personalData && (
         <div className="space-y-5">
           <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
             {[
-              { label: '我的活跃待办', value: myActive.length, sub: `总负荷 ${myWorkload?.loadPercent ?? 0}%`, tone: 'text-slate-900' },
-              { label: '今日到期', value: myDueToday.length, sub: '需今日闭环', tone: 'text-blue-700' },
-              { label: '即将到期 (3天)', value: myApproaching.length, sub: '提前排期', tone: 'text-amber-700' },
-              { label: '已延期任务', value: myOverdue.length, sub: '需立即处置', tone: myOverdue.length > 0 ? 'text-red-600' : 'text-slate-900' },
-              { label: 'Agent 协同执行', value: myAgentRunning.length, sub: '可随时干预', tone: 'text-indigo-700' },
-              { label: '待我审批验收', value: myPendingApprovals.length, sub: '授权与终审', tone: 'text-emerald-700' },
+              {
+                label: '我的活跃待办',
+                value: personalData.kpis.activeCount,
+                sub: `负荷 ${personalData.kpis.loadPercent}% (${personalData.kpis.activePoints}/${personalData.user.weeklyCapacityPoints} pt)`,
+                tone: 'text-slate-900',
+              },
+              { label: '今日到期', value: personalData.kpis.dueTodayCount, sub: '需今日闭环', tone: 'text-blue-700' },
+              {
+                label: '即将到期 (3天)',
+                value: personalData.kpis.approachingCount,
+                sub: '提前排期',
+                tone: 'text-amber-700',
+              },
+              {
+                label: '已延期任务',
+                value: personalData.kpis.overdueCount,
+                sub: '需立即处置',
+                tone: personalData.kpis.overdueCount > 0 ? 'text-red-600' : 'text-slate-900',
+              },
+              {
+                label: 'Agent 协同执行',
+                value: personalData.kpis.agentRunningCount,
+                sub: `协同率 ${personalData.kpis.agentCollabRate}%`,
+                tone: 'text-indigo-700',
+              },
+              {
+                label: '待我审批验收',
+                value: personalData.kpis.pendingApprovalCount,
+                sub: `实测按期率 ${personalData.kpis.onTimeRate === null ? '暂无样本' : `${personalData.kpis.onTimeRate}%`}`,
+                tone: 'text-emerald-700',
+              },
             ].map((k) => (
               <div key={k.label} className="bg-white border border-slate-200 rounded-lg p-4">
                 <div className="text-xs text-slate-500">{k.label}</div>
@@ -171,21 +541,24 @@ export function DashboardView() {
             ))}
           </div>
 
-          {/* AI Personal Work Summary & Value Ledger */}
+          <FormulaAuditPanel formulas={personalData.formulas} />
+
+          {/* AI Personal Work Summary & Real DB Value Ledger */}
           <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-bold text-slate-900">
-                  AI 个人工作总结与价值台账 — {currentUser?.name}（{currentUser?.title}）
+                  AI 个人工作总结与价值台账 — {personalData.user.name}（{personalData.user.title} ·{' '}
+                  {personalData.user.departmentName}）
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  基于库内真实任务完成记录、按期交付率与业务价值分类，由真实大模型实时提炼个人工作价值报告
+                  严格基于当前筛选口径下的 {personalData.kpis.totalScopedCount} 条 SQLite 关联工作事项实时统计与提炼
                 </p>
               </div>
               <button
                 type="button"
                 disabled={busyAction === 'personal-summary'}
-                onClick={() => void generatePersonalSummaryWithAI(currentUserId)}
+                onClick={() => void generatePersonalSummaryWithAI(currentUserId, includeDemo)}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-300 rounded-md"
               >
                 <Sparkles className="w-3.5 h-3.5" />
@@ -193,11 +566,42 @@ export function DashboardView() {
               </button>
             </div>
 
+            {personalData.valueLedger.length > 0 && (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left border-t border-slate-100">
+                  <thead className="text-slate-500 border-b border-slate-200">
+                    <tr>
+                      <th className="py-2">业务价值维度（实时库表统计）</th>
+                      <th className="py-2 text-right">任务总数</th>
+                      <th className="py-2 text-right">已完成任务</th>
+                      <th className="py-2 text-right">投入工作点数</th>
+                      <th className="py-2 text-right">实测按期交付率</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
+                    {personalData.valueLedger.map((row) => (
+                      <tr key={row.category}>
+                        <td className="py-2 font-sans font-medium text-slate-800">{row.category}</td>
+                        <td className="py-2 text-right">{row.totalCount}</td>
+                        <td className="py-2 text-right">{row.completedCount}</td>
+                        <td className="py-2 text-right">{row.effortPoints} pt</td>
+                        <td className="py-2 text-right text-emerald-700">
+                          {row.onTimeRate === null ? '暂无已验收项' : `${row.onTimeRate}%`}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
             {personalReport ? (
               <div className="space-y-3 pt-2 border-t border-slate-100">
                 <div className="bg-indigo-50/40 border border-indigo-200/80 rounded-md p-3.5 text-xs text-slate-800 leading-relaxed">
-                  <div className="flex items-center justify-between mb-1 text-[11px] text-indigo-700 font-mono">
-                    <span>生成时间：{personalReport.generatedAt}</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1 text-[11px] text-indigo-700 font-mono">
+                    <span>
+                      生成时间：{personalReport.generatedAt} · 口径：{personalReport.periodLabel}
+                    </span>
                     <span>模型：{personalReport.llmModel}</span>
                   </div>
                   {personalReport.summaryText}
@@ -228,34 +632,10 @@ export function DashboardView() {
                     </ul>
                   </div>
                 </div>
-                {personalReport.valueLedger.length > 0 && (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-xs text-left border-t border-slate-100">
-                      <thead className="text-slate-500 border-b border-slate-200">
-                        <tr>
-                          <th className="py-2">业务价值维度</th>
-                          <th className="py-2 text-right">已完成任务</th>
-                          <th className="py-2 text-right">投入工作点数</th>
-                          <th className="py-2 text-right">按期交付率</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
-                        {personalReport.valueLedger.map((row) => (
-                          <tr key={row.category}>
-                            <td className="py-2 font-sans font-medium text-slate-800">{row.category}</td>
-                            <td className="py-2 text-right">{row.completedCount}</td>
-                            <td className="py-2 text-right">{row.effortPoints} pt</td>
-                            <td className="py-2 text-right text-emerald-700">{row.onTimeRate}%</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
               </div>
             ) : (
               <div className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-md px-3.5 py-3">
-                点击右上角「生成 AI 个人工作总结」，系统将基于当前库内 {myItems.length} 项个人关联工作事项调用服务端大模型输出可追溯价值总结。
+                点击右上角「生成 AI 个人工作总结」，系统将基于当前口径下 {personalData.kpis.totalScopedCount} 项个人工作事项调用服务端大模型输出可追溯价值总结。
               </div>
             )}
           </div>
@@ -263,7 +643,7 @@ export function DashboardView() {
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
             <div className="xl:col-span-7 bg-white border border-slate-200 rounded-lg overflow-hidden">
               <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-900">我的待办工作事项 ({myActive.length})</span>
+                <span className="text-xs font-bold text-slate-900">我的待办工作事项 ({personalData.kpis.activeCount})</span>
                 <button
                   type="button"
                   onClick={() => navigate('workitems', { filterOwnerId: currentUserId })}
@@ -272,41 +652,48 @@ export function DashboardView() {
                   全部任务 <ArrowRight className="w-3 h-3" />
                 </button>
               </div>
-              <div className="divide-y divide-slate-100">
-                {myActive.slice(0, 8).map((wi) => (
-                  <button
-                    key={wi.id}
-                    type="button"
-                    onClick={() => navigate('workitems', { workItemId: wi.id })}
-                    className="w-full text-left px-4 py-3 hover:bg-slate-50 flex items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 text-xs">
-                        <span className="font-mono text-slate-400">{wi.id}</span>
-                        <PriorityBadge priority={wi.priority} />
-                        <span className="font-medium text-slate-900 truncate">{wi.title}</span>
+              {personalData.activeItems.length === 0 ? (
+                <div className="px-4 py-8 text-center text-xs text-slate-400">
+                  当前口径下暂无本人待办工作事项
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {personalData.activeItems.slice(0, 8).map((wi) => (
+                    <button
+                      key={wi.id}
+                      type="button"
+                      onClick={() => navigate('workitems', { workItemId: wi.id })}
+                      className="w-full text-left px-4 py-3 hover:bg-slate-50 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 text-xs">
+                          <span className="font-mono text-slate-400">{wi.id}</span>
+                          <PriorityBadge priority={wi.priority} />
+                          <span className="font-medium text-slate-900 truncate">{wi.title}</span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-1">
+                          {wi.startDate} ~ {wi.dueDate} · 价值：{wi.businessValueCategory} · 来源：
+                          {wi.dataOrigin === 'seed_demo' ? '演示种子' : '真实业务'}
+                        </div>
                       </div>
-                      <div className="text-[11px] text-slate-500 mt-1">
-                        {wi.startDate} ~ {wi.dueDate} · 价值：{wi.businessValueCategory}
-                      </div>
-                    </div>
-                    <StatusBadge status={wi.status} />
-                  </button>
-                ))}
-              </div>
+                      <StatusBadge status={wi.status} />
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="xl:col-span-5 space-y-4">
               <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
                 <div className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
                   <Clock className="w-3.5 h-3.5 text-amber-600" />
-                  <span>等待我审批与验收 ({myPendingApprovals.length})</span>
+                  <span>等待我审批与验收 ({personalData.pendingApprovals.length})</span>
                 </div>
-                {myPendingApprovals.length === 0 ? (
+                {personalData.pendingApprovals.length === 0 ? (
                   <div className="text-xs text-slate-400">当前无待审批事项</div>
                 ) : (
                   <div className="space-y-2">
-                    {myPendingApprovals.map((ap) => (
+                    {personalData.pendingApprovals.map((ap) => (
                       <div key={ap.id} className="border border-slate-200 rounded p-2.5 text-xs flex items-center justify-between gap-2">
                         <span className="font-medium text-slate-800 line-clamp-1">{ap.title}</span>
                         <button
@@ -334,52 +721,71 @@ export function DashboardView() {
               <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-2.5">
                 <div className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>近期已完成交付 ({myRecentCompleted.length})</span>
+                  <span>近期已完成交付 ({personalData.recentCompleted.length})</span>
                 </div>
-                {myRecentCompleted.slice(0, 4).map((wi) => (
-                  <div key={wi.id} className="text-xs flex items-center justify-between text-slate-600">
-                    <span className="truncate">{wi.title}</span>
-                    <span className="font-mono text-[11px] text-slate-400 shrink-0 ml-2">
-                      {wi.completedAt || todayStr}
-                    </span>
-                  </div>
-                ))}
+                {personalData.recentCompleted.length === 0 ? (
+                  <div className="text-xs text-slate-400">当前口径下暂无已完成交付记录</div>
+                ) : (
+                  personalData.recentCompleted.slice(0, 5).map((wi) => (
+                    <div key={wi.id} className="text-xs flex items-center justify-between text-slate-600">
+                      <span className="truncate">{wi.title}</span>
+                      <span className="font-mono text-[11px] text-slate-400 shrink-0 ml-2">
+                        {wi.completedAt || wi.dueDate}
+                      </span>
+                    </div>
+                  ))
+                )}
               </div>
             </div>
           </div>
         </div>
       )}
 
-      {/* ================= 2. DEPARTMENT DASHBOARD ================= */}
-      {tab === 'department' && (
+      {/* ================= 2. DEPARTMENT MANAGEMENT DASHBOARD ================= */}
+      {tab === 'department' && canViewDept && deptData && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-lg px-4 py-3">
             <div className="flex items-center gap-2">
               <Building2 className="w-4 h-4 text-slate-500" />
-              <span className="text-xs font-semibold text-slate-800">选择观察部门：</span>
-              <select
-                value={activeDept.id}
-                onChange={(e) => setSelectedDeptId(e.target.value)}
-                className="text-xs border border-slate-300 rounded px-2.5 py-1 bg-white font-medium"
-              >
-                {departments.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name} ({d.code})
-                  </option>
-                ))}
-              </select>
+              <span className="text-xs font-semibold text-slate-800">授权观察部门：</span>
+              {deptData.availableDepartments.length > 1 ? (
+                <select
+                  value={deptData.department.id}
+                  onChange={(e) => setSelectedDeptId(e.target.value)}
+                  className="text-xs border border-slate-300 rounded px-2.5 py-1 bg-white font-medium"
+                >
+                  {deptData.availableDepartments.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name} ({d.code})
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="text-xs font-bold text-slate-900">
+                  {deptData.department.name} ({deptData.department.code})
+                </span>
+              )}
+              <span className="text-[11px] font-mono text-blue-700 bg-blue-50 px-2 py-0.5 rounded">
+                {SCOPE_LABELS[deptData.dataScope]}
+              </span>
             </div>
-            <span className="text-xs text-slate-500">{activeDept.description}</span>
+            <span className="text-xs text-slate-500">{deptData.department.description}</span>
           </div>
 
           <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
             {[
-              { label: '部门任务总量', value: deptStats.total },
-              { label: '任务完成率', value: `${deptStats.completionRate}%` },
-              { label: '活跃延期率', value: `${deptStats.overdueRate}%` },
-              { label: '阻塞任务数', value: deptStats.blocked },
-              { label: 'Agent 协同数', value: deptStats.agentCount },
-              { label: '部门效能指数', value: deptStats.efficiencyIndex },
+              { label: '部门有效任务', value: deptData.stats.total },
+              {
+                label: '任务完成率',
+                value: deptData.stats.total === 0 ? '暂无样本' : `${deptData.stats.completionRate}%`,
+              },
+              { label: '活跃延期率', value: `${deptData.stats.overdueRate}%` },
+              { label: '阻塞任务数', value: deptData.stats.blocked },
+              { label: 'Agent 协同数', value: deptData.stats.agentCount },
+              {
+                label: '部门效能指数',
+                value: deptData.stats.efficiencyIndex === null ? '暂无样本' : deptData.stats.efficiencyIndex,
+              },
             ].map((k) => (
               <div key={k.label} className="bg-white border border-slate-200 rounded-lg p-4">
                 <div className="text-xs text-slate-500">{k.label}</div>
@@ -388,45 +794,47 @@ export function DashboardView() {
             ))}
           </div>
 
+          <FormulaAuditPanel formulas={deptData.formulas} />
+
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
             <div className="xl:col-span-6 bg-white border border-slate-200 rounded-lg p-5 space-y-3">
-              <h3 className="text-xs font-bold text-slate-900">部门成员负载与技能分布</h3>
+              <h3 className="text-xs font-bold text-slate-900">部门成员实时负载与交付分布</h3>
               <div className="space-y-3">
-                {deptMembers.map((m) => {
-                  const wl = getUserWorkload(m, workItems);
-                  return (
-                    <div key={m.id} className="space-y-1">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-medium text-slate-800">
-                          {m.name} · <span className="text-slate-500">{m.title}</span>
-                        </span>
-                        <span
-                          className={`font-mono tabular-nums ${
-                            wl.loadPercent >= 100 ? 'text-red-600 font-bold' : 'text-slate-600'
-                          }`}
-                        >
-                          {wl.activePoints}/{m.weeklyCapacityPoints} pt ({wl.loadPercent}%)
-                        </span>
-                      </div>
-                      <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
-                        <div
-                          className={`h-full ${wl.loadPercent >= 100 ? 'bg-red-500' : wl.loadPercent >= 80 ? 'bg-amber-500' : 'bg-blue-600'}`}
-                          style={{ width: `${Math.min(100, wl.loadPercent)}%` }}
-                        />
-                      </div>
+                {deptData.memberWorkloads.map((m) => (
+                  <div key={m.userId} className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-medium text-slate-800">
+                        {m.name} · <span className="text-slate-500">{m.title}</span>
+                      </span>
+                      <span
+                        className={`font-mono tabular-nums ${
+                          m.loadPercent >= 100 ? 'text-red-600 font-bold' : 'text-slate-600'
+                        }`}
+                      >
+                        {m.activePoints}/{m.weeklyCapacityPoints} pt ({m.loadPercent}%) · 按期率{' '}
+                        {m.onTimeRate === null ? '暂无' : `${m.onTimeRate}%`}
+                      </span>
                     </div>
-                  );
-                })}
+                    <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full ${m.loadPercent >= 100 ? 'bg-red-500' : m.loadPercent >= 80 ? 'bg-amber-500' : 'bg-blue-600'}`}
+                        style={{ width: `${Math.min(100, m.loadPercent)}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
 
             <div className="xl:col-span-6 bg-white border border-slate-200 rounded-lg p-5 space-y-3">
-              <h3 className="text-xs font-bold text-slate-900">部门阻塞与延期任务 ({deptBlockedItems.length})</h3>
+              <h3 className="text-xs font-bold text-slate-900">
+                部门阻塞与延期任务 ({deptData.blockedOrOverdueItems.length})
+              </h3>
               <div className="space-y-2">
-                {deptBlockedItems.length === 0 ? (
-                  <div className="text-xs text-slate-400">本部门当前无阻塞或延期任务</div>
+                {deptData.blockedOrOverdueItems.length === 0 ? (
+                  <div className="text-xs text-slate-400">当前口径下本部门无阻塞或延期任务</div>
                 ) : (
-                  deptBlockedItems.map((wi) => (
+                  deptData.blockedOrOverdueItems.map((wi) => (
                     <button
                       key={wi.id}
                       type="button"
@@ -442,10 +850,13 @@ export function DashboardView() {
                 )}
               </div>
               <div className="pt-2 border-t border-slate-100">
-                <div className="text-xs font-semibold text-slate-700 mb-2">关联项目进度</div>
-                {deptProjects.map((p) => {
-                  const prog = getProjectProgress(p.id, workItems);
-                  return (
+                <div className="text-xs font-semibold text-slate-700 mb-2">
+                  部门关联项目进度 ({deptData.projectProgress.length})
+                </div>
+                {deptData.projectProgress.length === 0 ? (
+                  <div className="text-xs text-slate-400">当前口径下暂无部门项目</div>
+                ) : (
+                  deptData.projectProgress.map((p) => (
                     <div key={p.id} className="flex items-center justify-between text-xs py-1">
                       <button
                         type="button"
@@ -454,10 +865,12 @@ export function DashboardView() {
                       >
                         {p.code} {p.name}
                       </button>
-                      <span className="font-mono tabular-nums text-slate-600">{prog.percent}%</span>
+                      <span className="font-mono tabular-nums text-slate-600">
+                        {p.progress.completed}/{p.progress.total} ({p.progress.percent}%)
+                      </span>
                     </div>
-                  );
-                })}
+                  ))
+                )}
               </div>
             </div>
           </div>
@@ -465,15 +878,19 @@ export function DashboardView() {
       )}
 
       {/* ================= 3. ENTERPRISE STRATEGIC DASHBOARD ================= */}
-      {tab === 'strategic' && (
+      {tab === 'strategic' && canViewEnterprise && strategicData && (
         <div className="space-y-5">
           <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
             {[
-              { label: '全企业活跃工作', value: validItems.length - totalCompleted },
-              { label: '全企业完成率', value: `${Math.round((totalCompleted / Math.max(validItems.length, 1)) * 100)}%` },
-              { label: '已延期高风险项', value: totalOverdue },
-              { label: '战略偏离/受阻任务', value: deviationTasks.length },
-              { label: '活跃风控预警', value: activeRisks.length },
+              { label: '全企业活跃工作', value: strategicData.kpis.activeWorkCount },
+              {
+                label: '全企业完成率',
+                value:
+                  strategicData.kpis.completionRate === null ? '暂无样本' : `${strategicData.kpis.completionRate}%`,
+              },
+              { label: '已延期高风险项', value: strategicData.kpis.overdueCount },
+              { label: '战略偏离/受阻任务', value: strategicData.kpis.deviationTaskCount },
+              { label: '活跃风控预警', value: strategicData.kpis.activeRiskCount },
             ].map((k) => (
               <div key={k.label} className="bg-white border border-slate-200 rounded-lg p-4">
                 <div className="text-xs text-slate-500">{k.label}</div>
@@ -482,109 +899,136 @@ export function DashboardView() {
             ))}
           </div>
 
+          <FormulaAuditPanel formulas={strategicData.formulas} />
+
           {/* Strategic Goals Progress */}
           <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
             <h3 className="text-sm font-bold text-slate-900">企业年度/季度战略目标落地追踪</h3>
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
-              {organization.strategicGoals.map((goal) => {
-                const linkedProjects = projects.filter((p) => p.strategicGoalId === goal.id);
-                const linkedItems = validItems.filter(
-                  (w) => w.projectId && linkedProjects.some((p) => p.id === w.projectId)
-                );
-                const done = linkedItems.filter((w) => w.status === '已完成').length;
-                const pct = linkedItems.length === 0 ? 0 : Math.round((done / linkedItems.length) * 100);
-                return (
-                  <div key={goal.id} className="border border-slate-200 rounded-md p-4 space-y-2">
-                    <div className="text-[11px] font-mono text-blue-700">{goal.quarter}</div>
-                    <div className="text-xs font-bold text-slate-900">{goal.title}</div>
-                    <div className="text-[11px] text-slate-500">目标指标：{goal.targetMetric}</div>
-                    <div className="pt-1">
-                      <div className="flex justify-between text-xs font-mono tabular-nums mb-1">
-                        <span>支撑项目 {linkedProjects.length} 个 / 任务 {linkedItems.length} 项</span>
-                        <span className="font-bold text-slate-900">{pct}%</span>
-                      </div>
-                      <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
-                        <div className="h-full bg-blue-600" style={{ width: `${pct}%` }} />
-                      </div>
+              {strategicData.strategicGoals.map((goal) => (
+                <div key={goal.id} className="border border-slate-200 rounded-md p-4 space-y-2">
+                  <div className="text-[11px] font-mono text-blue-700">{goal.quarter}</div>
+                  <div className="text-xs font-bold text-slate-900">{goal.title}</div>
+                  <div className="text-[11px] text-slate-500">目标指标：{goal.targetMetric}</div>
+                  <div className="pt-1">
+                    <div className="flex justify-between text-xs font-mono tabular-nums mb-1">
+                      <span>
+                        支撑项目 {goal.projectCount} 个 / 任务 {goal.completedCount}/{goal.taskCount} 项
+                      </span>
+                      <span className="font-bold text-slate-900">{goal.progressPercent}%</span>
+                    </div>
+                    <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
+                      <div className="h-full bg-blue-600" style={{ width: `${goal.progressPercent}%` }} />
                     </div>
                   </div>
-                );
-              })}
+                </div>
+              ))}
             </div>
           </div>
 
           {/* Strategic Deviation Tasks */}
           <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 text-red-600" />
-                <span>战略偏离与高优受阻任务识别 ({deviationTasks.length})</span>
+                <span>战略偏离与高优受阻任务识别 ({strategicData.deviationTasks.length})</span>
               </h3>
-              <span className="text-[11px] text-slate-500">判定规则：未关联战略项目的进行中任务 ∪ 阻塞/延期的 P0/P1 核心任务</span>
+              <span className="text-[11px] text-slate-500">
+                判定规则：未关联战略项目的进行中任务 ∪ 阻塞/延期的 P0/P1 核心任务
+              </span>
             </div>
-            <div className="divide-y divide-slate-100">
-              {deviationTasks.map((w) => (
-                <div key={w.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="font-mono text-slate-400">{w.id}</span>
-                    <PriorityBadge priority={w.priority} />
-                    <button
-                      type="button"
-                      onClick={() => navigate('workitems', { workItemId: w.id })}
-                      className="font-medium text-slate-900 hover:text-blue-700 truncate"
-                    >
-                      {w.title}
-                    </button>
+            {strategicData.deviationTasks.length === 0 ? (
+              <div className="text-xs text-slate-400 py-3">当前口径下未检出战略偏离或高优受阻任务</div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {strategicData.deviationTasks.map((w) => (
+                  <div key={w.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-mono text-slate-400">{w.id}</span>
+                      <PriorityBadge priority={w.priority} />
+                      <button
+                        type="button"
+                        onClick={() => navigate('workitems', { workItemId: w.id })}
+                        className="font-medium text-slate-900 hover:text-blue-700 truncate"
+                      >
+                        {w.title}
+                      </button>
+                      <span className="text-[11px] text-slate-400">({w.departmentName})</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] text-red-600">{w.reason}</span>
+                      <StatusBadge status={w.status} />
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-[11px] text-red-600">
-                      {!w.projectId ? '未关联战略项目' : w.status === '阻塞' ? '战略核心任务阻塞' : '战略核心任务已延期'}
-                    </span>
-                    <StatusBadge status={w.status} />
-                  </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Cross-department collaboration */}
           <div className="bg-white border border-slate-200 rounded-lg p-5">
-            <h3 className="text-sm font-bold text-slate-900 mb-3">跨部门协同项目全景</h3>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {crossDept.map((row) => (
-                <div key={row.project.id} className="border border-slate-200 rounded-md p-3.5 text-xs space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <button
-                      type="button"
-                      onClick={() => navigate('projects', { projectId: row.project.id })}
-                      className="font-bold text-slate-900 hover:text-blue-700"
-                    >
-                      {row.project.code} · {row.project.name}
-                    </button>
-                    <span className="font-mono font-bold text-blue-700 tabular-nums">{row.progress.percent}%</span>
+            <h3 className="text-sm font-bold text-slate-900 mb-3">
+              跨部门协同项目全景 ({strategicData.crossDeptCollab.length})
+            </h3>
+            {strategicData.crossDeptCollab.length === 0 ? (
+              <div className="text-xs text-slate-400">当前口径下暂无项目记录</div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {strategicData.crossDeptCollab.map((row) => (
+                  <div key={row.project.id} className="border border-slate-200 rounded-md p-3.5 text-xs space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <button
+                        type="button"
+                        onClick={() => navigate('projects', { projectId: row.project.id })}
+                        className="font-bold text-slate-900 hover:text-blue-700"
+                      >
+                        {row.project.code} · {row.project.name}
+                      </button>
+                      <span className="font-mono font-bold text-blue-700 tabular-nums">{row.progress.percent}%</span>
+                    </div>
+                    <div className="text-slate-500">
+                      协同部门（{row.deptCount}）：
+                      {row.involvedDepartments.length > 0 ? row.involvedDepartments.join(' / ') : '暂无关联任务'}
+                    </div>
                   </div>
-                  <div className="text-slate-500">协同部门（{row.deptCount}）：{row.involvedDepartments.join(' / ')}</div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}
 
       {/* ================= 4. ORGANIZATIONAL VALUE DIAGNOSTICS DASHBOARD ================= */}
-      {tab === 'diagnostics' && (
+      {tab === 'diagnostics' && diagData && (
         <div className="space-y-5">
-          {/* Transparent Metric Formula Notice */}
-          <div className="bg-white border border-slate-200 rounded-lg p-4 text-xs text-slate-600 space-y-1">
-            <div className="font-bold text-slate-900">组织价值诊断透明口径（所有指标均可下钻至原始任务与证据）</div>
-            <div>• 个人价值贡献指数 = 已完成工作量点数 × 1.4 + 按期交付率 × 0.3 + 高复杂度完成数 × 10</div>
-            <div>• 部门效能指数 = 部门任务完成率 × 55% + (100 - 活跃延期率) × 30% + min(Agent协同任务数 × 10, 15)</div>
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-lg px-4 py-3 text-xs">
+            <div className="flex items-center gap-2">
+              <span className="font-semibold text-slate-900">诊断数据权限范围：</span>
+              <span className="font-mono text-blue-700 bg-blue-50 px-2 py-0.5 rounded">
+                {SCOPE_LABELS[diagData.dataScope]}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-4 font-mono text-slate-600">
+              <span>有效任务 {diagData.summary.totalWorkItems}</span>
+              <span>
+                完成率 {diagData.summary.completionRate === null ? '暂无样本' : `${diagData.summary.completionRate}%`}
+              </span>
+              <span>
+                Agent 成功率{' '}
+                {diagData.summary.agentSuccessRate === null ? '暂无样本' : `${diagData.summary.agentSuccessRate}%`}
+              </span>
+              <span>活跃风险 {diagData.summary.activeRiskCount}</span>
+            </div>
           </div>
 
+          <FormulaAuditPanel formulas={diagData.formulas} />
+
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-            {/* Personal Value Contribution Ranking */}
+            {/* Personal Value Contribution Ranking (RBAC-scoped) */}
             <div className="xl:col-span-7 bg-white border border-slate-200 rounded-lg p-5">
-              <h3 className="text-sm font-bold text-slate-900 mb-3">个人价值贡献排行（点击可下钻成员任务）</h3>
+              <h3 className="text-sm font-bold text-slate-900 mb-3">
+                个人价值贡献排行（{SCOPE_LABELS[diagData.dataScope]} · 点击下钻成员任务）
+              </h3>
               <div className="overflow-x-auto">
                 <table className="w-full text-xs text-left">
                   <thead className="text-slate-500 border-b border-slate-200">
@@ -592,28 +1036,32 @@ export function DashboardView() {
                       <th className="py-2">排名</th>
                       <th className="py-2">成员 / 部门</th>
                       <th className="py-2 text-right">完成点数</th>
-                      <th className="py-2 text-right">按期率</th>
+                      <th className="py-2 text-right">实测按期率</th>
                       <th className="py-2 text-right">Agent 协同</th>
                       <th className="py-2 text-right">价值贡献指数</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {personalRanking.slice(0, 8).map((row, idx) => (
+                    {diagData.personalRanking.slice(0, 8).map((row, idx) => (
                       <tr
-                        key={row.user.id}
-                        onClick={() => navigate('workitems', { filterOwnerId: row.user.id })}
+                        key={row.userId}
+                        onClick={() => navigate('workitems', { filterOwnerId: row.userId })}
                         className="hover:bg-slate-50 cursor-pointer"
                       >
                         <td className="py-2 font-mono text-slate-400">#{idx + 1}</td>
                         <td className="py-2">
-                          <span className="font-semibold text-slate-900">{row.user.name}</span>
-                          <span className="text-slate-500 ml-1.5">{row.deptName}</span>
+                          <span className="font-semibold text-slate-900">{row.userName}</span>
+                          <span className="text-slate-500 ml-1.5">{row.departmentName}</span>
                         </td>
-                        <td className="py-2 text-right font-mono tabular-nums">{row.wl.completedPoints} pt</td>
-                        <td className="py-2 text-right font-mono tabular-nums text-emerald-700">{row.wl.onTimeRate}%</td>
-                        <td className="py-2 text-right font-mono tabular-nums text-indigo-700">{row.wl.agentCollabRate}%</td>
+                        <td className="py-2 text-right font-mono tabular-nums">{row.completedPoints} pt</td>
+                        <td className="py-2 text-right font-mono tabular-nums text-emerald-700">
+                          {row.onTimeRate === null ? '暂无样本' : `${row.onTimeRate}%`}
+                        </td>
+                        <td className="py-2 text-right font-mono tabular-nums text-indigo-700">
+                          {row.agentCollabRate}%
+                        </td>
                         <td className="py-2 text-right font-mono font-bold tabular-nums text-blue-700">
-                          {row.wl.valueContributionScore}
+                          {row.valueContributionScore}
                         </td>
                       </tr>
                     ))}
@@ -622,32 +1070,40 @@ export function DashboardView() {
               </div>
             </div>
 
-            {/* Department Efficiency Ranking */}
+            {/* Department Efficiency Ranking (RBAC-scoped) */}
             <div className="xl:col-span-5 bg-white border border-slate-200 rounded-lg p-5 space-y-3">
               <h3 className="text-sm font-bold text-slate-900">部门综合效能排行</h3>
-              <div className="space-y-3">
-                {deptRanking.map((row, idx) => (
-                  <button
-                    key={row.dept.id}
-                    type="button"
-                    onClick={() => navigate('workitems', { filterDeptId: row.dept.id })}
-                    className="w-full text-left space-y-1 hover:opacity-80"
-                  >
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-slate-900">
-                        #{idx + 1} {row.dept.name}
-                      </span>
-                      <span className="font-mono tabular-nums text-slate-600">
-                        完成 {row.stats.completionRate}% · 延期 {row.stats.overdueRate}% ·{' '}
-                        <strong className="text-blue-700">效能 {row.stats.efficiencyIndex}</strong>
-                      </span>
-                    </div>
-                    <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
-                      <div className="h-full bg-indigo-600" style={{ width: `${row.stats.efficiencyIndex}%` }} />
-                    </div>
-                  </button>
-                ))}
-              </div>
+              {diagData.departmentRanking.length === 0 ? (
+                <div className="text-xs text-slate-400 py-4">
+                  当前角色仅授权查看本人个人诊断数据，不包含部门综合排行。
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {diagData.departmentRanking.map((row, idx) => (
+                    <button
+                      key={row.departmentId}
+                      type="button"
+                      onClick={() => navigate('workitems', { filterDeptId: row.departmentId })}
+                      className="w-full text-left space-y-1 hover:opacity-80"
+                    >
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-slate-900">
+                          #{idx + 1} {row.departmentName}
+                        </span>
+                        <span className="font-mono tabular-nums text-slate-600">
+                          完成 {row.total === 0 ? '暂无' : `${row.completionRate}%`} · 延期 {row.overdueRate}% ·{' '}
+                          <strong className="text-blue-700">
+                            效能 {row.efficiencyIndex === null ? '暂无样本' : row.efficiencyIndex}
+                          </strong>
+                        </span>
+                      </div>
+                      <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
+                        <div className="h-full bg-indigo-600" style={{ width: `${row.efficiencyIndex ?? 0}%` }} />
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 
@@ -655,46 +1111,58 @@ export function DashboardView() {
             {/* Frequent Issues Distribution */}
             <div className="xl:col-span-5 bg-white border border-slate-200 rounded-lg p-5 space-y-3">
               <h3 className="text-sm font-bold text-slate-900">高频问题与风险分布</h3>
-              <div className="space-y-2.5">
-                {frequentIssues.map((item) => (
-                  <div key={item.type} className="flex items-center justify-between text-xs border-b border-slate-100 pb-2">
-                    <span className="font-medium text-slate-800">{item.type}</span>
-                    <span className="font-mono tabular-nums text-slate-600">
-                      累计 {item.total} 起 · <span className="text-red-600 font-semibold">活跃 {item.active}</span>
-                    </span>
-                  </div>
-                ))}
-              </div>
+              {diagData.frequentIssues.length === 0 ? (
+                <div className="text-xs text-slate-400">当前口径下暂无风险告警分布记录</div>
+              ) : (
+                <div className="space-y-2.5">
+                  {diagData.frequentIssues.map((item) => (
+                    <div
+                      key={item.type}
+                      className="flex items-center justify-between text-xs border-b border-slate-100 pb-2"
+                    >
+                      <span className="font-medium text-slate-800">{item.type}</span>
+                      <span className="font-mono tabular-nums text-slate-600">
+                        累计 {item.total} 起 · <span className="text-red-600 font-semibold">活跃 {item.active}</span>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* Organizational Collaboration Bottlenecks */}
             <div className="xl:col-span-7 bg-white border border-slate-200 rounded-lg p-5 space-y-3">
               <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                 <Bot className="w-4 h-4 text-red-600" />
-                <span>组织跨部门协作阻塞瓶颈 ({crossDeptBottlenecks.length})</span>
+                <span>协作阻塞瓶颈 ({diagData.blockingBottlenecks.length})</span>
               </h3>
-              <div className="space-y-2">
-                {crossDeptBottlenecks.map(({ dep, from, to }) => (
-                  <div key={dep.id} className="border border-slate-200 rounded-md p-3 text-xs space-y-1">
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-slate-900">
-                        阻塞源 {from.id} ({from.status}) → 受阻任务 {to.id} ({to.status})
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => navigate('workitems', { workItemId: from.id })}
-                        className="text-blue-600 hover:underline"
-                      >
-                        定位阻塞源
-                      </button>
+              {diagData.blockingBottlenecks.length === 0 ? (
+                <div className="text-xs text-slate-400">当前口径下暂无未释放的前置阻塞依赖</div>
+              ) : (
+                <div className="space-y-2">
+                  {diagData.blockingBottlenecks.map((b) => (
+                    <div key={b.dependencyId} className="border border-slate-200 rounded-md p-3 text-xs space-y-1">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-slate-900">
+                          阻塞源 {b.blockerId} ({b.blockerStatus} · {b.blockerDept}) → 受阻任务 {b.blockedId} (
+                          {b.blockedStatus} · {b.blockedDept})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => navigate('workitems', { workItemId: b.blockerId })}
+                          className="text-blue-600 hover:underline shrink-0 ml-2"
+                        >
+                          定位阻塞源
+                        </button>
+                      </div>
+                      <div className="text-slate-600">
+                        {b.blockerTitle} → {b.blockedTitle}
+                      </div>
+                      {b.note && <div className="text-[11px] text-amber-700">瓶颈说明：{b.note}</div>}
                     </div>
-                    <div className="text-slate-600">
-                      {from.title} → {to.title}
-                    </div>
-                    {dep.note && <div className="text-[11px] text-amber-700">瓶颈说明：{dep.note}</div>}
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </div>

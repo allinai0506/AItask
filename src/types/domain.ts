@@ -213,8 +213,11 @@ export interface SignalProcessingRecord {
   detail: string;
 }
 
+export type DataOrigin = 'seed_demo' | 'runtime_real';
+
 export interface Signal {
   id: string;
+  dataOrigin?: DataOrigin;
   sourceId: string;
   sourceSystem: SourceSystem;
   sourceExternalId: string;
@@ -285,6 +288,7 @@ export interface WorkItemAttachment {
 
 export interface WorkItem {
   id: string;
+  dataOrigin?: DataOrigin;
   title: string;
   description: string;
   sourceSystem: SourceSystem;
@@ -318,6 +322,7 @@ export interface WorkItem {
 
 export interface Project {
   id: string;
+  dataOrigin?: DataOrigin;
   code: string;
   name: string;
   objective: string;
@@ -445,6 +450,7 @@ export interface ToolAdapterSummary {
 
 export interface Execution {
   id: string;
+  dataOrigin?: DataOrigin;
   workItemId: string;
   agentId: string;
   status: '待审批' | '执行中' | '已暂停' | '等待执行器' | '待验收' | '已完成' | '失败' | '已人工接管';
@@ -483,6 +489,7 @@ export interface Execution {
 
 export interface Evidence {
   id: string;
+  dataOrigin?: DataOrigin;
   type: '原始信号' | '执行产物' | '验收记录' | '会议纪要' | '系统日志';
   title: string;
   summary: string;
@@ -579,6 +586,7 @@ export interface DiscoveryFactVerification {
 
 export interface WorkDiscovery {
   id: string;
+  dataOrigin?: DataOrigin;
   category:
     | '潜在专项项目'
     | '重复问题聚簇'
@@ -669,6 +677,7 @@ export interface RiskNotificationRecord {
 
 export interface RiskAlert {
   id: string;
+  dataOrigin?: DataOrigin;
   workItemId: string;
   executionId?: string;
   riskType: RiskType;
@@ -885,6 +894,30 @@ export interface ConsistencyCheckReport {
   issues: ConsistencyIssue[];
 }
 
+export interface DashboardDataProvenance {
+  mode: 'live_business_only' | 'mixed_with_demo' | 'demo_seed_only' | 'empty';
+  includeDemoData: boolean;
+  demoPreviewAllowed: boolean;
+  containsDemoSeedData: boolean;
+  liveWorkItemCount: number;
+  seedDemoWorkItemCount: number;
+  excludedSeedDemoCount: number;
+  liveProjectCount: number;
+  seedDemoProjectCount: number;
+  databaseSource: string;
+  disclaimer: string;
+}
+
+export interface MetricFormulaTransparency {
+  id: string;
+  name: string;
+  formula: string;
+  currentValue: string;
+  inputsSummary: string;
+  sourceTable: string;
+  caveat?: string;
+}
+
 export interface PersonalSummaryReport {
   userId: string;
   generatedAt: string;
@@ -897,9 +930,10 @@ export interface PersonalSummaryReport {
     category: string;
     completedCount: number;
     effortPoints: number;
-    onTimeRate: number;
+    onTimeRate: number | null;
   }[];
   llmModel: string;
+  dataProvenance?: DashboardDataProvenance;
 }
 
 export type NavModule =

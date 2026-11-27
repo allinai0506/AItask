@@ -101,7 +101,10 @@ export function recommendAssignees(params: {
     const responsibilityScore = Math.min(20, respHits * 5 + (matchedSkills.length > 0 ? 6 : 0));
 
     // 3. Historical Completion Performance (0 - 15)
-    const histRate = Math.min(100, Math.max(0, workload.onTimeRate));
+    const hasDeliverySamples = workload.onTimeRate !== null;
+    const histRate = hasDeliverySamples
+      ? Math.min(100, Math.max(0, workload.onTimeRate as number))
+      : 70; // 暂无已完成记录时取中性基线，不虚报 100%
     const expBonus = Math.min(3, Math.floor((user.historicalCompletedCount || 0) / 15));
     const historicalScore = Math.min(15, Math.round((histRate / 100) * 12) + expBonus);
 
@@ -132,7 +135,7 @@ export function recommendAssignees(params: {
     if (isProjectMember) reasons.push(`归属关联项目 ${project?.code} 成员`);
     if (isSameDept) reasons.push(`归属目标部门「${deptMap.get(user.departmentId)?.name || user.departmentId}」`);
     reasons.push(`当前负载 ${workload.loadPercent}%（可用约 ${availableHours}h/周）`);
-    reasons.push(`历史按期交付率 ${histRate}%`);
+    reasons.push(hasDeliverySamples ? `实测按期交付率 ${histRate}%` : '暂无已完成交付样本（按中性基线评估）');
 
     return {
       userId: user.id,

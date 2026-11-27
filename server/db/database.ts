@@ -242,15 +242,15 @@ export class HAFlowDatabase {
 
       for (const a of bundle.agents) this.upsertAgent(a);
       for (const s of bundle.sources) this.upsertSource(s);
-      for (const p of bundle.projects) this.upsertProject(p);
-      for (const sig of bundle.signals) this.upsertSignal(sig);
-      for (const wi of bundle.workItems) this.upsertWorkItem(wi);
+      for (const p of bundle.projects) this.upsertProject({ ...p, dataOrigin: 'seed_demo' });
+      for (const sig of bundle.signals) this.upsertSignal({ ...sig, dataOrigin: 'seed_demo' });
+      for (const wi of bundle.workItems) this.upsertWorkItem({ ...wi, dataOrigin: 'seed_demo' });
       for (const dep of bundle.dependencies) this.upsertDependency(dep);
-      for (const ex of bundle.executions) this.upsertExecution(ex);
-      for (const ev of bundle.evidence) this.upsertEvidence(ev);
+      for (const ex of bundle.executions) this.upsertExecution({ ...ex, dataOrigin: 'seed_demo' });
+      for (const ev of bundle.evidence) this.upsertEvidence({ ...ev, dataOrigin: 'seed_demo' });
       for (const ap of bundle.approvals) this.upsertApproval(ap);
-      for (const d of bundle.discoveries) this.upsertDiscovery(d);
-      for (const r of bundle.riskAlerts) this.upsertRiskAlert(r);
+      for (const d of bundle.discoveries) this.upsertDiscovery({ ...d, dataOrigin: 'seed_demo' });
+      for (const r of bundle.riskAlerts) this.upsertRiskAlert({ ...r, dataOrigin: 'seed_demo' });
       for (const m of bundle.metricDefinitions) {
         this.db
           .prepare(
@@ -445,6 +445,7 @@ export class HAFlowDatabase {
       riskSummary: String(r.risk_summary),
       deliverables: parseJson(r.deliverables_json, []),
       originDiscoveryId: r.origin_discovery_id ? String(r.origin_discovery_id) : undefined,
+      dataOrigin: (r.data_origin === 'seed_demo' ? 'seed_demo' : 'runtime_real') as Project['dataOrigin'],
     }));
   }
 
@@ -477,6 +478,7 @@ export class HAFlowDatabase {
         assignedReviewerId: r.assigned_reviewer_id ? String(r.assigned_reviewer_id) : undefined,
         failureReason: r.failure_reason ? String(r.failure_reason) : undefined,
         processingHistory: parseJson(r.processing_history_json, []),
+        dataOrigin: (r.data_origin === 'seed_demo' ? 'seed_demo' : 'runtime_real') as Signal['dataOrigin'],
       })
     );
   }
@@ -514,6 +516,7 @@ export class HAFlowDatabase {
         acceptedBy: r.accepted_by ? String(r.accepted_by) : undefined,
         acceptedAt: r.accepted_at ? String(r.accepted_at) : undefined,
         lastUpdatedAt: String(r.last_updated_at),
+        dataOrigin: (r.data_origin === 'seed_demo' ? 'seed_demo' : 'runtime_real') as WorkItem['dataOrigin'],
       })
     );
   }
@@ -555,6 +558,7 @@ export class HAFlowDatabase {
         lastHeartbeatAt: r.last_heartbeat_at ? String(r.last_heartbeat_at) : undefined,
         recoveredCount: Number(r.recovered_count || 0),
         humanInterventions: parseJson(r.human_interventions_json, []),
+        dataOrigin: (r.data_origin === 'seed_demo' ? 'seed_demo' : 'runtime_real') as Execution['dataOrigin'],
       })
     );
   }
@@ -631,6 +635,7 @@ export class HAFlowDatabase {
         relatedWorkItemId: r.related_work_item_id ? String(r.related_work_item_id) : undefined,
         relatedProjectId: r.related_project_id ? String(r.related_project_id) : undefined,
         relatedDiscoveryId: r.related_discovery_id ? String(r.related_discovery_id) : undefined,
+        dataOrigin: (r.data_origin === 'seed_demo' ? 'seed_demo' : 'runtime_real') as Evidence['dataOrigin'],
       })
     );
   }
@@ -683,6 +688,7 @@ export class HAFlowDatabase {
         createdWorkItemId: r.created_work_item_id ? String(r.created_work_item_id) : undefined,
         linkedWorkItemId: r.linked_work_item_id ? String(r.linked_work_item_id) : undefined,
         decisionNote: r.decision_note ? String(r.decision_note) : undefined,
+        dataOrigin: (r.data_origin === 'seed_demo' ? 'seed_demo' : 'runtime_real') as WorkDiscovery['dataOrigin'],
       })
     );
   }
@@ -701,6 +707,7 @@ export class HAFlowDatabase {
         detectedAt: String(r.detected_at),
         status: r.status as RiskAlert['status'],
         actionsTaken: parseJson(r.actions_taken_json, []),
+        dataOrigin: (r.data_origin === 'seed_demo' ? 'seed_demo' : 'runtime_real') as RiskAlert['dataOrigin'],
       })
     );
   }
@@ -1065,8 +1072,8 @@ export class HAFlowDatabase {
       .prepare(
         `INSERT OR REPLACE INTO projects
         (id, code, name, objective, owner_id, department_id, member_ids_json, start_date, end_date,
-         status, priority, strategic_goal_id, risk_summary, deliverables_json, origin_discovery_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         status, priority, strategic_goal_id, risk_summary, deliverables_json, origin_discovery_id, data_origin)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         p.id,
@@ -1083,7 +1090,8 @@ export class HAFlowDatabase {
         p.strategicGoalId,
         p.riskSummary,
         JSON.stringify(p.deliverables),
-        p.originDiscoveryId ?? null
+        p.originDiscoveryId ?? null,
+        p.dataOrigin === 'seed_demo' ? 'seed_demo' : 'runtime_real'
       );
   }
 
@@ -1095,8 +1103,8 @@ export class HAFlowDatabase {
          status, ai_recognized_intent, ai_confidence, ai_reasoning, ai_suggested_action, suggested_target_work_item_id,
          suggested_target_project_id, duplicate_of_signal_id, seven_elements_draft_json, extracted_drafts_json,
          converted_work_item_id, linked_work_item_id, linked_project_id, merged_into_signal_id, assigned_reviewer_id,
-         failure_reason, processing_history_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         failure_reason, processing_history_json, data_origin)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         s.id,
@@ -1124,7 +1132,8 @@ export class HAFlowDatabase {
         s.mergedIntoSignalId ?? null,
         s.assignedReviewerId ?? null,
         s.failureReason ?? null,
-        JSON.stringify(s.processingHistory)
+        JSON.stringify(s.processingHistory),
+        s.dataOrigin === 'seed_demo' ? 'seed_demo' : 'runtime_real'
       );
   }
 
@@ -1136,8 +1145,8 @@ export class HAFlowDatabase {
          assignee_type, assignee_id, department_id, start_date, due_date, completed_at, priority,
          acceptance_criteria, project_id, status, complexity, effort_points, business_value_category,
          required_skills_json, subtasks_json, comments_json, attachments_json, evidence_ids_json,
-         acceptance_note, accepted_by, accepted_at, last_updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         acceptance_note, accepted_by, accepted_at, last_updated_at, data_origin)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         w.id,
@@ -1169,7 +1178,8 @@ export class HAFlowDatabase {
         w.acceptanceNote ?? null,
         w.acceptedBy ?? null,
         w.acceptedAt ?? null,
-        w.lastUpdatedAt
+        w.lastUpdatedAt,
+        w.dataOrigin === 'seed_demo' ? 'seed_demo' : 'runtime_real'
       );
   }
 
@@ -1196,8 +1206,8 @@ export class HAFlowDatabase {
         (id, work_item_id, agent_id, status, plan_summary, proposed_subtasks_json, plan_nodes_json,
          high_risk_warning, approved_by, approved_at, started_at, completed_at, progress_percent,
          current_step_title, steps_json, result_summary, deliverable_artifacts_json, retry_count,
-         replan_count, failure_reason, runtime_state_json, last_heartbeat_at, recovered_count, human_interventions_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         replan_count, failure_reason, runtime_state_json, last_heartbeat_at, recovered_count, human_interventions_json, data_origin)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         ex.id,
@@ -1223,7 +1233,8 @@ export class HAFlowDatabase {
         JSON.stringify(ex.runtimeState ?? {}),
         ex.lastHeartbeatAt ?? null,
         ex.recoveredCount ?? 0,
-        JSON.stringify(ex.humanInterventions)
+        JSON.stringify(ex.humanInterventions),
+        ex.dataOrigin === 'seed_demo' ? 'seed_demo' : 'runtime_real'
       );
   }
 
@@ -1232,8 +1243,8 @@ export class HAFlowDatabase {
       .prepare(
         `INSERT OR REPLACE INTO evidence
         (id, type, title, summary, source_system, source_external_id, created_at, created_by,
-         related_work_item_id, related_project_id, related_discovery_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         related_work_item_id, related_project_id, related_discovery_id, data_origin)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         ev.id,
@@ -1246,7 +1257,8 @@ export class HAFlowDatabase {
         ev.createdBy,
         ev.relatedWorkItemId ?? null,
         ev.relatedProjectId ?? null,
-        ev.relatedDiscoveryId ?? null
+        ev.relatedDiscoveryId ?? null,
+        ev.dataOrigin === 'seed_demo' ? 'seed_demo' : 'runtime_real'
       );
   }
 
@@ -1281,8 +1293,8 @@ export class HAFlowDatabase {
          evidence_summary, ai_reasoning, suggested_action_type, suggested_action_label,
          suggested_project_draft_json, suggested_work_item_draft_json, impact_scope, priority,
          confidence, has_counter_evidence, counter_evidence_detail, status, created_at,
-         created_project_id, created_work_item_id, linked_work_item_id, decision_note)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         created_project_id, created_work_item_id, linked_work_item_id, decision_note, data_origin)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         d.id,
@@ -1311,7 +1323,8 @@ export class HAFlowDatabase {
         d.createdProjectId ?? null,
         d.createdWorkItemId ?? null,
         d.linkedWorkItemId ?? null,
-        d.decisionNote ?? null
+        d.decisionNote ?? null,
+        d.dataOrigin === 'seed_demo' ? 'seed_demo' : 'runtime_real'
       );
   }
 
@@ -1319,8 +1332,8 @@ export class HAFlowDatabase {
     this.db
       .prepare(
         `INSERT OR REPLACE INTO risk_alerts
-        (id, work_item_id, execution_id, risk_type, severity, title, reason, ai_suggestion, detected_at, status, actions_taken_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        (id, work_item_id, execution_id, risk_type, severity, title, reason, ai_suggestion, detected_at, status, actions_taken_json, data_origin)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         r.id,
@@ -1333,7 +1346,8 @@ export class HAFlowDatabase {
         r.aiSuggestion,
         r.detectedAt,
         r.status,
-        JSON.stringify(r.actionsTaken)
+        JSON.stringify(r.actionsTaken),
+        r.dataOrigin === 'seed_demo' ? 'seed_demo' : 'runtime_real'
       );
   }
 
