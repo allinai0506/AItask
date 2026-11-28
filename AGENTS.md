@@ -1,65 +1,31 @@
-# AGENTS.md — HAFlow 仓库导航地图
+# AGENTS.md — HAFlow 仓库地图（单一事实源）
 
-> 本文件仅作 AI 上下文索引目录（Table of Contents），不承载详尽规范；修改代码前请按需跳转至对应事实来源（Source of Truth）。
+> **定位**：常驻上下文导航目录（Table of Contents），只放入口指针与不可自动推导的真坑；详尽流程按需读 `.agents/skills/`。
 
-## 1. 必读红线与工程纪律
-- **强制开发流程与红线**：`RULES.md`（Everything Claude Code 四阶段 `plan → tdd → code-review → refactor-clean`、前后端禁忌、安全红线）
-- **项目背景与快速上手**：`README.md`
-- **系统架构与模块职责**：`docs/ARCHITECTURE.md`
-- **需求验收与能力边界**：`docs/REQUIREMENTS_MATRIX.md`（区分 `已完成` / `部分完成` / `未完成` / `外部环境待验证`）
-- **部署、密钥与备份运维**：`docs/DEPLOYMENT.md` & `.env.example`
-- **角色与端到端操作说明**：`docs/USER_GUIDE.md`
+## 1. 一句话定位
+HAFlow 是基于 **Node.js 22 + Express + 原生 `node:sqlite` + React 19** 的全栈 AI Native 企业任务中枢（入口：`server.ts` / `server/app.ts` / `src/App.tsx`；脚本清单见 `package.json`）。
 
-## 2. 服务端事实来源（`server/` + `server.ts`）
-- **启动与运行入口**：`server.ts`（开发 Vite 中间件 / 生产托管 `dist/`）、`server/runtimeEntry.ts`
-- **主路由与集成分析路由**：`server/app.ts`、`server/routes/integrationAndAnalyticsRoutes.ts`
-- **数据库与迁移引擎**：`server/db/database.ts`、`server/db/seedBootstrap.ts`、`db/migrations/001_initial_schema.sql` ~ `010_dashboard_data_provenance.sql`
-- **备份与灾难恢复脚本**：`scripts/db-backup.ts`、`scripts/db-restore.ts`
-- **认证、RBAC 与只追加审计**：`server/security/auditAndRbac.ts`、`server/security/runtimeConfig.ts`
-- **统一大模型网关**：`server/llm/llmClient.ts`（Gemini / OpenAI 兼容，无密钥严格返回 `503`）
-- **核心业务 Skill**：
-  - 严格七要素校验：`server/skills/sevenElements.ts`
-  - 现场信息采集与多任务抽取：`server/skills/fieldCollectionSkill.ts`
-  - 5 维智能责任人匹配：`server/skills/assigneeMatcher.ts`
-  - 任务调度规划与动态重规划：`server/skills/taskSchedulingSkill.ts`
-- **DAG 调度与受控 Agent 执行 Runtime**：
-  - 真正 DAG 调度器与无 `eval` 条件解析：`server/agents/dagScheduler.ts`、`server/agents/dagConditionParser.ts`
-  - 执行状态机与持久化恢复：`server/agents/executionRuntime.ts`
-  - 白名单工具执行器：`server/agents/toolExecutor.ts`
-  - 7 类风险监控与真实通知：`server/agents/riskMonitor.ts`
-  - AI 主动工作发现与反证门禁：`server/agents/workDiscoveryEngine.ts`
-- **企业连接器、低代码流与跨系统事务**：
-  - 8 厂商适配器与出站安全策略：`server/connectors/adapters/vendorAdapters.ts`、`server/connectors/adapters/types.ts`、`server/connectors/urlPolicy.ts`
-  - 低代码流程引擎与校验器：`server/connectors/connectorAndWorkflowEngine.ts`、`server/connectors/workflowValidator.ts`
-  - 字段映射、并发原子幂等与真实补偿：`server/connectors/mappingAndTransaction.ts`
-- **四大真实数据管理看板**：`server/analytics/analyticsService.ts`
+## 2. 事实来源指针（按领域查阅）
+- **强制红线**：`RULES.md`（本仓库不可妥协的业务与安全红线）
+- **项目与运维文档**：`README.md`、`docs/ARCHITECTURE.md`、`docs/DEPLOYMENT.md`、`docs/USER_GUIDE.md`、`docs/REQUIREMENTS_MATRIX.md`
+- **后端核心目录**：`server/security/`（认证/RBAC/审计）、`server/db/` + `db/migrations/`（SQLite 与迁移）、`server/skills/`（业务 Skill，**非 Agent 提示词技能**）、`server/agents/`（DAG/执行 Runtime/风控/发现）、`server/connectors/`（8 厂商适配器/工作流/事务）、`server/analytics/`（四大看板）
+- **前端与测试**：`src/components/modules/`（10 业务模块）、`src/store/useAppStore.ts`、`tests/*.test.ts`、`.github/workflows/ci.yml`
+- **运维脚本（支持 `--help`）**：`scripts/db-backup.ts`、`scripts/db-restore.ts`
 
-## 3. 前端事实来源（`src/`）
-- **应用入口与状态/API 层**：`src/App.tsx`、`src/store/useAppStore.ts`、`src/services/apiClient.ts`、`src/types/domain.ts`
-- **认证与多端外框**：`src/components/auth/LoginView.tsx`、`src/components/layout/AppShell.tsx`（PC / 移动端 / 工业 PDA）
-- **10 大业务模块**：`src/components/modules/`（`DashboardView`, `InboxView`, `DiscoveryView`, `ProjectsView`, `WorkItemsView`, `AgentsView`, `RisksView`, `AnalyticsView`, `IntegrationsView`, `OrganizationView`）
-- **共享组件与种子数据**：`src/components/shared/`、`src/data/seed*.ts`（开发测试专用，生产禁用）
+## 3. 按需技能触发索引（`.agents/skills/`，仅匹配任务时读取）
+| 任务场景 | 读取技能 |
+| :--- | :--- |
+| 非平凡功能开发、缺陷修复或架构重构 | `.agents/skills/ecc-workflow/SKILL.md` |
+| 修改表结构、新增迁移 SQL、热备恢复或排查 SQLite | `.agents/skills/db-migration-ops/SKILL.md` |
+| 新增/修改企业连接器、Webhook、工作流或跨系统事务 | `.agents/skills/connector-dev/SKILL.md` |
+| 发布验收、更新需求矩阵、修改 CI 或环境变量 | `.agents/skills/release-gate/SKILL.md` |
 
-## 4. 自动化测试与 CI 指针（`tests/` + `.github/`）
-- **CI 流水线（Node.js 22）**：`.github/workflows/ci.yml`
-- **核心与端到端**：`tests/unit.test.ts`、`tests/e2e_scenarios.test.ts`
-- **安全、隔离与审计**：`tests/auth_security.test.ts`、`tests/rbac_isolation.test.ts`、`tests/audit_security.test.ts`
-- **七要素、DAG 与 Agent Runtime**：`tests/strict_seven_elements.test.ts`、`tests/dag_scheduler.test.ts`、`tests/agent_execution_runtime.test.ts`
-- **风控、发现与连接器/流程/事务**：`tests/risk_monitor.test.ts`、`tests/work_discovery.test.ts`、`tests/connectors.test.ts`、`tests/workflows.test.ts`、`tests/transaction_consistency.test.ts`
-- **看板、部署持久化与移动/PDA**：`tests/dashboards_and_metrics.test.ts`、`tests/database_and_deployment.test.ts`、`tests/mobile_and_pda.test.ts`
-
-## 5. 常用验证命令
-```bash
-npm ci              # 按锁文件安装依赖
-npm run dev         # 开发模式（端口 3000）
-npm run lint        # TypeScript 严格类型检查（tsc --noEmit）
-npm run build       # 构建 dist/ 与 dist/server-runtime.mjs
-npm test            # 执行全部 16 个测试文件（21 套件 / 91 用例）
-npm run db:backup   # SQLite 在线热备份（VACUUM INTO + SHA-256）
-```
-
-## 6. 最高优先级不变量（修改代码前必核）
-1. 任何改动必须先遵循 `RULES.md` 的四阶段流程（`plan → tdd → code-review → refactor-clean`）。
-2. 所有环境变量名变更须同步 `.env.example`、`README.md` 与 `docs/DEPLOYMENT.md`（由 `tests/database_and_deployment.test.ts` 自动校验）。
-3. 严禁把依赖真实企业凭据或未原生实现的能力写成已生产验证（详见 `docs/REQUIREMENTS_MATRIX.md`）。
-4. 每次提交前必须确保 `npm run lint`、`npm run build`、`npm test` 全部真实执行并通过。
+## 4. 不可推导的 8 条“真坑”（修改前必核）
+1. **严禁并发执行 `npm run build` 与 `npm test`**：`esbuild` 重写 `dist/server-runtime.mjs` 会与部署测试拉起的 `node server.ts` 冲突；必须串行 `npm run lint && npm run build && npm test`。
+2. **环境变量 3 文件测试强锁定**：增删核心环境变量必须同步 `.env.example`、`README.md`、`docs/DEPLOYMENT.md`，且三份文档严禁出现旧数据库路径变量名（见 `tests/database_and_deployment.test.ts` 校验）。
+3. **`audit_logs` 数据库级只追加保护**：`007_audit_security_append_only.sql` 触发器禁止 `UPDATE/DELETE`；普通重置不得删审计历史；生产环境（`NODE_ENV`/`APP_ENV=production`）严禁重置且禁用演示账号与看板演示预览。
+4. **严格 Fail-Closed（绝不伪造成功）**：无大模型密钥一律 `503 LLM_NOT_CONFIGURED`；无外部凭据时连接器必须返回 `delivered: false (external_env_required)`、风险通知标 `待配置连接器`、Agent 步骤标 `等待执行器`、工作流严禁标 `成功`。
+5. **身份与执行安全边界**：身份唯一来自服务端 Bearer Token（忽略 `X-User-Id`/`X-Role`/`body.actorId`）；条件解析仅走 `server/agents/dagConditionParser.ts`（禁 `eval`/`new Function`）；Agent 工具仅走 `server/agents/toolExecutor.ts` 白名单。
+6. **七要素全入口门禁**：所有建单/转单/子任务/发现立项均走 `server/skills/sevenElements.ts`，缺项仅可暂存 `待确认`，严禁静默补默认责任人/优先级/日期/项目。
+7. **协议与能力诚实边界**：金蝶与泛微 OA 当前为认证 HTTP 网关（非原生 JDBC / 非桌面 RPA），移动与 PDA 为 Web 响应式（非原生硬件 SDK）；凡依赖真实企业凭据项一律标为「外部环境待验证」。
+8. **开发期 SQLite WAL 异常排障**：容器异常中断可能导致 `data/haflow.sqlite-wal` 与主库失步报 `database disk image is malformed`，排查时先备份隔离 `data/haflow.sqlite*` 再重启恢复。

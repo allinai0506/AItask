@@ -55,7 +55,7 @@
 - `PRAGMA synchronous = FULL`
 - `PRAGMA busy_timeout = 5000`
 
-启动时由 `server/db/database.ts` 自动按序幂等执行 `/db/migrations/` 下的 **10 个迁移文件**，共维护 **26 张表**：
+启动时由 `server/db/database.ts` 按字典序自动幂等执行 `/db/migrations/*.sql` 全部迁移脚本，关键演进如下：
 
 | 迁移版本 | 核心新增表 / 能力 |
 | --- | --- |

@@ -42,7 +42,7 @@ npm run dev
 1. `npm ci`
 2. `npm run lint`（`tsc --noEmit`）
 3. `npm run build`（Vite 前端构建 + `esbuild` 服务端生产运行包 `dist/server-runtime.mjs`）
-4. `npm test`（全部 16 个测试文件、21 个测试套件、91 项自动化测试）
+4. `npm test`（执行 `tests/*.test.ts` 全量自动化测试）
 
 ### 生产启动校验与优雅停机机制
 - `npm start` 执行 `node server.ts`。生产模式下直接加载 `dist/server-runtime.mjs` 并托管 `dist/` 静态前端产物（无需在生产运行时依赖 `tsx`）。
@@ -126,7 +126,7 @@ LLM_API_KEY=""
 
 ### 4.1 持久化与自动迁移
 - 启动时开启 `PRAGMA journal_mode = WAL`、`PRAGMA foreign_keys = ON`、`PRAGMA synchronous = FULL`、`PRAGMA busy_timeout = 5000`。
-- 启动时按字典序自动执行 `/db/migrations/` 下全部 SQL 迁移脚本并在 `schema_migrations` 表幂等记账（当前包含 `001_initial_schema.sql` 至 `010_dashboard_data_provenance.sql` 共 10 个版本、26 张表）。
+- 启动时按字典序自动执行 `/db/migrations/` 下全部 SQL 迁移脚本并在 `schema_migrations` 表幂等记账（以 `/db/migrations/` 目录为事实源）。
 - 挂载持久卷时请挂载至 `DB_PATH` 所在目录（例如 `./data`），确保 `.sqlite`、`-wal`、`-shm` 位于同一本地 POSIX 文件系统（不建议使用 NFS 挂载 SQLite 文件）。
 
 ### 4.2 在线热备份（零外部 CLI 依赖）

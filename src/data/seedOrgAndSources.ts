@@ -1,7 +1,5 @@
 import { Agent, Department, Organization, Role, Source, User } from '../types/domain';
 
-export const TODAY_STR = '2026-11-25';
-
 export const SEED_ORGANIZATION: Organization = {
   id: 'org-xinghai',
   name: '星海智造科技有限公司',

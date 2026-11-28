@@ -27,8 +27,8 @@ export function LoginView() {
   const handleClaimSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setClaimError(null);
-    if (claimPassword.length < 10) {
-      setClaimError('生产环境管理员密码至少需要 10 位，且包含字母与数字');
+    if (claimPassword.length < 12) {
+      setClaimError('生产环境管理员密码至少需要 12 位，且包含字母与数字');
       return;
     }
     if (claimPassword !== claimConfirm) {
@@ -67,7 +67,7 @@ export function LoginView() {
                 <span>生产环境首次启动 · 初始化系统管理员密码</span>
               </h2>
               <p className="text-xs text-slate-500 mt-1">
-                生产环境已禁用默认演示密码。请为初始企业管理者账号设置高强度密码（至少 10 位，包含字母与数字）。
+                生产环境已禁用默认演示密码。请为初始企业管理者账号设置高强度密码（至少 12 位，包含字母与数字）。
               </p>
             </div>
 
@@ -85,7 +85,7 @@ export function LoginView() {
                   type="password"
                   value={claimPassword}
                   onChange={(e) => setClaimPassword(e.target.value)}
-                  placeholder="至少 10 位，包含字母与数字"
+                  placeholder="至少 12 位，包含字母与数字"
                   autoComplete="new-password"
                   required
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"

@@ -24,12 +24,12 @@
 | --- | --- |
 | **前端应用** | React 19、TypeScript、Vite 8、Tailwind CSS v4、Zustand、Lucide React、Motion |
 | **后端服务** | Node.js 22（LTS）、Express 4、TypeScript、`tsx`（开发运行）、`esbuild`（生产服务端打包） |
-| **持久化与运维** | Node.js 22 原生 `node:sqlite`（WAL + `foreign_keys=ON` + `synchronous=FULL`）、10 版本幂等 SQL 迁移（26 张表）、`VACUUM INTO` 在线热备份与 SHA-256 校验恢复 |
+| **持久化与运维** | Node.js 22 原生 `node:sqlite`（WAL + `foreign_keys=ON` + `synchronous=FULL`）、`/db/migrations/` 幂等 SQL 迁移、`VACUUM INTO` 在线热备份与 SHA-256 校验恢复 |
 | **AI 与企业集成** | `@google/genai`（默认 `gemini-4-hydrogen`）、OpenAI 兼容私有化模型网关、HTTP/REST/Webhook/SOAP 适配器与安全 AST 条件解析器 |
-| **测试与 CI** | Node.js 内置测试运行器（`tsx --test`，16 个测试文件 / 21 套件 / 91 项测试）、`tsc --noEmit`、GitHub Actions（Node.js 22） |
+| **测试与 CI** | Node.js 内置测试运行器（`tsx --test`，`tests/*.test.ts` 全量回归）、`tsc --noEmit`、GitHub Actions（Node.js 22） |
 
 > **能力边界与诚实声明**
-> - 本仓库所有本地核心能力均已落地并通过全量自动化测试（91/91 通过）。
+> - 本仓库所有本地核心能力均已落地并通过全量自动化测试（`npm test` 全部通过）。
 > - **外部环境待验证项**：依赖真实企业凭据或外部网络的能力（在线 Gemini / 私有化大模型推理、钉钉/飞书/企微/SAP/用友/金蝶/泛微 OA/腾讯会议真实租户联调与真实消息推送）均已实现完整协议适配、签名校验与防伪造拦截（未配置凭据时明确返回 `503`、`external_env_required`、`待配置连接器` 或 `等待执行器`，绝不伪造成功），需在具备真实密钥与租户环境后完成最终联调。
 > - 详细逐项验收状态与代码/测试证据请查阅 [`docs/REQUIREMENTS_MATRIX.md`](./docs/REQUIREMENTS_MATRIX.md)。
 
@@ -89,7 +89,7 @@ npm test
 
 ## 四、SQLite 迁移、在线热备份与恢复
 
-- **自动迁移**：启动时按序幂等执行 `/db/migrations/001_initial_schema.sql` 至 `010_dashboard_data_provenance.sql`（共 10 个迁移版本、26 张核心表），并在 `schema_migrations` 表记账。
+- **自动迁移**：启动时按字典序幂等执行 `/db/migrations/*.sql` 全部迁移脚本，并在 `schema_migrations` 表记账。
 - **在线热备份**（基于 SQLite `VACUUM INTO`，自动校验 SHA-256 与 `PRAGMA integrity_check`）：
   ```bash
   npm run db:backup
@@ -113,8 +113,8 @@ npm test
 
 ## 六、项目文档与规范索引
 
-- [`AGENTS.md`](./AGENTS.md)：AI 上下文仓库导航地图（约 100 行核心指针目录）
-- [`RULES.md`](./RULES.md)：强制工程红线（Everything Claude Code 四阶段 SOP、前后端禁忌与安全要求）
+- [`AGENTS.md`](./AGENTS.md)（含 [`CLAUDE.md`](./CLAUDE.md) / [`GEMINI.md`](./GEMINI.md) 桥接）：AI 上下文单一事实源导航地图与真坑索引
+- [`RULES.md`](./RULES.md) & `.agents/skills/`：仓库强制红线与按需加载的模块化技能树（含 Everything Claude Code 四阶段 SOP）
 - [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md)：全栈四层架构、数据表、DAG 调度、执行引擎与安全治理说明
 - [`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md)：私有化部署、统一环境变量、密钥管理、热备恢复与 CI 运维手册
 - [`docs/USER_GUIDE.md`](./docs/USER_GUIDE.md)：登录认证、角色权限、三端切换与核心业务闭环操作指南
