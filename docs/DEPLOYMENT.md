@@ -7,30 +7,28 @@
 | 操作系统 | Linux (Ubuntu 22.04+ / Rocky Linux 9+) | Linux x86_64 / ARM64 容器化环境 |
 | Node.js | **Node.js v22.14+**（内置 `node:sqlite`） | Node.js v22 LTS |
 | CPU / 内存 | 2 vCPU / 4 GB RAM | 4 vCPU / 8 GB RAM |
-| 磁盘存储 | 20 GB SSD（用于 SQLite WAL 文件及备份快照） | 100 GB NVMe + 持久卷挂载 + 异地备份 |
+| 磁盘存储 | 20 GB SSD（用于 SQLite WAL 文件及备份快照） | 100 GB NVMe + 本地 POSIX 持久卷 + 异地备份 |
 | 监听端口 | TCP `3000`（前置 Nginx / Envoy 终止 TLS） | HTTPS `443` 反向代理至 `127.0.0.1:3000` |
 
-> 本系统基于 Node.js 22 内置 `node:sqlite` + WAL 持久化模式，单机/单实例私有化部署无需额外部署 PostgreSQL 或外部缓存集群。
+> 本系统基于 Node.js 22 内置 `node:sqlite` + WAL 持久化模式，当前面向单实例私有化部署，无需额外部署 PostgreSQL 或外部缓存集群。
 
 ---
 
-## 2. 快速安装、构建与生产启动
+## 2. 快速安装、构建、CI 验证与生产启动
 
 ```bash
-# 1. 安装依赖
+# 1. 按锁文件确定性安装依赖
 npm ci
 
 # 2. 复制并配置环境变量（严禁将 .env 提交至 Git 仓库）
 cp .env.example .env
 
-# 3. 执行全栈生产构建（生成前端 dist/ 与服务端 dist/server-runtime.mjs）
-npm run build
-
-# 4. 运行类型检查与自动化回归测试
+# 3. 执行类型检查、全栈生产构建与全量自动化回归测试（与 .github/workflows/ci.yml 一致）
 npm run lint
+npm run build
 npm test
 
-# 5. 启动生产服务（监听 0.0.0.0:${PORT:-3000}，自动执行 /db/migrations/*.sql 迁移）
+# 4. 启动生产服务（监听 0.0.0.0:${PORT:-3000}，自动执行 /db/migrations/001~010.sql 迁移）
 NODE_ENV=production npm start
 ```
 
@@ -39,14 +37,21 @@ NODE_ENV=production npm start
 npm run dev
 ```
 
+### GitHub Actions CI 流水线
+仓库已配置 `.github/workflows/ci.yml`，在 `push`（`main` / `master`）、`pull_request` 及手动触发时自动使用 **Node.js 22** 依次执行：
+1. `npm ci`
+2. `npm run lint`（`tsc --noEmit`）
+3. `npm run build`（Vite 前端构建 + `esbuild` 服务端生产运行包 `dist/server-runtime.mjs`）
+4. `npm test`（全部 16 个测试文件、21 个测试套件、91 项自动化测试）
+
 ### 生产启动校验与优雅停机机制
-- `npm start` 执行 `node server.ts`。生产模式下会直接加载 `dist/server-runtime.mjs` 并托管 `dist/` 静态前端产物（无需在生产运行时依赖 `tsx`）。
-- 启动前服务端会自动执行安全与持久化自检：
+- `npm start` 执行 `node server.ts`。生产模式下直接加载 `dist/server-runtime.mjs` 并托管 `dist/` 静态前端产物（无需在生产运行时依赖 `tsx`）。
+- 启动前由 `server/security/runtimeConfig.ts` 自动执行安全与持久化自检：
   - 若 `DB_PATH` 为 `:memory:`，生产启动将直接中止。
   - 若 `ADMIN_INITIAL_PASSWORD` 强度不足（不足 12 位、缺少字母或数字、或属于常见弱密码），生产启动将直接中止。
   - 若任何密钥仍残留 `.env.example` 示例占位符，生产启动将直接中止。
   - 若缺少 `dist/index.html` 构建产物，生产启动将给出明确提示并中止。
-- 收到 `SIGTERM` 或 `SIGINT` 时，服务端立即将 `/api/health/ready` 切换为 `503 (draining)`、停止后台定时巡检、等待在途 HTTP 请求完成（最长 10 秒），并执行 `PRAGMA wal_checkpoint(TRUNCATE)` 后安全关闭 SQLite 连接，确保重启不丢数据。
+- 收到 `SIGTERM` 或 `SIGINT` 时，服务端立即将 `/api/health/ready` 与 `/api/health/live` 切换为 `503 (draining)`、停止后台定时巡检、等待在途 HTTP 请求完成（最长 10 秒），并执行 `PRAGMA wal_checkpoint(TRUNCATE)` 后安全关闭 SQLite 连接，确保重启不丢数据。
 
 ---
 
@@ -71,7 +76,7 @@ DB_BACKUP_RETENTION_COUNT="14"
 SESSION_TTL_MINUTES="480"
 SESSION_IDLE_MINUTES="120"
 
-# 生产高管（shen.mz@xinghai.cn）初始强密码（≥12 位、含字母与数字且非弱密码）
+# 生产高管（shen.mz@xinghai.cn）初始强密码（环境变量注入要求 ≥12 位、含字母与数字且非弱密码）
 # 若留空，系统会在首次启动登录页提供一次性「管理员强密码认领」入口，认领后永久锁定
 ADMIN_INITIAL_PASSWORD=""
 
@@ -83,7 +88,7 @@ DEMO_USER_PASSWORD=""
 - 生产环境强制执行：禁用所有预置演示账号、禁止执行演示数据库重置（`/api/admin/reset` 返回 `403`）、禁止管理看板开启演示数据预览、强制所有入站 Webhook 校验加密签名。
 - 服务端任何日志、健康检查响应或错误返回均不得回显明文密钥。
 
-### 3.3 大模型接入配置（支持云端 Gemini 与内网私有化模型切换）
+### 3.3 大模型接入配置（外部环境待验证）
 
 #### 方式 A：接入 Google Gemini（默认）
 ```env
@@ -99,9 +104,9 @@ LLM_BASE_URL="http://10.0.20.15:8000/v1"
 LLM_MODEL="Qwen2.5-72B-Instruct"
 LLM_API_KEY=""
 ```
-> **防伪造约束**：若未配置有效密钥或模型端点不可达，所有 AI 接口明确返回 `HTTP 503` 或 `HTTP 502`，绝不伪造 AI 输出。
+> **防伪造与外部验证说明**：若未配置有效密钥或模型端点不可达，所有 AI 接口明确返回 `HTTP 503` 或 `HTTP 502`，绝不伪造 AI 输出。在线云端 Gemini 与内网私有化模型端点需在真实部署环境注入密钥后进行端到端联调验收。
 
-### 3.4 企业外部系统连接器与内网安全策略
+### 3.4 企业外部系统连接器与内网安全策略（外部环境待验证）
 - **出站内网白名单**：`CONNECTOR_INTRANET_ALLOWLIST`（逗号分隔主机名、通配域名、IPv4 或 CIDR；云元数据地址 `169.254.169.254` 始终无条件拦截）
 - **入站严格验签**：`CONNECTOR_STRICT_WEBHOOK_SIGNATURE`（开发可设 `false`，生产环境强制为 `true`）
 - **钉钉**：`DINGTALK_APP_KEY`, `DINGTALK_APP_SECRET`, `DINGTALK_WEBHOOK_URL`
@@ -109,9 +114,11 @@ LLM_API_KEY=""
 - **企业微信**：`WECOM_CORP_ID`, `WECOM_AGENT_SECRET`, `WECOM_WEBHOOK_URL`
 - **SAP S/4HANA**：`SAP_ODATA_URL`, `SAP_CLIENT_ID`, `SAP_API_TOKEN`
 - **用友 YonBIP**：`YONYOU_API_URL`, `YONYOU_APP_KEY`, `YONYOU_APP_SECRET`
-- **金蝶云·苍穹**：`KINGDEE_API_URL`, `KINGDEE_ACCT_ID`, `KINGDEE_APP_SECRET`
-- **泛微 OA**：`WEAVER_OA_URL`, `WEAVER_APP_ID`, `WEAVER_TOKEN`
+- **金蝶云·苍穹**（通过 HTTP/K3Cloud API 网关对接，非原生二进制 JDBC 驱动）：`KINGDEE_API_URL`, `KINGDEE_ACCT_ID`, `KINGDEE_APP_SECRET`
+- **泛微 OA**（通过认证 HTTP 网关接口对接，非桌面 RPA UI 录制引擎）：`WEAVER_OA_URL`, `WEAVER_APP_ID`, `WEAVER_TOKEN`
 - **腾讯会议**：`TENCENT_MEETING_API_URL`, `TENCENT_MEETING_SECRET_ID`, `TENCENT_MEETING_SECRET_KEY`
+
+> **外部联调声明**：上述 8 个连接器未配置真实企业租户凭据时，出站回写与通知均诚实返回 `mode: 'external_env_required', delivered: false`（风险通知标记为 `待配置连接器`，Agent 工具节点标记为 `等待执行器`），严禁将本地模拟网关测试等同于真实外部系统生产联调通过。
 
 ---
 
@@ -119,7 +126,7 @@ LLM_API_KEY=""
 
 ### 4.1 持久化与自动迁移
 - 启动时开启 `PRAGMA journal_mode = WAL`、`PRAGMA foreign_keys = ON`、`PRAGMA synchronous = FULL`、`PRAGMA busy_timeout = 5000`。
-- 启动时按字典序自动执行 `/db/migrations/` 下全部 SQL 迁移脚本并在 `schema_migrations` 表幂等记账（当前包含 `001_initial_schema.sql` 至 `010_dashboard_data_provenance.sql` 共 10 个版本）。
+- 启动时按字典序自动执行 `/db/migrations/` 下全部 SQL 迁移脚本并在 `schema_migrations` 表幂等记账（当前包含 `001_initial_schema.sql` 至 `010_dashboard_data_provenance.sql` 共 10 个版本、26 张表）。
 - 挂载持久卷时请挂载至 `DB_PATH` 所在目录（例如 `./data`），确保 `.sqlite`、`-wal`、`-shm` 位于同一本地 POSIX 文件系统（不建议使用 NFS 挂载 SQLite 文件）。
 
 ### 4.2 在线热备份（零外部 CLI 依赖）
@@ -159,7 +166,7 @@ curl -fsS http://127.0.0.1:3000/api/health/ready
 - `GET /api/health`：综合健康与运维诊断接口，返回 SQLite WAL 状态、迁移版本、重启后 Agent 执行恢复统计（`recovery`）、大模型配置状态及安全配置态势摘要。
 
 ### 5.2 异常恢复能力
-- **执行态崩溃恢复**：每次服务重启时自动调用 `recoverPersistedExecutions()`，扫描持久化的运行中/中断 Agent 执行实例并安全回退未落盘步骤，防止状态卡死或重复扣减。
+- **执行态崩溃恢复**：每次服务重启时自动调用 `recoverPersistedExecutions()`，扫描持久化的运行中/中断 Agent 执行实例并安全回收未落盘步骤，防止状态卡死或重复执行。
 - **全局异常隔离**：Express 全局错误处理中间件捕获畸形 JSON 请求（返回 `400`）与未预期路由异常（生产环境返回脱敏 `500`，不暴露堆栈）；后台风险巡检异常与未处理 Promise 拒绝均被隔离记录，不中断主服务；遇到不可恢复的致命异常时执行安全停机与 WAL 落盘。
 
 ### 5.3 Nginx 反向代理核心配置示例
@@ -189,5 +196,6 @@ server {
 | 生产启动立即报错退出 | 查看 stderr 中的 `[HAFlow][Security][FATAL]` 或缺失 `dist/index.html` 提示 | 执行 `npm run build`，并检查 `DB_PATH`、`ADMIN_INITIAL_PASSWORD` 及占位符密钥 |
 | `GET /api/health/ready` 返回 `503` | 检查响应中的 `status`、`db.ok` 与 `staticAssetsOk` | 确认磁盘权限、SQLite 文件完整性与 `dist/` 产物，或使用 `npm run db:restore` 恢复 |
 | AI 解析/拆解返回 `503` | 请求 `GET /api/health` 检查 `llm.configured` | 在服务端配置真实 `GEMINI_API_KEY` 或 `LLM_PROVIDER=openai_compatible` + `LLM_BASE_URL` 后重启 |
-| 接口返回 `403` | 在「组织与权限 → 服务端审计日志」筛选 `权限变更` | 核对操作者 RBAC 角色与部门数据范围 |
-| 跨系统流程出现「已补偿」状态 | 在「集成与低代码流程 → 事务一致性监控」查看 `transaction_journal` | 核对目标系统网络与幂等键，修复外部接口后使用新幂等键重放 |
+| Agent 步骤停留在 `等待执行器` | 查看步骤工具名与连接器诊断状态 | 确认任务步骤绑定了白名单内置工具或已配置对应外部连接器凭据，或执行人工接管 |
+| 接口返回 `403` | 在「组织、RBAC 与审计」查看服务端审计日志 | 核对操作者 RBAC 角色与部门数据范围 |
+| 跨系统流程出现「已补偿」或「补偿失败」 | 在「连接器与低代码流 → 事务一致性监控」查看 `transaction_journal` 与巡检结果 | 核对目标系统网络与幂等键，修复外部接口后核销或使用新幂等键重放 |

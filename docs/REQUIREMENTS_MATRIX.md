@@ -1,49 +1,63 @@
 # HAFlow AI 任务中枢 — 需求实现追踪矩阵 (RTM)
 
-> **基线文档**：《带AI功能的任务管理工具.docx》（完整产品方案）  
-> **审计基线项目**：`ai-work-core` / HAFlow 原型 V1.0  
-> **状态分类定义**：
-> - `已实现并通过测试`：完整后端+前端+数据库实现，且自动化测试通过
-> - `已实现但外部环境尚未验证`：架构、协议适配器、字段映射、异常补偿与本地/沙箱测试已完成，缺少真实外部系统账号/密钥待生产环境配置验证
-> - `尚未实现`：未完成开发
-> - `已知问题`：存在明确限制或待处理缺陷
+> **文档核对基准**：与当前仓库实际代码、10 个 SQL 迁移（26 张表）及全量自动化测试结果（16 个测试文件 / 21 个测试套件 / 91 项实测全部通过）严格同步。  
+> **状态分类定义（严格遵守）**：
+> - **`已完成`**：前后端与持久化代码完整落地，且已有真实执行的自动化测试验证通过（必须同时给出代码证据与测试证据）。
+> - **`已完成（外部环境待验证）`**：服务端架构、协议/SDK 接入、安全校验、失败降级（Fail-Closed，绝不伪造成功）及本地契约/沙箱自动化测试均已完成，但**最终真实生产联调依赖外部真实企业凭据/密钥或外部系统租户**，需在外部环境注入凭据后完成实网验证。
+> - **`部分完成`**：核心主链路或框架已实现并通过测试，但部分高级子能力受限于技术边界尚未原生落地（下表已如实列出未实现边界，严禁将 HTTP 网关或 Web 模拟冒充为原生生产能力）。
+> - **`未完成`**：尚未实现。
 
 ---
 
-## 一、现有原型全面审计摘要
+## 一、全量需求实现与验收追踪矩阵
 
-1. **前端架构**：React 19 + TypeScript + Vite 8 + Tailwind CSS v4 + Zustand，包含 10 个核心视图模块及 16 个核心业务实体模型，设计规范统一。
-2. **后端与持久化缺陷**：此前完全运行于浏览器 `localStorage`，无 Node/Express 服务端、无关系型数据库及 SQL 迁移脚本、无服务端会话与 RBAC 拦截。
-3. **任务七要素与硬编码缺陷**：`SevenElementsDraft` 缺失 `startDate` 与 `projectId`；多处硬编码 `startDate: '2026-11-25'` 与 `TODAY_STR = '2026-11-25'`。
-4. **AI 能力缺陷**：`haflowRuntime.ts` 仅含固定规则模板与固定 3 条子任务；`WorkDiscovery` 仅依赖静态种子；未接入真实大模型 API。
-5. **调度与匹配缺陷**：无真实智能责任人匹配算法，无动态 DAG（串行/并行/条件分支）任务拆解与失败重规划，无自动化风险检测与催办闭环。
-6. **集成与低代码缺陷**：连接器缺少飞书、SAP、用友、金蝶，无统一多协议适配器架构（REST/WebService/JDBC/UI/Webhook），无可视化低代码流程编排器，无独立字段映射与转换引擎，无跨系统幂等与补偿事务机制。
-7. **治理与多端缺陷**：权限仅前端视角切换，无服务端 403 拦截与全量 10 类审计日志；看板仅 3 视图，缺组织价值诊断看板、AI 个人工作总结与 PC/移动端/工业 PDA 适配。
+| 需求编号 | 需求模块 | 核心需求描述 | 实现状态 | 外部凭据标记 | 代码证据（实际文件路径） | 自动化测试证据（实际执行通过） |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| REQ-001 | 四层全栈架构与服务端化 | Node.js 22 + Express + 内置 `node:sqlite` + React 19 四层架构，全面替代浏览器 `localStorage` 伪状态 | **已完成** | — | `server.ts`, `server/runtimeEntry.ts`, `server/app.ts`, `server/routes/integrationAndAnalyticsRoutes.ts`, `src/services/apiClient.ts`, `src/store/useAppStore.ts` | `tests/e2e_scenarios.test.ts` (Scenario 1~7), `tests/database_and_deployment.test.ts` (Test 6) |
+| REQ-002 | SQLite 持久化、迁移与热备恢复 | WAL / `foreign_keys=ON` / `synchronous=FULL`、10 版本幂等 SQL 迁移（26 表）、重启持久化、`VACUUM INTO` 在线热备份（SHA-256 校验）与灾难恢复 | **已完成** | — | `server/db/database.ts`, `db/migrations/001_initial_schema.sql` ~ `010_dashboard_data_provenance.sql`, `scripts/db-backup.ts`, `scripts/db-restore.ts` | `tests/database_and_deployment.test.ts` (Test 1, 2, 3, 6), `tests/e2e_scenarios.test.ts` (Scenario 7) |
+| REQ-003 | 密码认证、会话安全与防身份冒充 | 独立随机盐 `scrypt` 哈希、旧哈希透明迁移、5 次失败锁定、Token 吊销/绝对与空闲超时、生产禁用演示账号与一次性高管认领、拦截伪造 `X-User-Id`/`X-Role`/`actorId` | **已完成** | — | `server/security/auditAndRbac.ts`, `server/security/runtimeConfig.ts`, `db/migrations/006_auth_hardening.sql`, `src/components/auth/LoginView.tsx` | `tests/auth_security.test.ts` (Test 1~7) |
+| REQ-004 | 服务端 RBAC 与跨部门数据隔离 | `EXECUTIVE` / `DEPT_LEAD` / `INTEGRATION_ADMIN` / `MEMBER` 强制中间件校验，跨部门读/写/执行控制/集成/审计严格返回 `403` 并留痕 | **已完成** | — | `server/security/auditAndRbac.ts`, `server/app.ts`, `server/routes/integrationAndAnalyticsRoutes.ts` | `tests/rbac_isolation.test.ts` (Test 1~6), `tests/e2e_scenarios.test.ts` (Scenario 6), `tests/dashboards_and_metrics.test.ts` (Test 3) |
+| REQ-005 | 只追加审计日志与重置保护 | 数据库触发器 + HTTP 层双重拦截 `UPDATE`/`DELETE`、`audit_logs` 哈希链完整性校验、开发重置保留全量审计历史、生产环境禁止重置（`403`）、关键操作全量记账 | **已完成** | — | `db/migrations/007_audit_security_append_only.sql`, `server/db/database.ts`, `server/security/auditAndRbac.ts`, `server/app.ts` | `tests/audit_security.test.ts` (4/4), `tests/database_and_deployment.test.ts` (Test 2) |
+| REQ-006 | 严格任务七要素与全入口门禁 | 目标/责任人/开始时间/截止时间/优先级/交付标准/关联项目统一校验，拦截缺失、不确定占位词与日期倒置，禁止静默补齐，不完整仅可暂存 `待确认` | **已完成** | — | `server/skills/sevenElements.ts`, `server/app.ts`, `server/routes/integrationAndAnalyticsRoutes.ts`, `src/components/shared/CreateWorkItemModal.tsx`, `src/components/modules/InboxView.tsx` | `tests/unit.test.ts` (Strict Seven Elements 4/4), `tests/strict_seven_elements.test.ts` (Test 1~5), `tests/e2e_scenarios.test.ts` (Scenario 1) |
+| REQ-007 | 真实大模型客户端与防伪造降级 | 集成 `@google/genai`（默认 `gemini-4-hydrogen`）并支持 `LLM_PROVIDER=openai_compatible` 私有网关切换；未配置密钥时严格返回 `503 LLM_NOT_CONFIGURED`，严禁伪造 AI 结果 | **已完成** | **外部环境待验证**（实网模型推理需配置 `GEMINI_API_KEY` 或 `LLM_BASE_URL`） | `server/llm/llmClient.ts`, `server/skills/fieldCollectionSkill.ts`, `server/skills/taskSchedulingSkill.ts`, `server/agents/workDiscoveryEngine.ts` | `tests/e2e_scenarios.test.ts` (Scenario 7 fail-closed 503), `tests/work_discovery.test.ts` (Test 4 fail-closed 503) |
+| REQ-008 | 现场信息采集 Skill 与多任务抽取 | 会议纪要文件上传/转写文本接入、人工录入、多任务结构化抽取、查重关联、原始外部 ID 保留与证据归档 | **已完成** | **外部环境待验证**（LLM 在线抽取需模型密钥；腾讯会议云端回调需腾讯会议凭据） | `server/skills/fieldCollectionSkill.ts`, `server/app.ts`, `src/components/modules/InboxView.tsx` | `tests/e2e_scenarios.test.ts` (Scenario 1), `tests/strict_seven_elements.test.ts` (Test 3) |
+| REQ-009 | 智能责任人匹配算法 | 5 维度 100 分量化模型（技能/岗位/历史履约/负载与工时/部门项目亲和度），不满足技能或过载时显式返回 `suitable=false`（无合适人员），拒绝随机派单 | **已完成** | — | `server/skills/assigneeMatcher.ts`, `server/app.ts`, `server/routes/integrationAndAnalyticsRoutes.ts` | `tests/unit.test.ts` (Smart Assignee Matching 2/2), `tests/e2e_scenarios.test.ts` (Scenario 2) |
+| REQ-010 | 真正 DAG 调度引擎与安全条件分支 | 拓扑环路校验、`prerequisites` 依赖调度、`serial` 串行、`parallel` 真并发、`conditional` 无 `eval` 安全 AST 解析与注入拦截、失败下游阻断（`已阻断`）、重规划保留已完成节点、进度与状态严格一致 | **已完成** | — | `server/agents/dagScheduler.ts`, `server/agents/dagConditionParser.ts`, `server/skills/taskSchedulingSkill.ts` | `tests/dag_scheduler.test.ts` (Test 1~4), `tests/e2e_scenarios.test.ts` (Scenario 2, 3) |
+| REQ-011 | 真正 Agent 自主执行 Runtime 与受控工具白名单 | 白名单工具适配器执行真实操作、禁任意 Shell/CLI 命令、高风险步骤审批拦截、未配置执行器明确标记 `等待执行器`（不伪造成功）、超时/暂停/恢复/重试/重规划/人工接管、落盘调用证据与服务重启恢复 | **已完成** | **外部环境待验证**（内置 5 个 SQLite 工具已本地实测通过；`connector.writeback` / `connector.notify` 实网调用依赖外部系统凭据） | `server/agents/executionRuntime.ts`, `server/agents/toolExecutor.ts`, `db/migrations/008_execution_runtime_persistence.sql`, `src/components/modules/AgentsView.tsx` | `tests/agent_execution_runtime.test.ts` (Test 1~6), `tests/e2e_scenarios.test.ts` (Scenario 2, 3) |
+| REQ-012 | 7 类自动风险监控与真实通知闭环 | 自动扫描 7 类异常（延期/阻塞/前置依赖/执行失败/交付物缺失/验收退回/成员过载）、防重与升级、催办真实调用连接器并诚实区分 `待配置连接器`/`发送失败`/`发送成功`、重派/重试/人工接管与 RBAC 保护 | **已完成** | **外部环境待验证**（真实钉钉/飞书/企微群消息推送需真实外部凭据；本地 HTTP 网关实测已通过） | `server/agents/riskMonitor.ts`, `db/migrations/004_risk_notifications.sql`, `server/routes/integrationAndAnalyticsRoutes.ts`, `src/components/modules/RisksView.tsx` | `tests/risk_monitor.test.ts` (Test 1~4), `tests/e2e_scenarios.test.ts` (Scenario 3) |
+| REQ-013 | AI 主动工作发现与反证治理 | 基于真实 SQLite 数据执行多源关联、重复问题与依赖链分析；大模型综合后经防编造门禁（剥离幻觉 ID、拒绝纯编造、构建真实证据链与反证提示）；立项/转任务必须人工审批且受七要素约束 | **已完成** | **外部环境待验证**（在线 LLM 综合需真实模型密钥；图分析、防编造门禁与审批落库已实测） | `server/agents/workDiscoveryEngine.ts`, `db/migrations/005_discovery_evidence_chain.sql`, `server/routes/integrationAndAnalyticsRoutes.ts`, `src/components/modules/DiscoveryView.tsx` | `tests/work_discovery.test.ts` (Test 1~4) |
+| REQ-014 | 8 大企业连接器适配与多协议接入 | 已实现钉钉/飞书/企微/SAP/用友/金蝶/泛微 OA/腾讯会议 8 适配器：入站加密验签、外键保留幂等去重、出站 SSRF 与内网白名单、JSON/SAP SOAP XML 协议报文、缺凭据诚实报错不伪造；**边界**：金蝶与泛微 OA 当前走认证 HTTP 网关，未内置原生二进制 JDBC 驱动直连与桌面 RPA 非侵入式 UI 自动化采集 | **部分完成** | **外部环境待验证**（全部 8 外部系统真实租户联调需真实企业凭据与网络可达环境） | `server/connectors/adapters/types.ts`, `server/connectors/adapters/vendorAdapters.ts`, `server/connectors/urlPolicy.ts`, `server/connectors/connectorAndWorkflowEngine.ts`, `src/components/modules/IntegrationsView.tsx` | `tests/connectors.test.ts` (5/5), `tests/e2e_scenarios.test.ts` (Scenario 4) |
+| REQ-015 | 数据映射与转换引擎 | 嵌套路径提取、类型转换（date/number/array/boolean）、默认值、必填校验、枚举映射与在线映射测试台 | **已完成** | — | `server/connectors/mappingAndTransaction.ts`, `server/routes/integrationAndAnalyticsRoutes.ts`, `src/components/modules/IntegrationsView.tsx` | `tests/unit.test.ts` (Data Mapping 2/2) |
+| REQ-016 | 低代码可视化流程编排引擎 | 8 类标准节点（`trigger`/`source`/`mapping`/`condition`/`approval`/`action`/`exception`/`target`）与显式 `edges`、成环与配置校验、真实条件分支、审批挂起与 RBAC 决策、发布/暂停/恢复、外部未投递不标成功、真实业务补偿回滚 | **已完成** | **外部环境待验证**（流程中连接真实企业外部写入节点需真实租户凭据） | `server/connectors/connectorAndWorkflowEngine.ts`, `server/connectors/workflowValidator.ts`, `db/migrations/002_workflows_and_transactions.sql`, `003_workflow_edges_and_approvals.sql`, `src/components/modules/IntegrationsView.tsx` | `tests/workflows.test.ts` (Test 1~6), `tests/unit.test.ts` (Canonical Workflow Validation 2/2), `tests/e2e_scenarios.test.ts` (Scenario 4) |
+| REQ-017 | 跨系统事务一致性与真实补偿 | 执行前 SQLite 原子占位租约防并发重复、指数退避与重试上限、状态持久化、真实核验补偿（拒绝仅写文字宣称回滚）、补偿失败升级与人工核销、全库一致性巡检 | **已完成** | **外部环境待验证**（对接真实外部系统的分布式补偿回写需真实外部系统凭据） | `server/connectors/mappingAndTransaction.ts`, `db/migrations/009_transaction_consistency.sql`, `server/routes/integrationAndAnalyticsRoutes.ts` | `tests/transaction_consistency.test.ts` (6/6), `tests/unit.test.ts` (Transaction Idempotency & Compensation 2/2) |
+| REQ-018 | 四大管理看板与 AI 个人价值台账 | 员工个人看板、部门管理看板、企业战略看板（含战略偏离任务）、组织价值诊断看板；全部指标实时取自 SQLite、公式公开透明、严格 RBAC 隔离、默认隔离演示数据且生产禁用演示预览 | **已完成** | **外部环境待验证**（AI 个人周期工作总结在线生成依赖真实模型密钥） | `server/analytics/analyticsService.ts`, `db/migrations/010_dashboard_data_provenance.sql`, `src/components/modules/DashboardView.tsx`, `src/components/modules/AnalyticsView.tsx` | `tests/dashboards_and_metrics.test.ts` (Test 1~4), `tests/e2e_scenarios.test.ts` (Scenario 5) |
+| REQ-019 | 多端响应与工业 PDA 现场适配 | 已实现 Web 端 PC / 移动端 / 工业 PDA 高对比现场终端（异常快报、开工/阻塞/完工提验、评论、个人看板、RBAC/七要素约束、实时 SQLite 同步）；**边界**：未实现原生 iOS/Android App 或 PDA 硬件扫码头/NFC SDK | **部分完成** | — | `src/components/layout/AppShell.tsx`, `src/components/modules/DashboardView.tsx`, `src/components/modules/WorkItemsView.tsx` | `tests/mobile_and_pda.test.ts` (Test 1~4) |
+| REQ-020 | 自动化测试与 GitHub Actions CI | 16 个测试文件 / 21 个套件 / 91 项真实执行自动化测试全覆盖，配置 Node.js 22 CI（`npm ci` / `npm run lint` / `npm run build` / `npm test`） | **已完成** | — | `.github/workflows/ci.yml`, `package.json`, `package-lock.json`, `tests/*.test.ts` | `npm run lint`、`npm run build`、`npm test`（91/91 真实通过） |
+| REQ-021 | 生产部署运维与文档同步 | 统一 `.env.example` / `README.md` / `docs/DEPLOYMENT.md` 环境变量名、生产强校验启动脚本、`/api/health/live|ready` 探针、优雅停机与 5 份同步文档 | **已完成** | — | `server.ts`, `server/security/runtimeConfig.ts`, `.env.example`, `README.md`, `docs/ARCHITECTURE.md`, `docs/DEPLOYMENT.md`, `docs/USER_GUIDE.md`, `docs/REQUIREMENTS_MATRIX.md` | `tests/database_and_deployment.test.ts` (Test 4, 5, 6, 7) |
+| REQ-022 | 企业级统一身份认证（SSO / OIDC / SAML / LDAP / 企微钉钉免登） | 对接企业目录服务（AD/LDAP）、OIDC/SAML 单点登录与 MFA 多因子认证 | **未完成** | — | 当前仅实现本地账号密码认证（`server/security/auditAndRbac.ts`），未集成外部 IdP | — |
 
 ---
 
-## 二、需求实现追踪矩阵
+## 二、外部环境待验证清单（依赖真实企业凭据）
 
-| 需求编号 | 需求模块 | 核心需求描述 | 原型现状与缺陷 | 改造/新增模块 | 数据表 | API 端点 | Agent / Skill | 测试用例 | 验收状态 |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| REQ-001 | 架构总览 | 四层企业级架构（接入适配/Agent引擎/数据中台/应用呈现） | 仅纯前端 SPA，缺后端三层 | `server.ts`, `server/*`, `db/migrations/*` | 全量表 | `/api/*` | Master + Skills | `T-ARCH-01` | 开发中 |
-| REQ-002 | 数据持久化 | 服务端真实关系型 SQL 数据库 + SQL 迁移，废弃 localStorage 主存储 | 依赖浏览器 `localStorage` | `server/db/database.ts`, `db/migrations/001~002.sql` | 18 张表 | `/api/bootstrap` | — | `T-DB-01` | 开发中 |
-| REQ-003 | AI 模型接入 | 真实大模型调用（`@google/genai` `gemini-4-hydrogen`），支持私有化/OpenAI兼容切换，严禁伪造AI | 仅本地模板函数 | `server/llm/llmClient.ts` | `audit_logs` | `/api/system/llm-status` | 全量 Agent | `T-LLM-01` | 开发中 |
-| REQ-004 | 任务七要素 | 严格七要素：目标、责任人、开始时间、截止时间、优先级、交付标准、关联项目；缺失/不确定校验、日期逻辑校验、禁止编造、不完整禁止进入正式执行 | 缺开始时间/关联项目；硬编码 `2026-11-25` | `server/skills/sevenElements.ts`, `InboxView`, `WorkItemsView` | `signals`, `work_items` | `POST /api/workitems`, `POST /api/signals/:id/convert` | 现场信息采集 Skill | `T-SE-01~04`, `E2E-01` | 开发中 |
-| REQ-005 | 现场信息采集 Skill | 支持腾讯会议纪要、线下会议文件上传、工单/外部待办、人工录入等多源采集 | 仅静态种子+简单人工表单 | `server/skills/fieldCollectionSkill.ts`, `InboxView` | `signals`, `evidence` | `POST /api/signals/ingest`, `POST /api/signals/upload-minutes` | 现场信息采集 Skill | `E2E-01` | 开发中 |
-| REQ-006 | 多任务提取与查重 | 真实 LLM 一次会议纪要/多源文本提取多条任务、识别重复与关联项目/任务、保留原始来源 ID | 仅单信号规则匹配 | `server/skills/fieldCollectionSkill.ts` | `signals` | `POST /api/signals/:id/analyze`, `POST /api/signals/extract-batch` | 现场信息采集 Skill | `E2E-01` | 开发中 |
-| REQ-007 | 全局调度主 Agent | Master Agent 统筹理解、调用核心 Skill、编排 7 类专业 Agent、状态流转与风险干预 | 无 Master 编排层 | `server/agents/masterAgent.ts`, `AgentsView` | `agents`, `executions` | `POST /api/agents/master/orchestrate` | Master Agent | `E2E-02` | 开发中 |
-| REQ-008 | 任务调度推进 Skill - 动态拆解 | 真实 LLM 动态任务拆解，支持串行、并行、条件分支、前置依赖与子任务9属性，支持人工修改确认 | 固定 3 子任务模板 | `server/skills/taskSchedulingSkill.ts` | `execution_plans`, `work_items` | `POST /api/workitems/:id/plan` | 任务调度推进 Skill | `E2E-02` | 开发中 |
-| REQ-009 | 智能责任人匹配算法 | 多维量化评分（能力/职责/技能/历史绩效/负载/工时/部门/项目）；返回候选排序及理由；无合适人选明确告知不乱派 | 无匹配算法 | `server/skills/assigneeMatcher.ts` | `users`, `work_items`, `projects` | `POST /api/workitems/:id/recommend-assignees` | 调度 Agent / 推进 Skill | `T-MATCH-01~03`, `E2E-02` | 开发中 |
-| REQ-010 | 可观测执行与人类干预 | 步骤级执行追踪、暂停/恢复/重试/人工接管、失败自动 LLM 重规划、产物收集、人工验收与 AI 执行总结 | 静态 4 步推进，无重规划与真实总结 | `server/agents/executionRuntime.ts` | `executions`, `execution_steps`, `evidence`, `approvals` | `POST /api/executions/*` | 执行 Agent / 验收 Agent | `E2E-02`, `E2E-03` | 开发中 |
-| REQ-011 | 自动化跟进与风险闭环 | 后台/触发式风险扫描 7 类异常（延期/阻塞/失败/前置未完/缺交付物/退回/过载）→ 自动催办/升级/重派/重规划/连接器通知并留痕 | 仅静态种子 RiskAlert | `server/agents/riskMonitor.ts`, `RisksView` | `risk_alerts`, `audit_logs`, `connector_runs` | `POST /api/risks/scan`, `POST /api/risks/:id/action` | 跟进 Agent / 推进 Skill | `E2E-03` | 开发中 |
-| REQ-012 | AI 主动工作发现 | 基于真实库内信号与任务，由 LLM 主动聚类重复问题/潜在专项/跨部门依赖并给出反证提示 | 静态种子 `SEED_DISCOVERIES` | `server/agents/masterAgent.ts`, `DiscoveryView` | `discoveries` | `POST /api/discoveries/synthesize`, `POST /api/discoveries/:id/approve` | Master + 分析 Agent | `T-DISC-01` | 开发中 |
-| REQ-013 | 统一连接器与主流适配器 | 支持 REST/WebService/JDBC/非侵入式UI/Webhook/文件上传；内置钉钉/飞书/企微/SAP/用友/金蝶/泛微OA，支持双向同步与状态回写，如实标注外部凭据依赖 | 缺飞书/SAP/金蝶，仅模拟同步 | `server/connectors/adapters.ts`, `IntegrationsView` | `sources`, `connector_runs` | `/api/connectors/*`, `/api/webhooks/:code` | 信息采集 Agent | `E2E-04` | 开发中 |
-| REQ-014 | 数据映射与转换引擎 | 源字段→目标字段、类型转换、默认值、必填校验、枚举映射、异常报告与在线测试台 | 仅静态表格展示 | `server/connectors/mappingEngine.ts` | `sources` | `POST /api/connectors/:id/test-mapping` | — | `T-MAP-01~03`, `E2E-04` | 开发中 |
-| REQ-015 | 可视化低代码流程编排 | 节点配置（触发器/源系统/字段映射/条件分支/审批/动作/异常处理/目标系统），保存、发布、运行、查看日志 | 未实现 | `server/workflows/workflowEngine.ts`, `IntegrationsView` | `workflows`, `workflow_runs` | `/api/workflows/*` | — | `E2E-04` | 开发中 |
-| REQ-016 | 跨系统事务一致性 | 幂等键防重、退避重试、事务日志、失败补偿/回滚、一致性巡检 | 未实现 | `server/connectors/transactionManager.ts` | `idempotency_keys`, `transaction_journal` | `/api/transactions/*` | — | `T-TX-01~02`, `E2E-04` | 开发中 |
-| REQ-017 | 4 大管理看板与 AI 个人总结 | 员工个人看板（含AI个人工作总结与价值台账）、部门管理看板、企业战略看板（含战略偏离任务）、组织价值诊断看板（透明公式+下钻） | 仅 3 视图，缺诊断看板与AI总结 | `server/analytics/analyticsService.ts`, `DashboardView`, `AnalyticsView` | 全量业务表 | `/api/analytics/*`, `POST /api/analytics/personal-summary` | Master + 验收 Agent | `E2E-05` | 开发中 |
-| REQ-018 | 服务端 RBAC 权限治理 | 真实登录会话（内存 Bearer Token）、角色/部门/项目/岗位与操作权限校验，未授权严格返回 401/403 | 仅前端下拉切换无拦截 | `server/security/rbac.ts`, `OrganizationView`, `AppShell` | `users`, `roles`, `sessions` | `/api/auth/login`, 全量鉴权中间件 | — | `E2E-06` | 开发中 |
-| REQ-019 | 全链路服务端审计日志 | 覆盖 10 类操作（创建/编辑/拆解/派发/执行/催办/审批/集成/权限/异常），记录操作人、时间、对象、动作、结果 | 仅前端部分事件 | `server/security/audit.ts`, `OrganizationView` | `audit_logs` | `GET /api/audit-logs` | — | `E2E-06`, `E2E-07` | 开发中 |
-| REQ-020 | 多端响应与工业 PDA 适配 | 支持 PC 端、移动端自适应及工业 PDA 现场作业高对比大触控模式，数据实时共享 | 仅基础桌面/移动响应 | `AppShell.tsx`, `DashboardView.tsx`, `WorkItemsView.tsx` | — | — | — | `T-UI-01` | 开发中 |
-| REQ-021 | 私有化部署与交付文档 | 提供架构文档、私有化部署与运维手册、用户操作手册、环境变量与模型切换说明 | 仅基础 README | `docs/ARCHITECTURE.md`, `docs/DEPLOYMENT.md`, `docs/USER_GUIDE.md`, `.env.example` | — | — | — | 文档审查 | 开发中 |
+以下能力均已在代码中完成真实协议适配、加密校验、防伪造拦截与本地自动化测试，但**在未注入真实企业密钥/网络环境前不得宣称已在真实外部系统生产验证通过**：
+
+1. **云端 / 私有化大模型在线推理**（`GEMINI_API_KEY` 或 `LLM_PROVIDER=openai_compatible` + `LLM_BASE_URL` + `LLM_API_KEY`）：
+   - 影响功能：会议纪要多任务 AI 抽取、AI 主动工作发现综合、DAG 动态规划与失败重规划、AI 个人周期工作总结。
+   - 当前保障：无密钥时全部严格返回 `503 LLM_NOT_CONFIGURED`，不伪造输出。
+2. **8 大企业外部系统真实租户联调与双向回写**：
+   - 钉钉（`DINGTALK_*`）、飞书（`FEISHU_*`）、企业微信（`WECOM_*`）、SAP S/4HANA（`SAP_*`）、用友 YonBIP（`YONYOU_*`）、金蝶云·苍穹（`KINGDEE_*`）、泛微 OA（`WEAVER_*`）、腾讯会议（`TENCENT_MEETING_*`）。
+   - 当前保障：未配置凭据时连接器统一返回 `mode: 'external_env_required', delivered: false`；内网连接器出站受 `CONNECTOR_INTRANET_ALLOWLIST` 管控且无条件阻断云元数据地址；生产环境入站 Webhook 强制校验加密签名。
+3. **自动风控真实 IM 群催办与 Agent 外部工具执行**：
+   - 影响功能：`riskMonitor` 自动催办通知（`risk_notifications`）、`toolExecutor` 中的 `connector.writeback` / `connector.notify`。
+   - 当前保障：未配置凭据时分别诚实标记为 `待配置连接器` 与 `等待执行器`，绝不伪造发送成功或执行成功。
+
+---
+
+## 三、明确未实现或仅部分实现的边界声明
+
+为避免把模拟能力、HTTP 网关替代方案或 Web 响应式视图写成生产级原生能力，特此明确列出边界：
+1. **原生 JDBC 数据库直连与桌面 RPA 非侵入式 UI 自动化**：金蝶与泛微 OA 适配器当前通过认证 HTTP/JSON 网关收发报文（`PARTIAL / 部分完成`），不包含原生 Java/JDBC 驱动直连，也不包含无头浏览器或桌面 RPA UI 控件录制执行引擎。
+2. **原生移动端 / 工业 PDA 硬件能力**：当前移动端与工业 PDA 为响应式 Web 界面（`PARTIAL / 部分完成`），不包含原生 iOS/Android App 离线包或工业 PDA 物理扫码头/NFC 硬件驱动接入。
+3. **企业 IdP 单点登录与多因子认证**：OIDC / SAML / LDAP / 钉钉飞书免登 / MFA 尚未开发（`未完成`）。
+4. **多实例高可用集群数据库**：当前基于单机 `node:sqlite` + WAL 持久化与热备恢复，未引入 PostgreSQL 或分布式锁集群（符合当前阶段不引入额外基础设施的架构约束）。

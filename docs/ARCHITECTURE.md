@@ -1,71 +1,153 @@
 # HAFlow 企业级 AI 任务调度中枢 — 系统架构设计说明书
 
-## 1. 产品定位与四层技术架构
+> 本文档与当前仓库实际代码保持严格一致，明确区分**已落地可本地实测能力**、**HTTP 网关/Web 边界限制**与**依赖真实企业凭据的外部环境待验证能力**。
 
-HAFlow 是以 **Agent 为核心调度引擎** 的企业级统一任务中枢。系统不替代企业现有业务软件，而是通过标准化连接器与低代码编排引擎打通钉钉、飞书、企业微信、SAP、用友、金蝶、泛微 OA、腾讯会议等系统，实现「多源信息采集 → 智能理解 → 严格七要素校验 → 动态 DAG 拆解 → 智能人岗匹配派发 → 可观测自主执行 → 7 类风险监控与动态重规划 → 人工终审验收 → 组织价值沉淀」的完整业务闭环。
+---
+
+## 1. 四层技术架构总览（代码映射）
 
 ```
-┌────────────────────────────────────────────────────────────────────────────┐
-│ Layer 4 · 多端交互与可视化表现层 (React 19 + TypeScript + Tailwind CSS)      │
-│  ├─ PC 管理工作台（统一收件箱 / AI发现 / 任务工作区 / Agent中心 / 集成编排） │
-│  ├─ 移动端轻量审批与风险督办视图                                            │
-│  ├─ 工业 PDA 现场高对比采集终端（大字触控 / 快速录入 / 现场核验）            │
-│  └─ 四大管理看板（员工个人+AI价值台账 / 部门管理 / 企业战略 / 组织价值诊断） │
-├────────────────────────────────────────────────────────────────────────────┤
-│ Layer 3 · 智能体与技能编排层 (Master Agent + 2 Core Skills + 7 Specialists) │
-│  ├─ OrchestratorOne（全局调度主 Agent）：状态机治理 / 执行门禁 / 主动工作发现 │
-│  ├─ FieldSight（现场信息采集 Skill）：多源接入 / 多任务抽取 / 严格防编造校验  │
-│  ├─ FlowPilot（任务调度推进 Skill）：动态 DAG（串行/并行/条件）/ 失败重规划   │
-│  ├─ Smart Assignee Matcher：5 维度量化评分算法 + 显式「无合适人员」兜底保护   │
-│  ├─ Automated Risk Monitor：7 类异常自动扫描 / 自动催办升级 / 闭环处置       │
-│  └─ EnterpriseLLMClient：Gemini 4 / 私有 OpenAI 兼容端点，无密钥严格 503 拒伪 │
-├────────────────────────────────────────────────────────────────────────────┤
-│ Layer 2 · 企业集成、治理与一致性服务层 (Express + Server-Side RBAC & Audit)  │
-│  ├─ 8 大企业连接器（REST/SOAP/JDBC/Webhook/文件/无侵入 UI），缺失凭证如实报错 │
-│  ├─ 数据映射与转换引擎（嵌套路径 / 类型强转 / 枚举表 / 缺失策略）             │
-│  ├─ 低代码可视化流程引擎（Trigger/Transform/Condition/Action/Compensation）  │
-│  ├─ 跨系统事务管理器（Idempotency-Key 去重 / 指数重试 / 失败自动补偿回滚）    │
-│  └─ 服务端会话鉴权（SHA-256 Token）+ 4 角色 RBAC 矩阵 + 10 类不可篡改审计日志 │
-├────────────────────────────────────────────────────────────────────────────┤
-│ Layer 1 · 关系型持久化层 (SQLite / Node 22 node:sqlite, WAL 模式 + SQL 迁移) │
-│  ├─ 001_initial_schema.sql：18 张核心企业业务表 + 关键索引                    │
-│  └─ 002_workflows_and_transactions.sql：流程定义、运行记录、幂等键、事务日志  │
-└────────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ Layer 4 · 多端交互与可视化表现层 (React 19 + TypeScript + Tailwind CSS + Zustand) │
+│  ├─ 身份认证门禁：src/components/auth/LoginView.tsx（邮箱/账号 + 密码登录 + 生产认领）│
+│  ├─ 多端外框：src/components/layout/AppShell.tsx（PC 桌面 / 移动端 / 工业 PDA Web 端）│
+│  └─ 10 大业务模块：DashboardView / InboxView / DiscoveryView / ProjectsView /   │
+│     WorkItemsView / AgentsView / RisksView / AnalyticsView / IntegrationsView /│
+│     OrganizationView（全量走服务端 API：src/services/apiClient.ts）            │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ Layer 3 · 智能体执行运行时、DAG 调度与核心 Skill 层                              │
+│  ├─ 严格七要素校验：server/skills/sevenElements.ts（跨全部创建/转换/立项入口拦截） │
+│  ├─ 现场信息采集 Skill：server/skills/fieldCollectionSkill.ts（会议纪要/多任务抽取）│
+│  ├─ 智能责任人匹配：server/skills/assigneeMatcher.ts（5 维量化模型 + 无合适人兜底）│
+│  ├─ 任务调度推进 Skill：server/skills/taskSchedulingSkill.ts（LLM 规划 + 重规划） │
+│  ├─ 真正 DAG 调度引擎：server/agents/dagScheduler.ts + dagConditionParser.ts     │
+│  │   （拓扑成环检测 / prerequisites 依赖 / 串行 / 真并行 / 安全 AST 条件分支）    │
+│  ├─ 受控 Agent 执行 Runtime：server/agents/executionRuntime.ts + toolExecutor.ts │
+│  │   （工具白名单 / 禁任意 Shell / 高风险审批 / 超时重试 / 持久恢复 / 等待执行器）  │
+│  ├─ 7 类自动风控引擎：server/agents/riskMonitor.ts（真实外发状态机 / 防重 / 升级） │
+│  ├─ 主动工作发现引擎：server/agents/workDiscoveryEngine.ts（真实库聚类 / 反证 / 门禁）│
+│  └─ 统一大模型客户端：server/llm/llmClient.ts（Gemini / OpenAI 兼容，无密钥 503）│
+├──────────────────────────────────────────────────────────────────────────────┤
+│ Layer 2 · 企业集成、事务一致性、管理分析与安全治理层 (Express)                   │
+│  ├─ 主路由与集成分析路由：server/app.ts + server/routes/integrationAndAnalyticsRoutes.ts│
+│  ├─ 8 厂商连接器适配层：server/connectors/adapters/vendorAdapters.ts + urlPolicy.ts│
+│  │   （加密 Webhook 验签 / 出站 SSRF 与内网白名单 / 无真实凭据诚实报错不伪造）      │
+│  ├─ 数据映射与跨系统事务管理：server/connectors/mappingAndTransaction.ts          │
+│  │   （并发原子占位租约 / 指数退避重试上限 / 真实核验补偿 / 一致性巡检与核销）      │
+│  ├─ 低代码可视化流程引擎：server/connectors/connectorAndWorkflowEngine.ts +       │
+│  │   workflowValidator.ts（8 类标准节点 / 显式 edges / 条件分支 / 审批挂起 / 补偿） │
+│  ├─ 四大管理看板服务：server/analytics/analyticsService.ts（真实 SQLite + 来源隔离）│
+│  └─ 认证、RBAC 与只追加审计：server/security/auditAndRbac.ts + runtimeConfig.ts   │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ Layer 1 · 关系型持久化与运维层 (Node.js 22 内置 node:sqlite, WAL + 10 迁移)       │
+│  ├─ 数据库与备份恢复：server/db/database.ts + scripts/db-backup.ts / db-restore.ts│
+│  └─ SQL 迁移：db/migrations/001_initial_schema.sql ~ 010_dashboard_data_provenance.sql│
+└──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## 2. 核心业务模型与严格状态机
+---
 
-### 2.1 严格任务七要素（执行前强制门禁）
-任何任务进入正式执行态（`待开始` / `进行中`）或调用动态拆解前，服务端 `validateSevenElements` 必须验证：
-1. **目标（objective）**：非空、无「待定/TBD/未知」等不确定标记、长度 ≥ 4 字符。
-2. **责任人（ownerId）**：必须为组织内已启用的真实成员 ID。
-3. **开始时间（startDate）**：合法 `YYYY-MM-DD`，默认动态取当前服务端日期（禁止硬编码日期）。
-4. **截止时间（dueDate）**：合法 `YYYY-MM-DD`，且严格满足 `startDate <= dueDate`。
-5. **优先级（priority）**：枚举 `P0 | P1 | P2 | P3`。
-6. **交付标准（acceptanceCriteria）**：可客观核验的明确验收依据，禁止模糊占位词。
-7. **关联项目（projectId）**：必须关联有效企业项目 ID，用于战略对齐追踪。
+## 2. 关系型数据库 Schema 与持久化架构
 
-### 2.2 WorkItem 状态机与前置依赖锁
-合法状态流转严格由服务端 `ExecutionRuntimeAndMasterAgent.assertStatusTransition` 校验：
-- `待确认 → 待开始 | 已取消`（进入 `待开始` 需通过七要素校验）
-- `待开始 → 进行中 | 阻塞 | 已取消`（进入 `进行中` 若存在未完成 `blocks` 前置依赖则强制拒绝）
-- `进行中 → 待验收 | 阻塞 | 已完成 | 已取消`
-- `阻塞 → 进行中 | 待开始 | 已取消`
-- `待验收 → 已完成 | 进行中`（仅具备 `workitem:accept` 权限角色可执行人工终审验收）
+系统基于 Node.js 22 原生 `node:sqlite`，启动时强制配置：
+- `PRAGMA journal_mode = WAL`
+- `PRAGMA foreign_keys = ON`
+- `PRAGMA synchronous = FULL`
+- `PRAGMA busy_timeout = 5000`
 
-## 3. 智能责任人匹配算法（5 维度量化模型）
+启动时由 `server/db/database.ts` 自动按序幂等执行 `/db/migrations/` 下的 **10 个迁移文件**，共维护 **26 张表**：
 
-`server/skills/assigneeMatcher.ts` 对全体活跃成员计算总分（满分 100 分）：
-- **技能匹配度（35 分）**：自动识别任务所需技能标签或显式 `requiredSkills` 的命中比例。
-- **职责与岗位匹配（20 分）**：匹配成员职称与岗位职责关键词。
-- **历史履约表现（15 分）**：结合历史按期交付率与已完成任务经验值。
-- **当前负载与可用工时（20 分）**：基于活跃任务工作量点数计算预估负载率与周可用工时，超载（>100%）大幅扣分。
-- **部门与项目归属亲和度（10 分）**：优先匹配已在该关联项目或目标部门中的成员。
-- **反随机派单保护**：当最高分 `< 48`、显式所需技能命中数为 `0` 或最佳候选人负载 `≥ 120%` 时，系统显式返回 `suitable: false` 及原因说明（`无合适人员`），绝不强行随机指派。
+| 迁移版本 | 核心新增表 / 能力 |
+| --- | --- |
+| `001_initial_schema.sql` | 19 张核心表：`schema_migrations`, `organizations`, `departments`, `roles`, `users`, `sessions`, `agents`, `sources`, `projects`, `signals`, `work_items`, `task_dependencies`, `executions`, `evidence`, `approvals`, `discoveries`, `risk_alerts`, `metric_definitions`, `audit_logs` |
+| `002_workflows_and_transactions.sql` | 4 张集成编排与事务表：`workflows`, `workflow_runs`, `idempotency_keys`, `transaction_journal` |
+| `003_workflow_edges_and_approvals.sql` | 工作流显式连线（`edges_json`）与审批挂起恢复字段 |
+| `004_risk_notifications.sql` | `risk_notifications` 真实通知投递与失败留痕表 |
+| `005_discovery_evidence_chain.sql` | AI 工作发现证据链、反证提示与审批关联字段 |
+| `006_auth_hardening.sql` | `auth_login_attempts` 登录限流锁定表、独立随机盐密码哈希与会话空闲超时字段 |
+| `007_audit_security_append_only.sql` | `audit_logs` 数据库级 `BEFORE UPDATE / BEFORE DELETE` 只追加防篡改触发器与哈希链字段 |
+| `008_execution_runtime_persistence.sql` | `execution_step_invocations` 工具调用证据表与 Agent 执行持久化恢复字段 |
+| `009_transaction_consistency.sql` | 跨系统幂等并发原子租约、补偿验证与人工核销字段 |
+| `010_dashboard_data_provenance.sql` | 业务数据来源标记（`data_origin` / `is_demo`），严格隔离演示种子数据与真实经营数据 |
 
-## 4. 服务端安全治理与持久化设计
+---
 
-- **零前端伪状态**：所有核心实体存储在服务端 SQLite（支持通过环境变量切换数据目录或迁移至 PostgreSQL），彻底废除 `localStorage` 存储业务数据与鉴权令牌。
-- **内存态会话令牌**：登录由 `/api/auth/login` 签发随机 Bearer Token，服务端仅存 SHA-256 哈希；前端仅保存在 JS 模块内存中。
-- **服务端 RBAC 强制拦截**：`EXECUTIVE / DEPT_LEAD / INTEGRATION_ADMIN / MEMBER` 四类角色权限完全由 Express 中间件校验，越权操作（如普通成员启动高风险 Agent、修改连接器/流程、查看全局审计日志、跨部门篡改他人任务）统一返回 `HTTP 403` 并自动写入服务端 `audit_logs`。
-- **SSRF 与外部系统诚实边界**：所有连接器外呼 URL 经 `isSafeOutboundUrl` 过滤内网回环与元数据地址；未配置真实企业租户凭证时，连接器回写明确返回 `mode: 'external_env_required', delivered: false`，绝不伪造外部系统联调成功。
+## 3. 核心业务与执行架构
+
+### 3.1 严格任务七要素与状态机门禁
+由 `server/skills/sevenElements.ts` 统一在 `POST /api/workitems`、`PATCH /api/workitems/:id`、`POST /api/signals/:id/convert`、`POST /api/projects/:id/workitems`、`POST /api/discoveries/:id/approve-project|approve-task`、`POST /api/workitems/:id/accept` 等全部入口执行校验：
+1. **目标（objective）**：非空、≥ 4 字、拒绝 `待定 / TBD / 未知 / 暂定` 等不确定占位词。
+2. **责任人（ownerId）**：必须为组织内有效活跃成员 ID，严禁静默填默认责任人。
+3. **开始时间（startDate）**：合法 `YYYY-MM-DD`，不硬编码日期。
+4. **截止时间（dueDate）**：合法 `YYYY-MM-DD` 且满足 `startDate <= dueDate`。
+5. **优先级（priority）**：严格限定 `P0 | P1 | P2 | P3`，严禁静默补默认优先级。
+6. **交付标准（acceptanceCriteria）**：必须为可客观验收标准，禁止模糊占位词。
+7. **关联项目（projectId）**：必须关联数据库内已存在的有效项目 ID。
+
+信息不完整时，仅允许落入 `待确认` 暂存态，严禁绕过进入 `待开始 / 进行中 / 待验收 / 已完成`；前置 `blocks` 依赖未完成时禁止进入 `进行中`；`待验收 → 已完成` 需具备 `workitem:accept` 权限角色终审。
+
+### 3.2 真正的 DAG 调度与受控 Agent 执行 Runtime
+- **职责分离**：
+  - **LLM（`taskSchedulingSkill.ts`）**：负责理解任务、生成 DAG 计划与失败后的动态重规划（未配置真实大模型密钥时严格返回 `503 LLM_NOT_CONFIGURED`，不伪造规划）。
+  - **DAG 调度器（`dagScheduler.ts` + `dagConditionParser.ts`）**：
+    - 校验拓扑合法性（拒绝环路、自环、缺失前置节点与重复 ID）。
+    - 严格按 `prerequisites` 拓扑就绪关系调度，而非按数组顺序。
+    - `serial` 节点单步串行、`parallel` 节点同批次真正 `Promise.all` 并发执行。
+    - `conditional` 节点通过手写递归下降安全 AST 解析器（`dagConditionParser.ts`）求值，严禁 `eval()` / `new Function()`，自动拦截代码注入载荷并对未命中分支级联标记 `已跳过`。
+    - 任一节点失败后，自动阻断下游依赖链（标记 `已阻断`）；动态重规划时保留所有已完成节点及其产物，不重复执行；总进度与节点实时状态严格一致。
+  - **受控工具执行器（`toolExecutor.ts`）与 Runtime（`executionRuntime.ts`）**：
+    - 仅允许白名单工具执行，强制拒绝 `shell / bash / exec / spawn / child_process / eval / raw_sql` 等任意命令工具。
+    - 内置 5 个真实只读/受控 SQLite 工具适配器（`db.workitem.inspect`, `db.dependency.audit`, `db.signal.correlate`, `db.workitem.update_subtask`, `db.deliverable.generate`）以及 2 个外部连接器工具适配器（`connector.writeback`, `connector.notify`）。
+    - 高风险工具强制挂起等待 `DEPT_LEAD / EXECUTIVE / INTEGRATION_ADMIN` 审批；未配置真实执行器或缺少外部系统凭据时，明确标记为 **`等待执行器`**，绝不伪造耗时、输出或成功状态。
+    - 每次执行均落盘 `execution_step_invocations` 与真实 `evidence`，支持超时中止、暂停/恢复、失败重试、人工接管，以及服务重启后的 `recoverPersistedExecutions` 自动恢复。
+
+### 3.3 智能责任人匹配算法
+`server/skills/assigneeMatcher.ts` 对组织内活跃成员执行 5 维度 100 分量化计算：技能匹配（35 分）、职责岗位（20 分）、历史履约（15 分）、当前负载与可用工时（20 分）、部门与项目亲和度（10 分）。当最高分 `< 48`、显式所需技能零命中或候选人过载（`≥ 120%`）时，显式返回 `suitable: false`（`无合适人员`），拒绝随机派单。
+
+### 3.4 7 类自动风险监控与主动工作发现
+- **风险监控（`server/agents/riskMonitor.ts`）**：自动检测 7 类异常（延期、阻塞、前置依赖未完、执行失败、交付物缺失、验收退回、成员过载），支持防重、升级、重派、Agent 重试与人工接管；外部通知真实调用连接器并写入 `risk_notifications`——未配置凭据明确记录 `待配置连接器`，目标返回业务错误明确记录 `发送失败`，仅真实收到回执才记录 `发送成功`。
+- **主动工作发现（`server/agents/workDiscoveryEngine.ts`）**：先从 SQLite 真实数据执行多源关联、重复问题聚类与依赖链图分析，再交由大模型综合并经过防编造门禁（剥离幻觉 ID、拒绝纯编造建议、构建真实 SQLite 证据链与反证提示），立项/转任务必须人工审批并通过严格七要素校验。
+
+---
+
+## 4. 企业集成、低代码流程与跨系统事务一致性
+
+### 4.1 8 厂商连接器适配架构与诚实边界
+`server/connectors/adapters/vendorAdapters.ts` 注册了 8 个企业连接器适配器（钉钉、飞书、企业微信、SAP S/4HANA、用友 YonBIP、金蝶云·苍穹、泛微 OA、腾讯会议），统一实现：
+- 入站 Webhook 加密验签（生产环境强制开启，缺失密钥或签名错误直接 `401` 拒绝）；
+- 外部业务主键保留与幂等防重；
+- 出站 SSRF 防护与 `CONNECTOR_INTRANET_ALLOWLIST` 内网白名单（云元数据地址 `169.254.169.254` 无条件拦截）；
+- 真实凭证检查：未配置对应环境变量时明确返回 `mode: 'external_env_required', delivered: false`，绝不伪造回写成功。
+
+> **协议落地边界说明（禁止夸大）**：
+> - 钉钉、飞书、企业微信、用友、腾讯会议采用标准 HTTP REST / Webhook JSON 通信，SAP 支持 OData / SOAP XML 信封；
+> - 金蝶（标注 `JDBC`）与泛微 OA（标注 `非侵入式 UI 适配`）当前通过**认证 HTTP/JSON 网关接口**（`KINGDEE_API_URL`、`WEAVER_OA_URL`）收发报文，**尚未内置原生二进制 JDBC 数据库驱动直连或桌面级 RPA UI 自动化采集引擎**；
+> - 全部 8 个连接器均已完成本地契约与模拟网关实测，对接真实企业生产租户属于**外部环境待验证**。
+
+### 4.2 低代码可视化流程引擎
+`server/connectors/connectorAndWorkflowEngine.ts` + `server/connectors/workflowValidator.ts` 实现：
+- 8 类标准节点（`trigger`, `source`, `mapping`, `condition`, `approval`, `action`, `exception`, `target`）与显式有向边（`edges`：`default / true / false / on_error`），保存/发布前强制校验节点配置完整性与无环性；
+- 真实条件分支路由、人工审批节点挂起与权限核验（`/api/workflow-runs/:runId/approve`）、发布/暂停/恢复生命周期；
+- 当外部连接器返回 `delivered: false` 时，绝不将流程标记为 `成功`；触发异常时执行真实业务补偿（如回滚 SQLite 中已创建的 Signal 并写 `transaction_journal`）。
+
+### 4.3 跨系统事务一致性管理器
+`server/connectors/mappingAndTransaction.ts` 实现：
+- 执行前通过 SQLite 原子占位租约锁定 `idempotencyKey`，解决并发重复提交（`Promise.all` 与跨实例竞争）；
+- 指数退避重试与强制上限（`MAX_ALLOWED_RETRIES`），中间状态持久化落盘；
+- 真实补偿函数执行与结果核验（拒绝仅写一段文字就宣称回滚成功），补偿异常自动升级并支持受控人工核销（`/api/transactions/:id/reconcile-compensation`）；
+- 跨系统一致性巡检（`/api/transactions/consistency-check`）自动识别僵尸锁、外部结果不一致、未核验回滚与补偿失败记录。
+
+---
+
+## 5. 四大管理看板与安全治理架构
+
+### 5.1 四大真实数据管理看板
+`server/analytics/analyticsService.ts` 提供 4 个独立服务端聚合接口（`/api/dashboards/personal`、`/api/dashboards/department`、`/api/dashboards/strategic`、`/api/dashboards/diagnostics`）：
+- 所有指标实时由 SQLite 查询计算并返回透明计算公式（`formulas`）；
+- 默认严格排除演示种子数据（`data_origin='demo'`），不拿演示数据冒充真实经营结果；仅非生产环境允许显式勾选演示预览，生产环境强制禁止；
+- 严格执行角色与部门级数据隔离（如 `MEMBER` 仅看本人数据、`DEPT_LEAD` 仅看授权部门数据、`EXECUTIVE` 看企业全局）。
+
+### 5.2 认证、RBAC 与只追加审计安全
+- **认证加固（`server/security/auditAndRbac.ts`）**：废除无密码下拉登录，强制邮箱/账号 + 密码认证；采用每用户独立随机盐 + `scrypt` 哈希（自动透明迁移旧静态盐哈希）；连续 5 次密码错误自动锁定；Bearer Token 仅在服务端存 SHA-256 哈希、前端仅存内存，支持主动注销、绝对超时、空闲超时与改密全量吊销；生产环境彻底禁用演示账号并支持首次启动一次性高管强密码认领。
+- **身份防冒充与跨部门隔离**：服务端严格只信任会话令牌绑定的真实身份，忽略任何客户端伪造的 `X-User-Id` / `X-Role` 请求头或 `body.actorId`；未认证返回 `401`，越权返回 `403` 并落盘审计日志。
+- **只追加审计日志**：`audit_logs` 受数据库级 SQLite 触发器与 HTTP 路由双重保护（禁止 `UPDATE` / `DELETE`），按序写入 SHA-256 哈希链并支持完整性校验（`GET /api/audit-logs/integrity`）；普通开发数据库重置保留全部历史审计并追加重置记录；生产环境彻底禁止数据库重置（`403`）。
