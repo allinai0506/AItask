@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   CheckSquare,
   FileText,
+  FileUp,
   GitBranch,
   History,
   MessageSquare,
@@ -14,6 +15,8 @@ import {
   Plus,
   RotateCcw,
   Search,
+  ShieldCheck,
+  Sparkles,
   Square,
   Trash2,
   UserCheck,
@@ -63,6 +66,8 @@ export function WorkItemsView() {
     addDependency,
     removeDependency,
     acceptWorkItem,
+    uploadWorkItemDeliverable,
+    runAiAcceptanceReview,
     startAgentExecution,
     advanceExecutionStep,
     pauseExecution,
@@ -79,6 +84,12 @@ export function WorkItemsView() {
   const [newComment, setNewComment] = useState('');
   const [newDepTarget, setNewDepTarget] = useState('');
   const [acceptNote, setAcceptNote] = useState('');
+
+  // Deliverable attachment & AI acceptance compliance review state
+  const [deliverableTitle, setDeliverableTitle] = useState('');
+  const [deliverableContent, setDeliverableContent] = useState('');
+  const [deliverableFileName, setDeliverableFileName] = useState('');
+  const [deliverableFileBase64, setDeliverableFileBase64] = useState('');
 
   // Strict 7-element creation form (zero fabricated defaults)
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -114,6 +125,10 @@ export function WorkItemsView() {
     setShowAgentPlanner(false);
     setPlannedPreview(null);
     setAcceptNote('');
+    setDeliverableTitle('');
+    setDeliverableContent('');
+    setDeliverableFileName('');
+    setDeliverableFileBase64('');
   }, [selectedWi?.id]);
 
   // ==================== WORK ITEM DETAIL VIEW (Flow A Step 7-8 + Flow C) ====================
@@ -150,18 +165,18 @@ export function WorkItemsView() {
       <div className="space-y-5">
         {/* Top Action Row */}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
               onClick={() => navigate('workitems', { workItemId: null })}
-              className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900 px-2.5 py-1.5 border border-slate-200 bg-white rounded-md"
+              className="inline-flex items-center gap-1.5 text-[13px] font-medium text-slate-700 hover:text-slate-900 px-3 py-1.5 border border-slate-200 bg-white hover:bg-slate-50 rounded-md transition-colors"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               返回任务列表
             </button>
-            <span className="font-mono text-xs text-slate-500 font-semibold">{selectedWi.id}</span>
+            <span className="tabular-nums text-[13px] text-slate-600 font-semibold">{selectedWi.id}</span>
             <span className="text-slate-300">·</span>
-            <span className="font-mono text-xs text-slate-500">
+            <span className="tabular-nums text-[13px] text-slate-500">
               来源 {selectedWi.sourceSystem} ({selectedWi.sourceExternalId})
             </span>
           </div>
@@ -171,15 +186,15 @@ export function WorkItemsView() {
               type="button"
               disabled={busyAction === `plan:${selectedWi.id}`}
               onClick={() => void handlePreparePlan()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-300 rounded-md whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-blue-300 rounded-md whitespace-nowrap transition-colors"
             >
-              <Bot className="w-3.5 h-3.5" />
+              <Bot className="w-4 h-4" />
               {busyAction === `plan:${selectedWi.id}` ? 'FlowPilot AI 动态拆解中...' : 'AI 动态拆解并启动执行'}
             </button>
             <button
               type="button"
               onClick={() => deleteWorkItem(selectedWi.id)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-slate-500 hover:text-red-700 bg-white border border-slate-200 rounded-md"
+              className="inline-flex items-center gap-1 px-3 py-2 text-[13px] font-medium text-slate-600 hover:text-red-700 hover:border-red-200 bg-white border border-slate-200 rounded-md transition-colors"
               title="删除任务"
             >
               <Trash2 className="w-3.5 h-3.5" />
@@ -193,19 +208,19 @@ export function WorkItemsView() {
           <div className="lg:col-span-8 space-y-5">
             {/* Title, Objective, Acceptance Criteria */}
             <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-              <div className="flex flex-wrap items-center gap-2.5 text-xs">
+              <div className="flex flex-wrap items-center gap-2.5 text-[13px]">
                 <PriorityText priority={selectedWi.priority} />
                 <span className="text-slate-300">·</span>
                 <WorkItemStatusText status={selectedWi.status} />
                 {isOverdue(selectedWi) && (
                   <>
                     <span className="text-slate-300">·</span>
-                    <span className="text-red-700 font-semibold">已延期（原截止 {selectedWi.dueDate}）</span>
+                    <span className="text-red-700 font-semibold tabular-nums">已延期（原截止 {selectedWi.dueDate}）</span>
                   </>
                 )}
               </div>
 
-              <h1 className="text-lg font-semibold text-slate-900 leading-snug">{selectedWi.title}</h1>
+              <h1 className="text-2xl font-bold text-slate-900 tracking-[-0.025em] leading-snug">{selectedWi.title}</h1>
 
               {(() => {
                 const miss: string[] = [];
@@ -218,13 +233,13 @@ export function WorkItemsView() {
                 if (!selectedWi.projectId) miss.push('关联项目');
                 if (miss.length === 0) return null;
                 return (
-                  <div className="p-3 bg-amber-50 border border-amber-200 rounded-md text-xs text-amber-900 flex items-start gap-2">
+                  <div className="p-3.5 bg-amber-50 rounded-md text-[13px] text-amber-900 flex items-start gap-2.5">
                     <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                     <div>
                       <div className="font-semibold">
                         严格七要素缺失（缺失：{miss.join('、')}）
                       </div>
-                      <div className="text-[11px] text-amber-800 mt-0.5">
+                      <div className="text-[13px] text-amber-800 mt-0.5">
                         该任务处于待确认/未齐全状态，补齐全部七要素前服务端将拦截进入「待开始」「进行中」「待验收」等正式执行状态。
                       </div>
                     </div>
@@ -232,19 +247,19 @@ export function WorkItemsView() {
                 );
               })()}
 
-              <div className="space-y-3 text-xs">
+              <div className="space-y-3.5 text-sm">
                 <div>
-                  <div className="text-slate-400 font-medium mb-1">预期工作目标</div>
-                  <div className="text-slate-800 leading-relaxed bg-slate-50 border border-slate-200/70 rounded p-3">
+                  <div className="text-[13px] text-slate-500 font-medium mb-1">预期工作目标</div>
+                  <div className="text-slate-800 leading-relaxed bg-slate-50/90 rounded-md p-3.5">
                     {selectedWi.objective || '（尚未填写目标）'}
                   </div>
                 </div>
                 <div>
-                  <div className="text-slate-400 font-medium mb-1">工作内容说明</div>
+                  <div className="text-[13px] text-slate-500 font-medium mb-1">工作内容说明</div>
                   <div className="text-slate-700 whitespace-pre-line leading-relaxed">{selectedWi.description}</div>
                 </div>
                 <div>
-                  <div className="text-slate-400 font-medium mb-1">交付验收标准（Acceptance Criteria）</div>
+                  <div className="text-[13px] text-slate-500 font-medium mb-1">交付验收标准（Acceptance Criteria）</div>
                   <textarea
                     rows={2}
                     value={selectedWi.acceptanceCriteria}
@@ -252,7 +267,7 @@ export function WorkItemsView() {
                       updateWorkItem(selectedWi.id, { acceptanceCriteria: e.target.value }, `更新 ${selectedWi.id} 交付验收标准`)
                     }
                     placeholder="请填写明确可核验的交付标准..."
-                    className="w-full px-3 py-2 text-xs text-slate-800 border border-slate-200 rounded-md focus:border-blue-600 focus:outline-none"
+                    className="w-full px-3 py-2 text-sm text-slate-800 border border-slate-300 rounded-md focus:border-blue-700 focus:outline-none"
                   />
                 </div>
               </div>
@@ -260,24 +275,29 @@ export function WorkItemsView() {
 
             {/* ==================== FLOW C: AGENT EXECUTION PLANNER & LIVE RUNNER ==================== */}
             {showAgentPlanner && plannedPreview && (
-              <section className="bg-white border border-indigo-300 rounded-lg p-5 space-y-4">
+              <section className="bg-white border border-blue-200 rounded-lg p-5 space-y-4">
                 <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                  <div className="flex items-center gap-2 text-sm font-semibold text-indigo-950">
-                    <Bot className="w-4 h-4 text-indigo-600" />
+                  <div className="flex items-center gap-2 text-base font-semibold text-blue-950">
+                    <Bot className="w-4 h-4 text-blue-700" />
                     Agent 任务拆解与执行计划确认
                   </div>
-                  <button type="button" onClick={() => setShowAgentPlanner(false)} className="text-slate-400 hover:text-slate-700">
+                  <button
+                    type="button"
+                    aria-label="关闭计划面板"
+                    onClick={() => setShowAgentPlanner(false)}
+                    className="text-slate-500 hover:text-slate-800 p-1 rounded"
+                  >
                     <X className="w-4 h-4" />
                   </button>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-[11px] text-slate-500 mb-1">选择调度 Agent</label>
+                    <label className="block text-[13px] text-slate-600 font-medium mb-1">选择调度 Agent</label>
                     <select
                       value={chosenAgentId}
                       onChange={(e) => setChosenAgentId(e.target.value)}
-                      className="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-md bg-white"
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
                     >
                       {agents.map((a) => (
                         <option key={a.id} value={a.id}>
@@ -286,19 +306,19 @@ export function WorkItemsView() {
                       ))}
                     </select>
                   </div>
-                  <div className="text-xs text-slate-600 flex items-end pb-1">
-                    动态 DAG 节点数：<strong className="font-mono mx-1">{plannedPreview.planNodes.length}</strong> 步
-                    {plannedPreview.modelUsed && <span className="font-mono text-indigo-700 ml-2">({plannedPreview.modelUsed})</span>}
+                  <div className="text-[13px] text-slate-600 flex items-end pb-2 tabular-nums">
+                    动态 DAG 节点数：<strong className="mx-1 text-slate-900">{plannedPreview.planNodes.length}</strong> 步
+                    {plannedPreview.modelUsed && <span className="font-mono text-blue-700 ml-2">({plannedPreview.modelUsed})</span>}
                   </div>
                 </div>
 
-                <div className="p-3 bg-slate-50 border border-slate-200 rounded-md text-xs text-slate-700 leading-relaxed">
-                  <strong>执行计划摘要：</strong>
+                <div className="p-3.5 bg-slate-50/90 rounded-md text-sm text-slate-700 leading-relaxed">
+                  <strong className="text-slate-900">执行计划摘要：</strong>
                   {plannedPreview.planSummary}
                 </div>
 
                 {plannedPreview.highRiskWarning && (
-                  <div className="p-3 bg-amber-50 border border-amber-200 rounded-md text-xs text-amber-950 flex items-start gap-2">
+                  <div className="p-3.5 bg-amber-50 rounded-md text-[13px] text-amber-950 flex items-start gap-2">
                     <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
                     <div>
                       <strong>高风险操作授权提示：</strong>
@@ -308,33 +328,35 @@ export function WorkItemsView() {
                 )}
 
                 <div className="space-y-2">
-                  <div className="text-xs font-semibold text-slate-800">AI 动态拆解的子任务与 DAG 依赖步骤</div>
-                  {plannedPreview.planNodes.map((st, idx) => (
-                    <div key={st.id} className="p-2.5 border border-slate-200 rounded text-xs flex items-start justify-between gap-3">
-                      <div>
-                        <span className="font-mono text-slate-400 mr-2">0{idx + 1}. [{st.executionMode}]</span>
-                        <span className="font-medium text-slate-900">{st.title}</span>
-                        <div className="text-[11px] text-slate-500 mt-0.5">
-                          目标：{st.objective} ｜ 预期产出：{st.expectedOutputs} ｜ 排期：{st.startDate} ~ {st.dueDate}
+                  <div className="text-[13px] font-semibold text-slate-800">AI 动态拆解的子任务与 DAG 依赖步骤</div>
+                  <div className="divide-y divide-slate-200/70 bg-slate-50/70 rounded-md">
+                    {plannedPreview.planNodes.map((st, idx) => (
+                      <div key={st.id} className="p-3 text-[13px] flex items-start justify-between gap-3">
+                        <div>
+                          <span className="tabular-nums text-slate-500 mr-2 font-medium">0{idx + 1}. [{st.executionMode}]</span>
+                          <span className="font-semibold text-slate-900">{st.title}</span>
+                          <div className="text-[13px] text-slate-600 mt-1 tabular-nums">
+                            目标：{st.objective} ｜ 预期产出：{st.expectedOutputs} ｜ 排期：{st.startDate} ~ {st.dueDate}
+                          </div>
                         </div>
+                        {st.isHighRisk && <span className="text-[13px] text-amber-700 font-medium shrink-0">需人工授权</span>}
                       </div>
-                      {st.isHighRisk && <span className="text-[11px] text-amber-700 font-medium shrink-0">需人工授权</span>}
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
 
                 <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
                   <button
                     type="button"
                     onClick={() => setShowAgentPlanner(false)}
-                    className="px-3.5 py-2 text-xs text-slate-600 border border-slate-200 rounded-md"
+                    className="px-3.5 py-2 text-[13px] text-slate-600 border border-slate-200 hover:bg-slate-50 rounded-md"
                   >
                     取消
                   </button>
                   <button
                     type="button"
                     onClick={handleConfirmStartAgent}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-md"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
                   >
                     <Play className="w-3.5 h-3.5" />
                     确认执行计划并授权启动
@@ -348,14 +370,14 @@ export function WorkItemsView() {
               <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                      <Bot className="w-4 h-4 text-indigo-600" />
-                      <span>Agent 执行轨迹 · {latestExec.id}</span>
-                      <span className="font-mono text-xs text-indigo-700">
+                    <div className="flex flex-wrap items-center gap-2 text-base font-semibold text-slate-900">
+                      <Bot className="w-4 h-4 text-blue-700" />
+                      <span className="tabular-nums">Agent 执行轨迹 · {latestExec.id}</span>
+                      <span className="tabular-nums text-[13px] text-blue-700 font-semibold">
                         {latestExec.status} ({latestExec.progressPercent}%)
                       </span>
                     </div>
-                    <div className="text-xs text-slate-500 mt-0.5">
+                    <div className="text-[13px] text-slate-500 mt-1 tabular-nums">
                       执行 Agent：{agents.find((a) => a.id === latestExec.agentId)?.name} · 授权人：{latestExec.approvedBy || '林致远'} · 启动于 {latestExec.startedAt}
                     </div>
                   </div>
@@ -366,9 +388,9 @@ export function WorkItemsView() {
                         <button
                           type="button"
                           onClick={() => advanceExecutionStep(latestExec.id)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md"
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
                         >
-                          <Play className="w-3 h-3" />
+                          <Play className="w-3.5 h-3.5" />
                           推进下一步
                         </button>
                         <button
@@ -377,9 +399,9 @@ export function WorkItemsView() {
                             setAutoRunActive(false);
                             pauseExecution(latestExec.id, '任务详情页人工暂停');
                           }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md"
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors"
                         >
-                          <Pause className="w-3 h-3" />
+                          <Pause className="w-3.5 h-3.5" />
                           暂停
                         </button>
                       </>
@@ -391,9 +413,9 @@ export function WorkItemsView() {
                           setAutoRunActive(true);
                           resumeExecution(latestExec.id);
                         }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-blue-600 rounded-md"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
                       >
-                        <Play className="w-3 h-3" />
+                        <Play className="w-3.5 h-3.5" />
                         恢复执行
                       </button>
                     )}
@@ -404,9 +426,9 @@ export function WorkItemsView() {
                           setAutoRunActive(true);
                           retryExecution(latestExec.id);
                         }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-blue-600 rounded-md"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
                       >
-                        <RotateCcw className="w-3 h-3" />
+                        <RotateCcw className="w-3.5 h-3.5" />
                         Agent 重试
                       </button>
                     )}
@@ -414,9 +436,9 @@ export function WorkItemsView() {
                       <button
                         type="button"
                         onClick={() => humanTakeoverExecution(latestExec.id, currentUserId, '从任务详情人工接管')}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-md"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-md transition-colors"
                       >
-                        <UserCheck className="w-3 h-3" />
+                        <UserCheck className="w-3.5 h-3.5" />
                         人工接管
                       </button>
                     )}
@@ -426,8 +448,8 @@ export function WorkItemsView() {
                 {/* Progress Bar */}
                 <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
                   <div
-                    className={`h-full rounded-full transition-all duration-300 ${
-                      latestExec.status === '失败' ? 'bg-red-600' : latestExec.status === '待验收' || latestExec.status === '已完成' ? 'bg-emerald-600' : 'bg-indigo-600'
+                    className={`h-full rounded-full transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                      latestExec.status === '失败' ? 'bg-red-600' : latestExec.status === '待验收' || latestExec.status === '已完成' ? 'bg-emerald-600' : 'bg-blue-700'
                     }`}
                     style={{ width: `${latestExec.progressPercent}%` }}
                   />
@@ -438,26 +460,26 @@ export function WorkItemsView() {
                   {latestExec.steps.map((st) => (
                     <div
                       key={st.id}
-                      className={`p-3 rounded-md border text-xs ${
+                      className={`p-3.5 rounded-md text-[13px] ${
                         st.status === '失败'
-                          ? 'bg-red-50/70 border-red-200'
+                          ? 'bg-red-50/75'
                           : st.status === '执行中'
-                            ? 'bg-blue-50/50 border-blue-200'
-                            : 'bg-slate-50/70 border-slate-200/70'
+                            ? 'bg-blue-50/60'
+                            : 'bg-slate-50/90'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="font-medium text-slate-900">
-                          <span className="font-mono text-slate-400 mr-1.5">Step 0{st.stepOrder}</span>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="font-semibold text-slate-900">
+                          <span className="tabular-nums text-slate-500 mr-1.5 font-medium">Step 0{st.stepOrder}</span>
                           {st.title}
                         </div>
-                        <div className="font-mono text-[11px] text-slate-500 shrink-0">
+                        <div className="tabular-nums text-[13px] text-slate-500 shrink-0">
                           {st.status} {st.timestamp && `· ${st.timestamp.slice(5)}`} ({st.durationMs}ms)
                         </div>
                       </div>
                       <div className="text-slate-600 mt-1">{st.logDetail}</div>
                       {st.outputSnippet && (
-                        <div className="mt-1.5 font-mono text-[11px] text-slate-700 bg-white border border-slate-200/80 rounded px-2.5 py-1">
+                        <div className="mt-2 font-mono text-[13px] text-slate-700 bg-white rounded px-2.5 py-1.5">
                           输出：{st.outputSnippet}
                         </div>
                       )}
@@ -467,16 +489,16 @@ export function WorkItemsView() {
 
                 {/* Deliverable Artifacts */}
                 {latestExec.deliverableArtifacts && latestExec.deliverableArtifacts.length > 0 && (
-                  <div className="pt-2 border-t border-slate-100 space-y-2">
-                    <div className="text-xs font-semibold text-slate-800">Agent 交付产物与输出成果</div>
+                  <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                    <div className="text-[13px] font-semibold text-slate-800">Agent 交付产物与输出成果</div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       {latestExec.deliverableArtifacts.map((art) => (
-                        <div key={art.id} className="p-3 bg-slate-50 border border-slate-200 rounded-md text-xs space-y-1">
-                          <div className="font-medium text-slate-900 flex items-center gap-1.5">
-                            <FileText className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                        <div key={art.id} className="p-3.5 bg-slate-50/90 rounded-md text-[13px] space-y-1">
+                          <div className="font-semibold text-slate-900 flex items-center gap-1.5">
+                            <FileText className="w-4 h-4 text-blue-700 shrink-0" />
                             <span className="truncate">{art.title}</span>
                           </div>
-                          <div className="text-[11px] text-slate-400 font-mono">{art.format}</div>
+                          <div className="text-[13px] text-slate-500">{art.format}</div>
                           <div className="text-slate-600 leading-relaxed">{art.summary}</div>
                         </div>
                       ))}
@@ -486,15 +508,230 @@ export function WorkItemsView() {
               </section>
             )}
 
+            {/* ==================== DELIVERABLE UPLOAD & AI ACCEPTANCE COMPLIANCE REVIEW ==================== */}
+            {(() => {
+              const latestReviewEvidence = [...wiEvidence]
+                .filter((ev) => ev.type === 'AI验收辅审报告' && ev.reviewReport)
+                .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+              const latestReport = latestReviewEvidence?.reviewReport;
+              const isUploadingDeliverable = busyAction === `deliverable:${selectedWi.id}`;
+              const isReviewing = busyAction === `ai-review:${selectedWi.id}`;
+
+              const handleDeliverableFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                setDeliverableFileName(file.name);
+                if (!deliverableTitle) setDeliverableTitle(`交付物：${file.name.replace(/\.[^.]+$/, '')}`);
+                const reader = new FileReader();
+                reader.onload = () => {
+                  if (typeof reader.result === 'string') {
+                    setDeliverableFileBase64(reader.result);
+                  }
+                };
+                reader.readAsDataURL(file);
+              };
+
+              const handleSubmitDeliverable = async () => {
+                const created = await uploadWorkItemDeliverable(selectedWi.id, {
+                  title: deliverableTitle.trim() || undefined,
+                  content: deliverableContent.trim() || undefined,
+                  fileName: deliverableFileName || undefined,
+                  fileBase64: deliverableFileBase64 || undefined,
+                });
+                if (created) {
+                  setDeliverableTitle('');
+                  setDeliverableContent('');
+                  setDeliverableFileName('');
+                  setDeliverableFileBase64('');
+                }
+              };
+
+              return (
+                <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                    <div>
+                      <h2 className="text-base font-semibold text-slate-900 flex items-center gap-1.5">
+                        <ShieldCheck className="w-4 h-4 text-blue-700" />
+                        交付物提交与 AI 验收合规辅审
+                      </h2>
+                      <p className="text-[13px] text-slate-500 mt-0.5">
+                        支持上传 .docx / .pdf / .txt / .md 交付物或录入交付说明，由真实大模型对照交付标准逐条核验后辅助人工终审
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isReviewing}
+                      onClick={() =>
+                        void runAiAcceptanceReview(selectedWi.id, {
+                          deliverableTitle: deliverableTitle.trim() || undefined,
+                          deliverableContent: deliverableContent.trim() || undefined,
+                          fileName: deliverableFileName || undefined,
+                          fileBase64: deliverableFileBase64 || undefined,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-blue-300 rounded-md whitespace-nowrap transition-colors"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      {isReviewing ? 'AI 逐条合规核验中...' : '发起交付物 AI 验收辅审'}
+                    </button>
+                  </div>
+
+                  {/* Upload / Input Deliverable Form */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[13px]">
+                    <div>
+                      <label className="block text-slate-600 font-medium mb-1">交付物名称</label>
+                      <input
+                        value={deliverableTitle}
+                        onChange={(e) => setDeliverableTitle(e.target.value)}
+                        placeholder="例如：华东大客户 11 月对账核验报告 v1.2"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:border-blue-700 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-slate-600 font-medium mb-1">
+                        上传交付物文件 (.docx / .pdf / .txt / .md，≤8MB)
+                      </label>
+                      <input
+                        type="file"
+                        accept=".docx,.pdf,.txt,.md,.csv,.log"
+                        onChange={handleDeliverableFilePick}
+                        className="w-full text-[13px] text-slate-600 py-1.5"
+                      />
+                    </div>
+                    <div className="md:col-span-2">
+                      <label className="block text-slate-600 font-medium mb-1">交付物摘要 / 补充说明（未传文件时必填）</label>
+                      <textarea
+                        rows={2}
+                        value={deliverableContent}
+                        onChange={(e) => setDeliverableContent(e.target.value)}
+                        placeholder="粘贴核心交付结论、压测指标、核对数据或验收佐证..."
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:border-blue-700 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[13px] text-slate-500">
+                      {deliverableFileName ? `待提交文件：${deliverableFileName}` : '归档后将作为不可篡改证据并纳入 AI 合规审查上下文'}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={isUploadingDeliverable || (!deliverableFileBase64 && !deliverableContent.trim())}
+                      onClick={() => void handleSubmitDeliverable()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[13px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-md transition-colors"
+                    >
+                      <FileUp className="w-3.5 h-3.5" />
+                      {isUploadingDeliverable ? '解析归档中...' : '保存并归档交付物'}
+                    </button>
+                  </div>
+
+                  {/* Latest Persisted AI Compliance Review Report */}
+                  {latestReport && (
+                    <div className="border-t border-slate-200 pt-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2.5 text-[13px]">
+                          <span className="font-semibold text-slate-900">最新 AI 验收辅审报告</span>
+                          <span
+                            className={`font-semibold ${
+                              latestReport.verdict === '建议通过'
+                                ? 'text-emerald-700'
+                                : latestReport.verdict === '不符合标准'
+                                  ? 'text-red-700'
+                                  : 'text-amber-700'
+                            }`}
+                          >
+                            结论：{latestReport.verdict}
+                          </span>
+                          <span className="text-slate-300">·</span>
+                          <span className="tabular-nums font-semibold text-slate-900">
+                            达标度 {latestReport.complianceScore} / 100
+                          </span>
+                        </div>
+                        <span className="tabular-nums text-[13px] text-slate-500">
+                          {latestReport.modelUsed} · {latestReport.reviewedAt}
+                        </span>
+                      </div>
+
+                      <div className="text-sm text-slate-700 bg-slate-50/90 rounded-md p-3.5 leading-relaxed">
+                        {latestReport.summary}
+                      </div>
+
+                      {latestReport.criteriaChecklist.length > 0 && (
+                        <div className="overflow-x-auto border border-slate-200 rounded-md">
+                          <table className="w-full text-[13px] text-left">
+                            <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                              <tr>
+                                <th className="py-2 px-3 font-medium">交付验收条款</th>
+                                <th className="py-2 px-3 font-medium whitespace-nowrap">核验状态</th>
+                                <th className="py-2 px-3 font-medium">交付物依据与缺口</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {latestReport.criteriaChecklist.map((row, idx) => (
+                                <tr key={idx} className="align-top">
+                                  <td className="py-2 px-3 text-slate-900 font-medium">{row.criterion}</td>
+                                  <td className="py-2 px-3 whitespace-nowrap font-semibold">
+                                    <span
+                                      className={
+                                        row.status === '已满足'
+                                          ? 'text-emerald-700'
+                                          : row.status === '未满足'
+                                            ? 'text-red-600'
+                                            : 'text-amber-700'
+                                      }
+                                    >
+                                      {row.status}
+                                    </span>
+                                  </td>
+                                  <td className="py-2 px-3 text-slate-600 space-y-1">
+                                    <div>{row.evidence}</div>
+                                    {row.gap && <div className="text-amber-800 font-medium">缺口：{row.gap}</div>}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+
+                      {(latestReport.missingItems.length > 0 || latestReport.riskNotes.length > 0) && (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[13px]">
+                          {latestReport.missingItems.length > 0 && (
+                            <div className="bg-amber-50/80 rounded-md p-3 text-amber-950 space-y-1">
+                              <div className="font-semibold">缺失项清单</div>
+                              <ul className="list-disc pl-4 space-y-0.5">
+                                {latestReport.missingItems.map((item, i) => (
+                                  <li key={i}>{item}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                          {latestReport.riskNotes.length > 0 && (
+                            <div className="bg-slate-50 rounded-md p-3 text-slate-700 space-y-1">
+                              <div className="font-semibold text-slate-900">人工终审风险复核提示</div>
+                              <ul className="list-disc pl-4 space-y-0.5">
+                                {latestReport.riskNotes.map((note, i) => (
+                                  <li key={i}>{note}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </section>
+              );
+            })()}
+
             {/* ==================== HUMAN ACCEPTANCE PANEL (Flow C Step 8-9) ==================== */}
             {selectedWi.status === '待验收' && (
-              <section className="bg-indigo-50/60 border border-indigo-200 rounded-lg p-5 space-y-3">
-                <div className="flex items-center gap-2 text-sm font-semibold text-indigo-950">
-                  <CheckCircle2 className="w-4 h-4 text-indigo-700" />
+              <section className="bg-blue-50/60 border border-blue-200 rounded-lg p-5 space-y-3.5">
+                <div className="flex items-center gap-2 text-base font-semibold text-blue-950">
+                  <CheckCircle2 className="w-4 h-4 text-blue-700" />
                   交付结果人工验收（请对照交付标准终审）
                 </div>
-                <div className="text-xs text-slate-700 bg-white border border-indigo-100 rounded p-3">
-                  <span className="text-slate-400">验收标准：</span>
+                <div className="text-sm text-slate-700 bg-white rounded-md p-3.5">
+                  <span className="text-slate-500 font-medium">验收标准：</span>
                   {selectedWi.acceptanceCriteria || '（缺失交付验收标准，禁止通过验收）'}
                 </div>
                 <textarea
@@ -502,22 +739,22 @@ export function WorkItemsView() {
                   value={acceptNote}
                   onChange={(e) => setAcceptNote(e.target.value)}
                   placeholder="填写验收意见（例如：已复核交付报告与 12 家客户差异明细，数据准确无误，准予验收通过）"
-                  className="w-full px-3 py-2 text-xs bg-white border border-indigo-200 rounded-md"
+                  className="w-full px-3 py-2 text-sm bg-white border border-blue-200 rounded-md focus:border-blue-700 focus:outline-none"
                 />
                 <div className="flex items-center justify-end gap-2">
                   <button
                     type="button"
                     onClick={() => acceptWorkItem(selectedWi.id, false, acceptNote || '交付产物仍需补充，退回修改')}
-                    className="px-3.5 py-2 text-xs font-medium text-amber-800 bg-white border border-amber-300 hover:bg-amber-50 rounded-md"
+                    className="px-3.5 py-2 text-[13px] font-medium text-amber-800 bg-white border border-amber-300 hover:bg-amber-50 rounded-md transition-colors"
                   >
                     退回修改
                   </button>
                   <button
                     type="button"
                     onClick={() => acceptWorkItem(selectedWi.id, true, acceptNote || '对照交付标准核验通过，确认闭环完成。')}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors"
                   >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <CheckCircle2 className="w-4 h-4" />
                     验收通过并更新为「已完成」
                   </button>
                 </div>
@@ -525,19 +762,19 @@ export function WorkItemsView() {
             )}
 
             {selectedWi.status === '已完成' && selectedWi.acceptedBy && (
-              <section className="bg-emerald-50/70 border border-emerald-200 rounded-lg p-4 text-xs text-emerald-950 space-y-1">
-                <div className="font-semibold flex items-center gap-1.5">
+              <section className="bg-emerald-50/70 border border-emerald-200 rounded-lg p-4 text-[13px] text-emerald-950 space-y-1">
+                <div className="font-semibold flex items-center gap-1.5 tabular-nums">
                   <CheckCircle2 className="w-4 h-4 text-emerald-700" />
                   已完成验收 · 验收人 {selectedWi.acceptedBy} · {selectedWi.acceptedAt}
                 </div>
-                <div>{selectedWi.acceptanceNote}</div>
+                <div className="text-sm">{selectedWi.acceptanceNote}</div>
               </section>
             )}
 
             {/* Subtasks */}
             <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
               <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold text-slate-900">
+                <h2 className="text-base font-semibold text-slate-900 tabular-nums">
                   子任务拆解 ({selectedWi.subtasks.filter((s) => s.done).length}/{selectedWi.subtasks.length})
                 </h2>
               </div>
@@ -547,14 +784,14 @@ export function WorkItemsView() {
                     <button
                       type="button"
                       onClick={() => toggleSubtask(selectedWi.id, st.id)}
-                      className="flex items-center gap-2.5 text-left text-xs min-w-0 flex-1"
+                      className="flex items-center gap-2.5 text-left text-sm min-w-0 flex-1"
                     >
                       {st.done ? (
                         <CheckSquare className="w-4 h-4 text-emerald-600 shrink-0" />
                       ) : (
                         <Square className="w-4 h-4 text-slate-300 shrink-0" />
                       )}
-                      <span className={st.done ? 'line-through text-slate-400' : 'text-slate-800 font-medium'}>
+                      <span className={st.done ? 'line-through text-slate-500' : 'text-slate-800 font-medium'}>
                         {st.title}
                       </span>
                     </button>
@@ -567,7 +804,7 @@ export function WorkItemsView() {
                   value={newSubtaskTitle}
                   onChange={(e) => setNewSubtaskTitle(e.target.value)}
                   placeholder="新增子任务..."
-                  className="flex-1 px-3 py-1.5 text-xs border border-slate-200 rounded-md"
+                  className="flex-1 px-3 py-2 text-sm border border-slate-300 rounded-md focus:border-blue-700 focus:outline-none"
                 />
                 <button
                   type="button"
@@ -576,7 +813,7 @@ export function WorkItemsView() {
                     addSubtask(selectedWi.id, newSubtaskTitle.trim(), 'human', selectedWi.ownerId);
                     setNewSubtaskTitle('');
                   }}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md"
+                  className="inline-flex items-center gap-1 px-3.5 py-2 text-[13px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   添加
@@ -586,22 +823,22 @@ export function WorkItemsView() {
 
             {/* Evidence & Attachments */}
             <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
-              <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
-                <FileText className="w-4 h-4 text-slate-400" />
+              <h2 className="text-base font-semibold text-slate-900 flex items-center gap-1.5 tabular-nums">
+                <FileText className="w-4 h-4 text-slate-500" />
                 来源与执行证据链 ({wiEvidence.length})
               </h2>
               {wiEvidence.length === 0 ? (
-                <p className="text-xs text-slate-400">暂无归档证据</p>
+                <p className="text-[13px] text-slate-500">暂无归档证据</p>
               ) : (
                 <div className="divide-y divide-slate-100">
                   {wiEvidence.map((ev) => (
-                    <div key={ev.id} className="py-2.5 text-xs space-y-0.5">
+                    <div key={ev.id} className="py-2.5 text-[13px] space-y-1">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-medium text-slate-900">{ev.title}</span>
-                        <span className="font-mono text-[11px] text-slate-400 shrink-0">{ev.id} · {ev.type}</span>
+                        <span className="font-semibold text-slate-900">{ev.title}</span>
+                        <span className="tabular-nums text-[13px] text-slate-500 shrink-0">{ev.id} · {ev.type}</span>
                       </div>
                       <div className="text-slate-600">{ev.summary}</div>
-                      <div className="font-mono text-[11px] text-slate-400">
+                      <div className="tabular-nums text-[13px] text-slate-500">
                         来源 {ev.sourceSystem} ({ev.sourceExternalId}) · 创建人 {ev.createdBy} · {ev.createdAt}
                       </div>
                     </div>
@@ -610,14 +847,14 @@ export function WorkItemsView() {
               )}
 
               {selectedWi.attachments.length > 0 && (
-                <div className="pt-3 border-t border-slate-100 space-y-1.5">
-                  <div className="text-[11px] font-medium text-slate-400 flex items-center gap-1">
-                    <Paperclip className="w-3 h-3" /> 附件 ({selectedWi.attachments.length})
+                <div className="pt-3 border-t border-slate-100 space-y-2">
+                  <div className="text-[13px] font-medium text-slate-500 flex items-center gap-1 tabular-nums">
+                    <Paperclip className="w-3.5 h-3.5" /> 附件 ({selectedWi.attachments.length})
                   </div>
                   {selectedWi.attachments.map((att) => (
-                    <div key={att.id} className="flex items-center justify-between text-xs text-slate-700 bg-slate-50 px-3 py-2 rounded">
+                    <div key={att.id} className="flex items-center justify-between text-[13px] text-slate-700 bg-slate-50/90 px-3 py-2 rounded-md">
                       <span className="font-medium">{att.name}</span>
-                      <span className="font-mono text-[11px] text-slate-400">
+                      <span className="tabular-nums text-[13px] text-slate-500">
                         {att.size} · {att.uploadedBy} · {att.uploadedAt}
                       </span>
                     </div>
@@ -628,8 +865,8 @@ export function WorkItemsView() {
 
             {/* Comments */}
             <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
-              <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
-                <MessageSquare className="w-4 h-4 text-slate-400" />
+              <h2 className="text-base font-semibold text-slate-900 flex items-center gap-1.5 tabular-nums">
+                <MessageSquare className="w-4 h-4 text-slate-500" />
                 协作评论 ({selectedWi.comments.length})
               </h2>
               <div className="space-y-2.5">
@@ -639,12 +876,12 @@ export function WorkItemsView() {
                       ? agents.find((a) => a.id === cm.authorId)?.name
                       : users.find((u) => u.id === cm.authorId)?.name;
                   return (
-                    <div key={cm.id} className="p-3 bg-slate-50 rounded-md text-xs space-y-1">
+                    <div key={cm.id} className="p-3.5 bg-slate-50/90 rounded-md text-sm space-y-1">
                       <div className="flex items-center justify-between">
-                        <span className={`font-medium ${cm.authorType === 'agent' ? 'text-indigo-700' : 'text-slate-900'}`}>
+                        <span className={`font-semibold text-[13px] ${cm.authorType === 'agent' ? 'text-blue-700' : 'text-slate-900'}`}>
                           {name || cm.authorId}
                         </span>
-                        <span className="font-mono text-[11px] text-slate-400">{cm.createdAt}</span>
+                        <span className="tabular-nums text-[13px] text-slate-500">{cm.createdAt}</span>
                       </div>
                       <div className="text-slate-700">{cm.content}</div>
                     </div>
@@ -656,7 +893,7 @@ export function WorkItemsView() {
                   value={newComment}
                   onChange={(e) => setNewComment(e.target.value)}
                   placeholder="发表协作意见或补充同步信息..."
-                  className="flex-1 px-3 py-1.5 text-xs border border-slate-200 rounded-md"
+                  className="flex-1 px-3 py-2 text-sm border border-slate-300 rounded-md focus:border-blue-700 focus:outline-none"
                 />
                 <button
                   type="button"
@@ -665,7 +902,7 @@ export function WorkItemsView() {
                     addWorkItemComment(selectedWi.id, newComment.trim());
                     setNewComment('');
                   }}
-                  className="px-3.5 py-1.5 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-md"
+                  className="px-4 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
                 >
                   发送
                 </button>
@@ -675,24 +912,24 @@ export function WorkItemsView() {
 
           {/* Right Metadata & Properties Sidebar (4 cols) */}
           <div className="lg:col-span-4 space-y-5">
-            <section className="bg-white border border-slate-200 rounded-lg p-4 space-y-3.5 text-xs">
-              <div className="font-semibold text-slate-900 border-b border-slate-100 pb-2">核心工作属性（可实时修改）</div>
+            <section className="bg-white border border-slate-200 rounded-lg p-4 space-y-3.5 text-[13px]">
+              <h2 className="text-base font-semibold text-slate-900 border-b border-slate-100 pb-2">核心工作属性（可实时修改）</h2>
 
               <div>
-                <label className="block text-[11px] text-slate-500 mb-1">当前状态</label>
+                <label className="block text-[13px] font-medium text-slate-600 mb-1">当前状态</label>
                 <select
                   value={selectedWi.status}
                   onChange={(e) =>
                     updateWorkItem(selectedWi.id, { status: e.target.value as WorkItemStatus }, `变更 ${selectedWi.id} 状态为「${e.target.value}」`)
                   }
-                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md bg-white font-medium"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white font-medium"
                 >
                   {ALL_STATUSES.map((st) => <option key={st} value={st}>{st}</option>)}
                 </select>
               </div>
 
               <div>
-                <label className="block text-[11px] text-slate-500 mb-1">关联项目（Flow A 关联项目）</label>
+                <label className="block text-[13px] font-medium text-slate-600 mb-1">关联项目</label>
                 <select
                   value={selectedWi.projectId || ''}
                   onChange={(e) => {
@@ -704,7 +941,7 @@ export function WorkItemsView() {
                       pid ? `将 ${selectedWi.id} 关联至项目 ${pid}（${pName}）` : `解除 ${selectedWi.id} 项目关联`
                     );
                   }}
-                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md bg-white"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
                 >
                   <option value="">未关联项目</option>
                   {projects.map((p) => (
@@ -717,7 +954,7 @@ export function WorkItemsView() {
                   <button
                     type="button"
                     onClick={() => navigate('projects', { projectId: selectedWi.projectId })}
-                    className="text-[11px] text-blue-600 hover:underline mt-1 inline-block"
+                    className="text-[13px] text-blue-700 font-medium hover:underline mt-1.5 inline-block"
                   >
                     进入所属项目详情 →
                   </button>
@@ -726,22 +963,22 @@ export function WorkItemsView() {
 
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-[11px] text-slate-500 mb-1">负责人</label>
+                  <label className="block text-[13px] font-medium text-slate-600 mb-1">负责人</label>
                   <select
                     value={selectedWi.ownerId || ''}
                     onChange={(e) => updateWorkItem(selectedWi.id, { ownerId: e.target.value }, `变更 ${selectedWi.id} 负责人`)}
-                    className="w-full px-2 py-1.5 border border-slate-300 rounded-md bg-white"
+                    className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-md bg-white"
                   >
                     <option value="">-- 未指定责任人 --</option>
                     {users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[11px] text-slate-500 mb-1">优先级</label>
+                  <label className="block text-[13px] font-medium text-slate-600 mb-1">优先级</label>
                   <select
                     value={selectedWi.priority || ''}
                     onChange={(e) => updateWorkItem(selectedWi.id, { priority: e.target.value as Priority }, `变更 ${selectedWi.id} 优先级为 ${e.target.value}`)}
-                    className="w-full px-2 py-1.5 border border-slate-300 rounded-md bg-white"
+                    className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-md bg-white"
                   >
                     <option value="">-- 未指定优先级 --</option>
                     <option value="P0">P0 紧急</option>
@@ -753,14 +990,14 @@ export function WorkItemsView() {
               </div>
 
               <div>
-                <label className="block text-[11px] text-slate-500 mb-1">执行者（人或 Agent）</label>
+                <label className="block text-[13px] font-medium text-slate-600 mb-1">执行者（人或 Agent）</label>
                 <select
                   value={`${selectedWi.assigneeType}:${selectedWi.assigneeId}`}
                   onChange={(e) => {
                     const [type, id] = e.target.value.split(':');
                     updateWorkItem(selectedWi.id, { assigneeType: type as 'human' | 'agent', assigneeId: id }, `指派执行者更新`);
                   }}
-                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md bg-white"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
                 >
                   <optgroup label="企业成员">
                     {users.map((u) => <option key={u.id} value={`human:${u.id}`}>{u.name} · {u.title}</option>)}
@@ -773,33 +1010,33 @@ export function WorkItemsView() {
 
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-[11px] text-slate-500 mb-1">开始时间</label>
+                  <label className="block text-[13px] font-medium text-slate-600 mb-1">开始时间</label>
                   <input
                     type="date"
                     value={selectedWi.startDate}
                     onChange={(e) => updateWorkItem(selectedWi.id, { startDate: e.target.value })}
-                    className="w-full px-2 py-1.5 border border-slate-300 rounded-md font-mono"
+                    className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-slate-500 mb-1">截止时间</label>
+                  <label className="block text-[13px] font-medium text-slate-600 mb-1">截止时间</label>
                   <input
                     type="date"
                     value={selectedWi.dueDate}
                     onChange={(e) => updateWorkItem(selectedWi.id, { dueDate: e.target.value }, `调整 ${selectedWi.id} 截止时间为 ${e.target.value}`)}
-                    className="w-full px-2 py-1.5 border border-slate-300 rounded-md font-mono"
+                    className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
                   />
                 </div>
               </div>
 
-              <div className="pt-2 border-t border-slate-100 text-[11px] text-slate-500 space-y-1">
+              <div className="pt-2.5 border-t border-slate-100 text-[13px] text-slate-600 space-y-1.5">
                 <div>归属部门：{departments.find((d) => d.id === selectedWi.departmentId)?.name}</div>
-                <div>复杂度 / 价值维度：{selectedWi.complexity} ({selectedWi.effortPoints}pt) · {selectedWi.businessValueCategory}</div>
+                <div className="tabular-nums">复杂度 / 价值维度：{selectedWi.complexity} ({selectedWi.effortPoints}pt) · {selectedWi.businessValueCategory}</div>
                 {selectedWi.sourceSignalId && (
                   <button
                     type="button"
                     onClick={() => navigate('inbox', { signalId: selectedWi.sourceSignalId })}
-                    className="text-blue-600 hover:underline block pt-0.5"
+                    className="text-blue-700 font-medium hover:underline block pt-0.5 tabular-nums"
                   >
                     溯源至原始收件箱信号 {selectedWi.sourceSignalId} →
                   </button>
@@ -808,37 +1045,47 @@ export function WorkItemsView() {
             </section>
 
             {/* Dependencies Card */}
-            <section className="bg-white border border-slate-200 rounded-lg p-4 space-y-3 text-xs">
-              <div className="font-semibold text-slate-900 flex items-center gap-1.5">
-                <GitBranch className="w-3.5 h-3.5 text-slate-400" />
+            <section className="bg-white border border-slate-200 rounded-lg p-4 space-y-3 text-[13px]">
+              <h2 className="text-base font-semibold text-slate-900 flex items-center gap-1.5">
+                <GitBranch className="w-4 h-4 text-slate-500" />
                 任务依赖关系
-              </div>
+              </h2>
               <div className="space-y-2">
                 {blockedBy.map((d) => (
-                  <div key={d.id} className="p-2 bg-red-50/50 border border-red-200/70 rounded flex items-center justify-between gap-2">
+                  <div key={d.id} className="p-2.5 bg-red-50/70 rounded-md flex items-center justify-between gap-2">
                     <button
                       type="button"
                       onClick={() => navigate('workitems', { workItemId: d.fromWorkItemId })}
                       className="text-left text-slate-800 hover:text-blue-700 truncate"
                     >
-                      前置依赖：<span className="font-mono font-medium">{d.fromWorkItemId}</span>
+                      前置依赖：<span className="tabular-nums font-semibold">{d.fromWorkItemId}</span>
                     </button>
-                    <button type="button" onClick={() => removeDependency(d.id)} className="text-slate-400 hover:text-red-600">
-                      <X className="w-3 h-3" />
+                    <button
+                      type="button"
+                      aria-label="移除前置依赖"
+                      onClick={() => removeDependency(d.id)}
+                      className="text-slate-500 hover:text-red-600 p-0.5"
+                    >
+                      <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 ))}
                 {blocking.map((d) => (
-                  <div key={d.id} className="p-2 bg-slate-50 border border-slate-200 rounded flex items-center justify-between gap-2">
+                  <div key={d.id} className="p-2.5 bg-slate-50/90 rounded-md flex items-center justify-between gap-2">
                     <button
                       type="button"
                       onClick={() => navigate('workitems', { workItemId: d.toWorkItemId })}
                       className="text-left text-slate-800 hover:text-blue-700 truncate"
                     >
-                      影响后续：<span className="font-mono font-medium">{d.toWorkItemId}</span>
+                      影响后续：<span className="tabular-nums font-semibold">{d.toWorkItemId}</span>
                     </button>
-                    <button type="button" onClick={() => removeDependency(d.id)} className="text-slate-400 hover:text-red-600">
-                      <X className="w-3 h-3" />
+                    <button
+                      type="button"
+                      aria-label="移除后续依赖"
+                      onClick={() => removeDependency(d.id)}
+                      className="text-slate-500 hover:text-red-600 p-0.5"
+                    >
+                      <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 ))}
@@ -847,7 +1094,7 @@ export function WorkItemsView() {
                 <select
                   value={newDepTarget}
                   onChange={(e) => setNewDepTarget(e.target.value)}
-                  className="flex-1 px-2 py-1 border border-slate-200 rounded bg-white text-[11px]"
+                  className="flex-1 px-2.5 py-1.5 border border-slate-300 rounded-md bg-white text-[13px]"
                 >
                   <option value="">添加前置依赖任务...</option>
                   {workItems
@@ -865,7 +1112,7 @@ export function WorkItemsView() {
                     addDependency(newDepTarget, selectedWi.id, 'blocks', '人工补充前置依赖');
                     setNewDepTarget('');
                   }}
-                  className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 rounded text-[11px] font-medium text-slate-700"
+                  className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 rounded-md text-[13px] font-medium text-slate-700 transition-colors"
                 >
                   添加
                 </button>
@@ -873,19 +1120,19 @@ export function WorkItemsView() {
             </section>
 
             {/* Operation Audit Log */}
-            <section className="bg-white border border-slate-200 rounded-lg p-4 space-y-2.5 text-xs">
-              <div className="font-semibold text-slate-900 flex items-center gap-1.5">
-                <History className="w-3.5 h-3.5 text-slate-400" />
+            <section className="bg-white border border-slate-200 rounded-lg p-4 space-y-2.5 text-[13px]">
+              <h2 className="text-base font-semibold text-slate-900 flex items-center gap-1.5">
+                <History className="w-4 h-4 text-slate-500" />
                 操作与状态流转记录
-              </div>
+              </h2>
               {wiEvents.length === 0 ? (
-                <p className="text-slate-400">暂无近期变更记录</p>
+                <p className="text-slate-500">暂无近期变更记录</p>
               ) : (
-                <div className="space-y-2 max-h-64 overflow-y-auto">
+                <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
                   {wiEvents.map((ev) => (
-                    <div key={ev.id} className="border-b border-slate-100 pb-2 last:border-0">
-                      <div className="flex justify-between text-[11px] text-slate-400 font-mono">
-                        <span className="text-slate-700 font-sans font-medium">{ev.actorName}</span>
+                    <div key={ev.id} className="py-2 first:pt-0 last:pb-0">
+                      <div className="flex justify-between text-[13px] text-slate-500 tabular-nums">
+                        <span className="text-slate-800 font-medium">{ev.actorName}</span>
                         <span>{ev.timestamp.slice(5)}</span>
                       </div>
                       <div className="text-slate-600 mt-0.5">{ev.detail}</div>
@@ -966,28 +1213,28 @@ export function WorkItemsView() {
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900 tracking-tight">工作事项管理 Work Items</h1>
-          <p className="text-xs text-slate-500 mt-1">
+          <h1 className="text-2xl font-bold text-slate-900 tracking-[-0.025em]">工作事项管理</h1>
+          <p className="text-[13px] text-slate-500 mt-1 tabular-nums">
             共 {workItems.length} 项工作事项 · 严格执行七要素校验，未齐全项仅允许进入「待确认」状态
           </p>
         </div>
 
         <div className="flex items-center gap-2">
           <div className="relative w-full sm:w-64">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="搜索编号、标题或来源 ID..."
-              className="w-full pl-8 pr-3 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+              className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-700"
             />
           </div>
           <button
             type="button"
             onClick={() => setShowCreateForm(!showCreateForm)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md whitespace-nowrap transition-colors"
           >
-            <Plus className="w-3.5 h-3.5" />
+            <Plus className="w-4 h-4" />
             新建工作事项
           </button>
         </div>
@@ -995,43 +1242,48 @@ export function WorkItemsView() {
 
       {showCreateForm && (
         <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
             <div>
-              <div className="text-sm font-semibold text-slate-900">新建工作事项（严格七要素校验 · 零静默填充）</div>
-              <div className="text-[11px] text-slate-500 mt-0.5">
+              <h2 className="text-base font-semibold text-slate-900">新建工作事项（严格七要素校验 · 零静默填充）</h2>
+              <div className="text-[13px] text-slate-500 mt-0.5">
                 七要素齐全后方可创建为正式任务「待开始」；若信息尚不完整，请存为「待确认」待后续补齐。
               </div>
             </div>
-            <button type="button" onClick={() => setShowCreateForm(false)} className="text-slate-400 hover:text-slate-700">
+            <button
+              type="button"
+              aria-label="关闭新建表单"
+              onClick={() => setShowCreateForm(false)}
+              className="text-slate-500 hover:text-slate-800 p-1 rounded"
+            >
               <X className="w-4 h-4" />
             </button>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 text-sm">
             <div className="md:col-span-2">
-              <label className="block text-[11px] font-medium text-slate-700 mb-1">任务标题 *</label>
+              <label className="block text-[13px] font-medium text-slate-700 mb-1">任务标题 *</label>
               <input
                 value={newTitle}
                 onChange={(e) => setNewTitle(e.target.value)}
                 placeholder="填写清晰可执行的工作事项标题..."
-                className="w-full px-3 py-1.5 border border-slate-300 rounded-md"
+                className="w-full px-3 py-2 border border-slate-300 rounded-md focus:border-blue-700 focus:outline-none"
               />
             </div>
             <div className="md:col-span-2">
-              <label className="block text-[11px] font-medium text-slate-700 mb-1">① 明确目标 *</label>
+              <label className="block text-[13px] font-medium text-slate-700 mb-1">1. 明确目标 *</label>
               <textarea
                 rows={2}
                 value={newObjective}
                 onChange={(e) => setNewObjective(e.target.value)}
                 placeholder="简述可衡量的目标（禁止填写待定/TBD）"
-                className="w-full px-3 py-1.5 border border-slate-300 rounded-md"
+                className="w-full px-3 py-2 border border-slate-300 rounded-md focus:border-blue-700 focus:outline-none"
               />
             </div>
             <div>
-              <label className="block text-[11px] font-medium text-slate-700 mb-1">② 责任人 *</label>
+              <label className="block text-[13px] font-medium text-slate-700 mb-1">2. 责任人 *</label>
               <select
                 value={newOwnerId}
                 onChange={(e) => setNewOwnerId(e.target.value)}
-                className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md bg-white"
+                className="w-full px-3 py-2 border border-slate-300 rounded-md bg-white focus:border-blue-700 focus:outline-none"
               >
                 <option value="">-- 请选择真实责任人 --</option>
                 {users.map((u) => (
@@ -1042,11 +1294,11 @@ export function WorkItemsView() {
               </select>
             </div>
             <div>
-              <label className="block text-[11px] font-medium text-slate-700 mb-1">⑦ 关联项目 *</label>
+              <label className="block text-[13px] font-medium text-slate-700 mb-1">7. 关联项目 *</label>
               <select
                 value={newProjectId}
                 onChange={(e) => setNewProjectId(e.target.value)}
-                className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md bg-white"
+                className="w-full px-3 py-2 border border-slate-300 rounded-md bg-white focus:border-blue-700 focus:outline-none"
               >
                 <option value="">-- 请选择关联项目（不自动默认） --</option>
                 {projects.map((p) => (
@@ -1057,29 +1309,29 @@ export function WorkItemsView() {
               </select>
             </div>
             <div>
-              <label className="block text-[11px] font-medium text-slate-700 mb-1">③ 开始时间 *</label>
+              <label className="block text-[13px] font-medium text-slate-700 mb-1">3. 开始时间 *</label>
               <input
                 type="date"
                 value={newStartDate}
                 onChange={(e) => setNewStartDate(e.target.value)}
-                className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md"
+                className="w-full px-3 py-2 border border-slate-300 rounded-md tabular-nums focus:border-blue-700 focus:outline-none"
               />
             </div>
             <div>
-              <label className="block text-[11px] font-medium text-slate-700 mb-1">④ 截止时间 *</label>
+              <label className="block text-[13px] font-medium text-slate-700 mb-1">4. 截止时间 *</label>
               <input
                 type="date"
                 value={newDueDate}
                 onChange={(e) => setNewDueDate(e.target.value)}
-                className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md"
+                className="w-full px-3 py-2 border border-slate-300 rounded-md tabular-nums focus:border-blue-700 focus:outline-none"
               />
             </div>
             <div>
-              <label className="block text-[11px] font-medium text-slate-700 mb-1">⑤ 优先级 *</label>
+              <label className="block text-[13px] font-medium text-slate-700 mb-1">5. 优先级 *</label>
               <select
                 value={newPriority}
                 onChange={(e) => setNewPriority(e.target.value)}
-                className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md bg-white"
+                className="w-full px-3 py-2 border border-slate-300 rounded-md bg-white focus:border-blue-700 focus:outline-none"
               >
                 <option value="">-- 请选择优先级 --</option>
                 <option value="P0">P0 紧急</option>
@@ -1089,26 +1341,26 @@ export function WorkItemsView() {
               </select>
             </div>
             <div>
-              <label className="block text-[11px] font-medium text-slate-700 mb-1">⑥ 交付验收标准 *</label>
+              <label className="block text-[13px] font-medium text-slate-700 mb-1">6. 交付验收标准 *</label>
               <input
                 value={newCriteria}
                 onChange={(e) => setNewCriteria(e.target.value)}
                 placeholder="填写客观可核验的交付物与验收标准"
-                className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md"
+                className="w-full px-3 py-2 border border-slate-300 rounded-md focus:border-blue-700 focus:outline-none"
               />
             </div>
           </div>
           {(newMissing.length > 0 || newDateInvalid) && (
-            <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-2">
+            <div className="text-[13px] text-amber-800 bg-amber-50 rounded-md px-3.5 py-2.5">
               {newMissing.length > 0 && <span>当前缺失要素：{newMissing.join('、')}。</span>}
               {newDateInvalid && <span className="ml-2 text-red-700 font-medium">开始时间不能晚于截止时间！</span>}
             </div>
           )}
-          <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100">
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-slate-100">
             <button
               type="button"
               onClick={() => setShowCreateForm(false)}
-              className="px-3 py-1.5 text-xs text-slate-600 border border-slate-200 rounded-md"
+              className="px-3.5 py-2 text-[13px] text-slate-600 border border-slate-200 hover:bg-slate-50 rounded-md"
             >
               取消
             </button>
@@ -1116,7 +1368,7 @@ export function WorkItemsView() {
               type="button"
               disabled={!newTitle.trim() || newDateInvalid}
               onClick={() => void handleSubmitNewWorkItem(true)}
-              className="px-3.5 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-300 disabled:opacity-50 rounded-md"
+              className="px-3.5 py-2 text-[13px] font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-300 disabled:opacity-50 rounded-md transition-colors"
             >
               信息未齐，存为「待确认」
             </button>
@@ -1124,7 +1376,7 @@ export function WorkItemsView() {
               type="button"
               disabled={!canCreateFormal}
               onClick={() => void handleSubmitNewWorkItem(false)}
-              className="px-4 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 rounded-md"
+              className="px-4 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 rounded-md transition-colors"
             >
               核验七要素并创建正式任务
             </button>
@@ -1134,7 +1386,7 @@ export function WorkItemsView() {
 
       {/* Active drill-down context bar */}
       {hasDrillFilter && (
-        <div className="bg-blue-50 border border-blue-200 rounded-md px-4 py-2.5 flex items-center justify-between text-xs text-blue-900">
+        <div className="bg-blue-50 border border-blue-200 rounded-md px-4 py-2.5 flex items-center justify-between text-[13px] text-blue-950">
           <div>
             当前下钻筛选：
             {workItemFilterDeptId && (
@@ -1166,11 +1418,11 @@ export function WorkItemsView() {
               key={st}
               type="button"
               onClick={() => setStatusFilter(st)}
-              className={`px-2.5 py-1.5 text-xs font-medium rounded-md whitespace-nowrap ${
+              className={`px-3 py-1.5 text-[13px] font-medium rounded-md whitespace-nowrap transition-colors ${
                 statusFilter === st ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              {st} <span className="font-mono text-[11px] text-slate-400">{cnt}</span>
+              {st} <span className="tabular-nums text-[13px] text-slate-500 ml-0.5">{cnt}</span>
             </button>
           );
         })}
@@ -1181,19 +1433,19 @@ export function WorkItemsView() {
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
-                <th className="py-2.5 px-4">编号与工作事项</th>
-                <th className="py-2.5 px-3">来源与业务 ID</th>
-                <th className="py-2.5 px-3">所属项目</th>
-                <th className="py-2.5 px-3">执行者</th>
-                <th className="py-2.5 px-3">状态</th>
-                <th className="py-2.5 px-4 text-right">截止时间</th>
+              <tr className="border-b border-slate-200 bg-slate-50 text-[13px] font-medium text-slate-600">
+                <th className="py-3 px-4">编号与工作事项</th>
+                <th className="py-3 px-3">来源与业务 ID</th>
+                <th className="py-3 px-3">所属项目</th>
+                <th className="py-3 px-3">执行者</th>
+                <th className="py-3 px-3">状态</th>
+                <th className="py-3 px-4 text-right">截止时间</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 text-xs">
+            <tbody className="divide-y divide-slate-100 text-[13px]">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-10 text-center text-slate-400">
+                  <td colSpan={6} className="py-10 text-center text-slate-500">
                     当前筛选条件下无匹配的工作事项
                   </td>
                 </tr>
@@ -1208,17 +1460,17 @@ export function WorkItemsView() {
                     >
                       <td className="py-3 px-4 max-w-md">
                         <div className="flex items-center gap-2 mb-0.5">
-                          <span className="font-mono text-slate-500">{wi.id}</span>
+                          <span className="tabular-nums text-slate-500 font-medium">{wi.id}</span>
                           <PriorityText priority={wi.priority} />
-                          <span className="font-medium text-slate-900 truncate">{wi.title}</span>
+                          <span className="font-semibold text-sm text-slate-900 truncate">{wi.title}</span>
                         </div>
-                        <div className="text-[11px] text-slate-500 truncate">{wi.objective}</div>
+                        <div className="text-[13px] text-slate-500 truncate">{wi.objective}</div>
                       </td>
-                      <td className="py-3 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                      <td className="py-3 px-3 tabular-nums text-[13px] text-slate-600 whitespace-nowrap">
                         {wi.sourceSystem} · {wi.sourceExternalId}
                       </td>
-                      <td className="py-3 px-3 text-slate-600 whitespace-nowrap">
-                        {prj ? <span className="font-mono">{prj.code}</span> : <span className="text-slate-400">未关联</span>}
+                      <td className="py-3 px-3 text-slate-700 whitespace-nowrap tabular-nums">
+                        {prj ? <span>{prj.code}</span> : <span className="text-slate-500">未关联</span>}
                       </td>
                       <td className="py-3 px-3">
                         <AssigneeDisplay assigneeType={wi.assigneeType} assigneeId={wi.assigneeId} users={users} agents={agents} />
@@ -1226,7 +1478,7 @@ export function WorkItemsView() {
                       <td className="py-3 px-3">
                         <WorkItemStatusText status={wi.status} />
                       </td>
-                      <td className={`py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap ${isOverdue(wi) ? 'text-red-700 font-semibold' : 'text-slate-600'}`}>
+                      <td className={`py-3 px-4 text-right tabular-nums whitespace-nowrap ${isOverdue(wi) ? 'text-red-700 font-semibold' : 'text-slate-600'}`}>
                         {wi.dueDate}
                       </td>
                     </tr>

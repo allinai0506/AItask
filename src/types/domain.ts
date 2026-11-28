@@ -98,6 +98,8 @@ export interface Department {
   capacityHoursPerWeek: number;
 }
 
+export type RoleDataScope = 'enterprise' | 'department' | 'project' | 'integration' | 'self_department';
+
 export interface Role {
   id: string;
   name: string;
@@ -106,6 +108,20 @@ export interface Role {
   canApproveHighRiskAgent: boolean;
   canApproveDiscovery: boolean;
   description: string;
+  dataScope?: RoleDataScope;
+  dataScopeLabel?: string;
+  isSystem?: boolean;
+}
+
+export type ProjectMemberRole = 'project_admin' | 'project_editor' | 'project_viewer';
+
+export interface ProjectMember {
+  id: string;
+  projectId: string;
+  userId: string;
+  projectRole: ProjectMemberRole;
+  grantedBy: string;
+  createdAt: string;
 }
 
 export interface User {
@@ -487,10 +503,33 @@ export interface Execution {
   }[];
 }
 
+export interface DeliverableReviewCriterion {
+  criterion: string;
+  status: '已满足' | '部分满足' | '未满足';
+  evidence: string;
+  gap?: string;
+}
+
+export interface DeliverableReviewReport {
+  id: string;
+  workItemId: string;
+  verdict: '建议通过' | '需补充修改' | '不符合标准';
+  complianceScore: number;
+  summary: string;
+  criteriaChecklist: DeliverableReviewCriterion[];
+  missingItems: string[];
+  riskNotes: string[];
+  modelUsed: string;
+  reviewedAt: string;
+  deliverableTitle: string;
+  deliverableFileName?: string;
+  evidenceId: string;
+}
+
 export interface Evidence {
   id: string;
   dataOrigin?: DataOrigin;
-  type: '原始信号' | '执行产物' | '验收记录' | '会议纪要' | '系统日志';
+  type: '原始信号' | '执行产物' | '验收记录' | '会议纪要' | '系统日志' | '交付物附件' | 'AI验收辅审报告';
   title: string;
   summary: string;
   sourceSystem: SourceSystem | 'HAFlow Agent';
@@ -500,6 +539,10 @@ export interface Evidence {
   relatedWorkItemId?: string;
   relatedProjectId?: string;
   relatedDiscoveryId?: string;
+  fileName?: string;
+  fileSize?: number;
+  extractedText?: string;
+  reviewReport?: DeliverableReviewReport;
 }
 
 export interface Approval {
@@ -757,6 +800,7 @@ export interface WorkflowNode {
   type: WorkflowNodeType;
   label: string;
   config: Record<string, unknown>;
+  position?: { x: number; y: number };
 }
 
 export interface WorkflowEdge {

@@ -53,6 +53,10 @@ export async function startHAFlowServer() {
   }, 5 * 60 * 1000);
   riskTimer.unref();
 
+  const server = http.createServer(app);
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+
   let viteServer: { close: () => Promise<void> } | null = null;
   if (isProd) {
     app.use(express.static(distDir, { index: 'index.html', maxAge: '1h' }));
@@ -66,16 +70,16 @@ export async function startHAFlowServer() {
   } else {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: { server },
+        allowedHosts: true,
+      },
       appType: 'spa',
     });
     viteServer = vite;
     app.use(vite.middlewares);
   }
-
-  const server = http.createServer(app);
-  server.keepAliveTimeout = 65_000;
-  server.headersTimeout = 66_000;
 
   let shutdownPromise: Promise<void> | null = null;
   const gracefulShutdown = (signal: string, exitCode = 0) => {

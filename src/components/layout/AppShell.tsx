@@ -148,25 +148,25 @@ export function AppShell({ children }: { children: ReactNode }) {
     return (
       <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center p-3">
         <div className="w-full max-w-[420px] bg-slate-900 border border-slate-700 rounded-xl overflow-hidden flex flex-col min-h-[760px]">
-          <header className="px-4 py-3 bg-slate-950 border-b border-slate-700 flex items-center justify-between">
-            <div>
-              <div className="text-sm font-bold tracking-tight text-amber-400">HAFlow · 工业 PDA 现场端</div>
-              <div className="text-[11px] text-slate-300">
+          <header className="px-4 py-3.5 bg-slate-950 border-b border-slate-700 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-base font-bold tracking-[-0.02em] text-amber-400">HAFlow · 工业 PDA 现场端</div>
+              <div className="text-[13px] text-slate-300 truncate">
                 操作员：{currentUser?.name}（{currentRole?.name || '成员'}）
               </div>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => setViewportMode('pc')}
-                className="px-2.5 py-2 text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-md text-white"
+                className="px-2.5 py-2 text-[13px] font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-md text-white whitespace-nowrap"
               >
                 返回 PC 端
               </button>
               <button
                 type="button"
                 onClick={() => void logout()}
-                className="px-2.5 py-2 text-xs font-semibold bg-red-950/70 hover:bg-red-900 border border-red-800 rounded-md text-red-200"
+                className="px-2.5 py-2 text-[13px] font-semibold bg-red-950/70 hover:bg-red-900 border border-red-800 rounded-md text-red-200 whitespace-nowrap"
               >
                 退出
               </button>
@@ -175,7 +175,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
           <div className="p-4 space-y-4 flex-1 overflow-y-auto">
             <div className="bg-slate-800/80 border border-slate-700 rounded-lg p-3.5 space-y-2.5">
-              <div className="text-xs font-semibold text-amber-300">现场异常快速上报（直连统一收件箱）</div>
+              <div className="text-[13px] font-semibold text-amber-300">现场异常快速上报（直连统一收件箱）</div>
               <input
                 value={pdaNote}
                 onChange={(e) => setPdaNote(e.target.value)}
@@ -196,24 +196,24 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
 
             <div className="space-y-2.5">
-              <div className="flex items-center justify-between text-xs text-slate-300">
-                <span className="font-semibold">我的现场待执行任务（{myFieldTasks.length}）</span>
-                <span className="font-mono text-amber-400">实时同步中</span>
+              <div className="flex items-center justify-between text-[13px] text-slate-300">
+                <span className="font-semibold tabular-nums">我的现场待执行任务（{myFieldTasks.length}）</span>
+                <span className="text-amber-400 font-medium">实时同步中</span>
               </div>
               {myFieldTasks.map((wi) => (
                 <div key={wi.id} className="bg-slate-800 border border-slate-700 rounded-lg p-3.5 space-y-2">
-                  <div className="flex items-center justify-between text-xs font-mono">
+                  <div className="flex items-center justify-between text-[13px] tabular-nums">
                     <span className="text-amber-300 font-bold">{wi.id} · {wi.priority}</span>
                     <span className="text-slate-300">截止 {wi.dueDate}</span>
                   </div>
                   <div className="text-sm font-semibold text-white leading-snug">{wi.title}</div>
-                  <div className="text-xs text-slate-300">当前状态：{wi.status}</div>
+                  <div className="text-[13px] text-slate-300">当前状态：{wi.status}</div>
                   <div className="grid grid-cols-2 gap-2 pt-1">
                     {wi.status === '待开始' && (
                       <button
                         type="button"
                         onClick={() => void updateWorkItem(wi.id, { status: '进行中' }, 'PDA 现场扫码开工')}
-                        className="py-2.5 text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white rounded-md"
+                        className="py-2.5 text-[13px] font-bold bg-blue-600 hover:bg-blue-500 text-white rounded-md"
                       >
                         开工执行
                       </button>
@@ -222,7 +222,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                       <button
                         type="button"
                         onClick={() => void updateWorkItem(wi.id, { status: '待验收' }, 'PDA 现场完工提交验收')}
-                        className="py-2.5 text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded-md"
+                        className="py-2.5 text-[13px] font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded-md"
                       >
                         完工提验
                       </button>
@@ -230,7 +230,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                     <button
                       type="button"
                       onClick={() => void updateWorkItem(wi.id, { status: '阻塞' }, 'PDA 现场上报阻塞')}
-                      className="py-2.5 text-xs font-bold bg-red-600/90 hover:bg-red-500 text-white rounded-md"
+                      className="py-2.5 text-[13px] font-bold bg-red-600/90 hover:bg-red-500 text-white rounded-md"
                     >
                       上报阻塞
                     </button>
@@ -242,7 +242,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
 
         {toastMessage && (
-          <div className="fixed bottom-4 inset-x-4 max-w-[400px] mx-auto bg-amber-400 text-slate-950 px-4 py-3 rounded-lg font-semibold text-xs flex items-center justify-between gap-3">
+          <div className="fixed bottom-4 inset-x-4 max-w-[400px] mx-auto bg-amber-400 text-slate-950 px-4 py-3 rounded-lg font-semibold text-[13px] flex items-center justify-between gap-3">
             <span>{toastMessage.text}</span>
             <button type="button" onClick={clearToast}>
               <X className="w-4 h-4" />
@@ -259,7 +259,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <button
           type="button"
           onClick={() => navigate('dashboard')}
-          className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+          className="text-lg font-bold tracking-[-0.03em] text-slate-900 whitespace-nowrap shrink-0"
         >
           HAFlow
         </button>
@@ -276,7 +276,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
         {NAV_GROUPS.map((group) => (
           <div key={group.label}>
-            <div className="px-2.5 mb-1.5 text-[11px] font-medium text-slate-400">{group.label}</div>
+            <div className="px-2.5 mb-1.5 text-[13px] font-medium text-slate-500">{group.label}</div>
             <div className="space-y-0.5">
               {group.items.map((item) => {
                 const Icon = item.icon;
@@ -293,20 +293,20 @@ export function AppShell({ children }: { children: ReactNode }) {
                       });
                       setMobileNavOpen(false);
                     }}
-                    className={`w-full flex items-center justify-between px-2.5 py-2 rounded-md text-[13px] transition-colors whitespace-nowrap ${
+                    className={`w-full flex items-center justify-between px-2.5 py-2 rounded-md text-sm transition-colors whitespace-nowrap ${
                       active
                         ? 'bg-blue-50 text-blue-700 font-semibold'
-                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 font-medium'
+                        : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 font-medium'
                     }`}
                   >
                     <span className="flex items-center gap-2.5 truncate">
-                      <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-blue-600' : 'text-slate-400'}`} />
+                      <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-blue-700' : 'text-slate-500'}`} />
                       <span className="truncate">{item.label}</span>
                     </span>
                     {count !== null && (
                       <span
-                        className={`font-mono text-[11px] tabular-nums ${
-                          item.id === 'risks' ? 'text-red-600 font-semibold' : 'text-slate-500'
+                        className={`text-[13px] tabular-nums ${
+                          item.id === 'risks' ? 'text-red-700 font-semibold' : 'text-slate-600'
                         }`}
                       >
                         {count}
@@ -320,21 +320,21 @@ export function AppShell({ children }: { children: ReactNode }) {
         ))}
       </nav>
 
-      <div className="p-3 border-t border-slate-200 space-y-2.5 shrink-0 bg-slate-50/70">
-        <div className="px-2 space-y-0.5">
+      <div className="p-3.5 border-t border-slate-200 space-y-2.5 shrink-0 bg-slate-50/70">
+        <div className="px-1.5 space-y-0.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-slate-900 truncate">
+            <span className="text-[13px] font-semibold text-slate-900 truncate">
               {currentUser?.name || '已认证用户'}
             </span>
-            <span className="text-[11px] text-blue-700 font-medium shrink-0">
+            <span className="text-[13px] text-blue-700 font-medium shrink-0">
               {currentRole?.name || '成员'}
             </span>
           </div>
-          <div className="text-[11px] text-slate-500 truncate">{currentUser?.title}</div>
-          <div className="text-[11px] font-mono text-slate-400 truncate">{currentUser?.email}</div>
+          <div className="text-[13px] text-slate-600 truncate">{currentUser?.title}</div>
+          <div className="text-[13px] tabular-nums text-slate-500 truncate">{currentUser?.email}</div>
         </div>
 
-        <div className="flex items-center justify-between gap-1.5 px-2 pt-1.5 border-t border-slate-200/80">
+        <div className="flex items-center justify-between gap-1.5 px-1.5 pt-2 border-t border-slate-200/80">
           <button
             type="button"
             onClick={() => {
@@ -344,9 +344,9 @@ export function AppShell({ children }: { children: ReactNode }) {
               setConfirmPwd('');
               setPasswordModalOpen(true);
             }}
-            className="inline-flex items-center gap-1 text-[11px] text-slate-600 hover:text-slate-900 whitespace-nowrap"
+            className="inline-flex items-center gap-1 text-[13px] text-slate-600 hover:text-slate-900 whitespace-nowrap"
           >
-            <KeyRound className="w-3 h-3" />
+            <KeyRound className="w-3.5 h-3.5" />
             <span>改密</span>
           </button>
 
@@ -355,9 +355,9 @@ export function AppShell({ children }: { children: ReactNode }) {
               type="button"
               onClick={() => void resetDemoData()}
               title="重置开发测试环境业务数据（受只追加保护，历史审计日志不会删除）"
-              className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-900 whitespace-nowrap"
+              className="inline-flex items-center gap-1 text-[13px] text-slate-600 hover:text-slate-900 whitespace-nowrap"
             >
-              <RotateCcw className="w-3 h-3" />
+              <RotateCcw className="w-3.5 h-3.5" />
               <span>重置库</span>
             </button>
           )}
@@ -365,10 +365,10 @@ export function AppShell({ children }: { children: ReactNode }) {
           <button
             type="button"
             onClick={() => void logout()}
-            className="inline-flex items-center gap-1 text-[11px] font-medium text-red-600 hover:text-red-700 whitespace-nowrap"
+            className="inline-flex items-center gap-1 text-[13px] font-medium text-red-700 hover:text-red-800 whitespace-nowrap"
           >
-            <LogOut className="w-3 h-3" />
-            <span>退出登录</span>
+            <LogOut className="w-3.5 h-3.5" />
+            <span>退出</span>
           </button>
         </div>
       </div>
@@ -376,21 +376,21 @@ export function AppShell({ children }: { children: ReactNode }) {
   );
 
   return (
-    <div className="min-h-screen flex bg-[#F8F9FB] text-slate-900">
-      <aside className={`${viewportMode === 'mobile' ? 'hidden' : 'hidden lg:block'} w-[240px] shrink-0 sticky top-0 h-screen`}>
+    <div className="min-h-screen flex bg-[#F7F8FA] text-slate-900">
+      <aside className={`${viewportMode === 'mobile' ? 'hidden' : 'hidden lg:block'} w-[248px] shrink-0 sticky top-0 h-screen`}>
         {renderNav()}
       </aside>
 
       {mobileNavOpen && (
         <div className="fixed inset-0 z-40 flex">
-          <div className="w-[248px] h-full shadow-xl">{renderNav()}</div>
+          <div className="w-[260px] h-full shadow-xl">{renderNav()}</div>
           <div className="flex-1 bg-slate-950/30" onClick={() => setMobileNavOpen(false)} />
         </div>
       )}
 
       <div
         className={`flex-1 min-w-0 flex flex-col ${
-          viewportMode === 'mobile' ? 'max-w-[430px] mx-auto border-x border-slate-200 bg-[#F8F9FB] shadow-sm' : ''
+          viewportMode === 'mobile' ? 'max-w-[430px] mx-auto border-x border-slate-200 bg-[#F7F8FA] shadow-sm' : ''
         }`}
       >
         <header className="h-14 bg-white border-b border-slate-200 px-4 lg:px-6 flex items-center justify-between gap-3 sticky top-0 z-20 shrink-0">
@@ -403,15 +403,15 @@ export function AppShell({ children }: { children: ReactNode }) {
             >
               <Menu className="w-4 h-4" />
             </button>
-            <div className="flex items-center gap-2 text-sm min-w-0 truncate">
+            <div className="flex items-center gap-2 text-[13px] min-w-0 truncate">
               {breadcrumbTrail().map((part, idx, arr) => (
                 <span key={part} className="flex items-center gap-2 min-w-0">
-                  {idx > 0 && <span className="text-slate-300">/</span>}
+                  {idx > 0 && <span className="text-slate-400">/</span>}
                   <span
                     className={
                       idx === arr.length - 1
-                        ? 'font-semibold text-slate-900 truncate'
-                        : 'text-slate-500 hover:text-slate-800 cursor-pointer whitespace-nowrap'
+                        ? 'font-medium text-slate-700 truncate'
+                        : 'text-slate-500 hover:text-slate-900 cursor-pointer whitespace-nowrap'
                     }
                     onClick={() => {
                       if (idx === 0 && arr.length > 1) {
@@ -426,7 +426,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
             {/* PC / Mobile / Industrial PDA Switcher */}
             <div className="hidden sm:flex items-center border border-slate-200 rounded-md overflow-hidden bg-slate-50">
               {VIEWPORT_OPTIONS.map((opt) => {
@@ -437,11 +437,11 @@ export function AppShell({ children }: { children: ReactNode }) {
                     key={opt.id}
                     type="button"
                     onClick={() => setViewportMode(opt.id)}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap transition-colors ${
-                      active ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[13px] font-medium whitespace-nowrap transition-colors ${
+                      active ? 'bg-blue-700 text-white' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                     }`}
                   >
-                    <Icon className="w-3 h-3" />
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
                     <span>{opt.label}</span>
                   </button>
                 );
@@ -451,9 +451,9 @@ export function AppShell({ children }: { children: ReactNode }) {
             <button
               type="button"
               onClick={() => setCreateModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap shrink-0"
             >
-              <Plus className="w-3.5 h-3.5" />
+              <Plus className="w-4 h-4 shrink-0" />
               <span>新建工作事项</span>
             </button>
           </div>
@@ -464,14 +464,14 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       {toastMessage && (
         <div className="fixed bottom-5 right-5 z-50 max-w-md bg-slate-900 text-white px-4 py-3 rounded-lg shadow-lg border border-slate-700 flex items-center justify-between gap-4">
-          <span className="text-xs leading-relaxed">{toastMessage.text}</span>
+          <span className="text-[13px] leading-relaxed">{toastMessage.text}</span>
           <button
             type="button"
             onClick={clearToast}
-            className="text-slate-400 hover:text-white shrink-0"
+            className="text-slate-300 hover:text-white shrink-0"
             aria-label="关闭提示"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
       )}
@@ -486,11 +486,11 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="fixed inset-0 z-50 bg-slate-950/40 flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-lg w-full max-w-sm shadow-xl overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-900">修改登录密码</h3>
+              <h3 className="text-base font-semibold text-slate-900">修改登录密码</h3>
               <button
                 type="button"
                 onClick={() => setPasswordModalOpen(false)}
-                className="text-slate-400 hover:text-slate-700"
+                className="text-slate-500 hover:text-slate-800"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -510,58 +510,58 @@ export function AppShell({ children }: { children: ReactNode }) {
                   setPwdError(res.error || '修改密码失败');
                 }
               }}
-              className="p-5 space-y-3.5"
+              className="p-5 space-y-4"
             >
               {pwdError && (
-                <div className="bg-red-50 border border-red-200 text-red-700 text-xs rounded px-3 py-2">
+                <div className="bg-red-50 border border-red-200 text-red-700 text-[13px] rounded px-3 py-2">
                   {pwdError}
                 </div>
               )}
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">当前密码</label>
+                <label className="block text-[13px] font-medium text-slate-700 mb-1.5">当前密码</label>
                 <input
                   type="password"
                   value={currPwd}
                   onChange={(e) => setCurrPwd(e.target.value)}
                   required
                   autoComplete="current-password"
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-700"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">新密码（至少 8 位，含字母和数字）</label>
+                <label className="block text-[13px] font-medium text-slate-700 mb-1.5">新密码（至少 8 位，含字母和数字）</label>
                 <input
                   type="password"
                   value={newPwd}
                   onChange={(e) => setNewPwd(e.target.value)}
                   required
                   autoComplete="new-password"
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-700"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">确认新密码</label>
+                <label className="block text-[13px] font-medium text-slate-700 mb-1.5">确认新密码</label>
                 <input
                   type="password"
                   value={confirmPwd}
                   onChange={(e) => setConfirmPwd(e.target.value)}
                   required
                   autoComplete="new-password"
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-700"
                 />
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setPasswordModalOpen(false)}
-                  className="px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-100 rounded-md"
+                  className="px-3.5 py-2 text-[13px] font-medium text-slate-600 hover:bg-slate-100 rounded-md"
                 >
                   取消
                 </button>
                 <button
                   type="submit"
                   disabled={busyAction === 'auth:change-password'}
-                  className="px-3.5 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 rounded-md"
+                  className="px-4 py-2 text-[13px] font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-md"
                 >
                   {busyAction === 'auth:change-password' ? '提交中...' : '确认修改'}
                 </button>

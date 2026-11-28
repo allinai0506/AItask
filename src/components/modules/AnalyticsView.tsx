@@ -1,6 +1,6 @@
 import { ArrowRight, Database, Info, Lock, RefreshCw, ShieldAlert } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { apiRequest } from '../../services/apiClient';
+import { apiRequest, isSessionUnauthorizedError } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
 import { DashboardDataProvenance, MetricFormulaTransparency } from '../../types/domain';
 
@@ -94,7 +94,7 @@ interface StrategicPayload {
 }
 
 export function AnalyticsView() {
-  const { metricDefinitions, permissions, currentUserId, navigate } = useAppStore();
+  const { metricDefinitions, permissions, currentUserId, navigate, showToast } = useAppStore();
 
   const canViewDept = permissions.includes('analytics:department');
   const canViewEnterprise = permissions.includes('analytics:enterprise');
@@ -122,10 +122,14 @@ export function AnalyticsView() {
       } else {
         setStrategic(null);
       }
+    } catch (err) {
+      if (!isSessionUnauthorizedError(err)) {
+        showToast(err instanceof Error ? err.message : '分析数据加载失败', 'warning');
+      }
     } finally {
       setLoading(false);
     }
-  }, [includeDemo, canViewEnterprise]);
+  }, [includeDemo, canViewEnterprise, showToast]);
 
   useEffect(() => {
     void loadAnalytics();
@@ -138,14 +142,14 @@ export function AnalyticsView() {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900 tracking-tight">结果分析与工作价值</h1>
-          <p className="text-xs text-slate-500 mt-1">
-            严格区分「工作投入 · 执行过程 · 交付结果 · 业务价值」四个维度，所有指标由服务端直连 SQLite 实时计算并公开计算口径
+          <h1 className="text-2xl font-bold text-slate-900 tracking-[-0.025em]">结果分析与工作价值</h1>
+          <p className="text-[13px] text-slate-500 mt-1">
+            严格区分「工作投入 · 执行过程 · 交付结果 · 业务价值」四个维度，所有指标由服务端直连数据库实时计算并公开计算口径
           </p>
         </div>
 
         <div className="flex items-center gap-2 self-start">
-          <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+          <div className="flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-lg">
             {(
               [
                 { id: 'personal', label: '个人分析', allowed: true },
@@ -158,15 +162,15 @@ export function AnalyticsView() {
                 type="button"
                 disabled={!t.allowed}
                 onClick={() => t.allowed && setScope(t.id)}
-                className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap ${
+                className={`inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium rounded-md whitespace-nowrap transition-colors ${
                   !t.allowed
-                    ? 'text-slate-400 cursor-not-allowed'
+                    ? 'text-slate-500 opacity-60 cursor-not-allowed'
                     : scope === t.id
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-blue-700 text-white'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
                 }`}
               >
-                {!t.allowed && <Lock className="w-3 h-3" />}
+                {!t.allowed && <Lock className="w-3.5 h-3.5" />}
                 <span>{t.label}</span>
               </button>
             ))}
@@ -175,9 +179,10 @@ export function AnalyticsView() {
             type="button"
             disabled={loading}
             onClick={() => void loadAnalytics()}
+            aria-label="刷新分析数据"
             className="p-2 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
         </div>
       </div>
@@ -185,7 +190,7 @@ export function AnalyticsView() {
       {/* Provenance & Metric Governance Banner */}
       {provenance && (
         <div
-          className={`border rounded-lg p-4 text-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
+          className={`border rounded-lg p-4 text-[13px] flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
             provenance.containsDemoSeedData
               ? 'bg-amber-50 border-amber-300 text-amber-900'
               : 'bg-slate-100/80 border-slate-200 text-slate-700'
@@ -195,7 +200,7 @@ export function AnalyticsView() {
             {provenance.containsDemoSeedData ? (
               <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
             ) : (
-              <Database className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+              <Database className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
             )}
             <div className="space-y-1">
               <div className="font-semibold text-slate-900">
@@ -204,7 +209,7 @@ export function AnalyticsView() {
                   : '指标口径与真实数据库来源声明'}
               </div>
               <div>{provenance.disclaimer}</div>
-              <div className="text-[11px] font-mono opacity-80">
+              <div className="text-[13px] tabular-nums text-slate-600">
                 统计范围：{diag?.summary.totalWorkItems ?? 0} 条有效任务 · {diag?.summary.evidenceCount ?? 0} 条客观证据 · 严禁以静态演示数据或 AI 臆断冒充真实经营绩效
               </div>
             </div>
@@ -214,7 +219,7 @@ export function AnalyticsView() {
             <button
               type="button"
               onClick={() => setIncludeDemo((v) => !v)}
-              className={`shrink-0 px-3 py-1.5 rounded text-xs font-medium border ${
+              className={`shrink-0 px-3 py-1.5 rounded-md text-[13px] font-medium border transition-colors ${
                 includeDemo
                   ? 'bg-amber-700 text-white border-amber-700 hover:bg-amber-800'
                   : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
@@ -230,14 +235,14 @@ export function AnalyticsView() {
       {scope === 'personal' && diag && (
         <div className="space-y-6">
           <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-slate-900">成员多维工作特征表（按授权范围严格隔离）</h2>
-              <span className="text-xs text-slate-500">点击任意成员下钻查看任务与验收证据</span>
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
+              <h2 className="text-base font-semibold text-slate-900">成员多维工作特征表（按授权范围严格隔离）</h2>
+              <span className="text-[13px] text-slate-500">点击任意成员下钻查看任务与验收证据</span>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
+                  <tr className="border-b border-slate-200 bg-slate-50 text-[13px] font-medium text-slate-600">
                     <th className="py-2.5 px-4">成员 / 部门</th>
                     <th className="py-2.5 px-3 text-right">【投入】活跃复杂度点数</th>
                     <th className="py-2.5 px-3 text-right">【投入】高复杂度任务</th>
@@ -246,7 +251,7 @@ export function AnalyticsView() {
                     <th className="py-2.5 px-4 text-right">【交付】实测按期验收率</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 text-xs">
+                <tbody className="divide-y divide-slate-100 text-[13px]">
                   {diag.personalRanking.map((row) => (
                     <tr
                       key={row.userId}
@@ -257,21 +262,21 @@ export function AnalyticsView() {
                         <div className="font-medium text-slate-900">
                           {row.userName} · {row.title}
                         </div>
-                        <div className="text-[11px] text-slate-400">{row.departmentName}</div>
+                        <div className="text-[13px] text-slate-500">{row.departmentName}</div>
                       </td>
-                      <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-800">
+                      <td className="py-3 px-3 text-right tabular-nums text-slate-800">
                         {row.activePoints} / {row.weeklyCapacityPoints} pt ({row.loadPercent}%)
                       </td>
-                      <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700">
+                      <td className="py-3 px-3 text-right tabular-nums text-slate-700">
                         {row.highComplexityCount} 项
                       </td>
-                      <td className="py-3 px-3 text-right font-mono tabular-nums text-indigo-700">
+                      <td className="py-3 px-3 text-right tabular-nums text-blue-700 font-medium">
                         {row.agentCollabRate}%
                       </td>
-                      <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-800">
+                      <td className="py-3 px-3 text-right tabular-nums text-slate-800">
                         {row.completedCount} / {row.totalCount}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-emerald-700 font-medium">
+                      <td className="py-3 px-4 text-right tabular-nums text-emerald-700 font-medium">
                         {row.onTimeRate === null ? '暂无已验收项' : `${row.onTimeRate}%`}
                       </td>
                     </tr>
@@ -288,12 +293,12 @@ export function AnalyticsView() {
         <div className="space-y-6">
           <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-slate-900">部门交付结果与负载健康度对比（点击下钻部门任务）</h2>
+              <h2 className="text-base font-semibold text-slate-900">部门交付结果与负载健康度对比（点击下钻部门任务）</h2>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
+                  <tr className="border-b border-slate-200 bg-slate-50 text-[13px] font-medium text-slate-600">
                     <th className="py-2.5 px-4">部门</th>
                     <th className="py-2.5 px-3 text-right">有效任务总量</th>
                     <th className="py-2.5 px-3 text-right">完成率</th>
@@ -304,7 +309,7 @@ export function AnalyticsView() {
                     <th className="py-2.5 px-4 text-right">操作</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 text-xs">
+                <tbody className="divide-y divide-slate-100 text-[13px]">
                   {diag.departmentRanking.map((st) => (
                     <tr
                       key={st.departmentId}
@@ -312,31 +317,31 @@ export function AnalyticsView() {
                       className="hover:bg-slate-50 cursor-pointer"
                     >
                       <td className="py-3 px-4 font-semibold text-slate-900">{st.departmentName}</td>
-                      <td className="py-3 px-3 text-right font-mono tabular-nums">{st.total}</td>
-                      <td className="py-3 px-3 text-right font-mono tabular-nums text-emerald-700 font-medium">
+                      <td className="py-3 px-3 text-right tabular-nums">{st.total}</td>
+                      <td className="py-3 px-3 text-right tabular-nums text-emerald-700 font-medium">
                         {st.total === 0 ? '暂无样本' : `${st.completionRate}%`}
                       </td>
                       <td
-                        className={`py-3 px-3 text-right font-mono tabular-nums ${
+                        className={`py-3 px-3 text-right tabular-nums ${
                           st.overdueRate > 0 ? 'text-red-700 font-semibold' : 'text-slate-600'
                         }`}
                       >
                         {st.overdueRate}%
                       </td>
                       <td
-                        className={`py-3 px-3 text-right font-mono tabular-nums ${
+                        className={`py-3 px-3 text-right tabular-nums ${
                           st.blocked > 0 ? 'text-red-700' : 'text-slate-500'
                         }`}
                       >
                         {st.blocked}
                       </td>
-                      <td className="py-3 px-3 text-right font-mono tabular-nums text-indigo-700">{st.agentCount}</td>
-                      <td className="py-3 px-3 text-right font-mono tabular-nums font-semibold text-blue-700">
+                      <td className="py-3 px-3 text-right tabular-nums text-blue-700 font-medium">{st.agentCount}</td>
+                      <td className="py-3 px-3 text-right tabular-nums font-semibold text-blue-700">
                         {st.efficiencyIndex === null ? '暂无样本' : st.efficiencyIndex}
                       </td>
                       <td className="py-3 px-4 text-right">
-                        <span className="text-blue-600 inline-flex items-center gap-0.5">
-                          下钻 <ArrowRight className="w-3 h-3" />
+                        <span className="text-blue-700 inline-flex items-center gap-0.5 font-medium">
+                          下钻 <ArrowRight className="w-3.5 h-3.5" />
                         </span>
                       </td>
                     </tr>
@@ -348,28 +353,28 @@ export function AnalyticsView() {
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
-              <h3 className="text-sm font-semibold text-slate-900">跨部门项目交付情况</h3>
+              <h3 className="text-base font-semibold text-slate-900">跨部门项目交付情况</h3>
               {diag.crossDeptCollab.length === 0 ? (
-                <div className="text-xs text-slate-400">
+                <div className="text-[13px] text-slate-500">
                   {canViewEnterprise ? '当前口径下暂无跨部门项目记录' : '跨部门项目全景仅企业高管视角可见'}
                 </div>
               ) : (
-                <div className="space-y-3">
+                <div className="divide-y divide-slate-200/70">
                   {diag.crossDeptCollab.map(({ project, involvedDepartments, progress }) => (
                     <div
                       key={project.id}
                       onClick={() => navigate('projects', { projectId: project.id })}
-                      className="p-3 bg-slate-50 hover:bg-slate-100/80 rounded border border-slate-200/70 cursor-pointer"
+                      className="py-3 first:pt-1 last:pb-0 hover:bg-slate-50 -mx-2 px-2 rounded-md cursor-pointer transition-colors"
                     >
-                      <div className="flex items-center justify-between text-xs mb-1">
+                      <div className="flex items-center justify-between text-[13px] mb-1 gap-2">
                         <span className="font-medium text-slate-900 truncate">
                           {project.code} · {project.name}
                         </span>
-                        <span className="font-mono text-slate-700 shrink-0">
+                        <span className="tabular-nums font-medium text-slate-700 shrink-0">
                           {progress.completed}/{progress.total} ({progress.percent}%)
                         </span>
                       </div>
-                      <div className="text-[11px] text-slate-500">
+                      <div className="text-[13px] text-slate-500">
                         协作部门：{involvedDepartments.length > 0 ? involvedDepartments.join(' / ') : '暂无关联任务'}
                       </div>
                     </div>
@@ -378,36 +383,36 @@ export function AnalyticsView() {
               )}
             </section>
 
-            {/* 100% Real SQLite Dynamic Business Issues (zero hardcoded demo text!) */}
+            {/* Real Dynamic Business Issues (zero hardcoded demo text) */}
             <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
-              <h3 className="text-sm font-semibold text-slate-900">
-                高频共性业务问题归因（实时聚合 SQLite 发现、风险与过载数据）
+              <h3 className="text-base font-semibold text-slate-900">
+                高频共性业务问题归因（实时聚合发现、风险与过载数据）
               </h3>
               {diag.dynamicBusinessIssues.length === 0 ? (
-                <div className="text-xs text-slate-400 py-4">
+                <div className="text-[13px] text-slate-500 py-4">
                   当前授权口径与数据模式下暂无高频业务异常记录（系统严禁使用写死的演示案例替代真实诊断结果）。
                 </div>
               ) : (
-                <div className="space-y-2.5 text-xs">
+                <div className="divide-y divide-slate-200/70 text-[13px]">
                   {diag.dynamicBusinessIssues.map((issue, idx) => (
-                    <div key={issue.id} className="p-3 bg-slate-50 rounded border border-slate-200/70">
+                    <div key={issue.id} className="py-3 first:pt-1 last:pb-0">
                       <div className="flex items-center justify-between gap-2">
-                        <div className="font-medium text-slate-900">
+                        <div className="font-medium text-slate-900 tabular-nums">
                           {idx + 1}. {issue.title}
                         </div>
                         <span
-                          className={`font-mono text-[11px] font-semibold shrink-0 ${
+                          className={`text-[13px] font-semibold shrink-0 ${
                             issue.severity === '高'
                               ? 'text-red-600'
                               : issue.severity === '中'
                                 ? 'text-amber-700'
-                                : 'text-slate-500'
+                                : 'text-slate-600'
                           }`}
                         >
                           [{issue.severity}]
                         </span>
                       </div>
-                      <div className="text-slate-500 mt-0.5">{issue.summary}</div>
+                      <div className="text-slate-600 mt-1">{issue.summary}</div>
                     </div>
                   ))}
                 </div>
@@ -422,53 +427,53 @@ export function AnalyticsView() {
         <div className="space-y-6">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-white border border-slate-200 rounded-lg p-4">
-              <div className="text-xs text-slate-500">战略目标关联覆盖率</div>
-              <div className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-blue-700">
+              <div className="text-[13px] text-slate-500">战略目标关联覆盖率</div>
+              <div className="mt-1.5 text-2xl font-bold tabular-nums text-blue-700">
                 {strategic.kpis.strategicCoverageRate === null ? '暂无样本' : `${strategic.kpis.strategicCoverageRate}%`}
               </div>
-              <div className="text-[11px] text-slate-400 mt-1">
+              <div className="text-[13px] text-slate-500 tabular-nums mt-1">
                 {strategic.kpis.strategicLinkedCount}/{strategic.kpis.totalValidItems} 项有效任务关联战略目标
               </div>
             </div>
             <div className="bg-white border border-slate-200 rounded-lg p-4">
-              <div className="text-xs text-slate-500">已验收任务按期率</div>
-              <div className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-emerald-700">
+              <div className="text-[13px] text-slate-500">已验收任务按期率</div>
+              <div className="mt-1.5 text-2xl font-bold tabular-nums text-emerald-700">
                 {strategic.kpis.onTimeAcceptanceRate === null ? '暂无样本' : `${strategic.kpis.onTimeAcceptanceRate}%`}
               </div>
-              <div className="text-[11px] text-slate-400 mt-1">
+              <div className="text-[13px] text-slate-500 tabular-nums mt-1">
                 按期 {strategic.kpis.onTimeCompletedCount} / 已完成 {strategic.kpis.completedCount}
               </div>
             </div>
             <div className="bg-white border border-slate-200 rounded-lg p-4">
-              <div className="text-xs text-slate-500">可追溯证据归档总数</div>
-              <div className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-slate-900">
+              <div className="text-[13px] text-slate-500">可追溯证据归档总数</div>
+              <div className="mt-1.5 text-2xl font-bold tabular-nums text-slate-900">
                 {strategic.kpis.evidenceCount}
               </div>
-              <div className="text-[11px] text-slate-400 mt-1">含原始信号 / Agent 产物 / 验收单</div>
+              <div className="text-[13px] text-slate-500 mt-1">含原始信号 / Agent 产物 / 验收单</div>
             </div>
             <div className="bg-white border border-slate-200 rounded-lg p-4">
-              <div className="text-xs text-slate-500">当前逾期风险任务</div>
-              <div className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-red-700">
+              <div className="text-[13px] text-slate-500">当前逾期风险任务</div>
+              <div className="mt-1.5 text-2xl font-bold tabular-nums text-red-700">
                 {strategic.kpis.overdueCount}
               </div>
-              <div className="text-[11px] text-slate-400 mt-1">需重点协调跨部门资源解阻</div>
+              <div className="text-[13px] text-slate-500 mt-1">需重点协调跨部门资源解阻</div>
             </div>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
-              <h3 className="text-sm font-semibold text-slate-900">工作事项业务价值分布（按价值类别）</h3>
+              <h3 className="text-base font-semibold text-slate-900">工作事项业务价值分布（按价值类别）</h3>
               <div className="space-y-3">
                 {strategic.valueBreakdown.map((vb) => (
-                  <div key={vb.category} className="space-y-1">
-                    <div className="flex justify-between text-xs">
+                  <div key={vb.category} className="space-y-1.5">
+                    <div className="flex justify-between text-[13px] gap-2">
                       <span className="font-medium text-slate-800">{vb.category}</span>
-                      <span className="font-mono tabular-nums text-slate-600">
+                      <span className="tabular-nums text-slate-600">
                         共 {vb.total} 项（已完成 {vb.done}）· 占比 {vb.sharePercent}%
                       </span>
                     </div>
                     <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
-                      <div className="h-full bg-blue-600 rounded-full" style={{ width: `${vb.sharePercent}%` }} />
+                      <div className="h-full bg-blue-700 rounded-full" style={{ width: `${vb.sharePercent}%` }} />
                     </div>
                   </div>
                 ))}
@@ -476,22 +481,22 @@ export function AnalyticsView() {
             </section>
 
             <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
-              <h3 className="text-sm font-semibold text-slate-900">战略目标与项目交付映射</h3>
-              <div className="space-y-2.5">
+              <h3 className="text-base font-semibold text-slate-900">战略目标与项目交付映射</h3>
+              <div className="divide-y divide-slate-200/70">
                 {strategic.strategicGoals.map((sg) => (
-                  <div key={sg.id} className="p-3 bg-slate-50 rounded border border-slate-200/70 text-xs space-y-1">
+                  <div key={sg.id} className="py-3 first:pt-1 last:pb-0 text-[13px] space-y-1">
                     <div className="font-semibold text-slate-900">{sg.title}</div>
-                    <div className="text-slate-500">衡量标准：{sg.targetMetric}</div>
-                    <div className="flex flex-wrap gap-2 pt-1">
+                    <div className="text-slate-600">衡量标准：{sg.targetMetric}</div>
+                    <div className="flex flex-wrap gap-2.5 pt-1">
                       {sg.projects.length === 0 ? (
-                        <span className="text-[11px] text-slate-400">当前口径下暂无关联项目</span>
+                        <span className="text-[13px] text-slate-500">当前口径下暂无关联项目</span>
                       ) : (
                         sg.projects.map((p) => (
                           <button
                             key={p.id}
                             type="button"
                             onClick={() => navigate('projects', { projectId: p.id })}
-                            className="font-mono text-[11px] text-blue-700 hover:underline"
+                            className="tabular-nums text-[13px] font-medium text-blue-700 hover:underline"
                           >
                             {p.code} ({p.percent}%)
                           </button>
@@ -509,22 +514,22 @@ export function AnalyticsView() {
       {/* Explicit Formula Dictionary */}
       <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-200 flex items-center gap-1.5">
-          <Info className="w-4 h-4 text-blue-600" />
-          <h2 className="text-sm font-semibold text-slate-900">当前视图指标计算口径字典（Metric Definitions）</h2>
+          <Info className="w-4 h-4 text-blue-700" />
+          <h2 className="text-base font-semibold text-slate-900">当前视图指标计算口径字典（Metric Definitions）</h2>
         </div>
         <div className="divide-y divide-slate-100">
           {scopedMetrics.map((m) => (
-            <div key={m.id} className="p-4 text-xs grid grid-cols-1 md:grid-cols-12 gap-2">
+            <div key={m.id} className="p-4 text-[13px] grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
               <div className="md:col-span-3">
                 <div className="font-semibold text-slate-900">{m.name}</div>
-                <div className="text-[11px] text-slate-400 mt-0.5">
+                <div className="text-[13px] text-slate-500 mt-0.5">
                   维度：{m.category} · 单位 {m.unit}
                 </div>
               </div>
-              <div className="md:col-span-5 font-mono text-[11px] text-slate-700 bg-slate-50 rounded p-2 border border-slate-200/60">
+              <div className="md:col-span-5 font-mono text-[13px] text-slate-700 bg-slate-50/90 rounded-md p-2.5">
                 {m.formula}
               </div>
-              <div className="md:col-span-4 text-slate-500 leading-relaxed">说明：{m.caveat}</div>
+              <div className="md:col-span-4 text-slate-600 leading-relaxed">说明：{m.caveat}</div>
             </div>
           ))}
         </div>

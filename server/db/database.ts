@@ -7,6 +7,7 @@ import {
   Approval,
   AuditEvent,
   AuditIntegrityStatus,
+  DeliverableReviewReport,
   Department,
   Evidence,
   Execution,
@@ -14,9 +15,12 @@ import {
   MetricDefinition,
   Organization,
   Project,
+  ProjectMember,
+  ProjectMemberRole,
   RiskAlert,
   RiskNotificationRecord,
   Role,
+  RoleDataScope,
   Signal,
   Source,
   TaskDependency,
@@ -331,16 +335,19 @@ export class HAFlowDatabase {
       'risk_alerts',
       'discoveries',
       'approvals',
+      'evidence_meta',
       'evidence',
       'execution_step_invocations',
       'executions',
       'task_dependencies',
       'work_items',
       'signals',
+      'project_members',
       'projects',
       'sources',
       'agents',
       'users',
+      'role_policies',
       'roles',
       'departments',
       'organizations',
@@ -482,15 +489,175 @@ export class HAFlowDatabase {
   }
 
   public getRoles(): Role[] {
-    return (this.db.prepare('SELECT * FROM roles ORDER BY id').all() as Record<string, unknown>[]).map((r) => ({
+    const BUILTIN_DEFAULTS: Record<string, { dataScope: RoleDataScope; dataScopeLabel: string }> = {
+      EXECUTIVE: { dataScope: 'enterprise', dataScopeLabel: '全企业授权范围' },
+      DEPT_LEAD: { dataScope: 'department', dataScopeLabel: '仅授权所属部门范围' },
+      INTEGRATION_ADMIN: { dataScope: 'integration', dataScopeLabel: '仅系统集成管理 + 本人任务协同' },
+      MEMBER: { dataScope: 'self_department', dataScopeLabel: '仅本部门只读 + 本人任务执行（严禁跨部门读取）' },
+    };
+
+    const rows = this.db
+      .prepare(
+        `SELECT r.*, rp.data_scope AS policy_data_scope, rp.data_scope_label AS policy_data_scope_label, rp.is_system AS policy_is_system
+         FROM roles r
+         LEFT JOIN role_policies rp ON rp.role_id = r.id
+         ORDER BY r.id`
+      )
+      .all() as Record<string, unknown>[];
+
+    return rows.map((r) => {
+      const code = String(r.code);
+      const builtin = BUILTIN_DEFAULTS[code];
+      const dataScope = (r.policy_data_scope ? String(r.policy_data_scope) : builtin?.dataScope || 'self_department') as RoleDataScope;
+      const dataScopeLabel = r.policy_data_scope_label
+        ? String(r.policy_data_scope_label)
+        : builtin?.dataScopeLabel || '按角色数据范围授权';
+      const isSystem = r.policy_is_system !== null && r.policy_is_system !== undefined
+        ? Boolean(r.policy_is_system)
+        : Boolean(builtin);
+      return {
+        id: String(r.id),
+        name: String(r.name),
+        code,
+        permissions: parseJson(r.permissions_json, []),
+        canApproveHighRiskAgent: Boolean(r.can_approve_high_risk_agent),
+        canApproveDiscovery: Boolean(r.can_approve_discovery),
+        description: String(r.description),
+        dataScope,
+        dataScopeLabel,
+        isSystem,
+      };
+    });
+  }
+
+  public upsertRole(role: Role) {
+    const ts = nowTimestamp();
+    const dataScope: RoleDataScope = role.dataScope || 'self_department';
+    const dataScopeLabel = role.dataScopeLabel || '自定义数据范围';
+    const isSystem = role.isSystem ? 1 : 0;
+    this.db.exec('BEGIN');
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO roles (id, name, code, permissions_json, can_approve_high_risk_agent, can_approve_discovery, description)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             name = excluded.name,
+             code = excluded.code,
+             permissions_json = excluded.permissions_json,
+             can_approve_high_risk_agent = excluded.can_approve_high_risk_agent,
+             can_approve_discovery = excluded.can_approve_discovery,
+             description = excluded.description`
+        )
+        .run(
+          role.id,
+          role.name,
+          role.code,
+          JSON.stringify(role.permissions),
+          role.canApproveHighRiskAgent ? 1 : 0,
+          role.canApproveDiscovery ? 1 : 0,
+          role.description
+        );
+      this.db
+        .prepare(
+          `INSERT INTO role_policies (role_id, data_scope, data_scope_label, is_system, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(role_id) DO UPDATE SET
+             data_scope = excluded.data_scope,
+             data_scope_label = excluded.data_scope_label,
+             is_system = excluded.is_system,
+             updated_at = excluded.updated_at`
+        )
+        .run(role.id, dataScope, dataScopeLabel, isSystem, ts);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  public deleteRole(roleId: string): boolean {
+    const info = this.db.prepare('DELETE FROM roles WHERE id = ?').run(roleId);
+    return Number(info.changes || 0) > 0;
+  }
+
+  public updateUserRole(userId: string, roleId: string): boolean {
+    const info = this.db.prepare('UPDATE users SET role_id = ? WHERE id = ?').run(roleId, userId);
+    return Number(info.changes || 0) > 0;
+  }
+
+  public getProjectMembers(projectId?: string): ProjectMember[] {
+    const rows = projectId
+      ? (this.db
+          .prepare('SELECT * FROM project_members WHERE project_id = ? ORDER BY created_at ASC, id ASC')
+          .all(projectId) as Record<string, unknown>[])
+      : (this.db
+          .prepare('SELECT * FROM project_members ORDER BY project_id ASC, created_at ASC')
+          .all() as Record<string, unknown>[]);
+    return rows.map((r) => ({
       id: String(r.id),
-      name: String(r.name),
-      code: String(r.code),
-      permissions: parseJson(r.permissions_json, []),
-      canApproveHighRiskAgent: Boolean(r.can_approve_high_risk_agent),
-      canApproveDiscovery: Boolean(r.can_approve_discovery),
-      description: String(r.description),
+      projectId: String(r.project_id),
+      userId: String(r.user_id),
+      projectRole: String(r.project_role) as ProjectMemberRole,
+      grantedBy: String(r.granted_by),
+      createdAt: String(r.created_at),
     }));
+  }
+
+  public getProjectMembership(projectId: string, userId: string): ProjectMember | null {
+    const r = this.db
+      .prepare('SELECT * FROM project_members WHERE project_id = ? AND user_id = ? LIMIT 1')
+      .get(projectId, userId) as Record<string, unknown> | undefined;
+    if (!r) return null;
+    return {
+      id: String(r.id),
+      projectId: String(r.project_id),
+      userId: String(r.user_id),
+      projectRole: String(r.project_role) as ProjectMemberRole,
+      grantedBy: String(r.granted_by),
+      createdAt: String(r.created_at),
+    };
+  }
+
+  public getUserProjectMemberships(userId: string): ProjectMember[] {
+    const rows = this.db
+      .prepare('SELECT * FROM project_members WHERE user_id = ? ORDER BY created_at ASC')
+      .all(userId) as Record<string, unknown>[];
+    return rows.map((r) => ({
+      id: String(r.id),
+      projectId: String(r.project_id),
+      userId: String(r.user_id),
+      projectRole: String(r.project_role) as ProjectMemberRole,
+      grantedBy: String(r.granted_by),
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  public upsertProjectMember(member: ProjectMember) {
+    this.db
+      .prepare(
+        `INSERT INTO project_members (id, project_id, user_id, project_role, granted_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(project_id, user_id) DO UPDATE SET
+           project_role = excluded.project_role,
+           granted_by = excluded.granted_by,
+           created_at = excluded.created_at`
+      )
+      .run(
+        member.id,
+        member.projectId,
+        member.userId,
+        member.projectRole,
+        member.grantedBy,
+        member.createdAt
+      );
+  }
+
+  public deleteProjectMember(projectId: string, userId: string): boolean {
+    const info = this.db
+      .prepare('DELETE FROM project_members WHERE project_id = ? AND user_id = ?')
+      .run(projectId, userId);
+    return Number(info.changes || 0) > 0;
   }
 
   public getUsers(): User[] {
@@ -808,22 +975,35 @@ export class HAFlowDatabase {
   }
 
   public getEvidence(): Evidence[] {
-    return (this.db.prepare('SELECT * FROM evidence ORDER BY created_at DESC, id DESC').all() as Record<string, unknown>[]).map(
-      (r) => ({
-        id: String(r.id),
-        type: r.type as Evidence['type'],
-        title: String(r.title),
-        summary: String(r.summary),
-        sourceSystem: r.source_system as Evidence['sourceSystem'],
-        sourceExternalId: String(r.source_external_id),
-        createdAt: String(r.created_at),
-        createdBy: String(r.created_by),
-        relatedWorkItemId: r.related_work_item_id ? String(r.related_work_item_id) : undefined,
-        relatedProjectId: r.related_project_id ? String(r.related_project_id) : undefined,
-        relatedDiscoveryId: r.related_discovery_id ? String(r.related_discovery_id) : undefined,
-        dataOrigin: (r.data_origin === 'seed_demo' ? 'seed_demo' : 'runtime_real') as Evidence['dataOrigin'],
-      })
-    );
+    return (
+      this.db
+        .prepare(
+          `SELECT e.*, m.file_name, m.file_size, m.extracted_text, m.structured_json
+           FROM evidence e
+           LEFT JOIN evidence_meta m ON m.evidence_id = e.id
+           ORDER BY e.created_at DESC, e.id DESC`
+        )
+        .all() as Record<string, unknown>[]
+    ).map((r) => ({
+      id: String(r.id),
+      type: r.type as Evidence['type'],
+      title: String(r.title),
+      summary: String(r.summary),
+      sourceSystem: r.source_system as Evidence['sourceSystem'],
+      sourceExternalId: String(r.source_external_id),
+      createdAt: String(r.created_at),
+      createdBy: String(r.created_by),
+      relatedWorkItemId: r.related_work_item_id ? String(r.related_work_item_id) : undefined,
+      relatedProjectId: r.related_project_id ? String(r.related_project_id) : undefined,
+      relatedDiscoveryId: r.related_discovery_id ? String(r.related_discovery_id) : undefined,
+      dataOrigin: (r.data_origin === 'seed_demo' ? 'seed_demo' : 'runtime_real') as Evidence['dataOrigin'],
+      fileName: r.file_name ? String(r.file_name) : undefined,
+      fileSize: r.file_size !== null && r.file_size !== undefined ? Number(r.file_size) : undefined,
+      extractedText: r.extracted_text ? String(r.extracted_text) : undefined,
+      reviewReport: r.structured_json
+        ? parseJson<DeliverableReviewReport | undefined>(r.structured_json, undefined)
+        : undefined,
+    }));
   }
 
   public getApprovals(): Approval[] {
@@ -1256,10 +1436,26 @@ export class HAFlowDatabase {
   public upsertProject(p: Project) {
     this.db
       .prepare(
-        `INSERT OR REPLACE INTO projects
+        `INSERT INTO projects
         (id, code, name, objective, owner_id, department_id, member_ids_json, start_date, end_date,
          status, priority, strategic_goal_id, risk_summary, deliverables_json, origin_discovery_id, data_origin)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          code = excluded.code,
+          name = excluded.name,
+          objective = excluded.objective,
+          owner_id = excluded.owner_id,
+          department_id = excluded.department_id,
+          member_ids_json = excluded.member_ids_json,
+          start_date = excluded.start_date,
+          end_date = excluded.end_date,
+          status = excluded.status,
+          priority = excluded.priority,
+          strategic_goal_id = excluded.strategic_goal_id,
+          risk_summary = excluded.risk_summary,
+          deliverables_json = excluded.deliverables_json,
+          origin_discovery_id = excluded.origin_discovery_id,
+          data_origin = excluded.data_origin`
       )
       .run(
         p.id,
@@ -1427,10 +1623,22 @@ export class HAFlowDatabase {
   public upsertEvidence(ev: Evidence) {
     this.db
       .prepare(
-        `INSERT OR REPLACE INTO evidence
+        `INSERT INTO evidence
         (id, type, title, summary, source_system, source_external_id, created_at, created_by,
          related_work_item_id, related_project_id, related_discovery_id, data_origin)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          type = excluded.type,
+          title = excluded.title,
+          summary = excluded.summary,
+          source_system = excluded.source_system,
+          source_external_id = excluded.source_external_id,
+          created_at = excluded.created_at,
+          created_by = excluded.created_by,
+          related_work_item_id = excluded.related_work_item_id,
+          related_project_id = excluded.related_project_id,
+          related_discovery_id = excluded.related_discovery_id,
+          data_origin = excluded.data_origin`
       )
       .run(
         ev.id,
@@ -1446,6 +1654,26 @@ export class HAFlowDatabase {
         ev.relatedDiscoveryId ?? null,
         ev.dataOrigin === 'seed_demo' ? 'seed_demo' : 'runtime_real'
       );
+
+    if (ev.fileName || ev.fileSize !== undefined || ev.extractedText || ev.reviewReport) {
+      this.db
+        .prepare(
+          `INSERT INTO evidence_meta (evidence_id, file_name, file_size, extracted_text, structured_json)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(evidence_id) DO UPDATE SET
+             file_name = excluded.file_name,
+             file_size = excluded.file_size,
+             extracted_text = excluded.extracted_text,
+             structured_json = excluded.structured_json`
+        )
+        .run(
+          ev.id,
+          ev.fileName ?? null,
+          ev.fileSize ?? null,
+          ev.extractedText ?? null,
+          ev.reviewReport ? JSON.stringify(ev.reviewReport) : null
+        );
+    }
   }
 
   public upsertApproval(ap: Approval) {

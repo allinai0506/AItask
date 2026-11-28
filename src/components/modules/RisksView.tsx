@@ -45,8 +45,8 @@ export function RisksView() {
     <div className="space-y-4">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-bold text-slate-900">自动化跟进与风险闭环中心</h1>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <h1 className="text-2xl font-bold text-slate-900 tracking-[-0.025em]">自动化跟进与风险闭环中心</h1>
+          <p className="text-[13px] text-slate-500 mt-1">
             自动识别 7 类异常（延期、阻塞、执行失败、前置依赖、交付物缺失、验收退回、成员过载），真实调用通知连接器催办升级并防重留痕
           </p>
         </div>
@@ -54,7 +54,7 @@ export function RisksView() {
           <select
             value={notifyConnectorId}
             onChange={(e) => setNotifyConnectorId(e.target.value)}
-            className="px-2.5 py-2 text-xs border border-slate-300 rounded-md bg-white"
+            className="px-2.5 py-2 text-[13px] border border-slate-300 rounded-md bg-white"
             title="选择催办与升级通知连接器"
           >
             {(messagingSources.length > 0 ? messagingSources : sources).map((s) => (
@@ -67,9 +67,9 @@ export function RisksView() {
             type="button"
             disabled={busyAction === 'risk-scan'}
             onClick={() => void scanRisksAutomated(true, notifyConnectorId)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-red-600 hover:bg-red-700 disabled:bg-red-300 rounded-md"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-red-600 hover:bg-red-700 disabled:bg-red-300 rounded-md transition-colors"
           >
-            <Radar className="w-3.5 h-3.5" />
+            <Radar className="w-4 h-4" />
             <span>{busyAction === 'risk-scan' ? '扫描巡检中...' : '一键自动风控巡检 + 真实催办升级'}</span>
           </button>
         </div>
@@ -83,24 +83,24 @@ export function RisksView() {
           { label: '累计风控干预动作', value: riskAlerts.reduce((acc, r) => acc + r.actionsTaken.length, 0), tone: 'text-slate-900' },
         ].map((k) => (
           <div key={k.label} className="bg-white border border-slate-200 rounded-lg p-4">
-            <div className="text-xs text-slate-500">{k.label}</div>
-            <div className={`text-2xl font-bold font-mono tabular-nums mt-1 ${k.tone}`}>{k.value}</div>
+            <div className="text-[13px] text-slate-500">{k.label}</div>
+            <div className={`text-2xl font-bold tabular-nums mt-1 ${k.tone}`}>{k.value}</div>
           </div>
         ))}
       </div>
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
         <div className="xl:col-span-5 bg-white border border-slate-200 rounded-lg overflow-hidden">
-          <div className="px-4 py-2.5 bg-slate-50/70 border-b border-slate-200 flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-700">风控预警队列 ({filtered.length})</span>
+          <div className="px-4 py-2.5 bg-slate-50/70 border-b border-slate-200 flex items-center justify-between gap-2">
+            <span className="text-[13px] font-semibold text-slate-800 tabular-nums">风控预警队列 ({filtered.length})</span>
             <div className="flex gap-1">
               {(['全部', '待处理', '处理中', '已缓解'] as const).map((s) => (
                 <button
                   key={s}
                   type="button"
                   onClick={() => setStatusFilter(s)}
-                  className={`px-2 py-0.5 text-[11px] rounded ${
-                    statusFilter === s ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-200'
+                  className={`px-2 py-1 text-[13px] rounded transition-colors ${
+                    statusFilter === s ? 'bg-blue-700 text-white font-medium' : 'text-slate-600 hover:bg-slate-200/70'
                   }`}
                 >
                   {s}
@@ -120,21 +120,21 @@ export function RisksView() {
                     active ? 'bg-blue-50/60' : 'hover:bg-slate-50'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2 text-xs mb-1">
+                  <div className="flex items-center justify-between gap-2 text-[13px] mb-1">
                     <div className="flex items-center gap-2">
                       <SeverityBadge severity={r.severity} />
-                      <span className="font-mono text-[11px] text-slate-500">{r.riskType}</span>
+                      <span className="text-[13px] text-slate-600">{r.riskType}</span>
                     </div>
                     <span
-                      className={`text-[11px] font-semibold ${
+                      className={`text-[13px] font-semibold ${
                         r.status === '已缓解' ? 'text-emerald-700' : r.status === '处理中' ? 'text-blue-700' : 'text-red-600'
                       }`}
                     >
                       {r.status}
                     </span>
                   </div>
-                  <div className="text-xs font-semibold text-slate-900 line-clamp-1">{r.title}</div>
-                  <div className="flex items-center justify-between mt-1.5 text-[11px] text-slate-400 font-mono">
+                  <div className="text-sm font-semibold text-slate-900 line-clamp-1">{r.title}</div>
+                  <div className="flex items-center justify-between mt-1.5 text-[13px] text-slate-500 tabular-nums">
                     <span>{r.workItemId}</span>
                     <span>{r.detectedAt}</span>
                   </div>
@@ -148,18 +148,18 @@ export function RisksView() {
           <div className="xl:col-span-7 bg-white border border-slate-200 rounded-lg p-5 space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
               <div className="space-y-1">
-                <div className="flex items-center gap-2 text-xs">
-                  <span className="font-mono text-slate-500">{selected.id}</span>
+                <div className="flex items-center gap-2 text-[13px]">
+                  <span className="tabular-nums text-slate-500">{selected.id}</span>
                   <SeverityBadge severity={selected.severity} />
                   <span className="font-semibold text-slate-700">{selected.riskType}</span>
                 </div>
-                <h2 className="text-base font-bold text-slate-900">{selected.title}</h2>
+                <h2 className="text-base font-semibold text-slate-900">{selected.title}</h2>
               </div>
               {linkedWi && (
                 <button
                   type="button"
                   onClick={() => navigate('workitems', { workItemId: linkedWi.id })}
-                  className="text-xs font-medium text-blue-600 hover:underline"
+                  className="text-[13px] font-medium text-blue-700 hover:underline"
                 >
                   查看关联任务 {linkedWi.id} →
                 </button>
@@ -167,34 +167,34 @@ export function RisksView() {
             </div>
 
             {linkedWi && (
-              <div className="bg-slate-50 border border-slate-200 rounded p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="bg-slate-50/90 rounded-md p-3 flex flex-wrap items-center justify-between gap-2 text-[13px]">
                 <div>
-                  <span className="font-mono text-slate-500 mr-2">{linkedWi.id}</span>
+                  <span className="tabular-nums text-slate-500 mr-2">{linkedWi.id}</span>
                   <span className="font-semibold text-slate-900">{linkedWi.title}</span>
                 </div>
                 <StatusBadge status={linkedWi.status} />
               </div>
             )}
 
-            <div className="space-y-2 text-xs">
+            <div className="space-y-2 text-[13px]">
               <div>
                 <span className="font-semibold text-slate-800">风险成因：</span>
                 <span className="text-slate-600">{selected.reason}</span>
               </div>
-              <div className="bg-indigo-50/50 border border-indigo-200 rounded p-3 text-slate-700">
-                <strong className="text-indigo-900">AI 处置建议：</strong>
+              <div className="bg-blue-50/60 rounded-md p-3 text-slate-700">
+                <strong className="text-blue-900">AI 处置建议：</strong>
                 {selected.aiSuggestion}
               </div>
             </div>
 
             {/* Action Console */}
             <div className="border-t border-slate-100 pt-4 space-y-3">
-              <div className="text-xs font-semibold text-slate-800">执行干预闭环（所有动作写入服务端审计日志）</div>
+              <div className="text-[13px] font-semibold text-slate-800">执行干预闭环（所有动作写入服务端审计日志）</div>
               <input
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
                 placeholder="输入催办/升级/接管说明备注..."
-                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
               />
               <div className="flex flex-wrap gap-2">
                 <button
@@ -206,7 +206,7 @@ export function RisksView() {
                     });
                     setNote('');
                   }}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
                 >
                   <Bell className="w-3.5 h-3.5" /> 发送催办
                 </button>
@@ -219,7 +219,7 @@ export function RisksView() {
                     });
                     setNote('');
                   }}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-amber-600 hover:bg-amber-700 rounded-md"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-medium text-white bg-amber-600 hover:bg-amber-700 rounded-md transition-colors"
                 >
                   <ShieldAlert className="w-3.5 h-3.5" /> 升级至部门主管
                 </button>
@@ -229,7 +229,7 @@ export function RisksView() {
                     void handleRiskAction(selected.id, '重新分配', { note: note || '触发智能算法重新分配' });
                     setNote('');
                   }}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-800 border border-slate-300 hover:bg-slate-50 rounded-md"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-medium text-slate-800 border border-slate-300 hover:bg-slate-50 rounded-md transition-colors"
                 >
                   <Users className="w-3.5 h-3.5" /> 算法自动重派
                 </button>
@@ -238,14 +238,14 @@ export function RisksView() {
                     <button
                       type="button"
                       onClick={() => void handleRiskAction(selected.id, 'Agent重试', { note: note || '重试失败步骤' })}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-800 border border-slate-300 hover:bg-slate-50 rounded-md"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-medium text-slate-800 border border-slate-300 hover:bg-slate-50 rounded-md transition-colors"
                     >
                       <RefreshCw className="w-3.5 h-3.5" /> Agent 重试
                     </button>
                     <button
                       type="button"
                       onClick={() => void handleRiskAction(selected.id, '暂停执行', { note: note || '暂停异常执行' })}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-800 border border-slate-300 hover:bg-slate-50 rounded-md"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-medium text-slate-800 border border-slate-300 hover:bg-slate-50 rounded-md transition-colors"
                     >
                       <Pause className="w-3.5 h-3.5" /> 暂停执行
                     </button>
@@ -253,11 +253,11 @@ export function RisksView() {
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 pt-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 pt-2 text-[13px]">
                 <select
                   value={newAssigneeId}
                   onChange={(e) => setNewAssigneeId(e.target.value)}
-                  className="px-2 py-1.5 border border-slate-300 rounded bg-white"
+                  className="px-2.5 py-1.5 border border-slate-300 rounded-md bg-white"
                 >
                   {users.map((u) => (
                     <option key={u.id} value={u.id}>
@@ -274,7 +274,7 @@ export function RisksView() {
                     });
                     setNote('');
                   }}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
                 >
                   <UserCheck className="w-3.5 h-3.5" /> 指定人工接管
                 </button>
@@ -286,7 +286,7 @@ export function RisksView() {
                     value={newCriteria}
                     onChange={(e) => setNewCriteria(e.target.value)}
                     placeholder="输入补齐后的可量化交付标准..."
-                    className="flex-1 px-3 py-1.5 text-xs border border-slate-300 rounded"
+                    className="flex-1 px-3 py-1.5 text-sm border border-slate-300 rounded-md"
                   />
                   <button
                     type="button"
@@ -298,7 +298,7 @@ export function RisksView() {
                       });
                       setNewCriteria('');
                     }}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-emerald-600 disabled:bg-slate-300 rounded"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-medium text-white bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 rounded-md transition-colors"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" /> 补齐并缓解
                   </button>
@@ -308,20 +308,20 @@ export function RisksView() {
 
             {/* Action History & Real Notification Delivery Ledger */}
             <div className="border-t border-slate-100 pt-3 space-y-2">
-              <div className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
-                <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+              <div className="text-[13px] font-semibold text-slate-800 flex items-center gap-1.5 tabular-nums">
+                <AlertTriangle className="w-4 h-4 text-amber-600" />
                 <span>干预处置与真实通知回执留痕 ({selected.actionsTaken.length})</span>
               </div>
               {selected.actionsTaken.length === 0 ? (
-                <div className="text-xs text-slate-400">暂无人工或自动处置记录</div>
+                <div className="text-[13px] text-slate-500">暂无人工或自动处置记录</div>
               ) : (
                 selected.actionsTaken.map((a) => (
-                  <div key={a.id} className="text-xs border-b border-slate-100 pb-2 space-y-1">
+                  <div key={a.id} className="text-[13px] border-b border-slate-100 pb-2.5 space-y-1">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-slate-400 shrink-0">{a.sentAt || a.timestamp}</span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="tabular-nums text-slate-500 shrink-0">{a.sentAt || a.timestamp}</span>
                         <span className="font-semibold text-slate-800 shrink-0">{a.actorName}</span>
-                        <span className="font-mono text-[11px] text-indigo-700">[{a.actionType}]</span>
+                        <span className="text-[13px] font-medium text-blue-700">[{a.actionType}]</span>
                         {a.recipientName && (
                           <span className="text-slate-600">→ 对象：{a.recipientName}</span>
                         )}
@@ -331,13 +331,13 @@ export function RisksView() {
                       </div>
                       {a.deliveryStatus && (
                         <span
-                          className={`font-mono text-[11px] font-semibold ${
+                          className={`text-[13px] font-semibold ${
                             a.deliveryStatus === '发送成功'
                               ? 'text-emerald-700'
                               : a.deliveryStatus === '待配置连接器'
                                 ? 'text-amber-700'
                                 : a.deliveryStatus === '已跳过(防重)'
-                                  ? 'text-slate-500'
+                                  ? 'text-slate-600'
                                   : 'text-red-600'
                           }`}
                         >
@@ -347,7 +347,7 @@ export function RisksView() {
                     </div>
                     <div className="text-slate-600">{a.note}</div>
                     {a.failureReason && (
-                      <div className="text-[11px] text-red-600 bg-red-50/60 border border-red-100 rounded px-2 py-0.5">
+                      <div className="text-[13px] text-red-700 bg-red-50/80 rounded px-2.5 py-1">
                         原因：{a.failureReason}
                       </div>
                     )}

@@ -20,6 +20,7 @@ import { nowTimestamp, todayIso } from '../db/seedBootstrap';
 import { EnterpriseLLMClient, LLMConfigurationError, LLMInvocationError } from '../llm/llmClient';
 import { SecurityService } from '../security/auditAndRbac';
 import { recommendAssignees } from '../skills/assigneeMatcher';
+import { DocumentParseError } from '../skills/documentParser';
 import { FieldCollectionSkill } from '../skills/fieldCollectionSkill';
 import {
   formatSevenElementsError,
@@ -46,6 +47,13 @@ export interface RouteServices {
 }
 
 export function handleRouteError(err: unknown, res: express.Response) {
+  if (err instanceof DocumentParseError) {
+    res.status(err.statusCode).json({
+      error: err.message,
+      code: 'DOCUMENT_PARSE_ERROR',
+    });
+    return;
+  }
   if (err instanceof WebhookSignatureError) {
     res.status(401).json({
       error: err.message,
@@ -160,6 +168,19 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
   });
 
   // ---- Connectors, Adapters, Mapping Engine & Webhooks ----
+  /** Least-privilege enterprise system directory for workflow source/target dropdowns (no endpoints/credentials/logs). */
+  router.get('/connectors/catalog', security.requireAuth, (_req, res) => {
+    const connectors = db.getSources().map((s) => ({
+      id: s.id,
+      code: s.code,
+      name: s.name,
+      vendor: s.vendor,
+      protocol: s.protocol || 'REST API',
+      supportsWriteback: s.supportsWriteback !== false,
+    }));
+    res.json({ connectors });
+  });
+
   router.get('/connectors/diagnostics', security.requireAuth, security.requirePermission('connector:read'), (_req, res) => {
     res.json({
       connectors: connectorManager.getDiagnostics(),

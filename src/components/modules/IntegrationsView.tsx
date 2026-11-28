@@ -16,7 +16,7 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { apiRequest } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
 import {
@@ -30,6 +30,7 @@ import {
   WorkflowNode,
   WorkflowNodeType,
 } from '../../types/domain';
+import { ConnectorOption, WorkflowCanvas } from './WorkflowCanvas';
 
 interface ConnectorDiagnostic {
   id: string;
@@ -88,6 +89,7 @@ export function IntegrationsView() {
     workflows,
     workflowRuns,
     transactions,
+    permissions,
     triggerConnectorSync,
     updateConnectorConfig,
     testConnectorMapping,
@@ -104,11 +106,44 @@ export function IntegrationsView() {
   const [selectedSourceId, setSelectedSourceId] = useState(sources[0]?.id || 'src-dingtalk');
   const selectedSource = sources.find((s) => s.id === selectedSourceId) || sources[0];
   const [diagnostics, setDiagnostics] = useState<Record<string, ConnectorDiagnostic>>({});
+  const [catalogConnectors, setCatalogConnectors] = useState<ConnectorOption[]>([]);
   const [liveTransactions, setLiveTransactions] = useState<TransactionRecord[]>(transactions);
   const [consistencyReport, setConsistencyReport] = useState<ConsistencyCheckReport | null>(null);
   const [consistencyBusy, setConsistencyBusy] = useState(false);
   const [reconcilingTxId, setReconcilingTxId] = useState<string | null>(null);
   const [txNotice, setTxNotice] = useState<string | null>(null);
+
+  const canManageWorkflow = permissions.includes('workflow:manage');
+
+  // Always load least-privilege enterprise system directory when full connector list is restricted by RBAC
+  useEffect(() => {
+    if (sources.length > 0) return;
+    let active = true;
+    apiRequest<{ connectors: ConnectorOption[] }>('/connectors/catalog')
+      .then((res) => {
+        if (!active) return;
+        setCatalogConnectors(res.connectors || []);
+      })
+      .catch(() => {
+        // Non-blocking catalog load
+      });
+    return () => {
+      active = false;
+    };
+  }, [sources.length]);
+
+  const connectorOptions: ConnectorOption[] = useMemo(() => {
+    if (sources.length > 0) {
+      return sources.map((s) => ({
+        id: s.id,
+        code: s.code,
+        name: s.name,
+        vendor: s.vendor,
+        protocol: s.protocol || 'REST API',
+      }));
+    }
+    return catalogConnectors;
+  }, [sources, catalogConnectors]);
 
   useEffect(() => {
     setLiveTransactions(transactions);
@@ -224,6 +259,7 @@ export function IntegrationsView() {
   const [selectedWfId, setSelectedWfId] = useState(workflows[0]?.id || '');
   const activeWf = workflows.find((w) => w.id === selectedWfId) || workflows[0];
   const [editingWf, setEditingWf] = useState<WorkflowDefinition | null>(null);
+  const [designerViewMode, setDesignerViewMode] = useState<'canvas' | 'list'>('canvas');
   const [newNodeType, setNewNodeType] = useState<WorkflowNodeType>('action');
   const [newNodeLabel, setNewNodeLabel] = useState('');
   const [newEdgeSource, setNewEdgeSource] = useState('');
@@ -391,18 +427,18 @@ export function IntegrationsView() {
     <div className="space-y-4">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-bold text-slate-900">企业连接器、数据映射与低代码集成中枢</h1>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <h1 className="text-2xl font-bold text-slate-900 tracking-[-0.025em]">企业连接器、数据映射与低代码集成中枢</h1>
+          <p className="text-[13px] text-slate-500 mt-1">
             支持钉钉/飞书/企微/SAP/用友/金蝶/泛微OA/腾讯会议多协议接入、可视化低代码编排、字段映射转换与跨系统事务补偿
           </p>
         </div>
 
         <div className="inline-flex flex-wrap bg-white border border-slate-200 rounded-md p-1 gap-1 self-start">
           {[
-            { id: 'connectors', label: '1. 企业连接器与监控', icon: Plug },
-            { id: 'workflows', label: '2. 低代码流程编排', icon: GitBranch },
-            { id: 'mapping', label: '3. 字段映射测试台', icon: Layers },
-            { id: 'transactions', label: '4. 事务一致性与补偿', icon: Activity },
+            { id: 'connectors', label: '企业连接器与监控', icon: Plug },
+            { id: 'workflows', label: '低代码流程编排', icon: GitBranch },
+            { id: 'mapping', label: '字段映射测试台', icon: Layers },
+            { id: 'transactions', label: '事务一致性与补偿', icon: Activity },
           ].map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -411,8 +447,8 @@ export function IntegrationsView() {
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id as IntegrationTab)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded transition-colors ${
-                  active ? 'bg-slate-900 text-white font-medium' : 'text-slate-600 hover:bg-slate-100'
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] rounded-md transition-colors ${
+                  active ? 'bg-blue-700 text-white font-medium' : 'text-slate-600 hover:bg-slate-100'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
@@ -427,7 +463,7 @@ export function IntegrationsView() {
       {tab === 'connectors' && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
           <div className="xl:col-span-5 bg-white border border-slate-200 rounded-lg overflow-hidden">
-            <div className="px-4 py-2.5 bg-slate-50/70 border-b border-slate-200 text-xs font-semibold text-slate-700">
+            <div className="px-4 py-2.5 bg-slate-50/70 border-b border-slate-200 text-[13px] font-semibold text-slate-700 tabular-nums">
               主流业务系统连接器 ({sources.length})
             </div>
             <div className="divide-y divide-slate-100">
@@ -439,13 +475,13 @@ export function IntegrationsView() {
                     type="button"
                     onClick={() => setSelectedSourceId(src.id)}
                     className={`w-full text-left px-4 py-3 transition-colors ${
-                      active ? 'bg-blue-50/60' : 'hover:bg-slate-50'
+                      active ? 'bg-blue-50/70' : 'hover:bg-slate-50'
                     }`}
                   >
-                    <div className="flex items-center justify-between text-xs mb-1">
-                      <span className="font-bold text-slate-900">{src.name}</span>
+                    <div className="flex items-center justify-between text-sm mb-1">
+                      <span className="font-semibold text-slate-900">{src.name}</span>
                       <span
-                        className={`font-mono text-[11px] font-semibold ${
+                        className={`text-[13px] font-semibold ${
                           src.connectionStatus === '已连接'
                             ? 'text-emerald-700'
                             : src.connectionStatus === '同步异常'
@@ -456,9 +492,9 @@ export function IntegrationsView() {
                         {src.connectionStatus}
                       </span>
                     </div>
-                    <div className="text-[11px] text-slate-500 flex items-center justify-between">
+                    <div className="text-[13px] text-slate-500 flex items-center justify-between">
                       <span>{src.protocol || 'REST API'} · {src.vendor}</span>
-                      <span className="font-mono tabular-nums">{src.syncSuccessRate}% / {src.avgLatencyMs ?? 120}ms</span>
+                      <span className="tabular-nums">{src.syncSuccessRate}% / {src.avgLatencyMs ?? 120}ms</span>
                     </div>
                   </button>
                 );
@@ -470,15 +506,15 @@ export function IntegrationsView() {
             <div className="xl:col-span-7 bg-white border border-slate-200 rounded-lg p-5 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
                 <div>
-                  <h2 className="text-base font-bold text-slate-900">
+                  <h2 className="text-base font-semibold text-slate-900">
                     {selectedSource.name} · {selectedSource.vendor}
                   </h2>
-                  <p className="text-xs text-slate-500 mt-0.5">{selectedSource.integrationMode}</p>
+                  <p className="text-[13px] text-slate-500 mt-0.5">{selectedSource.integrationMode}</p>
                 </div>
                 <button
                   type="button"
                   onClick={() => void triggerConnectorSync(selectedSource.id)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>校验协议与状态回写</span>
@@ -487,7 +523,7 @@ export function IntegrationsView() {
 
               {/* Honest External Environment Dependency Banner */}
               {!selectedSource.externalEnvReady && selectedSource.requiredEnvVars && selectedSource.requiredEnvVars.length > 0 && (
-                <div className="flex items-start gap-2 bg-amber-50 border border-amber-200 rounded-md p-3 text-xs text-amber-900">
+                <div className="flex items-start gap-2.5 bg-amber-50 rounded-md p-3.5 text-[13px] text-amber-900">
                   <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                   <div>
                     <div className="font-semibold">外部环境依赖标注（严禁伪造外部真实连接成功）</div>
@@ -499,39 +535,39 @@ export function IntegrationsView() {
                 </div>
               )}
 
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
-                <div className="border border-slate-200 rounded p-3">
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-[13px]">
+                <div className="bg-slate-50/90 rounded-md p-3.5">
                   <div className="text-slate-500">同步成功率</div>
-                  <div className="text-lg font-bold font-mono tabular-nums text-emerald-700 mt-0.5">
+                  <div className="text-2xl font-bold tabular-nums text-emerald-700 mt-1">
                     {selectedSource.syncSuccessRate}%
                   </div>
                 </div>
-                <div className="border border-slate-200 rounded p-3">
+                <div className="bg-slate-50/90 rounded-md p-3.5">
                   <div className="text-slate-500">平均耗时</div>
-                  <div className="text-lg font-bold font-mono tabular-nums text-slate-900 mt-0.5">
+                  <div className="text-2xl font-bold tabular-nums text-slate-900 mt-1">
                     {selectedSource.avgLatencyMs ?? 120} ms
                   </div>
                 </div>
-                <div className="border border-slate-200 rounded p-3">
+                <div className="bg-slate-50/90 rounded-md p-3.5">
                   <div className="text-slate-500">累计入站事件</div>
-                  <div className="text-lg font-bold font-mono tabular-nums text-slate-900 mt-0.5">
+                  <div className="text-2xl font-bold tabular-nums text-slate-900 mt-1">
                     {selectedSource.syncedEventCount}
                   </div>
                 </div>
-                <div className="border border-slate-200 rounded p-3">
+                <div className="bg-slate-50/90 rounded-md p-3.5">
                   <div className="text-slate-500">异常失败次数</div>
-                  <div className="text-lg font-bold font-mono tabular-nums text-red-600 mt-0.5">
+                  <div className="text-2xl font-bold tabular-nums text-red-600 mt-1">
                     {selectedSource.failedEventCount}
                   </div>
                 </div>
               </div>
 
               {selectedDiag && (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs bg-slate-50 border border-slate-200 rounded-md p-3">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 text-[13px] bg-slate-50/90 rounded-md p-3.5">
                   <div>
                     <div className="text-slate-500 font-medium">厂商认证与验签机制</div>
-                    <div className="font-mono text-slate-800 mt-0.5 break-all">{selectedDiag.authScheme}</div>
-                    <div className="text-[11px] text-slate-500 mt-1">
+                    <div className="font-mono text-slate-800 mt-1 break-all">{selectedDiag.authScheme}</div>
+                    <div className="text-[13px] text-slate-500 mt-1.5">
                       网络边界：{selectedDiag.isIntranetSystem ? '企业内网系统（支持 CONNECTOR_INTRANET_ALLOWLIST 白名单）' : '公网 SaaS 平台'} · 生产联调状态：
                       <span className={selectedDiag.credentialCheck.productionVerified ? 'text-emerald-700 font-semibold' : 'text-amber-700 font-semibold'}>
                         {selectedDiag.credentialCheck.productionVerified ? '已通过实时联调验证' : '尚未完成生产联调验证'}
@@ -540,14 +576,14 @@ export function IntegrationsView() {
                   </div>
                   <div>
                     <div className="text-slate-500 font-medium">出站地址与内网白名单策略</div>
-                    <div className={`mt-0.5 font-medium ${selectedDiag.urlPolicy.allowed ? 'text-emerald-700' : 'text-amber-700'}`}>
+                    <div className={`mt-1 font-medium ${selectedDiag.urlPolicy.allowed ? 'text-emerald-700' : 'text-amber-700'}`}>
                       {selectedDiag.urlPolicy.reason}
                     </div>
                   </div>
                 </div>
               )}
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[13px]">
                 <div>
                   <label className="block text-slate-600 mb-1 font-medium">接入协议类型</label>
                   <select
@@ -555,7 +591,7 @@ export function IntegrationsView() {
                     onChange={(e) =>
                       void updateConnectorConfig(selectedSource.id, { protocol: e.target.value as ConnectorProtocol })
                     }
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
                   >
                     {PROTOCOLS.map((p) => (
                       <option key={p} value={p}>
@@ -566,23 +602,23 @@ export function IntegrationsView() {
                 </div>
                 <div>
                   <label className="block text-slate-600 mb-1 font-medium">入站 Webhook 端点（支持厂商加密验签）</label>
-                  <div className="px-2.5 py-1.5 border border-slate-200 rounded bg-slate-50 font-mono text-slate-700 truncate">
+                  <div className="px-3 py-2 rounded-md bg-slate-50/90 font-mono text-[13px] text-slate-700 truncate">
                     POST /api/webhooks/{selectedSource.code || selectedSource.id}
                   </div>
                 </div>
               </div>
 
               <div>
-                <div className="text-xs font-semibold text-slate-800 mb-2">最近调用与可观测运行日志</div>
-                <div className="space-y-2 max-h-48 overflow-y-auto">
+                <h3 className="text-base font-semibold text-slate-900 mb-2">最近调用与可观测运行日志</h3>
+                <div className="divide-y divide-slate-100 max-h-56 overflow-y-auto">
                   {selectedSource.recentSyncLogs.map((log) => (
-                    <div key={log.id} className="border border-slate-200 rounded p-2.5 text-xs flex items-start justify-between gap-2">
+                    <div key={log.id} className="py-2.5 first:pt-0 last:pb-0 text-[13px] flex items-start justify-between gap-2">
                       <div>
-                        <span className="font-mono text-slate-400 mr-2">{log.timestamp}</span>
+                        <span className="tabular-nums text-slate-500 mr-2">{log.timestamp}</span>
                         <span className="text-slate-800">{log.message}</span>
                       </div>
                       <span
-                        className={`font-mono shrink-0 font-semibold ${
+                        className={`shrink-0 font-semibold ${
                           log.status === '成功' ? 'text-emerald-700' : log.status === '失败' ? 'text-red-600' : 'text-amber-700'
                         }`}
                       >
@@ -597,217 +633,214 @@ export function IntegrationsView() {
         </div>
       )}
 
-      {/* ================= TAB 2: LOW-CODE VISUAL WORKFLOW DESIGNER ================= */}
+      {/* ================= TAB 2: LOW-CODE VISUAL WORKFLOW DESIGNER (FULL-WIDTH STUDIO) ================= */}
       {tab === 'workflows' && (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-          <div className="xl:col-span-4 space-y-3">
-            <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-              <div className="px-4 py-2.5 bg-slate-50/70 border-b border-slate-200 flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-700">低代码集成流程 ({workflows.length})</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setEditingWf({
-                      id: '',
-                      name: '新建跨系统协同集成流程',
-                      description: '自定义源系统→字段映射→动作→目标系统回写',
-                      status: '草稿',
-                      triggerType: 'webhook',
-                      sourceConnectorId: 'src-yonyou',
-                      targetConnectorId: 'src-dingtalk',
-                      version: 1,
-                      updatedAt: '',
-                      createdBy: '',
-                      nodes: [
-                        { id: 'n-new-1', type: 'trigger', label: 'Webhook 触发器', config: { eventType: 'custom.event' } },
-                        { id: 'n-new-2', type: 'mapping', label: '字段映射与校验', config: { useConnectorMapping: true } },
-                        {
-                          id: 'n-new-3',
-                          type: 'condition',
-                          label: '优先级条件判断',
-                          config: { field: 'priority', operator: 'in', value: ['P0', 'P1'] },
-                        },
-                        { id: 'n-new-4', type: 'action', label: '写入统一收件箱', config: { actionType: 'create_signal' } },
-                        {
-                          id: 'n-new-5',
-                          type: 'target',
-                          label: '目标系统状态回写',
-                          config: { connectorId: 'src-dingtalk', writebackStatus: '已同步' },
-                        },
-                        {
-                          id: 'n-new-6',
-                          type: 'exception',
-                          label: '失败自动回滚补偿',
-                          config: { maxRetries: 2, compensationAction: 'rollback_all' },
-                        },
-                      ],
-                      edges: [
-                        { id: 'e-new-1', source: 'n-new-1', target: 'n-new-2', branch: 'default' },
-                        { id: 'e-new-2', source: 'n-new-2', target: 'n-new-3', branch: 'default' },
-                        { id: 'e-new-3', source: 'n-new-3', target: 'n-new-4', branch: 'true', label: '高优执行' },
-                        { id: 'e-new-4', source: 'n-new-4', target: 'n-new-5', branch: 'default' },
-                        { id: 'e-new-5', source: 'n-new-5', target: 'n-new-6', branch: 'on_error', label: '失败补偿' },
-                      ],
-                    })
-                  }
-                  className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 hover:underline"
-                >
-                  <Plus className="w-3 h-3" /> 新建流程
-                </button>
-              </div>
-              <div className="divide-y divide-slate-100">
-                {workflows.map((wf) => (
-                  <button
-                    key={wf.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedWfId(wf.id);
-                      setEditingWf(null);
-                    }}
-                    className={`w-full text-left px-4 py-3 text-xs ${
-                      currentWf?.id === wf.id ? 'bg-blue-50/60' : 'hover:bg-slate-50'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between mb-1">
-                      <span className="font-mono text-slate-500">{wf.id} · v{wf.version}</span>
-                      <span
-                        className={
-                          wf.status === '已发布'
-                            ? 'text-emerald-700 font-semibold'
-                            : wf.status === '已暂停'
-                              ? 'text-slate-600 font-semibold'
-                              : 'text-amber-700'
-                        }
-                      >
-                        {wf.status}
-                      </span>
-                    </div>
-                    <div className="font-bold text-slate-900">{wf.name}</div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">
-                      {wf.nodes.length} 个节点 · {(wf.edges || []).length} 条连线
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Recent Workflow Runs */}
-            <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-2.5">
-              <div className="text-xs font-bold text-slate-900">流程运行日志与人工审批 ({workflowRuns.length})</div>
-              {workflowRuns.length === 0 ? (
-                <div className="text-xs text-slate-400">尚未运行流程，请在右侧点击「运行流程」测试</div>
+        <div className="space-y-4">
+          {/* Compact Top Workflow Switcher Bar (frees 100% horizontal width for the visual canvas) */}
+          <div className="bg-white border border-slate-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="text-[13px] font-semibold text-slate-700 whitespace-nowrap tabular-nums">
+                集成流程 ({workflows.length})：
+              </span>
+              {workflows.length === 0 ? (
+                <span className="text-[13px] text-slate-500">
+                  {editingWf ? '正在编辑新建草稿流程' : '暂无已保存流程，可点击右侧「新建流程」开始编排'}
+                </span>
               ) : (
-                <div className="space-y-2.5 max-h-[420px] overflow-y-auto">
-                  {workflowRuns.map((r) => (
-                    <div key={r.id} className="border border-slate-200 rounded p-2.5 text-xs space-y-1.5">
-                      <div className="flex items-center justify-between font-mono text-[11px]">
-                        <span className="font-semibold text-slate-800">{r.id}</span>
-                        <span
-                          className={
-                            r.status === '成功'
-                              ? 'text-emerald-700 font-semibold'
-                              : r.status === '等待审批'
-                                ? 'text-blue-700 font-semibold'
-                                : r.status === '已补偿'
-                                  ? 'text-amber-700 font-semibold'
-                                  : 'text-red-600 font-semibold'
-                          }
-                        >
-                          {r.status} ({r.durationMs}ms)
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {workflows.map((wf) => {
+                    const isActive = currentWf?.id === wf.id;
+                    return (
+                      <button
+                        key={wf.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedWfId(wf.id);
+                          setEditingWf(null);
+                        }}
+                        className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-md border text-[13px] transition-colors ${
+                          isActive
+                            ? 'bg-blue-50/90 border-blue-600 text-blue-900 font-semibold'
+                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span className="truncate max-w-[220px]">{wf.name}</span>
+                        <span className="tabular-nums text-[12px] text-slate-500">
+                          v{wf.version} · {wf.nodes.length}节点
                         </span>
-                      </div>
-                      <div className="text-[11px] text-slate-600 leading-relaxed">
-                        {r.nodeLogs.map((nl) => `${nl.nodeLabel}[${nl.status}]`).join(' → ')}
-                      </div>
-                      {r.errorMessage && (
-                        <div className="text-[11px] text-red-600 bg-red-50/70 border border-red-100 rounded px-2 py-1">
-                          异常：{r.errorMessage}
-                        </div>
-                      )}
-                      {r.compensationSummary && (
-                        <div className="text-[11px] text-amber-800 bg-amber-50/70 border border-amber-200 rounded px-2 py-1">
-                          补偿执行：{r.compensationSummary}
-                        </div>
-                      )}
-                      {r.status === '等待审批' && (
-                        <div className="flex items-center gap-2 pt-1">
-                          <button
-                            type="button"
-                            onClick={() => void decideWorkflowApproval(r.id, true, '控制台复核批准继续执行')}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-white bg-emerald-600 hover:bg-emerald-700 rounded"
-                          >
-                            <CheckCircle2 className="w-3 h-3" /> 批准并继续
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void decideWorkflowApproval(r.id, false, '控制台人工复核驳回')}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded"
-                          >
-                            <XCircle className="w-3 h-3" /> 驳回
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  ))}
+                        <span
+                          className={`text-[12px] font-medium ${
+                            wf.status === '已发布'
+                              ? 'text-emerald-700'
+                              : wf.status === '已暂停'
+                                ? 'text-slate-500'
+                                : 'text-amber-700'
+                          }`}
+                        >
+                          {wf.status}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                const defaultSrc =
+                  connectorOptions.find((c) => c.id === 'src-yonyou')?.id ||
+                  connectorOptions[0]?.id ||
+                  'src-yonyou';
+                const defaultTgt =
+                  connectorOptions.find((c) => c.id === 'src-dingtalk')?.id ||
+                  connectorOptions[1]?.id ||
+                  connectorOptions[0]?.id ||
+                  'src-dingtalk';
+                setEditingWf({
+                  id: '',
+                  name: '新建跨系统协同集成流程',
+                  description: '自定义源系统→字段映射→动作→目标系统回写',
+                  status: '草稿',
+                  triggerType: 'webhook',
+                  sourceConnectorId: defaultSrc,
+                  targetConnectorId: defaultTgt,
+                  version: 1,
+                  updatedAt: '',
+                  createdBy: '',
+                  nodes: [
+                    { id: 'n-new-1', type: 'trigger', label: 'Webhook 触发器', config: { eventType: 'custom.event' } },
+                    { id: 'n-new-2', type: 'mapping', label: '字段映射与校验', config: { useConnectorMapping: true } },
+                    {
+                      id: 'n-new-3',
+                      type: 'condition',
+                      label: '优先级条件判断',
+                      config: { field: 'priority', operator: 'in', value: ['P0', 'P1'] },
+                    },
+                    { id: 'n-new-4', type: 'action', label: '写入统一收件箱', config: { actionType: 'create_signal' } },
+                    {
+                      id: 'n-new-5',
+                      type: 'target',
+                      label: '目标系统状态回写',
+                      config: { connectorId: defaultTgt, writebackStatus: '已同步' },
+                    },
+                    {
+                      id: 'n-new-6',
+                      type: 'exception',
+                      label: '失败自动回滚补偿',
+                      config: { maxRetries: 2, compensationAction: 'rollback_all' },
+                    },
+                  ],
+                  edges: [
+                    { id: 'e-new-1', source: 'n-new-1', target: 'n-new-2', branch: 'default' },
+                    { id: 'e-new-2', source: 'n-new-2', target: 'n-new-3', branch: 'default' },
+                    { id: 'e-new-3', source: 'n-new-3', target: 'n-new-4', branch: 'true', label: '高优执行' },
+                    { id: 'e-new-4', source: 'n-new-4', target: 'n-new-5', branch: 'default' },
+                    { id: 'e-new-5', source: 'n-new-5', target: 'n-new-6', branch: 'on_error', label: '失败补偿' },
+                  ],
+                });
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" /> 新建流程
+            </button>
           </div>
 
+          {!canManageWorkflow && (
+            <div className="bg-amber-50 border border-amber-200 rounded-md px-4 py-2.5 text-[13px] text-amber-900">
+              当前角色仅具备画布预览权限；保存、发布或运行低代码集成流程需具备 <code>workflow:manage</code> 权限（如系统集成管理员或企业高管）。
+            </div>
+          )}
+
           {currentWf && (
-            <div className="xl:col-span-8 bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-              <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
-                <div className="flex-1 min-w-[240px] space-y-1.5">
+            <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+              {/* Workflow Metadata & Actions Header */}
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-slate-100">
+                <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[280px]">
                   <input
                     value={currentWf.name}
                     onChange={(e) => {
                       const wf = ensureEditCopy();
                       if (wf) setEditingWf({ ...wf, name: e.target.value });
                     }}
-                    className="w-full text-sm font-bold text-slate-900 border border-slate-200 rounded px-2.5 py-1"
+                    placeholder="输入集成流程名称"
+                    className="flex-1 min-w-[240px] max-w-[420px] text-base font-semibold text-slate-900 border border-slate-300 rounded-md px-3 py-1.5 focus:border-blue-700 focus:outline-none"
                   />
-                  <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
-                    <span>
-                      源系统：
-                      <select
-                        value={currentWf.sourceConnectorId}
-                        onChange={(e) => {
-                          const wf = ensureEditCopy();
-                          if (wf) setEditingWf({ ...wf, sourceConnectorId: e.target.value });
-                        }}
-                        className="ml-1 border border-slate-200 rounded px-1.5 py-0.5 bg-white"
-                      >
-                        {sources.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.name}
-                          </option>
-                        ))}
-                      </select>
-                    </span>
-                    <span>
-                      目标系统：
-                      <select
-                        value={currentWf.targetConnectorId}
-                        onChange={(e) => {
-                          const wf = ensureEditCopy();
-                          if (wf) setEditingWf({ ...wf, targetConnectorId: e.target.value });
-                        }}
-                        className="ml-1 border border-slate-200 rounded px-1.5 py-0.5 bg-white"
-                      >
-                        {sources.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.name}
-                          </option>
-                        ))}
-                      </select>
-                    </span>
-                  </div>
+                  <label className="inline-flex items-center gap-1.5 text-[13px] text-slate-600 whitespace-nowrap">
+                    <span className="font-medium text-slate-700">源系统：</span>
+                    <select
+                      value={currentWf.sourceConnectorId}
+                      onChange={(e) => {
+                        const wf = ensureEditCopy();
+                        if (wf) setEditingWf({ ...wf, sourceConnectorId: e.target.value });
+                      }}
+                      className="min-w-[168px] border border-slate-300 rounded-md px-2.5 py-1.5 bg-white text-[13px] text-slate-900 focus:border-blue-700 focus:outline-none"
+                    >
+                      {!connectorOptions.some((s) => s.id === currentWf.sourceConnectorId) &&
+                        currentWf.sourceConnectorId && (
+                          <option value={currentWf.sourceConnectorId}>{currentWf.sourceConnectorId}</option>
+                        )}
+                      {connectorOptions.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name} · {s.protocol || 'REST API'}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-[13px] text-slate-600 whitespace-nowrap">
+                    <span className="font-medium text-slate-700">目标系统：</span>
+                    <select
+                      value={currentWf.targetConnectorId}
+                      onChange={(e) => {
+                        const wf = ensureEditCopy();
+                        if (wf) setEditingWf({ ...wf, targetConnectorId: e.target.value });
+                      }}
+                      className="min-w-[168px] border border-slate-300 rounded-md px-2.5 py-1.5 bg-white text-[13px] text-slate-900 focus:border-blue-700 focus:outline-none"
+                    >
+                      {!connectorOptions.some((s) => s.id === currentWf.targetConnectorId) &&
+                        currentWf.targetConnectorId && (
+                          <option value={currentWf.targetConnectorId}>{currentWf.targetConnectorId}</option>
+                        )}
+                      {connectorOptions.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name} · {s.protocol || 'REST API'}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <div className="inline-flex bg-slate-100 rounded-md p-0.5 text-[13px]">
+                    <button
+                      type="button"
+                      onClick={() => setDesignerViewMode('canvas')}
+                      className={`px-3 py-1 rounded transition-colors whitespace-nowrap ${
+                        designerViewMode === 'canvas'
+                          ? 'bg-white text-blue-700 font-semibold shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      可视化拖拽画布
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDesignerViewMode('list')}
+                      className={`px-3 py-1 rounded transition-colors whitespace-nowrap ${
+                        designerViewMode === 'list'
+                          ? 'bg-white text-blue-700 font-semibold shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      表单列表视图
+                    </button>
+                  </div>
+
                   <button
                     type="button"
                     onClick={() => void handleSaveWf()}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-md"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[13px] font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
                   >
                     <Save className="w-3.5 h-3.5" /> 保存
                   </button>
@@ -819,7 +852,7 @@ export function IntegrationsView() {
                           ? resumeWorkflow(currentWf.id)
                           : publishWorkflow(currentWf.id))
                       }
-                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-700 rounded-md"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[13px] font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors whitespace-nowrap"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
                       {currentWf.status === '已暂停' ? '恢复发布' : '发布上线'}
@@ -829,7 +862,7 @@ export function IntegrationsView() {
                     <button
                       type="button"
                       onClick={() => void pauseWorkflow(currentWf.id)}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-md"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[13px] font-medium text-amber-800 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-md transition-colors whitespace-nowrap"
                     >
                       <PauseCircle className="w-3.5 h-3.5" /> 暂停流程
                     </button>
@@ -837,23 +870,31 @@ export function IntegrationsView() {
                 </div>
               </div>
 
-              {/* Visual Node Canvas with Per-Node Parameter Editor */}
-              <div className="space-y-2">
-                <div className="text-xs font-semibold text-slate-700">
+              {designerViewMode === 'canvas' ? (
+                <WorkflowCanvas
+                  workflow={currentWf}
+                  connectors={connectorOptions}
+                  onChange={(nextWf) => setEditingWf(nextWf)}
+                />
+              ) : (
+                <>
+              {/* Visual Node List with Per-Node Parameter Editor */}
+              <div className="space-y-2.5">
+                <div className="text-[13px] font-semibold text-slate-800">
                   编排节点与参数配置（严格按统一节点类型校验）
                 </div>
                 {currentWf.nodes.map((node, idx) => (
                   <div
                     key={node.id}
-                    className="border border-slate-200 rounded-md p-3 space-y-2 bg-slate-50/40"
+                    className="rounded-md p-3.5 space-y-2.5 bg-slate-50/90"
                   >
                     <div className="flex items-center justify-between gap-3">
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="font-mono text-[11px] text-slate-400">{node.id}</span>
-                        <span className="text-[11px] font-mono font-semibold text-indigo-700 shrink-0">
+                        <span className="tabular-nums text-[13px] text-slate-500">{node.id}</span>
+                        <span className="text-[13px] font-semibold text-blue-700 shrink-0">
                           [{NODE_TYPE_LABELS[node.type]}]
                         </span>
-                        <span className="text-xs font-semibold text-slate-900 truncate">{node.label}</span>
+                        <span className="text-sm font-semibold text-slate-900 truncate">{node.label}</span>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
                         <button
@@ -875,7 +916,7 @@ export function IntegrationsView() {
                         <button
                           type="button"
                           onClick={() => handleRemoveNode(idx)}
-                          className="p-1 text-slate-400 hover:text-red-600"
+                          className="p-1 text-slate-500 hover:text-red-600"
                           title="删除节点"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -885,17 +926,17 @@ export function IntegrationsView() {
 
                     {/* Type-specific structured config editors */}
                     {node.type === 'condition' && (
-                      <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px] pt-1">
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[13px] pt-1">
                         <input
                           value={String(node.config.field || '')}
                           onChange={(e) => handleUpdateNodeConfig(node.id, { field: e.target.value })}
                           placeholder="字段名 (如 priority)"
-                          className="border border-slate-200 rounded px-2 py-1 bg-white font-mono"
+                          className="border border-slate-300 rounded-md px-2.5 py-1.5 bg-white font-mono"
                         />
                         <select
                           value={String(node.config.operator || 'eq')}
                           onChange={(e) => handleUpdateNodeConfig(node.id, { operator: e.target.value })}
-                          className="border border-slate-200 rounded px-2 py-1 bg-white font-mono"
+                          className="border border-slate-300 rounded-md px-2.5 py-1.5 bg-white font-mono"
                         >
                           {['eq', 'neq', 'in', 'not_in', 'gt', 'gte', 'lt', 'lte', 'contains', 'exists'].map((op) => (
                             <option key={op} value={op}>
@@ -919,34 +960,34 @@ export function IntegrationsView() {
                             handleUpdateNodeConfig(node.id, { value: parsedVal });
                           }}
                           placeholder="比较值 (in 用逗号分隔)"
-                          className="border border-slate-200 rounded px-2 py-1 bg-white font-mono"
+                          className="border border-slate-300 rounded-md px-2.5 py-1.5 bg-white font-mono"
                         />
                       </div>
                     )}
 
                     {node.type === 'approval' && (
-                      <div className="flex flex-wrap items-center gap-2 text-[11px] pt-1">
-                        <span className="text-slate-500">审批要求角色：</span>
+                      <div className="flex flex-wrap items-center gap-2 text-[13px] pt-1">
+                        <span className="text-slate-600">审批要求角色：</span>
                         <select
                           value={String(node.config.approverRole || 'DEPT_LEAD')}
                           onChange={(e) => handleUpdateNodeConfig(node.id, { approverRole: e.target.value })}
-                          className="border border-slate-200 rounded px-2 py-1 bg-white font-mono"
+                          className="border border-slate-300 rounded-md px-2.5 py-1.5 bg-white font-mono"
                         >
                           <option value="DEPT_LEAD">DEPT_LEAD (部门负责人)</option>
                           <option value="EXECUTIVE">EXECUTIVE (企业管理者)</option>
                           <option value="INTEGRATION_ADMIN">INTEGRATION_ADMIN (集成管理员)</option>
                         </select>
-                        <span className="text-slate-400">运行至此节点将挂起并生成真实审批单</span>
+                        <span className="text-slate-500">运行至此节点将挂起并生成真实审批单</span>
                       </div>
                     )}
 
                     {node.type === 'action' && (
-                      <div className="flex flex-wrap items-center gap-2 text-[11px] pt-1">
-                        <span className="text-slate-500">执行动作：</span>
+                      <div className="flex flex-wrap items-center gap-2 text-[13px] pt-1">
+                        <span className="text-slate-600">执行动作：</span>
                         <select
                           value={String(node.config.actionType || 'create_signal')}
                           onChange={(e) => handleUpdateNodeConfig(node.id, { actionType: e.target.value })}
-                          className="border border-slate-200 rounded px-2 py-1 bg-white font-mono"
+                          className="border border-slate-300 rounded-md px-2.5 py-1.5 bg-white font-mono"
                         >
                           <option value="create_signal">create_signal (写入收件箱信号)</option>
                           <option value="send_message">send_message (调用连接器发消息)</option>
@@ -956,8 +997,8 @@ export function IntegrationsView() {
                     )}
 
                     {node.type === 'exception' && (
-                      <div className="flex flex-wrap items-center gap-3 text-[11px] pt-1">
-                        <label className="flex items-center gap-1 text-slate-600">
+                      <div className="flex flex-wrap items-center gap-3 text-[13px] pt-1">
+                        <label className="flex items-center gap-1.5 text-slate-600">
                           最大重试:
                           <input
                             type="number"
@@ -965,15 +1006,15 @@ export function IntegrationsView() {
                             max={5}
                             value={Number(node.config.maxRetries ?? 2)}
                             onChange={(e) => handleUpdateNodeConfig(node.id, { maxRetries: Number(e.target.value) })}
-                            className="w-14 border border-slate-200 rounded px-1.5 py-0.5 bg-white font-mono"
+                            className="w-16 border border-slate-300 rounded-md px-2 py-1 bg-white tabular-nums"
                           />
                         </label>
-                        <label className="flex items-center gap-1 text-slate-600">
+                        <label className="flex items-center gap-1.5 text-slate-600">
                           真实补偿动作:
                           <select
                             value={String(node.config.compensationAction || 'rollback_all')}
                             onChange={(e) => handleUpdateNodeConfig(node.id, { compensationAction: e.target.value })}
-                            className="border border-slate-200 rounded px-2 py-0.5 bg-white font-mono"
+                            className="border border-slate-300 rounded-md px-2.5 py-1 bg-white font-mono"
                           >
                             <option value="rollback_all">rollback_all (回滚信号+记补偿事务)</option>
                             <option value="rollback_signal">rollback_signal (回滚本流程新建信号)</option>
@@ -983,17 +1024,34 @@ export function IntegrationsView() {
                       </div>
                     )}
 
+                    {node.type === 'source' && (
+                      <div className="flex flex-wrap items-center gap-2 text-[13px] pt-1">
+                        <span className="text-slate-600">源连接器：</span>
+                        <select
+                          value={String(node.config.connectorId || currentWf.sourceConnectorId)}
+                          onChange={(e) => handleUpdateNodeConfig(node.id, { connectorId: e.target.value })}
+                          className="border border-slate-300 rounded-md px-2.5 py-1 bg-white"
+                        >
+                          {connectorOptions.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name} · {s.protocol || 'REST API'}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
                     {node.type === 'target' && (
-                      <div className="flex flex-wrap items-center gap-2 text-[11px] pt-1">
-                        <span className="text-slate-500">目标连接器：</span>
+                      <div className="flex flex-wrap items-center gap-2 text-[13px] pt-1">
+                        <span className="text-slate-600">目标连接器：</span>
                         <select
                           value={String(node.config.connectorId || currentWf.targetConnectorId)}
                           onChange={(e) => handleUpdateNodeConfig(node.id, { connectorId: e.target.value })}
-                          className="border border-slate-200 rounded px-2 py-0.5 bg-white"
+                          className="border border-slate-300 rounded-md px-2.5 py-1 bg-white"
                         >
-                          {sources.map((s) => (
+                          {connectorOptions.map((s) => (
                             <option key={s.id} value={s.id}>
-                              {s.name}
+                              {s.name} · {s.protocol || 'REST API'}
                             </option>
                           ))}
                         </select>
@@ -1001,7 +1059,7 @@ export function IntegrationsView() {
                           value={String(node.config.writebackStatus || '已同步')}
                           onChange={(e) => handleUpdateNodeConfig(node.id, { writebackStatus: e.target.value })}
                           placeholder="回写状态值"
-                          className="border border-slate-200 rounded px-2 py-0.5 bg-white"
+                          className="border border-slate-300 rounded-md px-2.5 py-1 bg-white"
                         />
                       </div>
                     )}
@@ -1014,7 +1072,7 @@ export function IntegrationsView() {
                 <select
                   value={newNodeType}
                   onChange={(e) => setNewNodeType(e.target.value as WorkflowNodeType)}
-                  className="text-xs border border-slate-300 rounded px-2 py-1.5 bg-white"
+                  className="text-[13px] border border-slate-300 rounded-md px-2.5 py-2 bg-white"
                 >
                   {WORKFLOW_NODE_TYPES.map((k) => (
                     <option key={k} value={k}>
@@ -1026,12 +1084,12 @@ export function IntegrationsView() {
                   value={newNodeLabel}
                   onChange={(e) => setNewNodeLabel(e.target.value)}
                   placeholder="输入新节点名称..."
-                  className="flex-1 min-w-[160px] text-xs border border-slate-300 rounded px-2.5 py-1.5"
+                  className="flex-1 min-w-[160px] text-sm border border-slate-300 rounded-md px-3 py-2"
                 />
                 <button
                   type="button"
                   onClick={handleAddNode}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded"
+                  className="inline-flex items-center gap-1 px-3.5 py-2 text-[13px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors"
                 >
                   <Plus className="w-3.5 h-3.5" /> 追加节点
                 </button>
@@ -1039,7 +1097,7 @@ export function IntegrationsView() {
 
               {/* Explicit Edge & Branch Relationship Editor */}
               <div className="border-t border-slate-200 pt-4 space-y-2.5">
-                <div className="text-xs font-semibold text-slate-800">
+                <div className="text-[13px] font-semibold text-slate-800 tabular-nums">
                   节点关系与分支连线定义 ({(currentWf.edges || []).length} 条边)
                 </div>
                 <div className="space-y-1.5">
@@ -1049,14 +1107,14 @@ export function IntegrationsView() {
                     return (
                       <div
                         key={edge.id}
-                        className="flex items-center justify-between gap-2 text-xs border border-slate-200 rounded px-3 py-1.5 bg-white"
+                        className="flex items-center justify-between gap-2 text-[13px] rounded-md px-3 py-2 bg-slate-50/90"
                       >
-                        <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-semibold text-slate-800">
                             {srcNode?.label || edge.source}
                           </span>
-                          <span className="text-indigo-700 font-semibold">
-                            —[{edge.branch}{edge.label ? `: ${edge.label}` : ''}]→
+                          <span className="font-mono text-blue-700 font-semibold">
+                            -[{edge.branch}{edge.label ? `: ${edge.label}` : ''}]→
                           </span>
                           <span className="font-semibold text-slate-800">
                             {tgtNode?.label || edge.target}
@@ -1065,7 +1123,7 @@ export function IntegrationsView() {
                         <button
                           type="button"
                           onClick={() => handleRemoveEdge(edge.id)}
-                          className="text-slate-400 hover:text-red-600 p-0.5"
+                          className="text-slate-500 hover:text-red-600 p-0.5"
                           title="删除连线"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -1074,11 +1132,11 @@ export function IntegrationsView() {
                     );
                   })}
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-4 gap-2 text-xs">
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-2 text-[13px]">
                   <select
                     value={newEdgeSource}
                     onChange={(e) => setNewEdgeSource(e.target.value)}
-                    className="border border-slate-300 rounded px-2 py-1.5 bg-white"
+                    className="border border-slate-300 rounded-md px-2.5 py-2 bg-white"
                   >
                     <option value="">选择起点节点...</option>
                     {currentWf.nodes.map((n) => (
@@ -1090,7 +1148,7 @@ export function IntegrationsView() {
                   <select
                     value={newEdgeBranch}
                     onChange={(e) => setNewEdgeBranch(e.target.value as WorkflowEdgeBranch)}
-                    className="border border-slate-300 rounded px-2 py-1.5 bg-white"
+                    className="border border-slate-300 rounded-md px-2.5 py-2 bg-white"
                   >
                     {(Object.keys(BRANCH_LABELS) as WorkflowEdgeBranch[]).map((b) => (
                       <option key={b} value={b}>
@@ -1101,7 +1159,7 @@ export function IntegrationsView() {
                   <select
                     value={newEdgeTarget}
                     onChange={(e) => setNewEdgeTarget(e.target.value)}
-                    className="border border-slate-300 rounded px-2 py-1.5 bg-white"
+                    className="border border-slate-300 rounded-md px-2.5 py-2 bg-white"
                   >
                     <option value="">选择终点节点...</option>
                     {currentWf.nodes.map((n) => (
@@ -1113,59 +1171,135 @@ export function IntegrationsView() {
                   <button
                     type="button"
                     onClick={handleAddEdge}
-                    className="inline-flex items-center justify-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded"
+                    className="inline-flex items-center justify-center gap-1 px-3 py-2 text-[13px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors"
                   >
                     <Plus className="w-3.5 h-3.5" /> 添加连线
                   </button>
                 </div>
               </div>
+                </>
+              )}
 
-              {/* Execute Workflow Test Bench */}
-              {currentWf.id && (
-                <div className="border-t border-slate-200 pt-4 space-y-2.5">
-                  <div className="text-xs font-semibold text-slate-800">
-                    流程在线试运行与异常补偿验证（外部连接器返回 delivered=false 时将如实判定失败或触发补偿）
-                  </div>
-                  <textarea
-                    rows={4}
-                    value={wfTestPayload}
-                    onChange={(e) => setWfTestPayload(e.target.value)}
-                    className="w-full font-mono text-xs border border-slate-300 rounded p-2.5 bg-slate-50"
-                  />
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      disabled={currentWf.status === '已暂停'}
-                      onClick={() => {
-                        try {
-                          void runWorkflow(currentWf.id, JSON.parse(wfTestPayload), false);
-                        } catch {
-                          // handled
-                        }
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 rounded-md"
-                    >
-                      <Play className="w-3.5 h-3.5" /> 运行流程
-                    </button>
-                    <button
-                      type="button"
-                      disabled={currentWf.status === '已暂停'}
-                      onClick={() => {
-                        try {
-                          void runWorkflow(currentWf.id, JSON.parse(wfTestPayload), true);
-                        } catch {
-                          // handled
-                        }
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-300 hover:bg-amber-100 disabled:opacity-50 rounded-md"
-                    >
-                      <ShieldAlert className="w-3.5 h-3.5" /> 模拟目标故障并验证真实回滚补偿
-                    </button>
-                  </div>
+            </div>
+          )}
+
+          {/* Bottom 2-Column Workspace: Online Test Bench + Run Logs & Human Approvals */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            <div className="lg:col-span-5 bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+              <div className="text-base font-semibold text-slate-900">流程在线试运行与异常补偿验证</div>
+              <p className="text-[13px] text-slate-500">
+                外部连接器返回 delivered=false 时将如实判定失败或触发补偿，绝不伪造成功。
+              </p>
+              <textarea
+                rows={5}
+                value={wfTestPayload}
+                onChange={(e) => setWfTestPayload(e.target.value)}
+                className="w-full font-mono text-[13px] border border-slate-300 rounded-md p-3 bg-slate-50"
+              />
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={!currentWf?.id || currentWf.status === '已暂停'}
+                  onClick={() => {
+                    if (!currentWf?.id) return;
+                    try {
+                      void runWorkflow(currentWf.id, JSON.parse(wfTestPayload), false);
+                    } catch {
+                      // handled
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-md transition-colors"
+                >
+                  <Play className="w-3.5 h-3.5" /> 运行流程
+                </button>
+                <button
+                  type="button"
+                  disabled={!currentWf?.id || currentWf.status === '已暂停'}
+                  onClick={() => {
+                    if (!currentWf?.id) return;
+                    try {
+                      void runWorkflow(currentWf.id, JSON.parse(wfTestPayload), true);
+                    } catch {
+                      // handled
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-medium text-amber-800 bg-amber-50 border border-amber-300 hover:bg-amber-100 disabled:opacity-50 rounded-md transition-colors"
+                >
+                  <ShieldAlert className="w-3.5 h-3.5" /> 模拟目标故障并验证真实回滚补偿
+                </button>
+              </div>
+              {currentWf && !currentWf.id && (
+                <div className="text-[12px] text-slate-500">
+                  请先点击上方「保存」持久化当前草稿流程，再触发试运行。
                 </div>
               )}
             </div>
-          )}
+
+            <div className="lg:col-span-7 bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+              <h3 className="text-base font-semibold text-slate-900 tabular-nums">
+                流程运行日志与人工审批 ({workflowRuns.length})
+              </h3>
+              {workflowRuns.length === 0 ? (
+                <div className="text-[13px] text-slate-500 py-6 text-center bg-slate-50/70 rounded-md">
+                  尚未运行流程，请在左侧输入测试报文并点击「运行流程」验证。
+                </div>
+              ) : (
+                <div className="space-y-2.5 max-h-[320px] overflow-y-auto">
+                  {workflowRuns.map((r) => (
+                    <div key={r.id} className="bg-slate-50/90 rounded-md p-3 text-[13px] space-y-1.5">
+                      <div className="flex items-center justify-between tabular-nums">
+                        <span className="font-semibold text-slate-800">{r.id}</span>
+                        <span
+                          className={
+                            r.status === '成功'
+                              ? 'text-emerald-700 font-semibold'
+                              : r.status === '等待审批'
+                                ? 'text-blue-700 font-semibold'
+                                : r.status === '已补偿'
+                                  ? 'text-amber-700 font-semibold'
+                                  : 'text-red-600 font-semibold'
+                          }
+                        >
+                          {r.status} ({r.durationMs}ms)
+                        </span>
+                      </div>
+                      <div className="text-[13px] text-slate-600 leading-relaxed">
+                        {r.nodeLogs.map((nl) => `${nl.nodeLabel}[${nl.status}]`).join(' → ')}
+                      </div>
+                      {r.errorMessage && (
+                        <div className="text-[13px] text-red-700 bg-red-50/80 rounded px-2.5 py-1.5">
+                          异常：{r.errorMessage}
+                        </div>
+                      )}
+                      {r.compensationSummary && (
+                        <div className="text-[13px] text-amber-800 bg-amber-50/80 rounded px-2.5 py-1.5">
+                          补偿执行：{r.compensationSummary}
+                        </div>
+                      )}
+                      {r.status === '等待审批' && (
+                        <div className="flex items-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => void decideWorkflowApproval(r.id, true, '控制台复核批准继续执行')}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" /> 批准并继续
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void decideWorkflowApproval(r.id, false, '控制台人工复核驳回')}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-md transition-colors"
+                          >
+                            <XCircle className="w-3.5 h-3.5" /> 驳回
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
@@ -1174,15 +1308,15 @@ export function IntegrationsView() {
         <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-sm font-bold text-slate-900">数据映射与转换引擎测试台</h2>
-              <p className="text-xs text-slate-500">
+              <h2 className="text-base font-semibold text-slate-900">数据映射与转换引擎测试台</h2>
+              <p className="text-[13px] text-slate-500 mt-0.5">
                 支持源字段路径提取、类型转换、默认值、必填校验、枚举映射与异常处理，并可一键以真实 Webhook 写入收件箱
               </p>
             </div>
             <select
               value={selectedSource.id}
               onChange={(e) => setSelectedSourceId(e.target.value)}
-              className="text-xs border border-slate-300 rounded px-2.5 py-1.5 bg-white font-medium"
+              className="text-[13px] border border-slate-300 rounded-md px-3 py-2 bg-white font-medium"
             >
               {sources.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -1192,29 +1326,29 @@ export function IntegrationsView() {
             </select>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left border border-slate-200">
+          <div className="overflow-x-auto rounded-md border border-slate-200">
+            <table className="w-full text-[13px] text-left">
               <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
                 <tr>
-                  <th className="px-3 py-2">源字段路径</th>
-                  <th className="px-3 py-2">目标内部字段</th>
-                  <th className="px-3 py-2">目标类型</th>
-                  <th className="px-3 py-2">必填 / 默认值</th>
-                  <th className="px-3 py-2">转换与枚举规则</th>
+                  <th className="px-3.5 py-2.5 font-medium">源字段路径</th>
+                  <th className="px-3.5 py-2.5 font-medium">目标内部字段</th>
+                  <th className="px-3.5 py-2.5 font-medium">目标类型</th>
+                  <th className="px-3.5 py-2.5 font-medium">必填 / 默认值</th>
+                  <th className="px-3.5 py-2.5 font-medium">转换与枚举规则</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 font-mono">
+              <tbody className="divide-y divide-slate-100">
                 {selectedSource.fieldMappings.map((m, idx) => (
                   <tr key={idx}>
-                    <td className="px-3 py-2 text-slate-800">{m.externalField}</td>
-                    <td className="px-3 py-2 text-blue-700">{m.internalField}</td>
-                    <td className="px-3 py-2 text-slate-500">{m.targetType || m.externalType}</td>
-                    <td className="px-3 py-2 text-slate-600">
+                    <td className="px-3.5 py-2.5 font-mono text-slate-800">{m.externalField}</td>
+                    <td className="px-3.5 py-2.5 font-mono text-blue-700">{m.internalField}</td>
+                    <td className="px-3.5 py-2.5 font-mono text-slate-500">{m.targetType || m.externalType}</td>
+                    <td className="px-3.5 py-2.5 text-slate-600">
                       {m.required ? '必填' : '可选'} {m.defaultValue ? `/ 默认: ${m.defaultValue}` : ''}
                     </td>
-                    <td className="px-3 py-2 font-sans text-slate-600">
+                    <td className="px-3.5 py-2.5 text-slate-600">
                       {m.transformRule}
-                      {m.enumMap ? ` (${JSON.stringify(m.enumMap)})` : ''}
+                      {m.enumMap ? <span className="font-mono ml-1">({JSON.stringify(m.enumMap)})</span> : ''}
                     </td>
                   </tr>
                 ))}
@@ -1223,52 +1357,52 @@ export function IntegrationsView() {
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div className="space-y-2">
-              <label className="block text-xs font-semibold text-slate-700">输入原始 JSON 报文</label>
+            <div className="space-y-2.5">
+              <label className="block text-[13px] font-semibold text-slate-700">输入原始 JSON 报文</label>
               <textarea
                 rows={7}
                 value={samplePayload}
                 onChange={(e) => setSamplePayload(e.target.value)}
-                className="w-full font-mono text-xs border border-slate-300 rounded p-3 bg-slate-50"
+                className="w-full font-mono text-[13px] border border-slate-300 rounded-md p-3 bg-slate-50"
               />
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => void handleRunMappingTest()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-md"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors"
                 >
                   <Play className="w-3.5 h-3.5" /> 执行映射校验
                 </button>
                 <button
                   type="button"
                   onClick={() => void handleTriggerWebhookIngest()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
                 >
                   <Send className="w-3.5 h-3.5" /> 推送入站 Webhook 写入收件箱
                 </button>
               </div>
             </div>
 
-            <div className="space-y-2">
-              <label className="block text-xs font-semibold text-slate-700">转换引擎输出结果</label>
-              <div className="border border-slate-200 rounded p-3 bg-slate-50 min-h-[168px] text-xs font-mono space-y-2">
+            <div className="space-y-2.5">
+              <label className="block text-[13px] font-semibold text-slate-700">转换引擎输出结果</label>
+              <div className="rounded-md p-3.5 bg-slate-50/90 min-h-[180px] text-[13px] font-mono space-y-2">
                 {mappingResult ? (
                   <>
-                    <div className={mappingResult.success ? 'text-emerald-700 font-bold' : 'text-red-600 font-bold'}>
+                    <div className={`font-sans ${mappingResult.success ? 'text-emerald-700 font-semibold' : 'text-red-600 font-semibold'}`}>
                       状态：{mappingResult.success ? '映射成功' : '映射校验失败'}（命中 {mappingResult.appliedRuleCount} 条规则）
                     </div>
                     {mappingResult.errors.length > 0 && (
-                      <div className="text-red-600">错误：{mappingResult.errors.join('；')}</div>
+                      <div className="text-red-600 font-sans">错误：{mappingResult.errors.join('；')}</div>
                     )}
                     {mappingResult.warnings.length > 0 && (
-                      <div className="text-amber-700">提示：{mappingResult.warnings.join('；')}</div>
+                      <div className="text-amber-700 font-sans">提示：{mappingResult.warnings.join('；')}</div>
                     )}
                     <pre className="whitespace-pre-wrap text-slate-800">
                       {JSON.stringify(mappingResult.mapped, null, 2)}
                     </pre>
                   </>
                 ) : (
-                  <span className="text-slate-400 font-sans">点击「执行映射校验」查看字段转换、类型强转与枚举映射结果。</span>
+                  <span className="text-slate-500 font-sans">点击「执行映射校验」查看字段转换、类型强转与枚举映射结果。</span>
                 )}
               </div>
             </div>
@@ -1281,19 +1415,19 @@ export function IntegrationsView() {
         <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-sm font-bold text-slate-900">
+              <h2 className="text-base font-semibold text-slate-900 tabular-nums">
                 跨系统事务一致性、原子幂等占位与真实补偿日志 ({liveTransactions.length})
               </h2>
-              <p className="text-xs text-slate-500">
+              <p className="text-[13px] text-slate-500 mt-0.5">
                 执行前原子占位防并发重入、指数退避限次重试、外部送达状态如实落盘，且仅经验证的真实补偿动作才允许标记已回滚
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 disabled={consistencyBusy}
                 onClick={() => handleRunConsistencyCheck(false)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition-colors"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${consistencyBusy ? 'animate-spin' : ''}`} />
                 执行跨系统一致性巡检
@@ -1302,7 +1436,7 @@ export function IntegrationsView() {
                 type="button"
                 disabled={consistencyBusy}
                 onClick={() => handleRunConsistencyCheck(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium rounded-md bg-blue-700 text-white hover:bg-blue-800 disabled:opacity-50 transition-colors"
               >
                 <ShieldAlert className="w-3.5 h-3.5" />
                 巡检并回收超时租约
@@ -1311,21 +1445,21 @@ export function IntegrationsView() {
           </div>
 
           {txNotice && (
-            <div className="text-xs px-3 py-2 rounded border border-slate-200 bg-slate-50 text-slate-700">
+            <div className="text-[13px] px-3.5 py-2.5 rounded-md bg-slate-50/90 text-slate-700">
               {txNotice}
             </div>
           )}
 
           {consistencyReport && (
             <div
-              className={`rounded-lg border p-3.5 space-y-2.5 ${
+              className={`rounded-md p-4 space-y-2.5 ${
                 consistencyReport.healthy
-                  ? 'border-emerald-200 bg-emerald-50/50'
-                  : 'border-amber-200 bg-amber-50/60'
+                  ? 'bg-emerald-50/60'
+                  : 'bg-amber-50/70'
               }`}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-semibold">
+                <div className="flex flex-wrap items-center gap-2 text-[13px] font-semibold">
                   {consistencyReport.healthy ? (
                     <CheckCircle2 className="w-4 h-4 text-emerald-600" />
                   ) : (
@@ -1336,11 +1470,11 @@ export function IntegrationsView() {
                       ? '跨系统一致性巡检通过'
                       : `跨系统一致性巡检发现 ${consistencyReport.issues.length} 项异常`}
                   </span>
-                  <span className="text-[11px] font-normal text-slate-500">
+                  <span className="text-[13px] font-normal text-slate-500 tabular-nums">
                     巡检时间：{consistencyReport.checkedAt}
                   </span>
                 </div>
-                <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-slate-700">
+                <div className="flex flex-wrap items-center gap-3 text-[13px] tabular-nums text-slate-700">
                   <span>已完成: {consistencyReport.completedCount}</span>
                   <span>待外部配置: {consistencyReport.pendingConfigCount}</span>
                   <span>已验证回滚: {consistencyReport.compensatedCount}</span>
@@ -1357,12 +1491,12 @@ export function IntegrationsView() {
               </div>
 
               {consistencyReport.issues.length > 0 && (
-                <div className="space-y-1.5 pt-1 border-t border-amber-200/70">
+                <div className="space-y-1.5 pt-2 border-t border-amber-200/70">
                   {consistencyReport.issues.slice(0, 8).map((issue) => (
-                    <div key={issue.id} className="text-xs flex items-start justify-between gap-3">
+                    <div key={issue.id} className="text-[13px] flex items-start justify-between gap-3">
                       <div className="text-slate-800">
                         <span
-                          className={`inline-block font-mono font-semibold mr-1.5 ${
+                          className={`inline-block font-semibold mr-1.5 ${
                             issue.severity === '高'
                               ? 'text-red-700'
                               : issue.severity === '中'
@@ -1374,7 +1508,7 @@ export function IntegrationsView() {
                         </span>
                         {issue.summary}
                       </div>
-                      <span className="text-[11px] text-slate-500 shrink-0">{issue.suggestedAction}</span>
+                      <span className="text-[13px] text-slate-500 shrink-0">{issue.suggestedAction}</span>
                     </div>
                   ))}
                 </div>
@@ -1383,37 +1517,37 @@ export function IntegrationsView() {
           )}
 
           {liveTransactions.length === 0 ? (
-            <div className="text-xs text-slate-400 py-8 text-center">
+            <div className="text-[13px] text-slate-500 py-8 text-center">
               暂无跨系统事务流水；请在「低代码流程编排」或「字段映射测试台」触发运行后观察实时事务记录。
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left">
-                <thead className="text-slate-500 border-b border-slate-200">
+              <table className="w-full text-[13px] text-left">
+                <thead className="text-slate-600 border-b border-slate-200">
                   <tr>
-                    <th className="py-2">事务 ID / 幂等键</th>
-                    <th className="py-2">操作链路</th>
-                    <th className="py-2">事务与外部送达状态</th>
-                    <th className="py-2 text-right">重试 / 退避</th>
-                    <th className="py-2">补偿校验与异常详情</th>
-                    <th className="py-2 text-right">对账操作</th>
+                    <th className="py-2.5 font-medium">事务 ID / 幂等键</th>
+                    <th className="py-2.5 font-medium">操作链路</th>
+                    <th className="py-2.5 font-medium">事务与外部送达状态</th>
+                    <th className="py-2.5 font-medium text-right">重试 / 退避</th>
+                    <th className="py-2.5 font-medium">补偿校验与异常详情</th>
+                    <th className="py-2.5 font-medium text-right">对账操作</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {liveTransactions.map((tx) => (
                     <tr key={tx.id}>
-                      <td className="py-2.5 font-mono">
-                        <div className="font-semibold text-slate-900">{tx.id}</div>
-                        <div className="text-[11px] text-slate-400 break-all max-w-[220px]">{tx.idempotencyKey}</div>
+                      <td className="py-3">
+                        <div className="tabular-nums font-semibold text-slate-900">{tx.id}</div>
+                        <div className="font-mono text-[13px] text-slate-500 break-all max-w-[220px]">{tx.idempotencyKey}</div>
                       </td>
-                      <td className="py-2.5">
+                      <td className="py-3">
                         <div className="font-medium text-slate-800">{tx.operation}</div>
-                        <div className="text-[11px] text-slate-500">
+                        <div className="text-[13px] text-slate-500 tabular-nums">
                           {tx.sourceSystem} → {tx.targetSystem} ({tx.entityId})
                         </div>
                       </td>
-                      <td className="py-2.5">
-                        <div className="font-mono font-semibold">
+                      <td className="py-3">
+                        <div className="font-semibold">
                           <span
                             className={
                               tx.status === '已完成'
@@ -1428,7 +1562,7 @@ export function IntegrationsView() {
                             {tx.status}
                           </span>
                         </div>
-                        <div className="text-[11px] text-slate-500">
+                        <div className="text-[13px] text-slate-500">
                           {tx.externalDelivered === true
                             ? `外部已送达${tx.externalReceiptId ? ` (${tx.externalReceiptId})` : ''}`
                             : tx.externalDelivered === false
@@ -1436,32 +1570,32 @@ export function IntegrationsView() {
                               : '内部持久化事务'}
                         </div>
                       </td>
-                      <td className="py-2.5 text-right font-mono tabular-nums">
-                        <div>
+                      <td className="py-3 text-right tabular-nums">
+                        <div className="font-medium text-slate-900">
                           {tx.retryCount}/{tx.maxRetries}
                         </div>
-                        <div className="text-[11px] text-slate-400">{tx.backoffMsTotal || 0} ms</div>
+                        <div className="text-[13px] text-slate-500">{tx.backoffMsTotal || 0} ms</div>
                       </td>
-                      <td className="py-2.5 text-slate-600 max-w-xs">
+                      <td className="py-3 text-slate-600 max-w-xs">
                         {tx.status === '已补偿回滚' && (
-                          <div className="text-[11px] font-medium text-emerald-700 mb-0.5">
+                          <div className="text-[13px] font-medium text-emerald-700 mb-0.5">
                             {tx.compensationVerified ? '真实补偿已核验' : '未验证回滚'}
                           </div>
                         )}
                         {tx.status === '补偿失败' && tx.compensationError && (
-                          <div className="text-[11px] font-medium text-red-600 mb-0.5">
+                          <div className="text-[13px] font-medium text-red-600 mb-0.5">
                             补偿异常：{tx.compensationError}
                           </div>
                         )}
                         <div>{tx.compensationAction || tx.errorDetail || '一致落盘'}</div>
                       </td>
-                      <td className="py-2.5 text-right">
+                      <td className="py-3 text-right">
                         {(tx.status === '补偿失败' || tx.status === '失败') && (
                           <button
                             type="button"
                             disabled={reconcilingTxId === tx.id}
                             onClick={() => handleReconcileCompensation(tx.id)}
-                            className="px-2.5 py-1 text-[11px] font-medium rounded border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                            className="px-3 py-1.5 text-[13px] font-medium rounded-md border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 disabled:opacity-50 transition-colors"
                           >
                             {reconcilingTxId === tx.id ? '对账中...' : '执行补偿对账'}
                           </button>

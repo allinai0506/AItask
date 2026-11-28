@@ -7,8 +7,11 @@ import {
   Evidence,
   Execution,
   Project,
+  ProjectMember,
+  ProjectMemberRole,
   RiskAlert,
   Role,
+  RoleDataScope,
   Signal,
   Source,
   TaskDependency,
@@ -42,7 +45,7 @@ export type ResourceType =
   | 'audit'
   | 'organization';
 
-export type DataScopeType = 'enterprise' | 'department' | 'integration' | 'self_department';
+export type DataScopeType = RoleDataScope;
 
 export type PermissionAction =
   | 'workitem:read'
@@ -75,11 +78,70 @@ export type PermissionAction =
   | 'audit:read'
   | 'org:manage';
 
+export const ALL_PERMISSION_ACTIONS: PermissionAction[] = [
+  'workitem:read',
+  'workitem:write',
+  'workitem:delete',
+  'workitem:accept',
+  'project:read',
+  'project:write',
+  'signal:read',
+  'signal:write',
+  'execution:read',
+  'execution:control',
+  'agent:execute_standard',
+  'agent:execute_high_risk',
+  'discovery:read',
+  'discovery:synthesize',
+  'discovery:approve',
+  'risk:read',
+  'risk:scan',
+  'risk:manage',
+  'connector:read',
+  'connector:manage',
+  'workflow:read',
+  'workflow:manage',
+  'workflow:approve',
+  'transaction:read',
+  'analytics:self',
+  'analytics:department',
+  'analytics:enterprise',
+  'audit:read',
+  'org:manage',
+];
+
+export const VALID_PERMISSION_SET = new Set<string>(ALL_PERMISSION_ACTIONS);
+
+export const DATA_SCOPE_LABELS: Record<DataScopeType, string> = {
+  enterprise: '全企业授权范围',
+  department: '仅授权所属部门范围',
+  project: '仅授权参与项目 + 本人任务范围',
+  integration: '仅系统集成管理 + 本人任务协同',
+  self_department: '仅本部门只读 + 本人任务执行（严禁跨部门读取）',
+};
+
+const RESOURCE_ACTION_MAP: Record<ResourceType, PermissionAction[]> = {
+  workitem: ['workitem:read', 'workitem:write', 'workitem:delete', 'workitem:accept'],
+  project: ['project:read', 'project:write'],
+  signal: ['signal:read', 'signal:write'],
+  execution: ['execution:read', 'execution:control', 'agent:execute_standard', 'agent:execute_high_risk'],
+  discovery: ['discovery:read', 'discovery:synthesize', 'discovery:approve'],
+  risk: ['risk:read', 'risk:scan', 'risk:manage'],
+  connector: ['connector:read', 'connector:manage'],
+  workflow: ['workflow:read', 'workflow:manage', 'workflow:approve'],
+  transaction: ['transaction:read'],
+  analytics: ['analytics:self', 'analytics:department', 'analytics:enterprise'],
+  audit: ['audit:read'],
+  organization: ['org:manage'],
+};
+
 export interface RoleMatrixEntry {
-  roleCode: RoleCode;
+  roleId?: string;
+  roleCode: string;
   roleName: string;
   dataScope: DataScopeType;
   dataScopeLabel: string;
+  isSystem?: boolean;
   resources: Record<ResourceType, { actions: PermissionAction[]; scopeRule: string }>;
 }
 
@@ -713,7 +775,7 @@ export class SecurityService {
       .run(tokenHash, found.id, createdAtIso, expiresAt, createdAtIso);
 
     const { passwordHash: _p, isDemoAccount: _d, mustChangePassword: _m, ...safeUser } = found;
-    const permissions = ROLE_PERMISSION_MATRIX[role.code] || ROLE_PERMISSION_MATRIX.MEMBER;
+    const permissions = this.resolvePermissionsForRole(role);
 
     this.recordAudit({
       actorType: 'human',
@@ -906,8 +968,56 @@ export class SecurityService {
     if (!user) return null;
     const role = this.db.getRoles().find((r) => r.id === user.roleId);
     if (!role) return null;
-    const permissions = ROLE_PERMISSION_MATRIX[role.code] || ROLE_PERMISSION_MATRIX.MEMBER;
+    const permissions = this.resolvePermissionsForRole(role);
     return { user, role, permissions, token };
+  }
+
+  public resolvePermissionsForRole(role: Role): PermissionAction[] {
+    if (role.isSystem !== false && ROLE_PERMISSION_MATRIX[role.code]) {
+      return ROLE_PERMISSION_MATRIX[role.code];
+    }
+    const valid = (role.permissions || []).filter((p): p is PermissionAction => VALID_PERMISSION_SET.has(p));
+    return Array.from(new Set(valid));
+  }
+
+  public resolveDataScopeForRole(role: Role): DataScopeType {
+    if (role.dataScope && DATA_SCOPE_LABELS[role.dataScope]) {
+      return role.dataScope;
+    }
+    const builtin = RBAC_POLICY_MATRIX[role.code as RoleCode];
+    return builtin ? builtin.dataScope : 'self_department';
+  }
+
+  public buildRoleMatrixEntry(role: Role): RoleMatrixEntry {
+    if (role.isSystem !== false && RBAC_POLICY_MATRIX[role.code as RoleCode]) {
+      return {
+        ...RBAC_POLICY_MATRIX[role.code as RoleCode],
+        roleId: role.id,
+        isSystem: true,
+      };
+    }
+    const perms = new Set(this.resolvePermissionsForRole(role));
+    const scope = this.resolveDataScopeForRole(role);
+    const scopeLabel = role.dataScopeLabel || DATA_SCOPE_LABELS[scope];
+    const resources = {} as Record<ResourceType, { actions: PermissionAction[]; scopeRule: string }>;
+    for (const [resKey, candidateActions] of Object.entries(RESOURCE_ACTION_MAP) as Array<
+      [ResourceType, PermissionAction[]]
+    >) {
+      const granted = candidateActions.filter((a) => perms.has(a));
+      resources[resKey] = {
+        actions: granted,
+        scopeRule: granted.length > 0 ? `自定义角色授权（${scopeLabel}）` : '禁止访问 (403)',
+      };
+    }
+    return {
+      roleId: role.id,
+      roleCode: role.code,
+      roleName: role.name,
+      dataScope: scope,
+      dataScopeLabel: scopeLabel,
+      isSystem: Boolean(role.isSystem),
+      resources,
+    };
   }
 
   public hasPermission(ctx: AuthContext, action: PermissionAction): boolean {
@@ -915,50 +1025,75 @@ export class SecurityService {
   }
 
   public getPolicyMatrix(): RoleMatrixEntry[] {
+    const dbRoles = this.db.getRoles();
+    if (dbRoles.length > 0) {
+      return dbRoles.map((r) => this.buildRoleMatrixEntry(r));
+    }
     return [
-      RBAC_POLICY_MATRIX.EXECUTIVE,
-      RBAC_POLICY_MATRIX.DEPT_LEAD,
-      RBAC_POLICY_MATRIX.INTEGRATION_ADMIN,
-      RBAC_POLICY_MATRIX.MEMBER,
+      { ...RBAC_POLICY_MATRIX.EXECUTIVE, isSystem: true },
+      { ...RBAC_POLICY_MATRIX.DEPT_LEAD, isSystem: true },
+      { ...RBAC_POLICY_MATRIX.INTEGRATION_ADMIN, isSystem: true },
+      { ...RBAC_POLICY_MATRIX.MEMBER, isSystem: true },
     ];
   }
 
   public getRolePolicy(ctx: AuthContext): RoleMatrixEntry {
-    return (
-      RBAC_POLICY_MATRIX[ctx.role.code as RoleCode] || RBAC_POLICY_MATRIX.MEMBER
-    );
+    return this.buildRoleMatrixEntry(ctx.role);
+  }
+
+  public isEnterpriseScope(ctx: AuthContext): boolean {
+    return ctx.role.code === 'EXECUTIVE' || this.resolveDataScopeForRole(ctx.role) === 'enterprise';
+  }
+
+  public isDepartmentManagerScope(ctx: AuthContext): boolean {
+    return ctx.role.code === 'DEPT_LEAD' || this.resolveDataScopeForRole(ctx.role) === 'department';
+  }
+
+  public getProjectMemberRole(ctx: AuthContext, projectId?: string | null): ProjectMemberRole | null {
+    if (!projectId) return null;
+    return this.db.getProjectMembership(projectId, ctx.user.id)?.projectRole ?? null;
   }
 
   public getAuthorizedDepartmentIds(ctx: AuthContext): string[] | null {
-    if (ctx.role.code === 'EXECUTIVE') return null; // enterprise-wide
+    if (this.isEnterpriseScope(ctx)) return null; // enterprise-wide
     return [ctx.user.departmentId];
   }
 
   public canAccessDepartmentScope(ctx: AuthContext, departmentId: string): boolean {
-    if (ctx.role.code === 'EXECUTIVE') return true;
+    if (this.isEnterpriseScope(ctx)) return true;
     return ctx.user.departmentId === departmentId;
   }
 
-  /** Strictly for managerial operations on department data (EXECUTIVE or authorized DEPT_LEAD only) */
+  /** Strictly for managerial operations on department data (enterprise or authorized department scope only) */
   public canManageDepartment(ctx: AuthContext, departmentId: string): boolean {
-    if (ctx.role.code === 'EXECUTIVE') return true;
-    if (ctx.role.code === 'DEPT_LEAD') return ctx.user.departmentId === departmentId;
+    if (this.isEnterpriseScope(ctx)) return true;
+    if (this.isDepartmentManagerScope(ctx)) return ctx.user.departmentId === departmentId;
     return false;
   }
 
-  public canReadWorkItem(ctx: AuthContext, wi: Pick<WorkItem, 'departmentId' | 'ownerId' | 'assigneeId'>): boolean {
-    if (ctx.role.code === 'EXECUTIVE') return true;
-    return wi.departmentId === ctx.user.departmentId;
+  public canReadWorkItem(
+    ctx: AuthContext,
+    wi: Pick<WorkItem, 'departmentId' | 'ownerId' | 'assigneeId'> & { projectId?: string | null }
+  ): boolean {
+    if (this.isEnterpriseScope(ctx)) return true;
+    if (wi.departmentId === ctx.user.departmentId) return true;
+    if (wi.projectId && this.getProjectMemberRole(ctx, wi.projectId) !== null) return true;
+    return false;
   }
 
   public canModifyWorkItem(
     ctx: AuthContext,
     ownerId: string,
     assigneeId: string,
-    departmentId: string
+    departmentId: string,
+    projectId?: string | null
   ): boolean {
-    if (ctx.role.code === 'EXECUTIVE') return true;
-    if (ctx.role.code === 'DEPT_LEAD') return ctx.user.departmentId === departmentId;
+    if (this.isEnterpriseScope(ctx)) return true;
+    if (this.isDepartmentManagerScope(ctx) && ctx.user.departmentId === departmentId) return true;
+    if (projectId) {
+      const memberRole = this.getProjectMemberRole(ctx, projectId);
+      if (memberRole === 'project_admin' || memberRole === 'project_editor') return true;
+    }
     // MEMBER and INTEGRATION_ADMIN may only modify tasks inside their own department where they are owner/assignee
     return (
       ctx.user.departmentId === departmentId &&
@@ -966,20 +1101,28 @@ export class SecurityService {
     );
   }
 
+  public canAcceptWorkItem(
+    ctx: AuthContext,
+    wi: Pick<WorkItem, 'departmentId' | 'projectId'>
+  ): boolean {
+    if (this.canManageDepartment(ctx, wi.departmentId)) return true;
+    if (wi.projectId && this.getProjectMemberRole(ctx, wi.projectId) === 'project_admin') return true;
+    return false;
+  }
+
   public canCreateWorkItemInScope(
     ctx: AuthContext,
     target: { departmentId: string; ownerId?: string; projectId?: string | null },
     projects: Project[]
   ): { allowed: boolean; reason?: string } {
-    if (ctx.role.code === 'EXECUTIVE') return { allowed: true };
-    if (target.departmentId !== ctx.user.departmentId) {
-      return {
-        allowed: false,
-        reason: `数据权限不足：角色「${ctx.role.name}」仅允许在本部门内创建任务，禁止跨部门建单`,
-      };
-    }
+    if (this.isEnterpriseScope(ctx)) return { allowed: true };
+
     if (target.projectId) {
       const prj = projects.find((p) => p.id === target.projectId);
+      const memberRole = this.getProjectMemberRole(ctx, target.projectId);
+      if (prj && (memberRole === 'project_admin' || memberRole === 'project_editor')) {
+        return { allowed: true };
+      }
       if (prj && prj.departmentId !== ctx.user.departmentId) {
         return {
           allowed: false,
@@ -987,8 +1130,16 @@ export class SecurityService {
         };
       }
     }
+
+    if (target.departmentId !== ctx.user.departmentId) {
+      return {
+        allowed: false,
+        reason: `数据权限不足：角色「${ctx.role.name}」仅允许在本部门内创建任务，禁止跨部门建单`,
+      };
+    }
+    const scope = this.resolveDataScopeForRole(ctx.role);
     if (
-      (ctx.role.code === 'MEMBER' || ctx.role.code === 'INTEGRATION_ADMIN') &&
+      (scope === 'self_department' || scope === 'integration' || scope === 'project') &&
       target.ownerId &&
       target.ownerId !== ctx.user.id
     ) {
@@ -1000,17 +1151,21 @@ export class SecurityService {
     return { allowed: true };
   }
 
-  public canReadProject(ctx: AuthContext, prj: Pick<Project, 'departmentId'>): boolean {
-    if (ctx.role.code === 'EXECUTIVE') return true;
-    return prj.departmentId === ctx.user.departmentId;
+  public canReadProject(ctx: AuthContext, prj: Pick<Project, 'departmentId'> & { id?: string }): boolean {
+    if (this.isEnterpriseScope(ctx)) return true;
+    if (prj.departmentId === ctx.user.departmentId) return true;
+    if (prj.id && this.getProjectMemberRole(ctx, prj.id) !== null) return true;
+    return false;
   }
 
-  public canManageProject(ctx: AuthContext, prj: Pick<Project, 'departmentId'>): boolean {
-    return this.canManageDepartment(ctx, prj.departmentId);
+  public canManageProject(ctx: AuthContext, prj: Pick<Project, 'departmentId'> & { id?: string }): boolean {
+    if (this.canManageDepartment(ctx, prj.departmentId)) return true;
+    if (prj.id && this.getProjectMemberRole(ctx, prj.id) === 'project_admin') return true;
+    return false;
   }
 
   public canReadExecution(ctx: AuthContext, ex: Execution, workItems: WorkItem[]): boolean {
-    if (ctx.role.code === 'EXECUTIVE') return true;
+    if (this.isEnterpriseScope(ctx)) return true;
     const wi = workItems.find((w) => w.id === ex.workItemId);
     if (!wi) return false;
     return this.canReadWorkItem(ctx, wi);
@@ -1018,8 +1173,12 @@ export class SecurityService {
 
   /** Object-level check for starting/planning/advancing Agent execution on a WorkItem */
   public canExecuteWorkItem(ctx: AuthContext, wi: WorkItem): boolean {
-    if (ctx.role.code === 'EXECUTIVE') return true;
-    if (ctx.role.code === 'DEPT_LEAD') return wi.departmentId === ctx.user.departmentId;
+    if (this.isEnterpriseScope(ctx)) return true;
+    if (this.isDepartmentManagerScope(ctx) && wi.departmentId === ctx.user.departmentId) return true;
+    if (wi.projectId) {
+      const memberRole = this.getProjectMemberRole(ctx, wi.projectId);
+      if (memberRole === 'project_admin' || memberRole === 'project_editor') return true;
+    }
     return (
       wi.departmentId === ctx.user.departmentId &&
       (wi.ownerId === ctx.user.id || wi.assigneeId === ctx.user.id)
@@ -1029,13 +1188,15 @@ export class SecurityService {
   /** Object-level check for supervisory execution controls (pause, resume, retry, replan, fail, takeover) */
   public canControlExecution(ctx: AuthContext, wi: WorkItem): boolean {
     if (!this.hasPermission(ctx, 'execution:control')) return false;
-    return this.canManageDepartment(ctx, wi.departmentId);
+    if (this.canManageDepartment(ctx, wi.departmentId)) return true;
+    if (wi.projectId && this.getProjectMemberRole(ctx, wi.projectId) === 'project_admin') return true;
+    return false;
   }
 
   public canReadPersonalData(ctx: AuthContext, targetUser: Pick<User, 'id' | 'departmentId'>): boolean {
-    if (ctx.role.code === 'EXECUTIVE') return true;
+    if (this.isEnterpriseScope(ctx)) return true;
     if (targetUser.id === ctx.user.id) return true;
-    if (ctx.role.code === 'DEPT_LEAD') return targetUser.departmentId === ctx.user.departmentId;
+    if (this.isDepartmentManagerScope(ctx)) return targetUser.departmentId === ctx.user.departmentId;
     return false;
   }
 
@@ -1167,6 +1328,7 @@ export class SecurityService {
       signals: Signal[];
       workItems: WorkItem[];
       projects: Project[];
+      projectMembers: ProjectMember[];
       dependencies: TaskDependency[];
       executions: Execution[];
       evidence: Evidence[];
@@ -1179,16 +1341,23 @@ export class SecurityService {
       transactions: TransactionRecord[];
     }
   ) {
-    if (ctx.role.code === 'EXECUTIVE') {
+    if (this.isEnterpriseScope(ctx)) {
       return raw;
     }
 
-    const visibleDepartments = raw.departments.filter((d) => d.id === ctx.user.departmentId);
-    const visibleUsers = raw.users
-      .filter((u) => u.departmentId === ctx.user.departmentId)
-      .map((u) => this.sanitizeUserForAuth(ctx, u));
     const visibleProjects = raw.projects.filter((p) => this.canReadProject(ctx, p));
     const visibleProjectIds = new Set(visibleProjects.map((p) => p.id));
+    const visibleProjectMembers = raw.projectMembers.filter((m) => visibleProjectIds.has(m.projectId));
+
+    const visibleDeptIds = new Set<string>([
+      ctx.user.departmentId,
+      ...visibleProjects.map((p) => p.departmentId),
+    ]);
+    const visibleDepartments = raw.departments.filter((d) => visibleDeptIds.has(d.id));
+    const memberUserIds = new Set(visibleProjectMembers.map((m) => m.userId));
+    const visibleUsers = raw.users
+      .filter((u) => u.departmentId === ctx.user.departmentId || memberUserIds.has(u.id))
+      .map((u) => this.sanitizeUserForAuth(ctx, u));
 
     const visibleWorkItems = raw.workItems.filter((w) => this.canReadWorkItem(ctx, w));
     const visibleWorkItemIds = new Set(visibleWorkItems.map((w) => w.id));
@@ -1233,6 +1402,7 @@ export class SecurityService {
       signals: visibleSignals,
       workItems: visibleWorkItems,
       projects: visibleProjects,
+      projectMembers: visibleProjectMembers,
       dependencies: visibleDependencies,
       executions: visibleExecutions,
       evidence: visibleEvidence,

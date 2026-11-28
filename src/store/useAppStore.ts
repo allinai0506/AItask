@@ -1,34 +1,18 @@
 import { create } from 'zustand';
 import {
-  SEED_APPROVALS,
-  SEED_DISCOVERIES,
-  SEED_EVENTS,
-  SEED_EVIDENCE,
-  SEED_EXECUTIONS,
-  SEED_METRIC_DEFINITIONS,
-  SEED_RISK_ALERTS,
-} from '../data/seedAiAndGovernance';
-import {
-  SEED_AGENTS,
-  SEED_DEPARTMENTS,
-  SEED_ORGANIZATION,
-  SEED_ROLES,
-  SEED_SOURCES,
-  SEED_USERS,
-} from '../data/seedOrgAndSources';
-import {
-  SEED_DEPENDENCIES,
-  SEED_PROJECTS,
-  SEED_SIGNALS,
-  SEED_WORK_ITEMS,
-} from '../data/seedWorkAndProjects';
-import { apiRequest, setMemoryAuthToken } from '../services/apiClient';
+  apiRequest,
+  getMemoryAuthToken,
+  isSessionUnauthorizedError,
+  setMemoryAuthToken,
+  subscribeUnauthorized,
+} from '../services/apiClient';
 import {
   Agent,
   Approval,
   AssigneeRecommendationResult,
   AuditEvent,
   AuditIntegrityStatus,
+  DeliverableReviewReport,
   Department,
   Evidence,
   Execution,
@@ -40,8 +24,11 @@ import {
   PersonalSummaryReport,
   Priority,
   Project,
+  ProjectMember,
+  ProjectMemberRole,
   RiskAlert,
   Role,
+  RoleDataScope,
   SevenElementsDraft,
   Signal,
   Source,
@@ -55,6 +42,23 @@ import {
   WorkflowDefinition,
   WorkflowRun,
 } from '../types/domain';
+
+export interface ParsedDocumentClientResult {
+  fileName: string;
+  format: 'txt' | 'md' | 'csv' | 'log' | 'docx' | 'pdf';
+  fileSize: number;
+  text: string;
+  pageCount?: number;
+  warnings: string[];
+}
+
+export interface EligibleProjectMember {
+  id: string;
+  name: string;
+  title: string;
+  departmentId: string;
+  departmentName: string;
+}
 
 export interface DynamicPlanDraft {
   planSummary: string;
@@ -106,6 +110,7 @@ interface BootstrapPayload {
   signals: Signal[];
   workItems: WorkItem[];
   projects: Project[];
+  projectMembers?: ProjectMember[];
   dependencies: TaskDependency[];
   executions: Execution[];
   evidence: Evidence[];
@@ -123,6 +128,7 @@ interface BootstrapPayload {
   currentRole: Role;
   permissions: string[];
   rbacMatrix?: RoleMatrixEntry[];
+  allPermissionActions?: string[];
 }
 
 export interface AppState {
@@ -135,6 +141,7 @@ export interface AppState {
   currentRole: Role | null;
   permissions: string[];
   rbacMatrix: RoleMatrixEntry[];
+  allPermissionActions: string[];
   auditIntegrity: AuditIntegrityStatus | null;
   isBootstrapping: boolean;
   busyAction: string | null;
@@ -159,6 +166,7 @@ export interface AppState {
   signals: Signal[];
   workItems: WorkItem[];
   projects: Project[];
+  projectMembers: ProjectMember[];
   dependencies: TaskDependency[];
   executions: Execution[];
   evidence: Evidence[];
@@ -198,11 +206,13 @@ export interface AppState {
   clearToast: () => void;
 
   // Signals & Field Info Collection Skill
+  parseDocumentFile: (fileName: string, fileBase64: string) => Promise<ParsedDocumentClientResult | null>;
   runAiAnalysisOnSignal: (signalId: string) => Promise<void>;
   uploadMeetingMinutes: (params: {
     fileName: string;
     title: string;
     content: string;
+    fileBase64?: string;
     sourceSystem: '腾讯会议' | '会议纪要';
     autoAnalyze: boolean;
   }) => Promise<Signal | null>;
@@ -272,8 +282,34 @@ export interface AppState {
   addDependency: (fromWorkItemId: string, toWorkItemId: string, type: 'blocks' | 'relates_to', note?: string) => Promise<void>;
   removeDependency: (depId: string) => Promise<void>;
   acceptWorkItem: (workItemId: string, approved: boolean, note: string) => Promise<void>;
+  uploadWorkItemDeliverable: (
+    workItemId: string,
+    params: { title?: string; summary?: string; content?: string; fileName?: string; fileBase64?: string }
+  ) => Promise<Evidence | null>;
+  runAiAcceptanceReview: (
+    workItemId: string,
+    params?: { deliverableTitle?: string; deliverableContent?: string; fileName?: string; fileBase64?: string }
+  ) => Promise<{ report: DeliverableReviewReport; evidence: Evidence } | null>;
   recommendAssigneesForWorkItem: (workItemId: string, requiredSkills?: string[]) => Promise<AssigneeRecommendationResult | null>;
   generateDynamicPlanForWorkItem: (workItemId: string) => Promise<DynamicPlanDraft | null>;
+
+  // Custom RBAC Roles & Project-Level Cross-Department Membership
+  createCustomRole: (input: {
+    name: string;
+    code: string;
+    description?: string;
+    dataScope: RoleDataScope;
+    permissions: string[];
+  }) => Promise<Role | null>;
+  updateCustomRole: (
+    roleId: string,
+    patch: { name?: string; description?: string; dataScope?: RoleDataScope; permissions?: string[] }
+  ) => Promise<Role | null>;
+  deleteCustomRole: (roleId: string) => Promise<boolean>;
+  assignUserRole: (userId: string, roleId: string) => Promise<boolean>;
+  fetchProjectEligibleMembers: (projectId: string) => Promise<EligibleProjectMember[]>;
+  addProjectMember: (projectId: string, userId: string, projectRole: ProjectMemberRole) => Promise<boolean>;
+  removeProjectMember: (projectId: string, userId: string) => Promise<boolean>;
 
   // Executions
   startAgentExecution: (workItemId: string, agentId: string, customPlan?: DynamicPlanDraft) => Promise<Execution | null>;
@@ -320,228 +356,280 @@ export interface AppState {
 
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-export const useAppStore = create<AppState>()((set, get) => ({
-  activeModule: 'dashboard',
-  viewportMode: 'pc',
-  isAuthenticated: false,
-  authStatus: null,
-  authError: null,
-  currentUserId: '',
-  currentRole: null,
-  permissions: [],
-  rbacMatrix: [],
-  auditIntegrity: null,
-  isBootstrapping: true,
-  busyAction: null,
-  llmStatus: null,
+const EMPTY_ORGANIZATION: Organization = {
+  id: '',
+  name: '',
+  code: '',
+  industry: '',
+  strategicGoals: [],
+};
 
-  selectedWorkItemId: null,
-  selectedProjectId: null,
-  selectedSignalId: null,
-  selectedDiscoveryId: null,
-  selectedRiskId: null,
-  workItemFilterDeptId: null,
-  workItemFilterOwnerId: null,
-  workItemFilterProjectId: null,
-  toastMessage: null,
+// Monotonic session epoch invalidates in-flight async responses after 401/logout/re-login.
+let sessionEpoch = 0;
 
-  // Fallback shapes overwritten on authenticated /bootstrap load (UI is gated by isAuthenticated)
-  organization: SEED_ORGANIZATION,
-  departments: SEED_DEPARTMENTS,
-  roles: SEED_ROLES,
-  users: SEED_USERS,
-  agents: SEED_AGENTS,
-  sources: SEED_SOURCES,
-  signals: SEED_SIGNALS,
-  workItems: SEED_WORK_ITEMS,
-  projects: SEED_PROJECTS,
-  dependencies: SEED_DEPENDENCIES,
-  executions: SEED_EXECUTIONS,
-  evidence: SEED_EVIDENCE,
-  approvals: SEED_APPROVALS,
-  events: SEED_EVENTS,
-  metricDefinitions: SEED_METRIC_DEFINITIONS,
-  discoveries: SEED_DISCOVERIES,
-  riskAlerts: SEED_RISK_ALERTS,
-  workflows: [],
-  workflowRuns: [],
-  transactions: [],
-  personalSummaries: {},
+function createClearedSessionState() {
+  return {
+    activeModule: 'dashboard' as NavModule,
+    viewportMode: 'pc' as ViewportMode,
+    isAuthenticated: false,
+    currentUserId: '',
+    currentRole: null as Role | null,
+    permissions: [] as string[],
+    rbacMatrix: [] as RoleMatrixEntry[],
+    allPermissionActions: [] as string[],
+    auditIntegrity: null as AuditIntegrityStatus | null,
+    isBootstrapping: false,
+    busyAction: null as string | null,
+    llmStatus: null as LLMStatusInfo | null,
 
-  checkAuthStatus: async () => {
-    try {
-      const status = await apiRequest<AuthRuntimeStatus>('/auth/status');
-      set({ authStatus: status });
-    } catch (err) {
-      set({
-        authError: `无法连接认证服务：${errText(err)}`,
-      });
-    } finally {
-      set({ isBootstrapping: false });
+    selectedWorkItemId: null as string | null,
+    selectedProjectId: null as string | null,
+    selectedSignalId: null as string | null,
+    selectedDiscoveryId: null as string | null,
+    selectedRiskId: null as string | null,
+    workItemFilterDeptId: null as string | null,
+    workItemFilterOwnerId: null as string | null,
+    workItemFilterProjectId: null as string | null,
+    toastMessage: null as AppState['toastMessage'],
+
+    organization: EMPTY_ORGANIZATION,
+    departments: [] as Department[],
+    roles: [] as Role[],
+    users: [] as User[],
+    agents: [] as Agent[],
+    sources: [] as Source[],
+    signals: [] as Signal[],
+    workItems: [] as WorkItem[],
+    projects: [] as Project[],
+    projectMembers: [] as ProjectMember[],
+    dependencies: [] as TaskDependency[],
+    executions: [] as Execution[],
+    evidence: [] as Evidence[],
+    approvals: [] as Approval[],
+    events: [] as AuditEvent[],
+    metricDefinitions: [] as MetricDefinition[],
+    discoveries: [] as WorkDiscovery[],
+    riskAlerts: [] as RiskAlert[],
+    workflows: [] as WorkflowDefinition[],
+    workflowRuns: [] as WorkflowRun[],
+    transactions: [] as TransactionRecord[],
+    personalSummaries: {} as Record<string, PersonalSummaryReport>,
+  };
+}
+
+export const useAppStore = create<AppState>()((set, get) => {
+  const notifyActionError = (err: unknown) => {
+    if (isSessionUnauthorizedError(err) || !get().isAuthenticated) {
+      return;
     }
-  },
+    get().showToast(errText(err), 'warning');
+  };
 
-  loginWithPassword: async (identifier, password) => {
-    set({ busyAction: 'auth:login', authError: null });
-    try {
-      const loginRes = await apiRequest<{
-        token: string;
-        user: User;
-        role: Role;
-        permissions: string[];
-        passwordMigrated?: boolean;
-      }>('/auth/login', {
-        method: 'POST',
-        body: { identifier, password },
-      });
-      setMemoryAuthToken(loginRes.token);
-      set({
-        currentUserId: loginRes.user.id,
-        currentRole: loginRes.role,
-        permissions: loginRes.permissions,
-      });
-      await get().refreshBootstrap();
-      set({
-        isAuthenticated: true,
-        authError: null,
-        activeModule: 'dashboard',
-        toastMessage: {
-          id: Date.now(),
-          text: loginRes.passwordMigrated
-            ? `欢迎回来，${loginRes.user.name}。您的密码已自动升级为独立随机盐安全哈希。`
-            : `欢迎回来，${loginRes.user.name}（${loginRes.role.name}）`,
-          tone: 'success',
-        },
-      });
-      return true;
-    } catch (err) {
+  const notifyActionSuccess = (text: string, tone: 'info' | 'success' | 'warning' = 'success') => {
+    if (!get().isAuthenticated) {
+      return;
+    }
+    get().showToast(text, tone);
+  };
+
+  const clearBusyIfMatches = (actionKey: string) => {
+    if (get().busyAction === actionKey) {
+      set({ busyAction: null });
+    }
+  };
+
+  return {
+    ...createClearedSessionState(),
+    authStatus: null,
+    authError: null,
+    isBootstrapping: true,
+
+    checkAuthStatus: async () => {
+      try {
+        const status = await apiRequest<AuthRuntimeStatus>('/auth/status');
+        set({ authStatus: status });
+      } catch (err) {
+        set({
+          authError: `无法连接认证服务：${errText(err)}`,
+        });
+      } finally {
+        set({ isBootstrapping: false });
+      }
+    },
+
+    loginWithPassword: async (identifier, password) => {
+      const loginEpoch = ++sessionEpoch;
+      set({ busyAction: 'auth:login', authError: null });
+      try {
+        const loginRes = await apiRequest<{
+          token: string;
+          user: User;
+          role: Role;
+          permissions: string[];
+          passwordMigrated?: boolean;
+        }>('/auth/login', {
+          method: 'POST',
+          body: { identifier, password },
+        });
+        if (loginEpoch !== sessionEpoch) {
+          return false;
+        }
+        setMemoryAuthToken(loginRes.token);
+        set({
+          currentUserId: loginRes.user.id,
+          currentRole: loginRes.role,
+          permissions: loginRes.permissions,
+        });
+        await get().refreshBootstrap();
+        if (loginEpoch !== sessionEpoch || getMemoryAuthToken() !== loginRes.token) {
+          return false;
+        }
+        set({
+          isAuthenticated: true,
+          authError: null,
+          activeModule: 'dashboard',
+          toastMessage: {
+            id: Date.now(),
+            text: loginRes.passwordMigrated
+              ? `欢迎回来，${loginRes.user.name}。您的密码已自动升级为独立随机盐安全哈希。`
+              : `欢迎回来，${loginRes.user.name}（${loginRes.role.name}）`,
+            tone: 'success',
+          },
+        });
+        return true;
+      } catch (err) {
+        if (loginEpoch === sessionEpoch) {
+          sessionEpoch += 1;
+          setMemoryAuthToken(null);
+          set({
+            ...createClearedSessionState(),
+            authError: errText(err),
+          });
+        }
+        return false;
+      } finally {
+        clearBusyIfMatches('auth:login');
+      }
+    },
+
+    logout: async () => {
+      sessionEpoch += 1;
+      const tokenToRevoke = getMemoryAuthToken();
       setMemoryAuthToken(null);
       set({
-        isAuthenticated: false,
-        currentUserId: '',
-        currentRole: null,
-        permissions: [],
-        authError: errText(err),
+        ...createClearedSessionState(),
+        authError: null,
       });
-      return false;
-    } finally {
-      set({ busyAction: null });
-    }
-  },
-
-  logout: async () => {
-    try {
-      await apiRequest('/auth/logout', { method: 'POST' });
-    } catch {
-      // Ignore error if session was already expired or revoked server-side
-    }
-    setMemoryAuthToken(null);
-    set({
-      isAuthenticated: false,
-      currentUserId: '',
-      currentRole: null,
-      permissions: [],
-      authError: null,
-      activeModule: 'dashboard',
-      viewportMode: 'pc',
-      selectedWorkItemId: null,
-      selectedProjectId: null,
-      toastMessage: null,
-    });
-    await get().checkAuthStatus();
-  },
-
-  handleUnauthorized: (message) => {
-    setMemoryAuthToken(null);
-    set({
-      isAuthenticated: false,
-      currentUserId: '',
-      currentRole: null,
-      permissions: [],
-      authError: message || '服务端会话已失效或超时，请重新登录',
-      viewportMode: 'pc',
-      toastMessage: null,
-    });
-    if (!get().authStatus) {
-      void get().checkAuthStatus();
-    }
-  },
-
-  changePassword: async (currentPassword, newPassword) => {
-    set({ busyAction: 'auth:change-password' });
-    try {
-      await apiRequest('/auth/change-password', {
-        method: 'POST',
-        body: { currentPassword, newPassword },
-      });
-      get().showToast('密码已更新，其余历史会话已自动失效', 'success');
-      return { ok: true };
-    } catch (err) {
-      return { ok: false, error: errText(err) };
-    } finally {
-      set({ busyAction: null });
-    }
-  },
-
-  claimProductionAdmin: async (newPassword) => {
-    set({ busyAction: 'auth:claim-admin', authError: null });
-    try {
-      const res = await apiRequest<{ ok: boolean; adminEmail: string }>('/auth/claim-admin', {
-        method: 'POST',
-        body: { newPassword },
-      });
+      if (tokenToRevoke) {
+        try {
+          await apiRequest('/auth/logout', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${tokenToRevoke}` },
+          });
+        } catch {
+          // Ignore error if session was already expired or revoked server-side
+        }
+      }
       await get().checkAuthStatus();
-      return { ok: true, adminEmail: res.adminEmail };
-    } catch (err) {
-      return { ok: false, error: errText(err) };
-    } finally {
-      set({ busyAction: null });
-    }
-  },
+    },
 
-  refreshBootstrap: async () => {
-    const data = await apiRequest<BootstrapPayload>('/bootstrap');
-    set((state) => ({
-      organization: data.organization,
-      departments: data.departments,
-      roles: data.roles,
-      users: data.users,
-      agents: data.agents,
-      sources: data.sources,
-      signals: data.signals,
-      workItems: data.workItems,
-      projects: data.projects,
-      dependencies: data.dependencies,
-      executions: data.executions,
-      evidence: data.evidence,
-      approvals: data.approvals,
-      events: data.events,
-      metricDefinitions: data.metricDefinitions,
-      discoveries: data.discoveries,
-      riskAlerts: data.riskAlerts,
-      workflows: data.workflows,
-      workflowRuns: data.workflowRuns,
-      transactions: data.transactions,
-      llmStatus: data.llmStatus,
-      auditIntegrity: data.auditIntegrity ?? null,
-      currentUserId: data.currentUser.id,
-      currentRole: data.currentRole,
-      permissions: data.permissions,
-      rbacMatrix: data.rbacMatrix || [],
-      selectedSignalId:
-        state.selectedSignalId && data.signals.some((s) => s.id === state.selectedSignalId)
-          ? state.selectedSignalId
-          : data.signals[0]?.id || null,
-      selectedDiscoveryId:
-        state.selectedDiscoveryId && data.discoveries.some((d) => d.id === state.selectedDiscoveryId)
-          ? state.selectedDiscoveryId
-          : data.discoveries[0]?.id || null,
-      selectedRiskId:
-        state.selectedRiskId && data.riskAlerts.some((r) => r.id === state.selectedRiskId)
-          ? state.selectedRiskId
-          : data.riskAlerts[0]?.id || null,
-    }));
-  },
+    handleUnauthorized: (message) => {
+      sessionEpoch += 1;
+      setMemoryAuthToken(null);
+      const nextError = message || '服务端会话已失效或超时，请重新登录';
+      set((state) => ({
+        ...createClearedSessionState(),
+        authError: !state.isAuthenticated && state.authError ? state.authError : nextError,
+      }));
+      if (!get().authStatus) {
+        void get().checkAuthStatus();
+      }
+    },
+
+    changePassword: async (currentPassword, newPassword) => {
+      const actionKey = 'auth:change-password';
+      set({ busyAction: actionKey });
+      try {
+        await apiRequest('/auth/change-password', {
+          method: 'POST',
+          body: { currentPassword, newPassword },
+        });
+        notifyActionSuccess('密码已更新，其余历史会话已自动失效', 'success');
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: errText(err) };
+      } finally {
+        clearBusyIfMatches(actionKey);
+      }
+    },
+
+    claimProductionAdmin: async (newPassword) => {
+      const actionKey = 'auth:claim-admin';
+      set({ busyAction: actionKey, authError: null });
+      try {
+        const res = await apiRequest<{ ok: boolean; adminEmail: string }>('/auth/claim-admin', {
+          method: 'POST',
+          body: { newPassword },
+        });
+        await get().checkAuthStatus();
+        return { ok: true, adminEmail: res.adminEmail };
+      } catch (err) {
+        return { ok: false, error: errText(err) };
+      } finally {
+        clearBusyIfMatches(actionKey);
+      }
+    },
+
+    refreshBootstrap: async () => {
+      const epochAtStart = sessionEpoch;
+      const tokenAtStart = getMemoryAuthToken();
+      const data = await apiRequest<BootstrapPayload>('/bootstrap');
+      if (epochAtStart !== sessionEpoch || !getMemoryAuthToken() || getMemoryAuthToken() !== tokenAtStart) {
+        return;
+      }
+      set((state) => ({
+        organization: data.organization,
+        departments: data.departments,
+        roles: data.roles,
+        users: data.users,
+        agents: data.agents,
+        sources: data.sources,
+        signals: data.signals,
+        workItems: data.workItems,
+        projects: data.projects,
+        projectMembers: data.projectMembers || [],
+        dependencies: data.dependencies,
+        executions: data.executions,
+        evidence: data.evidence,
+        approvals: data.approvals,
+        events: data.events,
+        metricDefinitions: data.metricDefinitions,
+        discoveries: data.discoveries,
+        riskAlerts: data.riskAlerts,
+        workflows: data.workflows,
+        workflowRuns: data.workflowRuns,
+        transactions: data.transactions,
+        llmStatus: data.llmStatus,
+        auditIntegrity: data.auditIntegrity ?? null,
+        currentUserId: data.currentUser.id,
+        currentRole: data.currentRole,
+        permissions: data.permissions,
+        rbacMatrix: data.rbacMatrix || [],
+        allPermissionActions: data.allPermissionActions || [],
+        selectedSignalId:
+          state.selectedSignalId && data.signals.some((s) => s.id === state.selectedSignalId)
+            ? state.selectedSignalId
+            : data.signals[0]?.id || null,
+        selectedDiscoveryId:
+          state.selectedDiscoveryId && data.discoveries.some((d) => d.id === state.selectedDiscoveryId)
+            ? state.selectedDiscoveryId
+            : data.discoveries[0]?.id || null,
+        selectedRiskId:
+          state.selectedRiskId && data.riskAlerts.some((r) => r.id === state.selectedRiskId)
+            ? state.selectedRiskId
+            : data.riskAlerts[0]?.id || null,
+      }));
+    },
 
   setViewportMode: (mode) => set({ viewportMode: mode }),
 
@@ -590,29 +678,55 @@ export const useAppStore = create<AppState>()((set, get) => ({
   clearToast: () => set({ toastMessage: null }),
 
   // ---- Signals ----
+  parseDocumentFile: async (fileName, fileBase64) => {
+    const actionKey = 'parse-document';
+    set({ busyAction: actionKey });
+    try {
+      const parsed = await apiRequest<ParsedDocumentClientResult>('/documents/parse', {
+        method: 'POST',
+        body: { fileName, fileBase64 },
+      });
+      notifyActionSuccess(
+        `已解析 ${parsed.fileName}（${parsed.format.toUpperCase()}，共提取 ${parsed.text.length} 字${parsed.pageCount ? ` / ${parsed.pageCount} 页` : ''}）`,
+        'success'
+      );
+      return parsed;
+    } catch (err) {
+      notifyActionError(err);
+      return null;
+    } finally {
+      clearBusyIfMatches(actionKey);
+    }
+  },
+
   runAiAnalysisOnSignal: async (signalId) => {
-    set({ busyAction: `analyze:${signalId}` });
+    const actionKey = `analyze:${signalId}`;
+    set({ busyAction: actionKey });
     try {
       await apiRequest(`/signals/${signalId}/analyze`, { method: 'POST' });
       await get().refreshBootstrap();
-      get().showToast(`已完成 ${signalId} 的真实 AI 解析与严格七要素提取`, 'success');
+      notifyActionSuccess(`已完成 ${signalId} 的真实 AI 解析与严格七要素提取`, 'success');
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     } finally {
-      set({ busyAction: null });
+      clearBusyIfMatches(actionKey);
     }
   },
 
   uploadMeetingMinutes: async (params) => {
-    set({ busyAction: 'upload-minutes' });
+    const epoch = sessionEpoch;
+    const actionKey = 'upload-minutes';
+    set({ busyAction: actionKey });
     try {
       const res = await apiRequest<{ signal: Signal }>('/signals/upload-minutes', {
         method: 'POST',
         body: params,
       });
       await get().refreshBootstrap();
-      set({ selectedSignalId: res.signal.id });
-      get().showToast(
+      if (epoch === sessionEpoch && get().isAuthenticated) {
+        set({ selectedSignalId: res.signal.id });
+      }
+      notifyActionSuccess(
         params.autoAnalyze
           ? `会议纪要已上传并由现场信息采集 Skill 完成 AI 解析 (${res.signal.id})`
           : `会议纪要已入库收件箱 (${res.signal.id})`,
@@ -620,10 +734,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
       );
       return res.signal;
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
       return null;
     } finally {
-      set({ busyAction: null });
+      clearBusyIfMatches(actionKey);
     }
   },
 
@@ -637,7 +751,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
         }
       );
       await get().refreshBootstrap();
-      get().showToast(
+      notifyActionSuccess(
         res.pendingConfirmation
           ? `七要素尚不完整，已暂存为「待确认」任务 ${res.workItem.id}（未自动填充缺失项）`
           : `严格七要素核验通过，已创建正式任务 ${res.workItem.id}`,
@@ -645,7 +759,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       );
       return res.workItem;
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
       return null;
     }
   },
@@ -654,9 +768,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
     try {
       await apiRequest(`/signals/${signalId}/link-workitem`, { method: 'POST', body: { workItemId } });
       await get().refreshBootstrap();
-      get().showToast(`已将 ${signalId} 关联至任务 ${workItemId}`, 'success');
+      notifyActionSuccess(`已将 ${signalId} 关联至任务 ${workItemId}`, 'success');
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     }
   },
 
@@ -664,9 +778,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
     try {
       await apiRequest(`/signals/${signalId}/link-project`, { method: 'POST', body: { projectId } });
       await get().refreshBootstrap();
-      get().showToast(`已将信号关联至项目 ${projectId}`, 'success');
+      notifyActionSuccess(`已将信号关联至项目 ${projectId}`, 'success');
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     }
   },
 
@@ -674,9 +788,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
     try {
       await apiRequest(`/signals/${signalId}/merge`, { method: 'POST', body: { targetSignalId } });
       await get().refreshBootstrap();
-      get().showToast(`已合并重复信号至 ${targetSignalId}`, 'success');
+      notifyActionSuccess(`已合并重复信号至 ${targetSignalId}`, 'success');
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     }
   },
 
@@ -684,9 +798,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
     try {
       await apiRequest(`/signals/${signalId}/ignore`, { method: 'POST', body: { reason } });
       await get().refreshBootstrap();
-      get().showToast(`已将 ${signalId} 标记为无需处理`, 'info');
+      notifyActionSuccess(`已将 ${signalId} 标记为无需处理`, 'info');
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     }
   },
 
@@ -694,29 +808,34 @@ export const useAppStore = create<AppState>()((set, get) => ({
     try {
       await apiRequest(`/signals/${signalId}/transfer`, { method: 'POST', body: { reviewerId, note } });
       await get().refreshBootstrap();
-      get().showToast(`已转交指定人员进行人工判断`, 'info');
+      notifyActionSuccess(`已转交指定人员进行人工判断`, 'info');
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     }
   },
 
   submitManualSignal: async (title, content, _priority, sourceSystem = '人工提交') => {
+    const epoch = sessionEpoch;
     try {
       const sig = await apiRequest<Signal>('/signals/ingest', {
         method: 'POST',
         body: { title, rawContent: content, sourceSystem },
       });
       await get().refreshBootstrap();
-      set({ selectedSignalId: sig.id });
-      get().showToast(`新信号 ${sig.id} 已持久化进入收件箱`, 'success');
+      if (epoch === sessionEpoch && get().isAuthenticated) {
+        set({ selectedSignalId: sig.id });
+      }
+      notifyActionSuccess(`新信号 ${sig.id} 已持久化进入收件箱`, 'success');
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     }
   },
 
   // ---- Discoveries ----
   synthesizeDiscoveriesWithAI: async () => {
-    set({ busyAction: 'synthesize-discoveries' });
+    const epoch = sessionEpoch;
+    const actionKey = 'synthesize-discoveries';
+    set({ busyAction: actionKey });
     try {
       const res = await apiRequest<{
         created: WorkDiscovery[];
@@ -724,19 +843,21 @@ export const useAppStore = create<AppState>()((set, get) => ({
         skippedDuplicates?: string[];
       }>('/discoveries/synthesize', { method: 'POST' });
       await get().refreshBootstrap();
-      if (res.created[0]) set({ selectedDiscoveryId: res.created[0].id });
+      if (res.created[0] && epoch === sessionEpoch && get().isAuthenticated) {
+        set({ selectedDiscoveryId: res.created[0].id });
+      }
       const rejected = res.rejectedHallucinations?.length || 0;
       const suffix = rejected > 0 ? `（已拦截 ${rejected} 条无事实依据建议）` : '';
-      get().showToast(
+      notifyActionSuccess(
         res.created.length > 0
           ? `全局调度主 Agent 基于库内真实数据新发现 ${res.created.length} 条建议${suffix}`
           : `已完成库内信号、任务与依赖分析，暂无新增未覆盖发现${suffix}`,
         'success'
       );
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     } finally {
-      set({ busyAction: null });
+      clearBusyIfMatches(actionKey);
     }
   },
 
@@ -747,10 +868,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
         { method: 'POST', body: { customProject, allowPendingConfirmation: Boolean(allowPendingConfirmation) } }
       );
       await get().refreshBootstrap();
-      get().showToast(`已批准立项 ${res.project.id} 并生成 ${res.workItems.length} 项子任务`, 'success');
+      notifyActionSuccess(`已批准立项 ${res.project.id} 并生成 ${res.workItems.length} 项子任务`, 'success');
       return res.project;
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
       return null;
     }
   },
@@ -762,10 +883,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
         body: { draft, allowPendingConfirmation: Boolean(allowPendingConfirmation) },
       });
       await get().refreshBootstrap();
-      get().showToast(`已人工审批创建任务 ${wi.id}（状态：${wi.status}）`, 'success');
+      notifyActionSuccess(`已人工审批创建任务 ${wi.id}（状态：${wi.status}）`, 'success');
       return wi;
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
       return null;
     }
   },
@@ -777,9 +898,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
         body: { workItemId: targetWorkItemId, note },
       });
       await get().refreshBootstrap();
-      get().showToast(`已审批将发现 ${discoveryId} 关联至任务 ${targetWorkItemId} 并归档证据`, 'success');
+      notifyActionSuccess(`已审批将发现 ${discoveryId} 关联至任务 ${targetWorkItemId} 并归档证据`, 'success');
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     }
   },
 
@@ -787,9 +908,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
     try {
       await apiRequest(`/discoveries/${discoveryId}/ignore`, { method: 'POST', body: { reason } });
       await get().refreshBootstrap();
-      get().showToast(`已驳回/忽略 AI 发现 ${discoveryId}`, 'info');
+      notifyActionSuccess(`已驳回/忽略 AI 发现 ${discoveryId}`, 'info');
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     }
   },
 
@@ -798,10 +919,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
     try {
       const prj = await apiRequest<Project>('/projects', { method: 'POST', body: input });
       await get().refreshBootstrap();
-      get().showToast(`已创建项目 ${prj.id}`, 'success');
+      notifyActionSuccess(`已创建项目 ${prj.id}`, 'success');
       return prj;
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
       return null;
     }
   },
@@ -810,7 +931,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
     try {
       const wi = await apiRequest<WorkItem>(`/projects/${projectId}/workitems`, { method: 'POST', body: input });
       await get().refreshBootstrap();
-      get().showToast(
+      notifyActionSuccess(
         wi.status === '待确认'
           ? `项目子任务 ${wi.id} 已暂存为「待确认」（待补齐七要素）`
           : `严格七要素核验通过，已创建项目子任务 ${wi.id}`,
@@ -818,7 +939,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       );
       return wi;
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
       return null;
     }
   },
@@ -827,9 +948,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
     try {
       await apiRequest(`/projects/${projectId}/status`, { method: 'PATCH', body: { status } });
       await get().refreshBootstrap();
-      get().showToast(`项目 ${projectId} 状态已更新为「${status}」`, 'info');
+      notifyActionSuccess(`项目 ${projectId} 状态已更新为「${status}」`, 'info');
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     }
   },
 
@@ -838,7 +959,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
     try {
       const wi = await apiRequest<WorkItem>('/workitems', { method: 'POST', body: input });
       await get().refreshBootstrap();
-      get().showToast(
+      notifyActionSuccess(
         wi.status === '待确认'
           ? `已暂存为「待确认」工作事项 ${wi.id}（七要素未齐，未进入正式执行）`
           : `严格七要素核验通过，已创建正式工作事项 ${wi.id}`,
@@ -846,7 +967,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       );
       return wi;
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
       return null;
     }
   },
@@ -855,20 +976,23 @@ export const useAppStore = create<AppState>()((set, get) => ({
     try {
       await apiRequest(`/workitems/${workItemId}`, { method: 'PATCH', body: { patch, auditDetail } });
       await get().refreshBootstrap();
-      get().showToast(auditDetail || `已更新 ${workItemId}`, 'success');
+      notifyActionSuccess(auditDetail || `已更新 ${workItemId}`, 'success');
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     }
   },
 
   deleteWorkItem: async (workItemId) => {
+    const epoch = sessionEpoch;
     try {
       await apiRequest(`/workitems/${workItemId}`, { method: 'DELETE' });
-      set((s) => ({ selectedWorkItemId: s.selectedWorkItemId === workItemId ? null : s.selectedWorkItemId }));
+      if (epoch === sessionEpoch && get().isAuthenticated) {
+        set((s) => ({ selectedWorkItemId: s.selectedWorkItemId === workItemId ? null : s.selectedWorkItemId }));
+      }
       await get().refreshBootstrap();
-      get().showToast(`已删除任务 ${workItemId}`, 'info');
+      notifyActionSuccess(`已删除任务 ${workItemId}`, 'info');
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     }
   },
 
@@ -906,9 +1030,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
     try {
       await apiRequest('/dependencies', { method: 'POST', body: { fromWorkItemId, toWorkItemId, type, note } });
       await get().refreshBootstrap();
-      get().showToast(`已建立依赖关系 ${fromWorkItemId} → ${toWorkItemId}`, 'success');
+      notifyActionSuccess(`已建立依赖关系 ${fromWorkItemId} → ${toWorkItemId}`, 'success');
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     }
   },
 
@@ -917,7 +1041,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       await apiRequest(`/dependencies/${depId}`, { method: 'DELETE' });
       await get().refreshBootstrap();
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     }
   },
 
@@ -925,12 +1049,171 @@ export const useAppStore = create<AppState>()((set, get) => ({
     try {
       await apiRequest(`/workitems/${workItemId}/accept`, { method: 'POST', body: { approved, note } });
       await get().refreshBootstrap();
-      get().showToast(
+      notifyActionSuccess(
         approved ? `任务 ${workItemId} 验收通过并归档证据` : `任务 ${workItemId} 已退回继续修改`,
         approved ? 'success' : 'warning'
       );
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
+    }
+  },
+
+  uploadWorkItemDeliverable: async (workItemId, params) => {
+    const actionKey = `deliverable:${workItemId}`;
+    set({ busyAction: actionKey });
+    try {
+      const res = await apiRequest<{ evidence: Evidence }>(`/workitems/${workItemId}/deliverables`, {
+        method: 'POST',
+        body: params,
+      });
+      await get().refreshBootstrap();
+      notifyActionSuccess(`交付物「${res.evidence.title}」已归档至任务 ${workItemId}`, 'success');
+      return res.evidence;
+    } catch (err) {
+      notifyActionError(err);
+      return null;
+    } finally {
+      clearBusyIfMatches(actionKey);
+    }
+  },
+
+  runAiAcceptanceReview: async (workItemId, params) => {
+    const actionKey = `ai-review:${workItemId}`;
+    set({ busyAction: actionKey });
+    try {
+      const res = await apiRequest<{ report: DeliverableReviewReport; evidence: Evidence }>(
+        `/workitems/${workItemId}/ai-acceptance-review`,
+        {
+          method: 'POST',
+          body: params || {},
+        }
+      );
+      await get().refreshBootstrap();
+      notifyActionSuccess(
+        `AI 验收合规辅审完成：结论「${res.report.verdict}」（${res.report.complianceScore}分）`,
+        res.report.verdict === '建议通过' ? 'success' : 'warning'
+      );
+      return res;
+    } catch (err) {
+      notifyActionError(err);
+      return null;
+    } finally {
+      clearBusyIfMatches(actionKey);
+    }
+  },
+
+  // ---- Custom RBAC Roles & Project Members ----
+  createCustomRole: async (input) => {
+    const actionKey = 'rbac:create-role';
+    set({ busyAction: actionKey });
+    try {
+      const res = await apiRequest<{ role: Role }>('/rbac/roles', { method: 'POST', body: input });
+      await get().refreshBootstrap();
+      notifyActionSuccess(`已创建自定义角色「${res.role.name}」(${res.role.code})`, 'success');
+      return res.role;
+    } catch (err) {
+      notifyActionError(err);
+      return null;
+    } finally {
+      clearBusyIfMatches(actionKey);
+    }
+  },
+
+  updateCustomRole: async (roleId, patch) => {
+    const actionKey = `rbac:update-role:${roleId}`;
+    set({ busyAction: actionKey });
+    try {
+      const res = await apiRequest<{ role: Role }>(`/rbac/roles/${roleId}`, { method: 'PATCH', body: patch });
+      await get().refreshBootstrap();
+      notifyActionSuccess(`已更新角色「${res.role.name}」权限策略`, 'success');
+      return res.role;
+    } catch (err) {
+      notifyActionError(err);
+      return null;
+    } finally {
+      clearBusyIfMatches(actionKey);
+    }
+  },
+
+  deleteCustomRole: async (roleId) => {
+    const actionKey = `rbac:delete-role:${roleId}`;
+    set({ busyAction: actionKey });
+    try {
+      await apiRequest(`/rbac/roles/${roleId}`, { method: 'DELETE' });
+      await get().refreshBootstrap();
+      notifyActionSuccess('已删除自定义角色', 'info');
+      return true;
+    } catch (err) {
+      notifyActionError(err);
+      return false;
+    } finally {
+      clearBusyIfMatches(actionKey);
+    }
+  },
+
+  assignUserRole: async (userId, roleId) => {
+    const actionKey = `rbac:assign-user:${userId}`;
+    set({ busyAction: actionKey });
+    try {
+      const res = await apiRequest<{ user: User; role: Role }>(`/users/${userId}/role`, {
+        method: 'PATCH',
+        body: { roleId },
+      });
+      await get().refreshBootstrap();
+      notifyActionSuccess(`已将 ${res.user.name} 角色调整为「${res.role.name}」`, 'success');
+      return true;
+    } catch (err) {
+      notifyActionError(err);
+      return false;
+    } finally {
+      clearBusyIfMatches(actionKey);
+    }
+  },
+
+  fetchProjectEligibleMembers: async (projectId) => {
+    try {
+      const res = await apiRequest<{ candidates: EligibleProjectMember[] }>(
+        `/projects/${projectId}/eligible-members`
+      );
+      return res.candidates || [];
+    } catch (err) {
+      notifyActionError(err);
+      return [];
+    }
+  },
+
+  addProjectMember: async (projectId, userId, projectRole) => {
+    const actionKey = `project-member:add:${projectId}`;
+    set({ busyAction: actionKey });
+    try {
+      await apiRequest(`/projects/${projectId}/members`, {
+        method: 'POST',
+        body: { userId, projectRole },
+      });
+      await get().refreshBootstrap();
+      notifyActionSuccess(`已授予项目 ${projectId} 跨部门成员权限`, 'success');
+      return true;
+    } catch (err) {
+      notifyActionError(err);
+      return false;
+    } finally {
+      clearBusyIfMatches(actionKey);
+    }
+  },
+
+  removeProjectMember: async (projectId, userId) => {
+    const actionKey = `project-member:remove:${projectId}:${userId}`;
+    set({ busyAction: actionKey });
+    try {
+      await apiRequest(`/projects/${projectId}/members/${userId}`, { method: 'DELETE' });
+      await get().refreshBootstrap();
+      notifyActionSuccess(`已撤销项目 ${projectId} 成员授权`, 'info');
+      return true;
+    } catch (err) {
+      notifyActionError(err);
+      return false;
+    } finally {
+      clearBusyIfMatches(actionKey);
     }
   },
 
@@ -941,29 +1224,31 @@ export const useAppStore = create<AppState>()((set, get) => ({
         body: { requiredSkills },
       });
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
       return null;
     }
   },
 
   generateDynamicPlanForWorkItem: async (workItemId) => {
-    set({ busyAction: `plan:${workItemId}` });
+    const actionKey = `plan:${workItemId}`;
+    set({ busyAction: actionKey });
     try {
       const plan = await apiRequest<DynamicPlanDraft>(`/workitems/${workItemId}/plan`, { method: 'POST' });
       await get().refreshBootstrap();
-      get().showToast(`FlowPilot 调度 Skill 已动态拆解 ${plan.planNodes.length} 个 DAG 节点`, 'success');
+      notifyActionSuccess(`FlowPilot 调度 Skill 已动态拆解 ${plan.planNodes.length} 个 DAG 节点`, 'success');
       return plan;
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
       return null;
     } finally {
-      set({ busyAction: null });
+      clearBusyIfMatches(actionKey);
     }
   },
 
   // ---- Executions ----
   startAgentExecution: async (workItemId, agentId, customPlan) => {
-    set({ busyAction: `start:${workItemId}` });
+    const actionKey = `start:${workItemId}`;
+    set({ busyAction: actionKey });
     try {
       let plan = customPlan;
       if (!plan) {
@@ -976,44 +1261,46 @@ export const useAppStore = create<AppState>()((set, get) => ({
         body: { workItemId, agentId, plan },
       });
       await get().refreshBootstrap();
-      get().showToast(`已授权启动 Agent 执行批次 ${exec.id}`, 'success');
+      notifyActionSuccess(`已授权启动 Agent 执行批次 ${exec.id}`, 'success');
       return exec;
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
       return null;
     } finally {
-      set({ busyAction: null });
+      clearBusyIfMatches(actionKey);
     }
   },
 
   advanceExecutionStep: async (executionId) => {
-    set({ busyAction: `advance:${executionId}` });
+    const actionKey = `advance:${executionId}`;
+    set({ busyAction: actionKey });
     try {
       await apiRequest(`/executions/${executionId}/advance`, { method: 'POST' });
       await get().refreshBootstrap();
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     } finally {
-      set({ busyAction: null });
+      clearBusyIfMatches(actionKey);
     }
   },
 
   approveExecutionStep: async (executionId, stepId, approved, comment) => {
-    set({ busyAction: `approve:${executionId}:${stepId}` });
+    const actionKey = `approve:${executionId}:${stepId}`;
+    set({ busyAction: actionKey });
     try {
       await apiRequest(`/executions/${executionId}/steps/${stepId}/approve`, {
         method: 'POST',
         body: { approved, comment },
       });
       await get().refreshBootstrap();
-      get().showToast(
+      notifyActionSuccess(
         approved ? '已批准高风险执行步骤，可继续推进执行' : '已驳回高风险执行步骤并记录审计日志',
         approved ? 'success' : 'warning'
       );
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     } finally {
-      set({ busyAction: null });
+      clearBusyIfMatches(actionKey);
     }
   },
 
@@ -1021,22 +1308,23 @@ export const useAppStore = create<AppState>()((set, get) => ({
     try {
       await apiRequest(`/executions/${executionId}/fail`, { method: 'POST', body: { reason } });
       await get().refreshBootstrap();
-      get().showToast(`已记录执行失败中断，可触发 AI 动态重规划或人工接管`, 'warning');
+      notifyActionSuccess(`已记录执行失败中断，可触发 AI 动态重规划或人工接管`, 'warning');
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     }
   },
 
   replanFailedExecution: async (executionId) => {
-    set({ busyAction: `replan:${executionId}` });
+    const actionKey = `replan:${executionId}`;
+    set({ busyAction: actionKey });
     try {
       await apiRequest(`/executions/${executionId}/replan`, { method: 'POST' });
       await get().refreshBootstrap();
-      get().showToast(`FlowPilot 调度 Skill 已完成失败动态重规划并恢复执行`, 'success');
+      notifyActionSuccess(`FlowPilot 调度 Skill 已完成失败动态重规划并恢复执行`, 'success');
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     } finally {
-      set({ busyAction: null });
+      clearBusyIfMatches(actionKey);
     }
   },
 
@@ -1044,9 +1332,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
     try {
       await apiRequest(`/executions/${executionId}/pause`, { method: 'POST', body: { note } });
       await get().refreshBootstrap();
-      get().showToast(`已暂停执行 ${executionId}`, 'info');
+      notifyActionSuccess(`已暂停执行 ${executionId}`, 'info');
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     }
   },
 
@@ -1054,9 +1342,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
     try {
       await apiRequest(`/executions/${executionId}/resume`, { method: 'POST' });
       await get().refreshBootstrap();
-      get().showToast(`已恢复执行 ${executionId}`, 'success');
+      notifyActionSuccess(`已恢复执行 ${executionId}`, 'success');
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     }
   },
 
@@ -1064,9 +1352,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
     try {
       await apiRequest(`/executions/${executionId}/retry`, { method: 'POST' });
       await get().refreshBootstrap();
-      get().showToast(`已触发重试 ${executionId}`, 'success');
+      notifyActionSuccess(`已触发重试 ${executionId}`, 'success');
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     }
   },
 
@@ -1077,15 +1365,16 @@ export const useAppStore = create<AppState>()((set, get) => ({
         body: { newHumanUserId, note },
       });
       await get().refreshBootstrap();
-      get().showToast(`已将执行 ${executionId} 移交人工接管`, 'warning');
+      notifyActionSuccess(`已将执行 ${executionId} 移交人工接管`, 'warning');
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     }
   },
 
   // ---- Risks ----
   scanRisksAutomated: async (autoRemind, connectorId) => {
-    set({ busyAction: 'risk-scan' });
+    const actionKey = 'risk-scan';
+    set({ busyAction: actionKey });
     try {
       const res = await apiRequest<{
         scannedWorkItems: number;
@@ -1100,14 +1389,14 @@ export const useAppStore = create<AppState>()((set, get) => ({
       const cfgCnt = dispatched.filter((n) => n.deliveryStatus === '待配置连接器').length;
       const failCnt = dispatched.filter((n) => n.deliveryStatus === '发送失败').length;
       const skipCnt = res.skippedDuplicateCount || 0;
-      get().showToast(
+      notifyActionSuccess(
         `巡检 ${res.scannedWorkItems} 项任务：新发现 ${res.newlyDetectedCount} 条风险；催办/升级送达 ${okCnt}、待配置 ${cfgCnt}、失败 ${failCnt}、防重跳过 ${skipCnt}`,
         failCnt > 0 || cfgCnt > 0 ? 'warning' : 'success'
       );
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     } finally {
-      set({ busyAction: null });
+      clearBusyIfMatches(actionKey);
     }
   },
 
@@ -1126,9 +1415,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
           : last?.deliveryStatus === '已跳过(防重)'
             ? 'info'
             : 'success';
-      get().showToast(`风险干预「${actionType}」已记录${statusSuffix}`, tone);
+      notifyActionSuccess(`风险干预「${actionType}」已记录${statusSuffix}`, tone);
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     }
   },
 
@@ -1140,9 +1429,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
         body: { entityId: 'SYNC-PROBE', status: '连通性检查', summary: '连接器协议与回写契约验证' },
       });
       await get().refreshBootstrap();
-      get().showToast(res.message, res.delivered ? 'success' : 'info');
+      notifyActionSuccess(res.message, res.delivered ? 'success' : 'info');
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     }
   },
 
@@ -1150,9 +1439,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
     try {
       await apiRequest(`/connectors/${sourceId}`, { method: 'PATCH', body: patch });
       await get().refreshBootstrap();
-      get().showToast(`连接器配置已落库保存`, 'success');
+      notifyActionSuccess(`连接器配置已落库保存`, 'success');
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     }
   },
 
@@ -1163,7 +1452,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
         body: { payload, rules },
       });
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
       return null;
     }
   },
@@ -1175,14 +1464,14 @@ export const useAppStore = create<AppState>()((set, get) => ({
         body: payload,
       });
       await get().refreshBootstrap();
-      get().showToast(
+      notifyActionSuccess(
         res.deduplicated
           ? `幂等命中：已复用既有信号 ${res.signal.id}`
           : `Webhook 映射成功，已生成收件箱信号 ${res.signal.id}`,
         'success'
       );
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     }
   },
 
@@ -1190,10 +1479,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
     try {
       const saved = await apiRequest<WorkflowDefinition>('/workflows', { method: 'POST', body: wf });
       await get().refreshBootstrap();
-      get().showToast(`低代码流程「${saved.name}」已保存 (v${saved.version})`, 'success');
+      notifyActionSuccess(`低代码流程「${saved.name}」已保存 (v${saved.version})`, 'success');
       return saved;
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
       return null;
     }
   },
@@ -1202,9 +1491,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
     try {
       await apiRequest(`/workflows/${workflowId}/publish`, { method: 'POST' });
       await get().refreshBootstrap();
-      get().showToast(`流程 ${workflowId} 已发布上线`, 'success');
+      notifyActionSuccess(`流程 ${workflowId} 已发布上线`, 'success');
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     }
   },
 
@@ -1212,9 +1501,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
     try {
       await apiRequest(`/workflows/${workflowId}/pause`, { method: 'POST' });
       await get().refreshBootstrap();
-      get().showToast(`流程 ${workflowId} 已暂停运行`, 'info');
+      notifyActionSuccess(`流程 ${workflowId} 已暂停运行`, 'info');
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     }
   },
 
@@ -1222,9 +1511,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
     try {
       await apiRequest(`/workflows/${workflowId}/resume`, { method: 'POST' });
       await get().refreshBootstrap();
-      get().showToast(`流程 ${workflowId} 已恢复发布`, 'success');
+      notifyActionSuccess(`流程 ${workflowId} 已恢复发布`, 'success');
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     }
   },
 
@@ -1236,10 +1525,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
       });
       await get().refreshBootstrap();
       const tone = run.status === '成功' ? 'success' : run.status === '等待审批' ? 'info' : 'warning';
-      get().showToast(`流程运行记录 (${run.id})：状态 ${run.status}`, tone);
+      notifyActionSuccess(`流程运行记录 (${run.id})：状态 ${run.status}`, tone);
       return run;
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
       return null;
     }
   },
@@ -1251,7 +1540,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
         body: { approved, comment },
       });
       await get().refreshBootstrap();
-      get().showToast(
+      notifyActionSuccess(
         approved
           ? `已批准工作流 ${runId}，后续执行结果：${run.status}`
           : `已驳回工作流 ${runId}，流程状态：${run.status}`,
@@ -1259,27 +1548,31 @@ export const useAppStore = create<AppState>()((set, get) => ({
       );
       return run;
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
       return null;
     }
   },
 
   generatePersonalSummaryWithAI: async (userId, includeDemo = false) => {
-    set({ busyAction: 'personal-summary' });
+    const epoch = sessionEpoch;
+    const actionKey = 'personal-summary';
+    set({ busyAction: actionKey });
     try {
       const targetId = userId || get().currentUserId;
       const report = await apiRequest<PersonalSummaryReport>('/analytics/personal-summary', {
         method: 'POST',
         body: { userId: targetId, includeDemo },
       });
-      set((s) => ({ personalSummaries: { ...s.personalSummaries, [targetId]: report } }));
-      get().showToast(`已生成真实 AI 个人工作总结与价值台账 (${report.llmModel})`, 'success');
+      if (epoch === sessionEpoch && get().isAuthenticated) {
+        set((s) => ({ personalSummaries: { ...s.personalSummaries, [targetId]: report } }));
+      }
+      notifyActionSuccess(`已生成真实 AI 个人工作总结与价值台账 (${report.llmModel})`, 'success');
       return report;
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
       return null;
     } finally {
-      set({ busyAction: null });
+      clearBusyIfMatches(actionKey);
     }
   },
 
@@ -1289,12 +1582,18 @@ export const useAppStore = create<AppState>()((set, get) => ({
         method: 'POST',
       });
       await get().refreshBootstrap();
-      get().showToast(
+      notifyActionSuccess(
         `演示业务数据已重置（${res.preservedAuditCount ?? 0} 条历史审计日志受只追加保护已完整保留）`,
         'info'
       );
     } catch (err) {
-      get().showToast(errText(err), 'warning');
+      notifyActionError(err);
     }
   },
-}));
+  };
+});
+
+// Permanent store-level fallback ensures 401 always clears global auth state even outside App mount window.
+subscribeUnauthorized((message) => {
+  useAppStore.getState().handleUnauthorized(message);
+});
