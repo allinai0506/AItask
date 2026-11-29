@@ -1,0 +1,40 @@
+---
+title: Wiki 演进日志
+category: meta
+tags: [log, changelog]
+updated: 2026-11-29
+---
+
+# Wiki 演进日志（append-only）
+
+## [2026-11-29] init | Initial repository analysis
+
+从仓库全量调查建立初始 Wiki（本人精读 schema/七要素/DAG/执行引擎/风险/发现/LLM 客户端 + 三路并行调查 app.ts 路由、连接器栈、安全与数据层）。
+
+确立的信息架构：按「系统如何工作」组织，而非代码目录——
+
+- 系统层：system-overview、architecture
+- 业务域：domain-model、work-item-lifecycle、seven-elements-gate、agent-execution、ai-work-discovery、risk-monitoring、connectors-integrations、analytics-dashboards
+- 基础设施：data-model、auth-rbac-audit、api-surface
+- 开发：testing、frontend、common-change-paths、gotchas
+
+调查发现的主要知识点：
+
+- 七要素门禁覆盖全部 9 类创建/转换入口，服务端强制
+- WorkItem 8 状态白名单状态机与 Agent DAG 执行 9 步骤状态机双轨并存
+- 诚实 fail-closed 语义贯穿 LLM(503)/连接器(external_env_required)/执行器(等待执行器)/通知(三态)
+- 26 条已核实真坑（含 5 处文档口径漂移）
+- 反编造门禁、幂等租约、审计哈希链、data_origin 演示隔离四大技术机制
+
+## [2026-11-29] update | 全量逐条核对（verification pass）
+
+应用户要求对全部 20 页逐条反向核对 claim → 真实代码（本人 grep/sed 复核，含此前来自子代理报告的全部高危断言）。
+
+核对结果：约 60 项 claim 逐条验证，发现并修复 4 处漂移——
+
+- `can*` 对象级判定函数 12 → **14**（auth-rbac-audit、common-change-paths）
+- Approval 类型 3 → **4**（domain-model，补 `workflow_approval`）
+- `strictSignatureMode()` 只认 `NODE_ENV` 不认 `APP_ENV`（connectors-integrations 精确化 + 新增 gotchas #26）
+- data-model pragma 清单补 `temp_store=MEMORY`
+
+其余全部吻合（装配顺序、锁定/会话参数、弱密码双名单、reset 26 表、哈希链 rowid 序、租约 30s/1s-300s、退避常量、一致性巡检 8 类、201/200 去重、5 分钟防重放窗唯一属于钉钉、fail-closed 恰 8 个测试文件等）。
