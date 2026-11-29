@@ -7,6 +7,7 @@ HAFlow 是基于 **Node.js 22 + Express + 原生 `node:sqlite` + React 19** 的�
 
 ## 2. 事实来源指针（按领域查阅）
 - **强制红线**：`RULES.md`（本仓库不可妥协的业务与安全红线）
+- **系统知识层（理解系统先读这里）**：`wiki/index.md`（AI 生成的结构化 Wiki：领域模型、状态机、执行引擎、集成边界、26 条真坑与常见变更路径；维护规则见 `wiki/WIKI.md`；Wiki 结论必须经 Evidence 回溯到代码，冲突时以代码为准）
 - **项目与运维文档**：`README.md`、`docs/ARCHITECTURE.md`、`docs/DEPLOYMENT.md`、`docs/USER_GUIDE.md`、`docs/REQUIREMENTS_MATRIX.md`
 - **后端核心目录**：`server/security/`（认证/RBAC/审计）、`server/db/` + `db/migrations/`（SQLite 与迁移）、`server/skills/`（业务 Skill，**非 Agent 提示词技能**）、`server/agents/`（DAG/执行 Runtime/风控/发现）、`server/connectors/`（8 厂商适配器/工作流/事务）、`server/analytics/`（四大看板）
 - **前端与测试**：`src/components/modules/`（10 业务模块）、`src/store/useAppStore.ts`、`tests/*.test.ts`、`.github/workflows/ci.yml`
@@ -29,3 +30,8 @@ HAFlow 是基于 **Node.js 22 + Express + 原生 `node:sqlite` + React 19** 的�
 6. **七要素全入口门禁**：所有建单/转单/子任务/发现立项均走 `server/skills/sevenElements.ts`，缺项仅可暂存 `待确认`，严禁静默补默认责任人/优先级/日期/项目。
 7. **协议与能力诚实边界**：金蝶与泛微 OA 当前为认证 HTTP 网关（非原生 JDBC / 非桌面 RPA），移动与 PDA 为 Web 响应式（非原生硬件 SDK）；凡依赖真实企业凭据项一律标为「外部环境待验证」。
 8. **开发期 SQLite WAL 异常排障**：容器异常中断可能导致 `data/haflow.sqlite-wal` 与主库失步报 `database disk image is malformed`，排查时先备份隔离 `data/haflow.sqlite*` 再重启恢复。
+
+## 5. Wiki 同步规则（`wiki/`，AI 生成维护）
+- 代码变更涉及**领域模型、状态机、业务规则（七要素等）、DAG/工作流语义、数据库语义、连接器/Webhook、权限模型、风险/通知语义**时，必须判断：该变更是否使 `wiki/` 中的知识失效？会失效则同步修改对应页面（页面映射表见 `wiki/WIKI.md` §5），并在 `wiki/log.md` 追加一行说明。
+- 普通 typo、格式化、局部重构、注释调整**不需要**机械更新 Wiki。
+- Wiki 不是事实源：页面结论必须可经 Evidence 回溯到真实代码；发现 Wiki 与代码不一致时，以代码为准并修正 Wiki（典型口径漂移已收录于 `wiki/gotchas.md`）。
