@@ -87,13 +87,18 @@ export interface WeComOAuthPublicStatus {
   callbackUrl: string;
 }
 
+export type DemoPackId = 'enterprise_general' | 'solar_pv_ci';
+
 export interface DemoPackDeployResult {
   ok: true;
+  packId: DemoPackId;
+  packName: string;
   deployedAt: string;
   projectsCount: number;
   meetingTasksCount: number;
   strategicGoalsCount: number;
   memberProfilesCount: number;
+  discoveriesCount?: number;
   projectIds: string[];
   workItemIds: string[];
   signalIds: string[];
@@ -545,7 +550,7 @@ export interface AppState {
   // Analytics Personal Summary
   generatePersonalSummaryWithAI: (userId?: string, includeDemo?: boolean) => Promise<PersonalSummaryReport | null>;
 
-  deployDemoPack: () => Promise<DemoPackDeployResult | null>;
+  deployDemoPack: (packId?: DemoPackId) => Promise<DemoPackDeployResult | null>;
   resetDemoData: () => Promise<void>;
 }
 
@@ -2392,12 +2397,13 @@ export const useAppStore = create<AppState>()((set, get) => {
     }
   },
 
-  deployDemoPack: async () => {
+  deployDemoPack: async (packId: DemoPackId = 'enterprise_general') => {
     const actionKey = 'admin:deploy-demo-pack';
     set({ busyAction: actionKey });
     try {
       const res = await apiRequest<DemoPackDeployResult>('/admin/deploy-demo-pack', {
         method: 'POST',
+        body: JSON.stringify({ packId }),
       });
       set({
         dashboardIncludeDemo: false,
@@ -2405,8 +2411,10 @@ export const useAppStore = create<AppState>()((set, get) => {
         lastDemoPackDeploy: res,
       });
       await get().refreshBootstrap();
+      const extraDiscoveryText =
+        res.discoveriesCount && res.discoveriesCount > 0 ? `、${res.discoveriesCount} 条 AI 业务发现` : '';
       notifyActionSuccess(
-        `演示数据包部署成功：已写入 ${res.projectsCount} 个跨部门项目、${res.meetingTasksCount} 条会议纪要任务、${res.strategicGoalsCount} 项战略目标及 ${res.memberProfilesCount} 名成员技能画像`,
+        `已切换【${res.packName}】：写入 ${res.projectsCount} 个跨部门项目、${res.meetingTasksCount} 条合规任务、${res.strategicGoalsCount} 项战略目标、${res.memberProfilesCount} 名岗位技能画像${extraDiscoveryText}`,
         'success'
       );
       return res;

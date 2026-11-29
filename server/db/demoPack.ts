@@ -13,14 +13,50 @@ import type {
 import { validateSevenElements } from '../skills/sevenElements';
 import type { HAFlowDatabase } from './database';
 import { nowTimestamp, shiftDate } from './seedBootstrap';
+import { buildSolarPvDemoPackBundle, type DemoPackBundleData } from './solarDemoPackData';
+
+export type DemoPackId = 'enterprise_general' | 'solar_pv_ci';
+
+export interface DemoPackCatalogItem {
+  id: DemoPackId;
+  name: string;
+  shortName: string;
+  industry: string;
+  description: string;
+}
+
+export const DEMO_PACK_CATALOG: Record<DemoPackId, DemoPackCatalogItem> = {
+  enterprise_general: {
+    id: 'enterprise_general',
+    name: '通用企业数字化协同演示数据包',
+    shortName: '通用企业演示包',
+    industry: '企业级数字化服务与智能制造',
+    description: '包含 SAP-用友业财一体化、企微/腾讯会议 AI 采集、大客户 SLA 风控闭环等通用企业案例。',
+  },
+  solar_pv_ci: {
+    id: 'solar_pv_ci',
+    name: '工商业分布式光伏电站投资开发运营演示数据包',
+    shortName: '工商业光伏演示包',
+    industry: '新能源 · 工商业分布式光伏投资开发与运营',
+    description:
+      '包含宁夏 100MW 集中式并网、N 型组件采购与 EPC 对账、华东工商业分布式屋顶集群运维及光伏战略目标与岗位技能画像。',
+  },
+};
+
+export function isValidDemoPackId(value: unknown): value is DemoPackId {
+  return value === 'enterprise_general' || value === 'solar_pv_ci';
+}
 
 export interface DemoPackDeployResult {
   ok: true;
+  packId: DemoPackId;
+  packName: string;
   deployedAt: string;
   projectsCount: number;
   meetingTasksCount: number;
   strategicGoalsCount: number;
   memberProfilesCount: number;
+  discoveriesCount: number;
   projectIds: string[];
   workItemIds: string[];
   signalIds: string[];
@@ -157,21 +193,7 @@ const PACK_MEMBER_PROFILES: Record<
   },
 };
 
-export function deployEnterpriseDemoPack(
-  db: HAFlowDatabase,
-  actor: { id: string; name: string }
-): DemoPackDeployResult {
-  const ts = nowTimestamp();
-  const org = db.getOrganization();
-  const existingUsers = db.getUsers();
-  const userIdsSet = new Set(existingUsers.map((u) => u.id));
-
-  // 1. Pre-configured Strategic Goals (preserve any custom user goals while guaranteeing the 4 canonical pack goals)
-  const existingExtraGoals = (org.strategicGoals || []).filter(
-    (g) => !PACK_STRATEGIC_GOALS.some((pg) => pg.id === g.id)
-  );
-  const mergedStrategicGoals = [...PACK_STRATEGIC_GOALS, ...existingExtraGoals];
-
+function buildEnterpriseGeneralDemoPackBundle(actor: { id: string; name: string }): DemoPackBundleData {
   // 2. 3 Cross-Department Project Cases (dataOrigin: 'runtime_real')
   const projects: Project[] = [
     {
@@ -238,22 +260,6 @@ export function deployEnterpriseDemoPack(
       ],
     },
   ];
-
-  // Cross-department project memberships so cross-dept members can collaborate cleanly under strict RBAC
-  const projectMembers: ProjectMember[] = [];
-  for (const prj of projects) {
-    for (const uid of prj.memberIds) {
-      if (!userIdsSet.has(uid)) continue;
-      projectMembers.push({
-        id: `pm-${prj.id.toLowerCase()}-${uid}`,
-        projectId: prj.id,
-        userId: uid,
-        projectRole: uid === prj.ownerId ? 'project_admin' : 'project_editor',
-        grantedBy: actor.id,
-        createdAt: ts,
-      });
-    }
-  }
 
   // 3. 5 Typical Meeting-Minutes Signals (dataOrigin: 'runtime_real')
   const signals: Signal[] = [
@@ -728,49 +734,153 @@ export function deployEnterpriseDemoPack(
     note: 'SAP-用友字段映射联调完成后方可完成 11 月大客户对账差异终审验收',
   };
 
+  return {
+    organizationPatch: {
+      name: '星海数智科技有限公司',
+      industry: '企业级数字化服务与智能制造',
+    },
+    strategicGoals: PACK_STRATEGIC_GOALS,
+    memberProfiles: PACK_MEMBER_PROFILES,
+    projects,
+    signals,
+    workItems,
+    executions,
+    evidenceList,
+    approvals,
+    riskAlerts,
+    dependencies: [dependency],
+    discoveries: [],
+  };
+}
+
+export function deployEnterpriseDemoPack(
+  db: HAFlowDatabase,
+  actor: { id: string; name: string },
+  packId: DemoPackId = 'enterprise_general'
+): DemoPackDeployResult {
+  const ts = nowTimestamp();
+  const org = db.getOrganization();
+  const existingUsers = db.getUsers();
+  const userIdsSet = new Set(existingUsers.map((u) => u.id));
+  const catalogItem = DEMO_PACK_CATALOG[packId];
+
+  const bundle =
+    packId === 'solar_pv_ci'
+      ? buildSolarPvDemoPackBundle(actor)
+      : buildEnterpriseGeneralDemoPackBundle(actor);
+
+  // 1. Pre-configured Strategic Goals (preserve any custom user goals while guaranteeing the 4 canonical pack goals)
+  const existingExtraGoals = (org.strategicGoals || []).filter(
+    (g) => !bundle.strategicGoals.some((pg) => pg.id === g.id)
+  );
+  const mergedStrategicGoals = [...bundle.strategicGoals, ...existingExtraGoals];
+
+  // Validate all meeting-minutes tasks strictly against the Seven Elements gate!
+  for (const wi of bundle.workItems) {
+    const check = validateSevenElements(wi);
+    if (!check.valid) {
+      throw new Error(`演示数据包任务 ${wi.id} 未通过七要素校验：${check.validationErrors.join('；')}`);
+    }
+  }
+
+  // Cross-department project memberships so cross-dept members can collaborate cleanly under strict RBAC
+  const projectMembers: ProjectMember[] = [];
+  for (const prj of bundle.projects) {
+    for (const uid of prj.memberIds) {
+      if (!userIdsSet.has(uid)) continue;
+      projectMembers.push({
+        id: `pm-${prj.id.toLowerCase()}-${uid}`,
+        projectId: prj.id,
+        userId: uid,
+        projectRole: uid === prj.ownerId ? 'project_admin' : 'project_editor',
+        grantedBy: actor.id,
+        createdAt: ts,
+      });
+    }
+  }
+
   // Persist everything atomically in one SQLite transaction (never touches audit_logs)
   db.db.exec('BEGIN');
   try {
+    // When deploying a dedicated industry pack (solar_pv_ci), clear generic seed_demo business rows
+    // so every module (Projects/WorkItems/Inbox/Discovery/Risks/Dashboards) shows 100% pure solar PV business data.
+    // CRITICAL: NEVER touches audit_logs, users, departments, roles, sources, workflows, sessions, or metric_definitions.
+    if (packId === 'solar_pv_ci') {
+      db.db.exec(`DELETE FROM risk_notifications WHERE risk_id IN (SELECT id FROM risk_alerts WHERE data_origin = 'seed_demo')`);
+      db.db.exec(`DELETE FROM risk_alerts WHERE data_origin = 'seed_demo'`);
+      db.db.exec(`DELETE FROM discoveries WHERE data_origin = 'seed_demo'`);
+      db.db.exec(`DELETE FROM approvals WHERE target_id IN (SELECT id FROM work_items WHERE data_origin = 'seed_demo')`);
+      db.db.exec(`DELETE FROM approvals WHERE target_id IN (SELECT id FROM executions WHERE data_origin = 'seed_demo')`);
+      db.db.exec(`DELETE FROM evidence_meta WHERE evidence_id IN (SELECT id FROM evidence WHERE data_origin = 'seed_demo')`);
+      db.db.exec(`DELETE FROM evidence WHERE data_origin = 'seed_demo'`);
+      db.db.exec(`DELETE FROM execution_step_invocations WHERE execution_id IN (SELECT id FROM executions WHERE data_origin = 'seed_demo')`);
+      db.db.exec(`DELETE FROM executions WHERE data_origin = 'seed_demo'`);
+      db.db.exec(
+        `DELETE FROM task_dependencies WHERE from_work_item_id IN (SELECT id FROM work_items WHERE data_origin = 'seed_demo') OR to_work_item_id IN (SELECT id FROM work_items WHERE data_origin = 'seed_demo')`
+      );
+      db.db.exec(`DELETE FROM work_items WHERE data_origin = 'seed_demo'`);
+      db.db.exec(`DELETE FROM signals WHERE data_origin = 'seed_demo'`);
+      db.db.exec(`DELETE FROM project_members WHERE project_id IN (SELECT id FROM projects WHERE data_origin = 'seed_demo')`);
+      db.db.exec(`DELETE FROM projects WHERE data_origin = 'seed_demo'`);
+    } else {
+      // Remove extra solar-only pack records when switching back to enterprise_general
+      db.db.prepare(`DELETE FROM signals WHERE id = ?`).run('SIG-PACK-06');
+      db.db.prepare(`DELETE FROM discoveries WHERE id IN (?, ?)`).run('DISC-PACK-01', 'DISC-PACK-02');
+    }
+
+    // Clear stale pack project_members before inserting the active pack's memberships
+    db.db
+      .prepare(`DELETE FROM project_members WHERE project_id IN (?, ?, ?)`)
+      .run('PRJ-PACK-01', 'PRJ-PACK-02', 'PRJ-PACK-03');
+
+    // Sync organization display header & strategic goals
+    db.db
+      .prepare(`UPDATE organizations SET name = ?, industry = ? WHERE id = ?`)
+      .run(bundle.organizationPatch.name, bundle.organizationPatch.industry, org.id);
     db.updateOrganizationStrategicGoals(org.id, mergedStrategicGoals);
 
     let updatedProfilesCount = 0;
-    for (const [uid, profile] of Object.entries(PACK_MEMBER_PROFILES)) {
+    for (const [uid, profile] of Object.entries(bundle.memberProfiles)) {
       if (!userIdsSet.has(uid)) continue;
       const updated = db.updateUserProfile(uid, profile);
       if (updated) updatedProfilesCount += 1;
     }
 
-    for (const prj of projects) db.upsertProject(prj);
+    for (const prj of bundle.projects) db.upsertProject(prj);
     for (const pm of projectMembers) db.upsertProjectMember(pm);
-    for (const sig of signals) db.upsertSignal(sig);
-    for (const wi of workItems) db.upsertWorkItem(wi);
-    for (const ex of executions) db.upsertExecution(ex);
-    for (const ev of evidenceList) db.upsertEvidence(ev);
-    for (const ap of approvals) db.upsertApproval(ap);
-    for (const rk of riskAlerts) db.upsertRiskAlert(rk);
-    db.upsertDependency(dependency);
+    for (const sig of bundle.signals) db.upsertSignal(sig);
+    for (const wi of bundle.workItems) db.upsertWorkItem(wi);
+    for (const ex of bundle.executions) db.upsertExecution(ex);
+    for (const ev of bundle.evidenceList) db.upsertEvidence(ev);
+    for (const ap of bundle.approvals) db.upsertApproval(ap);
+    for (const rk of bundle.riskAlerts) db.upsertRiskAlert(rk);
+    for (const dep of bundle.dependencies) db.upsertDependency(dep);
+    for (const disc of bundle.discoveries) db.upsertDiscovery(disc);
 
     db.db.exec('COMMIT');
 
     return {
       ok: true,
+      packId,
+      packName: catalogItem.name,
       deployedAt: ts,
-      projectsCount: projects.length,
-      meetingTasksCount: workItems.length,
+      projectsCount: bundle.projects.length,
+      meetingTasksCount: bundle.workItems.length,
       strategicGoalsCount: mergedStrategicGoals.length,
       memberProfilesCount: updatedProfilesCount,
-      projectIds: projects.map((p) => p.id),
-      workItemIds: workItems.map((w) => w.id),
-      signalIds: signals.map((s) => s.id),
+      discoveriesCount: bundle.discoveries.length,
+      projectIds: bundle.projects.map((p) => p.id),
+      workItemIds: bundle.workItems.map((w) => w.id),
+      signalIds: bundle.signals.map((s) => s.id),
       summary: {
-        projects: projects.map((p) => ({
+        projects: bundle.projects.map((p) => ({
           id: p.id,
           code: p.code,
           name: p.name,
           departmentId: p.departmentId,
           strategicGoalId: p.strategicGoalId,
         })),
-        tasks: workItems.map((w) => ({
+        tasks: bundle.workItems.map((w) => ({
           id: w.id,
           title: w.title,
           status: w.status,

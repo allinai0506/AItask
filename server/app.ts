@@ -21,7 +21,7 @@ import { AnalyticsService } from './analytics/analyticsService';
 import { ConnectorManager, WorkflowEngine } from './connectors/connectorAndWorkflowEngine';
 import { TransactionManager } from './connectors/mappingAndTransaction';
 import { HAFlowDatabase } from './db/database';
-import { deployEnterpriseDemoPack } from './db/demoPack';
+import { deployEnterpriseDemoPack, isValidDemoPackId, type DemoPackId } from './db/demoPack';
 import { hashPasswordWithSalt, nowTimestamp, todayIso } from './db/seedBootstrap';
 import { defaultLLMClient, EnterpriseLLMClient } from './llm/llmClient';
 import { createIntegrationAndAnalyticsRouter, handleRouteError } from './routes/integrationAndAnalyticsRoutes';
@@ -2297,10 +2297,26 @@ export function createHAFlowApp(options?: {
       return;
     }
     try {
-      const result = deployEnterpriseDemoPack(db, {
-        id: req.auth!.user.id,
-        name: req.auth!.user.name,
-      });
+      const rawPackId = req.body?.packId;
+      let packId: DemoPackId = 'enterprise_general';
+      if (rawPackId !== undefined && rawPackId !== null && String(rawPackId).trim() !== '') {
+        if (!isValidDemoPackId(rawPackId)) {
+          res.status(400).json({
+            error: '不支持的演示数据包类型，仅允许 enterprise_general 或 solar_pv_ci',
+            code: 'INVALID_DEMO_PACK_ID',
+          });
+          return;
+        }
+        packId = rawPackId;
+      }
+      const result = deployEnterpriseDemoPack(
+        db,
+        {
+          id: req.auth!.user.id,
+          name: req.auth!.user.name,
+        },
+        packId
+      );
       const auditEv = security.recordAudit({
         actorType: 'human',
         actorId: req.auth!.user.id,
@@ -2310,7 +2326,7 @@ export function createHAFlowApp(options?: {
         entityId: 'DEMO_PACK',
         action: '一键部署企业演示数据包',
         result: '成功',
-        detail: `${req.auth!.user.name} 已一键部署演示数据包：${result.projectsCount} 个跨部门项目案例、${result.meetingTasksCount} 条会议纪要合规任务、${result.strategicGoalsCount} 项战略目标及 ${result.memberProfilesCount} 名成员技能画像，看板即刻可视。`,
+        detail: `${req.auth!.user.name} 已一键部署【${result.packName}】（${result.packId}）：${result.projectsCount} 个跨部门项目案例、${result.meetingTasksCount} 条会议纪要合规任务、${result.strategicGoalsCount} 项战略目标及 ${result.memberProfilesCount} 名成员技能画像，看板即刻可视。`,
       });
       res.status(201).json({ ...result, auditEventId: auditEv.id });
     } catch (err) {

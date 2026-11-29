@@ -67,3 +67,8 @@ PR #1 审核发现的 2 处失实表述，逐条对照代码验证后修正：
 ## [2026-11-29] update | Cloud Run 免费版抗重启会话恢复与 HttpOnly Cookie 保活
 
 同步 `auth-rbac-audit.md`、`README.md` 与 `docs/DEPLOYMENT.md`：`SecurityService` 升级为 `hf1` HMAC-SHA256 签名会话令牌（支持 `SESSION_SECRET` / `ADMIN_INITIAL_PASSWORD` 派生 / 进程随机密钥兜底），以 `sessions.revoked_at` 墓碑保留严格吊销语义并在无持久盘冷启动时自动水合恢复有效会话；登录与企微换票下发 `HttpOnly` Cookie（含 Cookie 写请求 CSRF 校验）并新增 `GET /api/auth/session` 供前端刷新无感恢复；`Dockerfile` 改为 `CMD ["node", "server.ts"]` 保障 `SIGTERM` 直达；补充 `tests/auth_security.test.ts` 用例 8 与 `tests/frontend_auth_401.test.ts` 刷新恢复测试。
+
+## [2026-11-29] update | 新增「工商业分布式光伏电站投资开发运营演示数据包」一键切换
+
+新增 `server/db/solarDemoPackData.ts` 并扩展 `server/db/demoPack.ts` 与 `POST /api/admin/deploy-demo-pack` 支持 `packId` 白名单切换（`enterprise_general` / `solar_pv_ci`）：切换光伏包时在事务内隔离清理通用 `seed_demo` 业务数据（严禁触碰 `audit_logs`）并写入宁夏 100MW 集中式并网、N 型组件采购与 EPC 对账、华东工商业分布式屋顶集群运维三大跨部门项目、5 条七要素合规任务、1 条待处理 18MW TPO 屋面商机信号、2 条光伏 AI 业务发现、4 项光伏战略目标及 12 名岗位技能画像；看板、侧边栏底部与组织架构页均提供一键切换入口，并补充 `tests/demo_pack.test.ts` 用例 3 验证。
+

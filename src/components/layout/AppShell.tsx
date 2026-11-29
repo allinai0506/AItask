@@ -28,6 +28,7 @@ import {
   ScanLine,
   Search,
   Smartphone,
+  Sun,
   Upload,
   X,
   XCircle,
@@ -114,6 +115,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     toastMessage,
     clearToast,
     deployDemoPack,
+    lastDemoPackDeploy,
     resetDemoData,
     updateWorkItem,
     submitManualSignal,
@@ -123,6 +125,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     showToast,
     permissions,
   } = useAppStore();
+
+  const [demoPackMenuOpen, setDemoPackMenuOpen] = useState(false);
 
   const notifSummary = useNotificationAndApprovalSummary();
   const [notifDrawerOpen, setNotifDrawerOpen] = useState(false);
@@ -870,16 +874,82 @@ export function AppShell({ children }: { children: ReactNode }) {
 
           {permissions.includes('org:manage') && authStatus?.allowTestAccounts && authStatus?.demoResetAllowed !== false && (
             <>
-              <button
-                type="button"
-                disabled={busyAction === 'admin:deploy-demo-pack'}
-                onClick={() => void deployDemoPack()}
-                title="一键部署 3 个跨部门项目、5 个会议纪要任务、战略目标与成员技能画像"
-                className="inline-flex items-center gap-1 text-[13px] font-medium text-blue-700 hover:text-blue-800 disabled:opacity-50 whitespace-nowrap"
-              >
-                <PackagePlus className="w-3.5 h-3.5" />
-                <span>{busyAction === 'admin:deploy-demo-pack' ? '部署中' : '演示包'}</span>
-              </button>
+              <div className="relative">
+                <button
+                  type="button"
+                  disabled={busyAction === 'admin:deploy-demo-pack'}
+                  onClick={() => setDemoPackMenuOpen((prev) => !prev)}
+                  title="一键切换行业演示数据包（工商业分布式光伏电站 / 通用企业协同）"
+                  className="inline-flex items-center gap-1 text-[13px] font-medium text-blue-700 hover:text-blue-800 disabled:opacity-50 whitespace-nowrap"
+                >
+                  {lastDemoPackDeploy?.packId === 'solar_pv_ci' ? (
+                    <Sun className="w-3.5 h-3.5 text-amber-600" />
+                  ) : (
+                    <PackagePlus className="w-3.5 h-3.5" />
+                  )}
+                  <span>{busyAction === 'admin:deploy-demo-pack' ? '切换中' : '演示包'}</span>
+                </button>
+
+                {demoPackMenuOpen && (
+                  <>
+                    <div
+                      className="fixed inset-0 z-40"
+                      onClick={() => setDemoPackMenuOpen(false)}
+                    />
+                    <div className="absolute bottom-8 left-0 z-50 w-64 bg-white border border-slate-200 rounded-lg shadow-lg p-1.5 space-y-1">
+                      <div className="px-2.5 py-1 text-[11px] font-semibold text-slate-500">
+                        一键切换客户演示数据包
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busyAction === 'admin:deploy-demo-pack'}
+                        onClick={() => {
+                          setDemoPackMenuOpen(false);
+                          void deployDemoPack('solar_pv_ci');
+                        }}
+                        className={`w-full text-left px-2.5 py-2 rounded-md transition-colors flex items-start gap-2 ${
+                          lastDemoPackDeploy?.packId === 'solar_pv_ci'
+                            ? 'bg-amber-50 text-amber-950 border border-amber-200'
+                            : 'hover:bg-amber-50/70 text-slate-800'
+                        }`}
+                      >
+                        <Sun className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                        <div className="min-w-0">
+                          <div className="text-[12px] font-semibold leading-snug">
+                            工商业分布式光伏电站演示包
+                          </div>
+                          <div className="text-[11px] text-slate-500 leading-tight mt-0.5">
+                            宁夏100MW并网 · 华东屋顶运维 · N型组件EPC对账
+                          </div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyAction === 'admin:deploy-demo-pack'}
+                        onClick={() => {
+                          setDemoPackMenuOpen(false);
+                          void deployDemoPack('enterprise_general');
+                        }}
+                        className={`w-full text-left px-2.5 py-2 rounded-md transition-colors flex items-start gap-2 ${
+                          lastDemoPackDeploy?.packId === 'enterprise_general'
+                            ? 'bg-blue-50 text-blue-950 border border-blue-200'
+                            : 'hover:bg-slate-50 text-slate-800'
+                        }`}
+                      >
+                        <PackagePlus className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
+                        <div className="min-w-0">
+                          <div className="text-[12px] font-semibold leading-snug">
+                            通用企业数字化协同演示包
+                          </div>
+                          <div className="text-[11px] text-slate-500 leading-tight mt-0.5">
+                            SAP-用友业财 · 企微采集 · 大客户SLA风控
+                          </div>
+                        </div>
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => void resetDemoData()}

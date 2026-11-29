@@ -16,13 +16,14 @@ import {
   RefreshCw,
   ShieldAlert,
   Sparkles,
+  Sun,
   Target,
   User as UserIcon,
   Users,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiRequest, isSessionUnauthorizedError } from '../../services/apiClient';
-import { useAppStore } from '../../store/useAppStore';
+import { DemoPackId, useAppStore } from '../../store/useAppStore';
 import {
   Approval,
   DashboardDataProvenance,
@@ -287,6 +288,7 @@ function ProvenanceBanner({
   onToggleDemo,
   canDeployDemoPack,
   deployingDemoPack,
+  activePackId,
   onDeployDemoPack,
 }: {
   provenance: DashboardDataProvenance;
@@ -294,7 +296,8 @@ function ProvenanceBanner({
   onToggleDemo: () => void;
   canDeployDemoPack: boolean;
   deployingDemoPack: boolean;
-  onDeployDemoPack: () => void;
+  activePackId?: DemoPackId;
+  onDeployDemoPack: (packId: DemoPackId) => void;
 }) {
   const isDemoVisible = provenance.containsDemoSeedData;
   const toneClass = isDemoVisible
@@ -329,15 +332,32 @@ function ProvenanceBanner({
 
       <div className="flex flex-wrap items-center gap-2 shrink-0">
         {canDeployDemoPack && (
-          <button
-            type="button"
-            disabled={deployingDemoPack}
-            onClick={onDeployDemoPack}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-[13px] font-semibold bg-blue-700 text-white hover:bg-blue-800 disabled:opacity-50 transition-colors whitespace-nowrap"
-          >
-            <PackagePlus className="w-3.5 h-3.5 shrink-0" />
-            <span>{deployingDemoPack ? '正在部署数据包...' : '一键部署演示数据包'}</span>
-          </button>
+          <>
+            <button
+              type="button"
+              disabled={deployingDemoPack}
+              onClick={() => onDeployDemoPack('solar_pv_ci')}
+              title="一键切换为工商业分布式光伏电站投资开发运营真实业务场景（宁夏100MW并网、华东屋顶集群运维、N型组件与EPC对账）"
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-[13px] font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
+                activePackId === 'solar_pv_ci'
+                  ? 'bg-amber-600 text-white hover:bg-amber-700'
+                  : 'bg-amber-500 text-white hover:bg-amber-600'
+              }`}
+            >
+              <Sun className="w-3.5 h-3.5 shrink-0" />
+              <span>{deployingDemoPack ? '正在切换演示包...' : '工商业光伏演示包'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={deployingDemoPack}
+              onClick={() => onDeployDemoPack('enterprise_general')}
+              title="一键切换为通用企业数字化协同演示数据包"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-[13px] font-semibold bg-blue-700 text-white hover:bg-blue-800 disabled:opacity-50 transition-colors whitespace-nowrap"
+            >
+              <PackagePlus className="w-3.5 h-3.5 shrink-0" />
+              <span>{deployingDemoPack ? '部署中...' : '通用企业演示包'}</span>
+            </button>
+          </>
         )}
         {provenance.demoPreviewAllowed && provenance.seedDemoWorkItemCount > 0 && (
           <button
@@ -794,26 +814,44 @@ export function DashboardView() {
           onToggleDemo={() => setDashboardIncludeDemo(!includeDemo)}
           canDeployDemoPack={canDeployDemoPack}
           deployingDemoPack={deployingDemoPack}
-          onDeployDemoPack={() => {
-            void deployDemoPack();
+          activePackId={lastDemoPackDeploy?.packId}
+          onDeployDemoPack={(packId) => {
+            void deployDemoPack(packId);
           }}
         />
       )}
 
       {/* Deployed Demo Pack Quick Summary Strip */}
       {lastDemoPackDeploy && (
-        <div className="bg-blue-50/70 border border-blue-200 rounded-lg px-4 py-3 text-[13px] flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
-          <div className="flex items-start gap-2 text-blue-950">
-            <CheckCircle2 className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
+        <div
+          className={`rounded-lg px-4 py-3 text-[13px] flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 border ${
+            lastDemoPackDeploy.packId === 'solar_pv_ci'
+              ? 'bg-amber-50/75 border-amber-200'
+              : 'bg-blue-50/70 border-blue-200'
+          }`}
+        >
+          <div
+            className={`flex items-start gap-2 ${
+              lastDemoPackDeploy.packId === 'solar_pv_ci' ? 'text-amber-950' : 'text-blue-950'
+            }`}
+          >
+            {lastDemoPackDeploy.packId === 'solar_pv_ci' ? (
+              <Sun className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
+            )}
             <div className="space-y-0.5">
               <div className="font-semibold">
-                演示数据包已部署至 SQLite（{lastDemoPackDeploy.deployedAt}）：{lastDemoPackDeploy.projectsCount}{' '}
-                个跨部门项目 · {lastDemoPackDeploy.meetingTasksCount} 个会议纪要任务 ·{' '}
+                当前演示场景：【{lastDemoPackDeploy.packName}】（{lastDemoPackDeploy.deployedAt}）：
+                {lastDemoPackDeploy.projectsCount} 个跨部门项目 · {lastDemoPackDeploy.meetingTasksCount} 条合规任务 ·{' '}
                 {lastDemoPackDeploy.strategicGoalsCount} 项战略目标 · {lastDemoPackDeploy.memberProfilesCount}{' '}
-                名成员技能画像
+                名岗位技能画像
+                {lastDemoPackDeploy.discoveriesCount ? ` · ${lastDemoPackDeploy.discoveriesCount} 条 AI 业务发现` : ''}
               </div>
-              <div className="text-[12px] text-blue-900/80">
-                所有案例已按真实业务数据口径入库，四大看板、项目甘特图、收件箱与智能选人推荐现已全面可视。
+              <div className="text-[12px] opacity-85">
+                {lastDemoPackDeploy.packId === 'solar_pv_ci'
+                  ? '已全面切换为宁夏 100MW 集中式并网、N 型组件采购与 EPC 对账、华东工商业分布式屋顶集群运维真实业务场景，通用测试种子已隔离清空。'
+                  : '所有案例已按真实业务数据口径入库，四大看板、项目甘特图、收件箱与智能选人推荐现已全面可视。'}
               </div>
             </div>
           </div>
@@ -821,21 +859,21 @@ export function DashboardView() {
             <button
               type="button"
               onClick={() => navigate('projects')}
-              className="px-2.5 py-1.5 rounded bg-white border border-blue-200 text-blue-800 hover:bg-blue-100/70 text-[12px] font-medium"
+              className="px-2.5 py-1.5 rounded bg-white border border-slate-200 text-slate-800 hover:bg-slate-50 text-[12px] font-medium"
             >
-              查看 3 个跨部门项目
+              查看 {lastDemoPackDeploy.projectsCount} 个跨部门项目
             </button>
             <button
               type="button"
               onClick={() => navigate('inbox')}
-              className="px-2.5 py-1.5 rounded bg-white border border-blue-200 text-blue-800 hover:bg-blue-100/70 text-[12px] font-medium"
+              className="px-2.5 py-1.5 rounded bg-white border border-slate-200 text-slate-800 hover:bg-slate-50 text-[12px] font-medium"
             >
-              查看 5 条会议纪要
+              查看 {lastDemoPackDeploy.signalIds.length} 条会议/商机信号
             </button>
             <button
               type="button"
               onClick={() => navigate('organization')}
-              className="px-2.5 py-1.5 rounded bg-white border border-blue-200 text-blue-800 hover:bg-blue-100/70 text-[12px] font-medium"
+              className="px-2.5 py-1.5 rounded bg-white border border-slate-200 text-slate-800 hover:bg-slate-50 text-[12px] font-medium"
             >
               核验战略目标与技能画像
             </button>
