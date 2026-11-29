@@ -6,15 +6,23 @@ import {
   GitBranch,
   Pause,
   Play,
+  Plus,
   RefreshCw,
   ShieldAlert,
   Sparkles,
+  Trash2,
   UserCheck,
   Users,
+  Wrench,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { DynamicPlanDraft, useAppStore } from '../../store/useAppStore';
 import { AssigneeRecommendationResult } from '../../types/domain';
+import {
+  buildStandardManualDagPlan,
+  createManualDagNode,
+  WHITELISTED_DAG_TOOLS,
+} from '../../utils/dagPlanBuilder';
 import { AgentStatusBadge, PriorityBadge } from '../shared/StatusLabels';
 import { AgentRulesLearningPanel } from './AgentRulesLearningPanel';
 
@@ -27,6 +35,8 @@ export function AgentsView() {
     permissions,
     busyAction,
     llmStatus,
+    selectedExecutionId,
+    updateWorkItem,
     generateDynamicPlanForWorkItem,
     recommendAssigneesForWorkItem,
     startAgentExecution,
@@ -50,13 +60,22 @@ export function AgentsView() {
   const [selectedAgentId, setSelectedAgentId] = useState('agt-exec');
   const [planPreview, setPlanPreview] = useState<DynamicPlanDraft | null>(null);
   const [recommendation, setRecommendation] = useState<AssigneeRecommendationResult | null>(null);
-  const [selectedExecId, setSelectedExecId] = useState(executions[0]?.id || '');
+  const [selectedExecId, setSelectedExecId] = useState(selectedExecutionId || executions[0]?.id || '');
   const [takeoverUserId, setTakeoverUserId] = useState(users[1]?.id || 'usr-lin');
+  const [assigningUserId, setAssigningUserId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (selectedExecutionId && executions.some((e) => e.id === selectedExecutionId)) {
+      setSelectedExecId(selectedExecutionId);
+      setAgentTab('dispatch');
+    }
+  }, [selectedExecutionId, executions]);
 
   const masterAgent = agents.find((a) => a.tier === 'master');
   const skillAgents = agents.filter((a) => a.tier === 'skill');
   const specialistAgents = agents.filter((a) => a.tier !== 'master' && a.tier !== 'skill');
   const activeExec = executions.find((e) => e.id === selectedExecId) || executions[0];
+  const selectedWorkItem = workItems.find((w) => w.id === selectedWorkItemId);
 
   const handleGeneratePlan = async () => {
     if (!selectedWorkItemId) return;
@@ -64,10 +83,29 @@ export function AgentsView() {
     if (plan) setPlanPreview(plan);
   };
 
+  const handleBuildManualDag = () => {
+    if (!selectedWorkItem) return;
+    setPlanPreview(buildStandardManualDagPlan(selectedWorkItem, selectedAgentId));
+  };
+
   const handleMatchAssignee = async () => {
     if (!selectedWorkItemId) return;
     const rec = await recommendAssigneesForWorkItem(selectedWorkItemId);
     if (rec) setRecommendation(rec);
+  };
+
+  const handleAssignRecommendedUser = async (userId: string, userName: string) => {
+    if (!selectedWorkItemId) return;
+    setAssigningUserId(userId);
+    try {
+      await updateWorkItem(
+        selectedWorkItemId,
+        { ownerId: userId, assigneeType: 'human', assigneeId: userId },
+        `采纳智能选人推荐，将 ${selectedWorkItemId} 责任人/执行人指派为 ${userName}`
+      );
+    } finally {
+      setAssigningUserId(null);
+    }
   };
 
   const handleAuthorizeAndStart = async () => {
@@ -89,6 +127,39 @@ export function AgentsView() {
     if (!planPreview) return;
     const nodes = planPreview.planNodes.map((n, i) => (i === idx ? { ...n, executionMode: mode } : n));
     setPlanPreview({ ...planPreview, planNodes: nodes });
+  };
+
+  const updatePlanNodeTool = (idx: number, toolName: string) => {
+    if (!planPreview) return;
+    const meta = WHITELISTED_DAG_TOOLS.find((t) => t.name === toolName);
+    const nodes = planPreview.planNodes.map((n, i) =>
+      i === idx
+        ? {
+            ...n,
+            toolName: toolName || undefined,
+            isHighRisk: meta?.riskLevel === 'high',
+            requiresApproval: meta?.riskLevel === 'high',
+          }
+        : n
+    );
+    setPlanPreview({ ...planPreview, planNodes: nodes });
+  };
+
+  const handleAddPlanNode = () => {
+    if (!planPreview || !selectedWorkItem) return;
+    const prevId = planPreview.planNodes[planPreview.planNodes.length - 1]?.id;
+    const node = createManualDagNode(planPreview.planNodes.length + 1, selectedWorkItem, selectedAgentId, prevId);
+    const nodes = [...planPreview.planNodes, node];
+    setPlanPreview({ ...planPreview, planNodes: nodes, proposedSubtasks: nodes.map((n) => n.title) });
+  };
+
+  const handleRemovePlanNode = (idx: number) => {
+    if (!planPreview || planPreview.planNodes.length <= 1) return;
+    const removedId = planPreview.planNodes[idx].id;
+    const nodes = planPreview.planNodes
+      .filter((_, i) => i !== idx)
+      .map((n) => ({ ...n, prerequisites: n.prerequisites.filter((p) => p !== removedId) }));
+    setPlanPreview({ ...planPreview, planNodes: nodes, proposedSubtasks: nodes.map((n) => n.title) });
   };
 
   return (
@@ -217,20 +288,30 @@ export function AgentsView() {
               ))}
             </select>
           </div>
-          <div className="lg:col-span-4 flex items-center gap-2">
+          <div className="lg:col-span-4 flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => void handleMatchAssignee()}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors"
             >
               <Users className="w-3.5 h-3.5" />
-              <span>智能选人推荐</span>
+              <span>智能选人</span>
+            </button>
+            <button
+              type="button"
+              disabled={!selectedWorkItem}
+              onClick={handleBuildManualDag}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-md transition-colors"
+              title="无需大模型密钥：基于内置白名单 SQLite 工具构建可编辑 DAG 并真实执行"
+            >
+              <Wrench className="w-3.5 h-3.5 text-blue-700" />
+              <span>白名单 DAG</span>
             </button>
             <button
               type="button"
               disabled={Boolean(busyAction)}
               onClick={() => void handleGeneratePlan()}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-blue-300 rounded-md transition-colors"
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-blue-300 rounded-md transition-colors whitespace-nowrap"
             >
               <Sparkles className="w-3.5 h-3.5" />
               <span>{busyAction?.startsWith('plan:') ? 'AI 拆解中...' : 'AI 动态 DAG 拆解'}</span>
@@ -255,20 +336,46 @@ export function AgentsView() {
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-                {recommendation.candidates.slice(0, 3).map((c, idx) => (
-                  <div key={c.userId} className="bg-white rounded-md p-3 text-[13px] space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-slate-900">
-                        #{idx + 1} {c.userName}
-                      </span>
-                      <span className="font-semibold text-blue-700 tabular-nums">{c.totalScore} 分</span>
+                {recommendation.candidates.slice(0, 3).map((c, idx) => {
+                  const isCurrentOwner = selectedWorkItem?.ownerId === c.userId;
+                  return (
+                    <div key={c.userId} className="bg-white border border-slate-200/80 rounded-md p-3 text-[13px] flex flex-col justify-between gap-2.5">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-slate-900">
+                            #{idx + 1} {c.userName}
+                          </span>
+                          <span className="font-semibold text-blue-700 tabular-nums">{c.totalScore} 分</span>
+                        </div>
+                        <div className="text-[13px] text-slate-500 tabular-nums">
+                          {c.title} · {c.departmentName} · 负载 {c.currentLoadPercent}%
+                        </div>
+                        <div className="text-[13px] text-slate-600 leading-relaxed">{c.reasons.join('；')}</div>
+                      </div>
+                      <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+                        <span className="text-[12px] text-slate-500">
+                          {isCurrentOwner ? '当前已指派为负责人' : '可一键采纳并落库派发'}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={isCurrentOwner || assigningUserId === c.userId}
+                          onClick={() => void handleAssignRecommendedUser(c.userId, c.userName)}
+                          className={`px-2.5 py-1 text-[12px] font-medium rounded transition-colors ${
+                            isCurrentOwner
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 cursor-default'
+                              : 'bg-blue-700 hover:bg-blue-800 text-white disabled:opacity-50'
+                          }`}
+                        >
+                          {isCurrentOwner
+                            ? '当前负责人'
+                            : assigningUserId === c.userId
+                              ? '指派中...'
+                              : '一键采纳并指派'}
+                        </button>
+                      </div>
                     </div>
-                    <div className="text-[13px] text-slate-500 tabular-nums">
-                      {c.title} · {c.departmentName} · 负载 {c.currentLoadPercent}%
-                    </div>
-                    <div className="text-[13px] text-slate-600 leading-relaxed">{c.reasons.join('；')}</div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -308,7 +415,7 @@ export function AgentsView() {
                         className="flex-1 px-2.5 py-1 text-sm font-semibold text-slate-900 border border-slate-200 rounded"
                       />
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <GitBranch className="w-3.5 h-3.5 text-slate-500" />
                       <select
                         value={node.executionMode}
@@ -321,9 +428,31 @@ export function AgentsView() {
                         <option value="parallel">并行 (parallel)</option>
                         <option value="conditional">条件分支 (conditional)</option>
                       </select>
+                      <select
+                        value={node.toolName || ''}
+                        onChange={(e) => updatePlanNodeTool(idx, e.target.value)}
+                        className="text-[12px] font-mono border border-slate-200 rounded px-2 py-1 bg-white max-w-[210px]"
+                      >
+                        <option value="">-- 未绑定工具 --</option>
+                        {WHITELISTED_DAG_TOOLS.map((t) => (
+                          <option key={t.name} value={t.name}>
+                            {t.name}
+                          </option>
+                        ))}
+                      </select>
                       <span className="tabular-nums text-[13px] text-slate-500">
                         {node.startDate} ~ {node.dueDate}
                       </span>
+                      {planPreview.planNodes.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemovePlanNode(idx)}
+                          className="p-1 text-slate-400 hover:text-red-600 rounded"
+                          title="删除此步骤"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[13px] text-slate-600">
@@ -362,7 +491,16 @@ export function AgentsView() {
               ))}
             </div>
 
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+              <button
+                type="button"
+                onClick={handleAddPlanNode}
+                className="inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 rounded-md"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>追加 DAG 节点</span>
+              </button>
+              <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setPlanPreview(null)}
@@ -378,6 +516,7 @@ export function AgentsView() {
                 <Play className="w-3.5 h-3.5" />
                 <span>审批批准计划并启动执行</span>
               </button>
+              </div>
             </div>
           </div>
         )}

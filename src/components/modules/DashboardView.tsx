@@ -280,10 +280,16 @@ function ProvenanceBanner({
           className={`shrink-0 px-3.5 py-2 rounded-md text-[13px] font-medium border transition-colors ${
             includeDemo
               ? 'bg-amber-700 text-white border-amber-700 hover:bg-amber-800'
-              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+              : provenance.mode === 'empty'
+                ? 'bg-blue-700 text-white border-blue-700 hover:bg-blue-800'
+                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
           }`}
         >
-          {includeDemo ? '切回纯真实业务数据' : '预览初始化演示样本（非经营结果）'}
+          {includeDemo
+            ? '切回纯真实业务数据（全看板同步）'
+            : provenance.mode === 'empty'
+              ? '一键开启演示样本预览（全看板同步）'
+              : '预览初始化演示样本（非经营结果）'}
         </button>
       )}
     </div>
@@ -326,6 +332,8 @@ export function DashboardView() {
     workItems,
     projects,
     approvals,
+    dashboardIncludeDemo,
+    setDashboardIncludeDemo,
     generatePersonalSummaryWithAI,
     navigate,
   } = useAppStore();
@@ -334,7 +342,7 @@ export function DashboardView() {
   const canViewEnterprise = permissions.includes('analytics:enterprise');
 
   const [tab, setTab] = useState<DashboardTab>('personal');
-  const [includeDemo, setIncludeDemo] = useState(false);
+  const includeDemo = dashboardIncludeDemo;
   const [selectedDeptId, setSelectedDeptId] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -487,7 +495,7 @@ export function DashboardView() {
         <ProvenanceBanner
           provenance={activeProvenance}
           includeDemo={includeDemo}
-          onToggleDemo={() => setIncludeDemo((v) => !v)}
+          onToggleDemo={() => setDashboardIncludeDemo(!includeDemo)}
         />
       )}
 
@@ -709,7 +717,13 @@ export function DashboardView() {
                                 : ap.targetType === 'agent_plan'
                                   ? 'agents'
                                   : 'workitems',
-                              ap.targetType === 'work_acceptance' ? { workItemId: ap.targetId } : undefined
+                              ap.targetType === 'work_acceptance'
+                                ? { workItemId: ap.targetId }
+                                : ap.targetType === 'discovery'
+                                  ? { discoveryId: ap.targetId }
+                                  : ap.targetType === 'agent_plan'
+                                    ? { executionId: ap.targetId }
+                                    : undefined
                             )
                           }
                           className="text-blue-700 font-medium hover:underline shrink-0"

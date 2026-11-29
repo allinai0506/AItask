@@ -3,7 +3,9 @@ import {
   CheckCircle2,
   FileUp,
   GitMerge,
+  Layers,
   Link2,
+  ListChecks,
   Mic,
   Pause,
   Play,
@@ -11,13 +13,15 @@ import {
   Send,
   Sparkles,
   UserCheck,
+  Users,
   Volume2,
   X,
   XCircle,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
-import { Priority, SevenElementsDraft, Signal, SignalStatus } from '../../types/domain';
+import { AssigneeRecommendationResult, Priority, SevenElementsDraft, Signal, SignalStatus } from '../../types/domain';
+import { extractDraftsByLocalRules } from '../../utils/dagPlanBuilder';
 import { addDaysStr, getTodayStr } from '../../utils/metrics';
 import { PriorityBadge, SignalStatusBadge, SourceBadge } from '../shared/StatusLabels';
 
@@ -40,11 +44,14 @@ export function InboxView() {
     agents,
     selectedSignalId,
     busyAction,
+    llmStatus,
     navigate,
+    showToast,
     parseDocumentFile,
     runAiAnalysisOnSignal,
     uploadMeetingMinutes,
     convertSignalToWorkItem,
+    recommendAssigneesByDraft,
     linkSignalToWorkItem,
     linkSignalToProject,
     mergeDuplicateSignal,
@@ -60,6 +67,13 @@ export function InboxView() {
   >('create_task');
 
   const [activeDraftIndex, setActiveDraftIndex] = useState(0);
+  const [localSplitDraftsBySignal, setLocalSplitDraftsBySignal] = useState<Record<string, SevenElementsDraft[]>>({});
+  const [editedDraftsByKey, setEditedDraftsByKey] = useState<Record<string, SevenElementsDraft>>({});
+  const [convertedDraftWorkItems, setConvertedDraftWorkItems] = useState<Record<string, string>>({});
+  const [batchConverting, setBatchConverting] = useState(false);
+  const [assigneeRecommendation, setAssigneeRecommendation] = useState<AssigneeRecommendationResult | null>(null);
+  const [recommendingAssignee, setRecommendingAssignee] = useState(false);
+
   const [draft, setDraft] = useState<SevenElementsDraft>({
     title: '',
     objective: '',
@@ -95,7 +109,11 @@ export function InboxView() {
     pageCount?: number;
     charCount: number;
   } | null>(null);
-  const [autoAnalyzeMinutes, setAutoAnalyzeMinutes] = useState(true);
+  const [autoAnalyzeMinutes, setAutoAnalyzeMinutes] = useState(Boolean(llmStatus?.configured));
+
+  useEffect(() => {
+    setAutoAnalyzeMinutes(Boolean(llmStatus?.configured));
+  }, [llmStatus?.configured]);
 
   // Audio upload & ASR speaker-diarization prototype state
   const [audioTranscribing, setAudioTranscribing] = useState(false);
@@ -194,37 +212,51 @@ export function InboxView() {
   const selectedSignal: Signal | undefined =
     signals.find((s) => s.id === selectedSignalId) || filteredSignals[0] || signals[0];
 
+  const signalDraftList: SevenElementsDraft[] = selectedSignal
+    ? selectedSignal.extractedDrafts?.length
+      ? selectedSignal.extractedDrafts
+      : localSplitDraftsBySignal[selectedSignal.id]?.length
+        ? localSplitDraftsBySignal[selectedSignal.id]
+        : selectedSignal.sevenElementsDraft
+          ? [selectedSignal.sevenElementsDraft]
+          : []
+    : [];
+
+  const getDraftKey = (signalId: string, idx: number) => `${signalId}:${idx}`;
+
+  const getEffectiveDraft = (signal: Signal, idx: number): SevenElementsDraft => {
+    const key = getDraftKey(signal.id, idx);
+    if (editedDraftsByKey[key]) return editedDraftsByKey[key];
+    const base = signalDraftList[idx];
+    if (base) {
+      return {
+        ...base,
+        startDate: base.startDate || '',
+        dueDate: base.dueDate || '',
+        projectId: base.projectId ?? signal.suggestedTargetProjectId ?? null,
+      };
+    }
+    return {
+      title: signal.title,
+      objective: '',
+      ownerId: '',
+      assigneeType: 'human',
+      assigneeId: '',
+      startDate: '',
+      dueDate: '',
+      priority: '' as Priority,
+      acceptanceCriteria: '',
+      projectId: signal.suggestedTargetProjectId || null,
+      missingFields: ['目标', '责任人', '开始时间', '截止时间', '优先级', '交付标准', '关联项目'],
+    };
+  };
+
   useEffect(() => {
     if (!selectedSignal) return;
     setActiveDraftIndex(0);
-    const list = selectedSignal.extractedDrafts?.length
-      ? selectedSignal.extractedDrafts
-      : selectedSignal.sevenElementsDraft
-        ? [selectedSignal.sevenElementsDraft]
-        : [];
-    const primary = list[0];
-    if (primary) {
-      setDraft({
-        ...primary,
-        startDate: primary.startDate || '',
-        dueDate: primary.dueDate || '',
-        projectId: primary.projectId ?? selectedSignal.suggestedTargetProjectId ?? null,
-      });
-    } else {
-      setDraft({
-        title: selectedSignal.title,
-        objective: '',
-        ownerId: '',
-        assigneeType: 'human',
-        assigneeId: '',
-        startDate: '',
-        dueDate: '',
-        priority: '' as Priority,
-        acceptanceCriteria: '',
-        projectId: selectedSignal.suggestedTargetProjectId || null,
-        missingFields: ['目标', '责任人', '开始时间', '截止时间', '优先级', '交付标准', '关联项目'],
-      });
-    }
+    setAssigneeRecommendation(null);
+    const primary = getEffectiveDraft(selectedSignal, 0);
+    setDraft(primary);
     if (selectedSignal.suggestedTargetWorkItemId) {
       setTargetWorkItemId(selectedSignal.suggestedTargetWorkItemId);
     }
@@ -238,12 +270,59 @@ export function InboxView() {
     else if (selectedSignal.aiSuggestedAction === '合并重复信息') setActionMode('merge');
     else if (selectedSignal.aiSuggestedAction === '无需处理') setActionMode('ignore');
     else setActionMode('create_task');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedSignal?.id, selectedSignal?.status, selectedSignal?.extractedDrafts?.length]);
 
+  const updateCurrentDraft = (next: SevenElementsDraft) => {
+    setDraft(next);
+    if (selectedSignal) {
+      const key = getDraftKey(selectedSignal.id, activeDraftIndex);
+      setEditedDraftsByKey((prev) => ({ ...prev, [key]: next }));
+    }
+  };
+
   const handleSelectDraftTab = (idx: number) => {
+    if (!selectedSignal) return;
     setActiveDraftIndex(idx);
-    const d = selectedSignal?.extractedDrafts?.[idx];
-    if (d) setDraft({ ...d });
+    setAssigneeRecommendation(null);
+    setDraft(getEffectiveDraft(selectedSignal, idx));
+  };
+
+  const handleLocalRuleSplit = () => {
+    if (!selectedSignal) return;
+    const extracted = extractDraftsByLocalRules(selectedSignal.rawContent, selectedSignal.title, users, projects);
+    setLocalSplitDraftsBySignal((prev) => ({ ...prev, [selectedSignal.id]: extracted }));
+    setActiveDraftIndex(0);
+    setAssigneeRecommendation(null);
+    if (extracted[0]) {
+      setDraft(extracted[0]);
+      setEditedDraftsByKey((prev) => ({
+        ...prev,
+        ...Object.fromEntries(extracted.map((d, idx) => [getDraftKey(selectedSignal.id, idx), d])),
+      }));
+    }
+    setActionMode('create_task');
+    showToast(
+      `已按原文编号/发言规则辅助拆分出 ${extracted.length} 条可编辑草案（未提及的七要素保持留空，绝不自动编造）`,
+      'info'
+    );
+  };
+
+  const handleSmartRecommendOwner = async () => {
+    setRecommendingAssignee(true);
+    try {
+      const res = await recommendAssigneesByDraft({
+        title: draft.title || selectedSignal?.title || '',
+        objective: draft.objective || selectedSignal?.rawContent.slice(0, 120) || '',
+        projectId: draft.projectId,
+        estimatedEffortPoints: draft.priority === 'P0' ? 8 : 5,
+      });
+      if (res) {
+        setAssigneeRecommendation(res);
+      }
+    } finally {
+      setRecommendingAssignee(false);
+    }
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -300,26 +379,51 @@ export function InboxView() {
     }
   };
 
-  const missingCheck = () => {
+  const checkDraftMissing = (d: SevenElementsDraft) => {
     const miss: string[] = [];
-    if (!draft.objective.trim()) miss.push('1.目标');
-    if (!draft.ownerId) miss.push('2.责任人');
-    if (!draft.startDate) miss.push('3.开始时间');
-    if (!draft.dueDate) miss.push('4.截止时间');
-    if (!draft.priority) miss.push('5.优先级');
-    if (!draft.acceptanceCriteria.trim()) miss.push('6.交付标准');
-    if (!draft.projectId) miss.push('7.关联项目');
+    if (!d.objective.trim()) miss.push('1.目标');
+    if (!d.ownerId) miss.push('2.责任人');
+    if (!d.startDate) miss.push('3.开始时间');
+    if (!d.dueDate) miss.push('4.截止时间');
+    if (!d.priority) miss.push('5.优先级');
+    if (!d.acceptanceCriteria.trim()) miss.push('6.交付标准');
+    if (!d.projectId) miss.push('7.关联项目');
     return miss;
   };
-  const liveMissing = missingCheck();
+  const liveMissing = checkDraftMissing(draft);
   const dateConflict = Boolean(draft.startDate && draft.dueDate && draft.startDate > draft.dueDate);
   const canConvert = liveMissing.length === 0 && !dateConflict && Boolean(draft.title.trim());
+
+  const currentDraftKey = selectedSignal ? getDraftKey(selectedSignal.id, activeDraftIndex) : '';
+  const currentDraftConvertedId = currentDraftKey ? convertedDraftWorkItems[currentDraftKey] : undefined;
+
+  const advanceOrNavigateAfterConvert = (signal: Signal, createdId: string) => {
+    const nextMap = { ...convertedDraftWorkItems, [getDraftKey(signal.id, activeDraftIndex)]: createdId };
+    setConvertedDraftWorkItems(nextMap);
+
+    if (signalDraftList.length > 1) {
+      const nextUnconvertedIdx = signalDraftList.findIndex(
+        (_d, idx) => idx !== activeDraftIndex && !nextMap[getDraftKey(signal.id, idx)]
+      );
+      if (nextUnconvertedIdx >= 0) {
+        setActiveDraftIndex(nextUnconvertedIdx);
+        setAssigneeRecommendation(null);
+        setDraft(getEffectiveDraft(signal, nextUnconvertedIdx));
+        showToast(
+          `任务 #${activeDraftIndex + 1} 已创建为 ${createdId}，已自动切换至下一条待处理草案 (#${nextUnconvertedIdx + 1})`,
+          'success'
+        );
+        return;
+      }
+    }
+    navigate('workitems', { workItemId: createdId });
+  };
 
   const handleConfirmConvert = async () => {
     if (!selectedSignal || !canConvert) return;
     const created = await convertSignalToWorkItem(selectedSignal.id, draft, draft.projectId, false);
     if (created) {
-      navigate('workitems', { workItemId: created.id });
+      advanceOrNavigateAfterConvert(selectedSignal, created.id);
     }
   };
 
@@ -327,7 +431,57 @@ export function InboxView() {
     if (!selectedSignal || !draft.title.trim()) return;
     const created = await convertSignalToWorkItem(selectedSignal.id, draft, draft.projectId, true);
     if (created) {
-      navigate('workitems', { workItemId: created.id });
+      advanceOrNavigateAfterConvert(selectedSignal, created.id);
+    }
+  };
+
+  const handleBatchConvertDrafts = async (stageIncomplete: boolean) => {
+    if (!selectedSignal || signalDraftList.length <= 1) return;
+    setBatchConverting(true);
+    let formalCount = 0;
+    let pendingCount = 0;
+    let skippedCount = 0;
+    const updatedMap: Record<string, string> = { ...convertedDraftWorkItems };
+
+    try {
+      for (let idx = 0; idx < signalDraftList.length; idx += 1) {
+        const key = getDraftKey(selectedSignal.id, idx);
+        if (updatedMap[key]) continue;
+        const itemDraft = getEffectiveDraft(selectedSignal, idx);
+        if (!itemDraft.title.trim()) {
+          skippedCount += 1;
+          continue;
+        }
+        const miss = checkDraftMissing(itemDraft);
+        const conflict = Boolean(itemDraft.startDate && itemDraft.dueDate && itemDraft.startDate > itemDraft.dueDate);
+        if (conflict) {
+          skippedCount += 1;
+          continue;
+        }
+        const isComplete = miss.length === 0;
+        if (!isComplete && !stageIncomplete) {
+          skippedCount += 1;
+          continue;
+        }
+        const created = await convertSignalToWorkItem(
+          selectedSignal.id,
+          itemDraft,
+          itemDraft.projectId,
+          !isComplete
+        );
+        if (created) {
+          updatedMap[key] = created.id;
+          if (isComplete) formalCount += 1;
+          else pendingCount += 1;
+        }
+      }
+      setConvertedDraftWorkItems(updatedMap);
+      showToast(
+        `批量转化完成：正式任务 ${formalCount} 条，暂存「待确认」 ${pendingCount} 条${skippedCount > 0 ? `，跳过未就绪 ${skippedCount} 条` : ''}`,
+        formalCount + pendingCount > 0 ? 'success' : 'warning'
+      );
+    } finally {
+      setBatchConverting(false);
     }
   };
 
@@ -460,15 +614,26 @@ export function InboxView() {
                   </div>
                   <h2 className="text-base font-semibold text-slate-900">{selectedSignal.title}</h2>
                 </div>
-                <button
-                  type="button"
-                  disabled={isAnalyzing}
-                  onClick={() => void runAiAnalysisOnSignal(selectedSignal.id)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-blue-300 rounded-md transition-colors"
-                >
-                  <Sparkles className="w-4 h-4" />
-                  <span>{isAnalyzing ? 'FieldSight 真实大模型解析中...' : '调用现场采集 Skill 真实 AI 解析'}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleLocalRuleSplit}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors"
+                    title="无需大模型密钥：按原文编号与发言自动拆分多条可编辑草案，缺失七要素保持留空"
+                  >
+                    <Layers className="w-3.5 h-3.5 text-blue-700" />
+                    <span>规则辅助拆条（离线可用）</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isAnalyzing}
+                    onClick={() => void runAiAnalysisOnSignal(selectedSignal.id)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-blue-300 rounded-md transition-colors"
+                  >
+                    <Sparkles className="w-4 h-4" />
+                    <span>{isAnalyzing ? 'FieldSight 真实大模型解析中...' : '调用现场采集 Skill 真实 AI 解析'}</span>
+                  </button>
+                </div>
               </div>
 
               <div>
@@ -531,26 +696,82 @@ export function InboxView() {
 
               {actionMode === 'create_task' && (
                 <div className="space-y-3.5">
-                  {/* Multi-task extracted drafts switcher */}
-                  {selectedSignal.extractedDrafts && selectedSignal.extractedDrafts.length > 1 && (
-                    <div className="flex flex-wrap items-center gap-1.5 bg-blue-50/60 rounded-md p-3">
-                      <span className="text-[13px] font-semibold text-blue-950 mr-1 tabular-nums">
-                        一次提取出 {selectedSignal.extractedDrafts.length} 条独立任务草案：
+                  {/* Multi-task extracted drafts switcher & batch conversion bar */}
+                  {signalDraftList.length > 1 && (
+                    <div className="bg-blue-50/60 border border-blue-100 rounded-md p-3 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[13px] font-semibold text-blue-950 tabular-nums">
+                          共提取出 {signalDraftList.length} 条独立任务草案（已转化{' '}
+                          {signalDraftList.filter((_d, idx) => Boolean(convertedDraftWorkItems[getDraftKey(selectedSignal.id, idx)])).length}
+                          /{signalDraftList.length}）
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={batchConverting}
+                            onClick={() => void handleBatchConvertDrafts(false)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded transition-colors"
+                          >
+                            <ListChecks className="w-3.5 h-3.5" />
+                            <span>{batchConverting ? '批量转化中...' : '批量转化全部已齐全草案'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={batchConverting}
+                            onClick={() => void handleBatchConvertDrafts(true)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-medium text-amber-800 bg-white border border-amber-300 hover:bg-amber-50 disabled:opacity-50 rounded transition-colors"
+                          >
+                            <span>一键全部转化（缺项暂存待确认）</span>
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {signalDraftList.map((d, idx) => {
+                          const eff = getEffectiveDraft(selectedSignal, idx);
+                          const convId = convertedDraftWorkItems[getDraftKey(selectedSignal.id, idx)];
+                          const missCnt = checkDraftMissing(eff).length;
+                          return (
+                            <button
+                              key={idx}
+                              type="button"
+                              onClick={() => handleSelectDraftTab(idx)}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[13px] rounded-md transition-colors ${
+                                activeDraftIndex === idx
+                                  ? 'bg-blue-700 text-white font-medium'
+                                  : convId
+                                    ? 'bg-emerald-50 border border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                                    : 'bg-white border border-blue-200 text-blue-800 hover:bg-blue-100'
+                              }`}
+                            >
+                              <span>
+                                任务 #{idx + 1}：{(eff.title || d.title).slice(0, 14)}
+                              </span>
+                              {convId ? (
+                                <span className="text-[11px] font-mono opacity-90">✓ {convId}</span>
+                              ) : missCnt > 0 ? (
+                                <span className="text-[11px] opacity-85">缺{missCnt}项</span>
+                              ) : (
+                                <span className="text-[11px] opacity-90">已齐</span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {currentDraftConvertedId && (
+                    <div className="flex items-center justify-between gap-2 bg-emerald-50 border border-emerald-200 rounded-md px-3.5 py-2 text-[13px] text-emerald-900">
+                      <span>
+                        当前草案 #{activeDraftIndex + 1} 已成功转化为工作事项 <strong>{currentDraftConvertedId}</strong>。
                       </span>
-                      {selectedSignal.extractedDrafts.map((d, idx) => (
-                        <button
-                          key={idx}
-                          type="button"
-                          onClick={() => handleSelectDraftTab(idx)}
-                          className={`px-2.5 py-1 text-[13px] rounded-md transition-colors ${
-                            activeDraftIndex === idx
-                              ? 'bg-blue-700 text-white font-medium'
-                              : 'bg-white border border-blue-200 text-blue-800 hover:bg-blue-100'
-                          }`}
-                        >
-                          任务 #{idx + 1}：{d.title.slice(0, 14)}
-                        </button>
-                      ))}
+                      <button
+                        type="button"
+                        onClick={() => navigate('workitems', { workItemId: currentDraftConvertedId })}
+                        className="font-semibold text-emerald-800 hover:underline whitespace-nowrap"
+                      >
+                        前往任务详情 →
+                      </button>
                     </div>
                   )}
 
@@ -580,7 +801,7 @@ export function InboxView() {
                       <label className="block text-[13px] font-medium text-slate-700 mb-1">任务标题 *</label>
                       <input
                         value={draft.title}
-                        onChange={(e) => setDraft({ ...draft, title: e.target.value })}
+                        onChange={(e) => updateCurrentDraft({ ...draft, title: e.target.value })}
                         className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:border-blue-700 focus:outline-none"
                       />
                     </div>
@@ -589,18 +810,35 @@ export function InboxView() {
                       <textarea
                         rows={2}
                         value={draft.objective}
-                        onChange={(e) => setDraft({ ...draft, objective: e.target.value })}
+                        onChange={(e) => updateCurrentDraft({ ...draft, objective: e.target.value })}
                         className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:border-blue-700 focus:outline-none"
                       />
                     </div>
                     <div>
-                      <label className="block text-[13px] font-medium text-slate-700 mb-1">2. 责任人 *</label>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-[13px] font-medium text-slate-700">2. 责任人 *</label>
+                        <button
+                          type="button"
+                          disabled={recommendingAssignee}
+                          onClick={() => void handleSmartRecommendOwner()}
+                          className="inline-flex items-center gap-1 text-[12px] font-medium text-blue-700 hover:underline"
+                        >
+                          <Users className="w-3.5 h-3.5" />
+                          <span>{recommendingAssignee ? '匹配计算中...' : '算法智能匹配责任人'}</span>
+                        </button>
+                      </div>
                       <select
                         value={draft.ownerId}
-                        onChange={(e) => setDraft({ ...draft, ownerId: e.target.value, assigneeId: e.target.value })}
+                        onChange={(e) =>
+                          updateCurrentDraft({
+                            ...draft,
+                            ownerId: e.target.value,
+                            assigneeId: draft.assigneeType === 'human' ? e.target.value : draft.assigneeId,
+                          })
+                        }
                         className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:border-blue-700 focus:outline-none"
                       >
-                        <option value="">-- 原文未明确，请人工指定 --</option>
+                        <option value="">-- 原文未明确，请人工指定或点击智能匹配 --</option>
                         {users.map((u) => (
                           <option key={u.id} value={u.id}>
                             {u.name} · {u.title}
@@ -612,7 +850,7 @@ export function InboxView() {
                       <label className="block text-[13px] font-medium text-slate-700 mb-1">7. 关联项目 *</label>
                       <select
                         value={draft.projectId || ''}
-                        onChange={(e) => setDraft({ ...draft, projectId: e.target.value || null })}
+                        onChange={(e) => updateCurrentDraft({ ...draft, projectId: e.target.value || null })}
                         className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:border-blue-700 focus:outline-none"
                       >
                         <option value="">-- 请选择关联项目 --</option>
@@ -623,12 +861,70 @@ export function InboxView() {
                         ))}
                       </select>
                     </div>
+
+                    {assigneeRecommendation && (
+                      <div
+                        className={`md:col-span-2 p-3 rounded-md text-[13px] space-y-2 ${
+                          assigneeRecommendation.suitable ? 'bg-blue-50/60 text-slate-800' : 'bg-red-50 text-red-800'
+                        }`}
+                      >
+                        {assigneeRecommendation.suitable ? (
+                          <>
+                            <div className="flex items-center justify-between">
+                              <span className="font-semibold text-blue-950">
+                                智能选人推荐（识别技能：{assigneeRecommendation.requiredSkillsDetected.join('、') || '综合能力'}）
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setAssigneeRecommendation(null)}
+                                className="text-[12px] text-slate-500 hover:text-slate-800"
+                              >
+                                收起
+                              </button>
+                            </div>
+                            <div className="bg-white rounded-md divide-y divide-slate-200/80 overflow-hidden">
+                              {assigneeRecommendation.candidates.slice(0, 3).map((c) => (
+                                <div key={c.userId} className="flex items-center justify-between gap-2 px-3 py-2">
+                                  <div className="min-w-0">
+                                    <span className="font-semibold text-slate-900">{c.userName}</span>
+                                    <span className="text-slate-500 ml-1.5">
+                                      {c.title} · {c.departmentName} · 负载 {c.currentLoadPercent}%
+                                    </span>
+                                    <div className="text-[12px] text-slate-600 mt-0.5">{c.reasons.join(' ｜ ')}</div>
+                                  </div>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <span className="font-semibold text-blue-700 tabular-nums">{c.totalScore} 分</span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updateCurrentDraft({
+                                          ...draft,
+                                          ownerId: c.userId,
+                                          assigneeType: 'human',
+                                          assigneeId: c.userId,
+                                        })
+                                      }
+                                      className="px-2.5 py-1 text-[12px] font-medium bg-blue-700 hover:bg-blue-800 text-white rounded transition-colors"
+                                    >
+                                      {draft.ownerId === c.userId ? '已选用' : '选用'}
+                                    </button>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </>
+                        ) : (
+                          <div className="font-medium">{assigneeRecommendation.noSuitableReason}</div>
+                        )}
+                      </div>
+                    )}
+
                     <div>
                       <label className="block text-[13px] font-medium text-slate-700 mb-1">3. 开始时间 *</label>
                       <input
                         type="date"
                         value={draft.startDate}
-                        onChange={(e) => setDraft({ ...draft, startDate: e.target.value })}
+                        onChange={(e) => updateCurrentDraft({ ...draft, startDate: e.target.value })}
                         className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums focus:border-blue-700 focus:outline-none"
                       />
                     </div>
@@ -637,7 +933,7 @@ export function InboxView() {
                       <input
                         type="date"
                         value={draft.dueDate}
-                        onChange={(e) => setDraft({ ...draft, dueDate: e.target.value })}
+                        onChange={(e) => updateCurrentDraft({ ...draft, dueDate: e.target.value })}
                         className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums focus:border-blue-700 focus:outline-none"
                       />
                     </div>
@@ -645,9 +941,10 @@ export function InboxView() {
                       <label className="block text-[13px] font-medium text-slate-700 mb-1">5. 优先级 *</label>
                       <select
                         value={draft.priority}
-                        onChange={(e) => setDraft({ ...draft, priority: e.target.value as Priority })}
+                        onChange={(e) => updateCurrentDraft({ ...draft, priority: e.target.value as Priority })}
                         className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:border-blue-700 focus:outline-none"
                       >
+                        <option value="">-- 原文未明确，请选择优先级 --</option>
                         <option value="P0">P0 紧急</option>
                         <option value="P1">P1 高优</option>
                         <option value="P2">P2 常规</option>
@@ -660,7 +957,7 @@ export function InboxView() {
                         value={`${draft.assigneeType}:${draft.assigneeId}`}
                         onChange={(e) => {
                           const [t, id] = e.target.value.split(':');
-                          setDraft({ ...draft, assigneeType: t as 'human' | 'agent', assigneeId: id });
+                          updateCurrentDraft({ ...draft, assigneeType: t as 'human' | 'agent', assigneeId: id });
                         }}
                         className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:border-blue-700 focus:outline-none"
                       >
@@ -685,7 +982,7 @@ export function InboxView() {
                       <textarea
                         rows={2}
                         value={draft.acceptanceCriteria}
-                        onChange={(e) => setDraft({ ...draft, acceptanceCriteria: e.target.value })}
+                        onChange={(e) => updateCurrentDraft({ ...draft, acceptanceCriteria: e.target.value })}
                         placeholder="原文未提及则留空，请人工明确可验收交付标准"
                         className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:border-blue-700 focus:outline-none"
                       />
@@ -1068,14 +1365,21 @@ export function InboxView() {
               </div>
 
               {intakeTab === 'minutes' && (
-                <label className="flex items-center gap-2 text-[13px] text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={autoAnalyzeMinutes}
-                    onChange={(e) => setAutoAnalyzeMinutes(e.target.checked)}
-                  />
-                  <span>上传后立即调用 FieldSight 现场信息采集 Skill 执行真实 AI 多任务提取</span>
-                </label>
+                <div className="space-y-1">
+                  <label className="flex items-center gap-2 text-[13px] text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={autoAnalyzeMinutes}
+                      onChange={(e) => setAutoAnalyzeMinutes(e.target.checked)}
+                    />
+                    <span>上传后立即调用 FieldSight 现场信息采集 Skill 执行真实 AI 多任务提取</span>
+                  </label>
+                  {!llmStatus?.configured && (
+                    <div className="text-[12px] text-amber-700 pl-5">
+                      当前未配置服务端大模型密钥，已默认取消勾选；提交入库后可在右侧使用「规则辅助拆条（离线可用）」拆分多条草案。
+                    </div>
+                  )}
+                </div>
               )}
 
               <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">

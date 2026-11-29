@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   CheckCircle2,
+  FlaskConical,
   GitBranch,
   Layers,
   PauseCircle,
@@ -102,7 +103,19 @@ export function IntegrationsView() {
     resumeWorkflow,
     runWorkflow,
     decideWorkflowApproval,
+    showToast,
   } = useAppStore();
+
+  interface SandboxWorkflowRun {
+    id: string;
+    workflowId: string;
+    workflowName: string;
+    status: '沙箱演练通过' | '沙箱等待审批' | '沙箱已驳回';
+    durationMs: number;
+    nodeLogs: Array<{ nodeId: string; nodeLabel: string; status: string; detail: string }>;
+    pendingNodeId?: string;
+    payload: Record<string, unknown>;
+  }
 
   const [tab, setTab] = useState<IntegrationTab>('connectors');
   const [selectedSourceId, setSelectedSourceId] = useState(sources[0]?.id || 'src-dingtalk');
@@ -114,6 +127,7 @@ export function IntegrationsView() {
   const [consistencyBusy, setConsistencyBusy] = useState(false);
   const [reconcilingTxId, setReconcilingTxId] = useState<string | null>(null);
   const [txNotice, setTxNotice] = useState<string | null>(null);
+  const [sandboxRuns, setSandboxRuns] = useState<SandboxWorkflowRun[]>([]);
 
   const canManageWorkflow = permissions.includes('workflow:manage');
 
@@ -423,6 +437,195 @@ export function IntegrationsView() {
     } catch {
       // Invalid JSON handled by toast
     }
+  };
+
+  const evaluateSandboxCondition = (node: WorkflowNode, payload: Record<string, unknown>): boolean => {
+    const field = String(node.config.field || '').trim();
+    const op = String(node.config.operator || 'eq');
+    const expected = node.config.value;
+    const actual = field ? payload[field] : undefined;
+    if (op === 'exists') return actual !== undefined && actual !== null && actual !== '';
+    if (op === 'eq') return String(actual ?? '') === String(expected ?? '');
+    if (op === 'neq') return String(actual ?? '') !== String(expected ?? '');
+    if (op === 'in') {
+      const list = Array.isArray(expected) ? expected.map(String) : String(expected ?? '').split(',');
+      return list.includes(String(actual ?? ''));
+    }
+    if (op === 'not_in') {
+      const list = Array.isArray(expected) ? expected.map(String) : String(expected ?? '').split(',');
+      return !list.includes(String(actual ?? ''));
+    }
+    if (op === 'contains') return String(actual ?? '').includes(String(expected ?? ''));
+    const numA = Number(actual);
+    const numB = Number(expected);
+    if (op === 'gt') return numA > numB;
+    if (op === 'gte') return numA >= numB;
+    if (op === 'lt') return numA < numB;
+    if (op === 'lte') return numA <= numB;
+    return true;
+  };
+
+  const executeSandboxTraversal = (
+    wf: WorkflowDefinition,
+    payload: Record<string, unknown>,
+    startNodeId?: string,
+    existingLogs: SandboxWorkflowRun['nodeLogs'] = []
+  ): Omit<SandboxWorkflowRun, 'id' | 'workflowId' | 'workflowName' | 'payload'> => {
+    const logs = [...existingLogs];
+    const edges = wf.edges || [];
+    const visited = new Set<string>(existingLogs.map((l) => l.nodeId));
+    let current: WorkflowNode | undefined = startNodeId
+      ? wf.nodes.find((n) => n.id === startNodeId)
+      : wf.nodes.find((n) => n.type === 'trigger' || n.type === 'source') || wf.nodes[0];
+
+    let guard = 0;
+    while (current && guard < 25) {
+      guard += 1;
+      if (visited.has(current.id)) break;
+      visited.add(current.id);
+
+      if (current.type === 'exception') break;
+
+      if (current.type === 'approval') {
+        logs.push({
+          nodeId: current.id,
+          nodeLabel: current.label,
+          status: '等待沙箱审批',
+          detail: `等待角色 ${String(current.config.approverRole || 'DEPT_LEAD')} 在沙箱中模拟审批`,
+        });
+        return {
+          status: '沙箱等待审批',
+          durationMs: 12 + logs.length * 9,
+          nodeLogs: logs,
+          pendingNodeId: current.id,
+        };
+      }
+
+      let nextBranch: WorkflowEdgeBranch = 'default';
+      if (current.type === 'condition') {
+        const matched = evaluateSandboxCondition(current, payload);
+        nextBranch = matched ? 'true' : 'false';
+        logs.push({
+          nodeId: current.id,
+          nodeLabel: current.label,
+          status: matched ? '条件成立(true)' : '条件不成立(false)',
+          detail: `字段 ${String(current.config.field || '-')} 判定为 ${matched ? 'true' : 'false'}`,
+        });
+      } else if (current.type === 'target') {
+        logs.push({
+          nodeId: current.id,
+          nodeLabel: current.label,
+          status: '沙箱模拟回执成功',
+          detail: `【沙箱演练 · 非真实外呼】模拟目标系统返回 200 OK（状态：${String(current.config.writebackStatus || '已同步')}）`,
+        });
+      } else {
+        logs.push({
+          nodeId: current.id,
+          nodeLabel: current.label,
+          status: '沙箱通过',
+          detail: `${NODE_TYPE_LABELS[current.type]}节点演练完成`,
+        });
+      }
+
+      const outgoing = edges.filter((e) => e.source === current!.id && e.branch !== 'on_error');
+      const matchedEdge =
+        outgoing.find((e) => e.branch === nextBranch) ||
+        (current.type !== 'condition' ? outgoing.find((e) => e.branch === 'default') || outgoing[0] : undefined);
+      if (matchedEdge) {
+        current = wf.nodes.find((n) => n.id === matchedEdge.target);
+      } else if (edges.length === 0) {
+        const idx = wf.nodes.findIndex((n) => n.id === current!.id);
+        current = wf.nodes[idx + 1];
+      } else {
+        current = undefined;
+      }
+    }
+
+    return {
+      status: '沙箱演练通过',
+      durationMs: 18 + logs.length * 11,
+      nodeLogs: logs,
+    };
+  };
+
+  const handleRunSandboxDryRun = () => {
+    if (!currentWf) return;
+    try {
+      const parsed = JSON.parse(wfTestPayload) as Record<string, unknown>;
+      const result = executeSandboxTraversal(currentWf, parsed);
+      const run: SandboxWorkflowRun = {
+        id: `SBX-${Date.now().toString().slice(-6)}`,
+        workflowId: currentWf.id || 'draft',
+        workflowName: currentWf.name,
+        payload: parsed,
+        ...result,
+      };
+      setSandboxRuns((prev) => [run, ...prev.slice(0, 9)]);
+      showToast(
+        run.status === '沙箱等待审批'
+          ? `前端沙箱演练 (${run.id}) 已挂起在人工审批节点，可在右侧交互模拟批准/驳回`
+          : `前端沙箱演练 (${run.id}) 完整跑通（模拟外部回执，未真实调用外部系统）`,
+        'info'
+      );
+    } catch {
+      showToast('测试报文 JSON 格式非法，请检查语法后再演练', 'warning');
+    }
+  };
+
+  const handleDecideSandboxApproval = (runId: string, approved: boolean) => {
+    const targetRun = sandboxRuns.find((r) => r.id === runId);
+    if (!targetRun || !targetRun.pendingNodeId) return;
+    const wf =
+      workflows.find((w) => w.id === targetRun.workflowId) ||
+      (currentWf && (currentWf.id === targetRun.workflowId || targetRun.workflowId === 'draft') ? currentWf : null);
+    if (!wf) return;
+
+    const updatedLogs = targetRun.nodeLogs.map((nl) =>
+      nl.nodeId === targetRun.pendingNodeId
+        ? {
+            ...nl,
+            status: approved ? '沙箱已批准' : '沙箱已驳回',
+            detail: approved ? '人工在沙箱中批准继续流转' : '人工在沙箱中驳回终止',
+          }
+        : nl
+    );
+
+    if (!approved) {
+      setSandboxRuns((prev) =>
+        prev.map((r) =>
+          r.id === runId
+            ? { ...r, status: '沙箱已驳回', pendingNodeId: undefined, nodeLogs: updatedLogs }
+            : r
+        )
+      );
+      return;
+    }
+
+    const outgoing = (wf.edges || []).filter((e) => e.source === targetRun.pendingNodeId && e.branch !== 'on_error');
+    const nextEdge = outgoing.find((e) => e.branch === 'approved') || outgoing.find((e) => e.branch === 'default') || outgoing[0];
+    if (!nextEdge) {
+      setSandboxRuns((prev) =>
+        prev.map((r) =>
+          r.id === runId
+            ? { ...r, status: '沙箱演练通过', pendingNodeId: undefined, nodeLogs: updatedLogs }
+            : r
+        )
+      );
+      return;
+    }
+
+    const continuation = executeSandboxTraversal(wf, targetRun.payload, nextEdge.target, updatedLogs);
+    setSandboxRuns((prev) =>
+      prev.map((r) =>
+        r.id === runId
+          ? {
+              ...r,
+              ...continuation,
+              durationMs: r.durationMs + continuation.durationMs,
+            }
+          : r
+      )
+    );
   };
 
   return (
@@ -1210,12 +1413,21 @@ export function IntegrationsView() {
                     try {
                       void runWorkflow(currentWf.id, JSON.parse(wfTestPayload), false);
                     } catch {
-                      // handled
+                      showToast('测试报文 JSON 格式非法，请检查语法', 'warning');
                     }
                   }}
                   className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-md transition-colors"
                 >
-                  <Play className="w-3.5 h-3.5" /> 运行流程
+                  <Play className="w-3.5 h-3.5" /> 真实运行流程
+                </button>
+                <button
+                  type="button"
+                  disabled={!currentWf}
+                  onClick={handleRunSandboxDryRun}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 disabled:opacity-50 rounded-md transition-colors"
+                  title="无外部企业凭据时：在前端模拟外部系统返回 200 回执以演练完整分支与审批路径，绝不伪造服务端真实送达"
+                >
+                  <FlaskConical className="w-3.5 h-3.5" /> 前端沙箱演练（模拟外部成功回执）
                 </button>
                 <button
                   type="button"
@@ -1225,31 +1437,80 @@ export function IntegrationsView() {
                     try {
                       void runWorkflow(currentWf.id, JSON.parse(wfTestPayload), true);
                     } catch {
-                      // handled
+                      showToast('测试报文 JSON 格式非法，请检查语法', 'warning');
                     }
                   }}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-medium text-amber-800 bg-amber-50 border border-amber-300 hover:bg-amber-100 disabled:opacity-50 rounded-md transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-amber-800 bg-amber-50 border border-amber-300 hover:bg-amber-100 disabled:opacity-50 rounded-md transition-colors"
                 >
                   <ShieldAlert className="w-3.5 h-3.5" /> 模拟目标故障并验证真实回滚补偿
                 </button>
               </div>
               {currentWf && !currentWf.id && (
                 <div className="text-[12px] text-slate-500">
-                  请先点击上方「保存」持久化当前草稿流程，再触发试运行。
+                  提示：草稿流程可直接点击「前端沙箱演练」验证路径；如需落库真实运行，请先点击上方「保存」。
                 </div>
               )}
             </div>
 
             <div className="lg:col-span-7 bg-white border border-slate-200 rounded-lg p-4 space-y-3">
               <h3 className="text-base font-semibold text-slate-900 tabular-nums">
-                流程运行日志与人工审批 ({workflowRuns.length})
+                流程运行日志与人工审批 ({workflowRuns.length + sandboxRuns.length})
               </h3>
-              {workflowRuns.length === 0 ? (
+              {workflowRuns.length === 0 && sandboxRuns.length === 0 ? (
                 <div className="text-[13px] text-slate-500 py-6 text-center bg-slate-50/70 rounded-md">
-                  尚未运行流程，请在左侧输入测试报文并点击「运行流程」验证。
+                  尚未运行流程，请在左侧输入测试报文并点击「真实运行流程」或「前端沙箱演练」验证。
                 </div>
               ) : (
-                <div className="space-y-2.5 max-h-[320px] overflow-y-auto">
+                <div className="space-y-2.5 max-h-[340px] overflow-y-auto">
+                  {sandboxRuns.map((sr) => (
+                    <div
+                      key={sr.id}
+                      className="bg-blue-50/50 border border-blue-200/80 rounded-md p-3 text-[13px] space-y-1.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 tabular-nums">
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold text-blue-950">{sr.id}</span>
+                          <span className="px-1.5 py-0.5 text-[11px] font-semibold bg-blue-100 text-blue-800 rounded">
+                            前端沙箱演练 · 非真实外呼
+                          </span>
+                          <span className="text-slate-600">{sr.workflowName}</span>
+                        </div>
+                        <span
+                          className={
+                            sr.status === '沙箱演练通过'
+                              ? 'text-emerald-700 font-semibold'
+                              : sr.status === '沙箱等待审批'
+                                ? 'text-blue-700 font-semibold'
+                                : 'text-red-600 font-semibold'
+                          }
+                        >
+                          {sr.status} ({sr.durationMs}ms)
+                        </span>
+                      </div>
+                      <div className="text-[13px] text-slate-700 leading-relaxed">
+                        {sr.nodeLogs.map((nl) => `${nl.nodeLabel}[${nl.status}]`).join(' → ')}
+                      </div>
+                      {sr.status === '沙箱等待审批' && (
+                        <div className="flex items-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => handleDecideSandboxApproval(sr.id, true)}
+                            className="inline-flex items-center gap-1 px-3 py-1 text-[12px] font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded transition-colors"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" /> 沙箱批准并继续
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDecideSandboxApproval(sr.id, false)}
+                            className="inline-flex items-center gap-1 px-3 py-1 text-[12px] font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded transition-colors"
+                          >
+                            <XCircle className="w-3.5 h-3.5" /> 沙箱驳回
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+
                   {workflowRuns.map((r) => (
                     <div key={r.id} className="bg-slate-50/90 rounded-md p-3 text-[13px] space-y-1.5">
                       <div className="flex items-center justify-between tabular-nums">

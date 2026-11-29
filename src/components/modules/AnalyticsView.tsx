@@ -94,13 +94,21 @@ interface StrategicPayload {
 }
 
 export function AnalyticsView() {
-  const { metricDefinitions, permissions, currentUserId, navigate, showToast } = useAppStore();
+  const {
+    metricDefinitions,
+    permissions,
+    currentUserId,
+    dashboardIncludeDemo,
+    setDashboardIncludeDemo,
+    navigate,
+    showToast,
+  } = useAppStore();
 
   const canViewDept = permissions.includes('analytics:department');
   const canViewEnterprise = permissions.includes('analytics:enterprise');
 
   const [scope, setScope] = useState<ScopeTab>(canViewDept ? 'department' : 'personal');
-  const [includeDemo, setIncludeDemo] = useState(false);
+  const includeDemo = dashboardIncludeDemo;
   const [loading, setLoading] = useState(false);
   const [diag, setDiag] = useState<AnalyticsDiagnosticsPayload | null>(null);
   const [strategic, setStrategic] = useState<StrategicPayload | null>(null);
@@ -218,14 +226,20 @@ export function AnalyticsView() {
           {provenance.demoPreviewAllowed && provenance.seedDemoWorkItemCount > 0 && (
             <button
               type="button"
-              onClick={() => setIncludeDemo((v) => !v)}
+              onClick={() => setDashboardIncludeDemo(!includeDemo)}
               className={`shrink-0 px-3 py-1.5 rounded-md text-[13px] font-medium border transition-colors ${
                 includeDemo
                   ? 'bg-amber-700 text-white border-amber-700 hover:bg-amber-800'
-                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                  : provenance.mode === 'empty'
+                    ? 'bg-blue-700 text-white border-blue-700 hover:bg-blue-800'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
               }`}
             >
-              {includeDemo ? '切回纯真实业务数据' : '预览初始化演示样本（非经营结果）'}
+              {includeDemo
+                ? '切回纯真实业务数据（全看板同步）'
+                : provenance.mode === 'empty'
+                  ? '一键开启演示样本预览（全看板同步）'
+                  : '预览初始化演示样本（非经营结果）'}
             </button>
           )}
         </div>

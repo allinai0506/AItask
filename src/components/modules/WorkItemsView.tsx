@@ -4,6 +4,7 @@ import {
   Bot,
   CheckCircle2,
   CheckSquare,
+  ExternalLink,
   FileText,
   FileUp,
   GitBranch,
@@ -15,6 +16,7 @@ import {
   Play,
   Plus,
   RotateCcw,
+  Save,
   Search,
   ShieldCheck,
   Sparkles,
@@ -22,11 +24,17 @@ import {
   Trash2,
   UserCheck,
   Volume2,
+  Wrench,
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { DynamicPlanDraft, useAppStore } from '../../store/useAppStore';
 import { Priority, WorkItemStatus } from '../../types/domain';
+import {
+  buildStandardManualDagPlan,
+  createManualDagNode,
+  WHITELISTED_DAG_TOOLS,
+} from '../../utils/dagPlanBuilder';
 import { isOverdue } from '../../utils/metrics';
 import { AssigneeDisplay, PriorityText, WorkItemStatusText } from '../shared/StatusLabels';
 
@@ -57,6 +65,7 @@ export function WorkItemsView() {
     workItemFilterOwnerId,
     workItemFilterProjectId,
     currentUserId,
+    permissions,
     navigate,
     clearWorkItemFilters,
     createWorkItem,
@@ -72,6 +81,8 @@ export function WorkItemsView() {
     runAiAcceptanceReview,
     startAgentExecution,
     advanceExecutionStep,
+    approveExecutionStep,
+    replanFailedExecution,
     pauseExecution,
     resumeExecution,
     retryExecution,
@@ -79,6 +90,7 @@ export function WorkItemsView() {
     generateDynamicPlanForWorkItem,
     busyAction,
   } = useAppStore();
+  const canApproveHighRisk = permissions.includes('agent:execute_high_risk');
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'全部' | WorkItemStatus>('全部');
@@ -86,6 +98,7 @@ export function WorkItemsView() {
   const [newComment, setNewComment] = useState('');
   const [newDepTarget, setNewDepTarget] = useState('');
   const [acceptNote, setAcceptNote] = useState('');
+  const [criteriaDraft, setCriteriaDraft] = useState('');
 
   // Deliverable attachment & AI acceptance compliance review state
   const [deliverableTitle, setDeliverableTitle] = useState('');
@@ -133,6 +146,7 @@ export function WorkItemsView() {
   useEffect(() => {
     setShowAgentPlanner(false);
     setPlannedPreview(null);
+    setAutoRunActive(false);
     setAcceptNote('');
     setDeliverableTitle('');
     setDeliverableContent('');
@@ -143,6 +157,10 @@ export function WorkItemsView() {
       return null;
     });
   }, [selectedWi?.id]);
+
+  useEffect(() => {
+    setCriteriaDraft(selectedWi?.acceptanceCriteria || '');
+  }, [selectedWi?.id, selectedWi?.acceptanceCriteria]);
 
   // ==================== WORK ITEM DETAIL VIEW (Flow A Step 7-8 + Flow C) ====================
   if (selectedWi) {
@@ -156,6 +174,12 @@ export function WorkItemsView() {
     );
     const blockedBy = dependencies.filter((d) => d.toWorkItemId === selectedWi.id);
     const blocking = dependencies.filter((d) => d.fromWorkItemId === selectedWi.id);
+    const criteriaDirty = criteriaDraft !== (selectedWi.acceptanceCriteria || '');
+
+    const handleSaveCriteria = () => {
+      if (!criteriaDirty) return;
+      void updateWorkItem(selectedWi.id, { acceptanceCriteria: criteriaDraft }, `更新 ${selectedWi.id} 交付验收标准`);
+    };
 
     const handlePreparePlan = async () => {
       const plan = await generateDynamicPlanForWorkItem(selectedWi.id);
@@ -165,6 +189,12 @@ export function WorkItemsView() {
       }
     };
 
+    const handleOpenManualDagBuilder = () => {
+      const manualPlan = buildStandardManualDagPlan(selectedWi, chosenAgentId);
+      setPlannedPreview(manualPlan);
+      setShowAgentPlanner(true);
+    };
+
     const handleConfirmStartAgent = async () => {
       if (!plannedPreview) return;
       const created = await startAgentExecution(selectedWi.id, chosenAgentId, plannedPreview);
@@ -172,6 +202,44 @@ export function WorkItemsView() {
         setShowAgentPlanner(false);
         setPlannedPreview(null);
       }
+    };
+
+    const updatePreviewNode = (idx: number, patch: Partial<DynamicPlanDraft['planNodes'][number]>) => {
+      if (!plannedPreview) return;
+      const nodes = plannedPreview.planNodes.map((n, i) => (i === idx ? { ...n, ...patch } : n));
+      setPlannedPreview({
+        ...plannedPreview,
+        planNodes: nodes,
+        proposedSubtasks: nodes.map((n) => n.title),
+      });
+    };
+
+    const addPreviewNode = () => {
+      if (!plannedPreview) return;
+      const prevId = plannedPreview.planNodes[plannedPreview.planNodes.length - 1]?.id;
+      const nextNode = createManualDagNode(plannedPreview.planNodes.length + 1, selectedWi, chosenAgentId, prevId);
+      const nodes = [...plannedPreview.planNodes, nextNode];
+      setPlannedPreview({
+        ...plannedPreview,
+        planNodes: nodes,
+        proposedSubtasks: nodes.map((n) => n.title),
+      });
+    };
+
+    const removePreviewNode = (idx: number) => {
+      if (!plannedPreview || plannedPreview.planNodes.length <= 1) return;
+      const removedId = plannedPreview.planNodes[idx].id;
+      const nodes = plannedPreview.planNodes
+        .filter((_, i) => i !== idx)
+        .map((n) => ({
+          ...n,
+          prerequisites: n.prerequisites.filter((p) => p !== removedId),
+        }));
+      setPlannedPreview({
+        ...plannedPreview,
+        planNodes: nodes,
+        proposedSubtasks: nodes.map((n) => n.title),
+      });
     };
 
     return (
@@ -194,7 +262,16 @@ export function WorkItemsView() {
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleOpenManualDagBuilder}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap transition-colors"
+              title="无需大模型密钥：基于内置 SQLite 安全工具白名单直接编排并真实执行 DAG"
+            >
+              <Wrench className="w-3.5 h-3.5 text-blue-700" />
+              手动 / 白名单 DAG 编排
+            </button>
             <button
               type="button"
               disabled={busyAction === `plan:${selectedWi.id}`}
@@ -272,14 +349,25 @@ export function WorkItemsView() {
                   <div className="text-slate-700 whitespace-pre-line leading-relaxed">{selectedWi.description}</div>
                 </div>
                 <div>
-                  <div className="text-[13px] text-slate-500 font-medium mb-1">交付验收标准（Acceptance Criteria）</div>
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-[13px] text-slate-500 font-medium">交付验收标准（Acceptance Criteria）</span>
+                    {criteriaDirty && (
+                      <button
+                        type="button"
+                        onClick={handleSaveCriteria}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded transition-colors"
+                      >
+                        <Save className="w-3 h-3" />
+                        保存交付标准
+                      </button>
+                    )}
+                  </div>
                   <textarea
                     rows={2}
-                    value={selectedWi.acceptanceCriteria}
-                    onChange={(e) =>
-                      updateWorkItem(selectedWi.id, { acceptanceCriteria: e.target.value }, `更新 ${selectedWi.id} 交付验收标准`)
-                    }
-                    placeholder="请填写明确可核验的交付标准..."
+                    value={criteriaDraft}
+                    onChange={(e) => setCriteriaDraft(e.target.value)}
+                    onBlur={handleSaveCriteria}
+                    placeholder="请填写明确可核验的交付标准（失焦或点击保存生效）..."
                     className="w-full px-3 py-2 text-sm text-slate-800 border border-slate-300 rounded-md focus:border-blue-700 focus:outline-none"
                   />
                 </div>
@@ -341,18 +429,85 @@ export function WorkItemsView() {
                 )}
 
                 <div className="space-y-2">
-                  <div className="text-[13px] font-semibold text-slate-800">AI 动态拆解的子任务与 DAG 依赖步骤</div>
+                  <div className="flex items-center justify-between">
+                    <div className="text-[13px] font-semibold text-slate-800">
+                      可编辑 DAG 执行步骤（支持串行 / 并行 / 条件分支与白名单工具绑定）
+                    </div>
+                    <button
+                      type="button"
+                      onClick={addPreviewNode}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded transition-colors"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      新增步骤
+                    </button>
+                  </div>
                   <div className="divide-y divide-slate-200/70 bg-slate-50/70 rounded-md">
                     {plannedPreview.planNodes.map((st, idx) => (
-                      <div key={st.id} className="p-3 text-[13px] flex items-start justify-between gap-3">
-                        <div>
-                          <span className="tabular-nums text-slate-500 mr-2 font-medium">0{idx + 1}. [{st.executionMode}]</span>
-                          <span className="font-semibold text-slate-900">{st.title}</span>
-                          <div className="text-[13px] text-slate-600 mt-1 tabular-nums">
-                            目标：{st.objective} ｜ 预期产出：{st.expectedOutputs} ｜ 排期：{st.startDate} ~ {st.dueDate}
+                      <div key={st.id} className="p-3 text-[13px] space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 flex-1 min-w-[200px]">
+                            <span className="tabular-nums text-slate-500 font-semibold shrink-0">{st.id}</span>
+                            <input
+                              value={st.title}
+                              onChange={(e) => updatePreviewNode(idx, { title: e.target.value })}
+                              className="flex-1 px-2.5 py-1 text-sm font-semibold text-slate-900 bg-white border border-slate-200 rounded"
+                            />
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <select
+                              value={st.executionMode}
+                              onChange={(e) =>
+                                updatePreviewNode(idx, {
+                                  executionMode: e.target.value as 'serial' | 'parallel' | 'conditional',
+                                })
+                              }
+                              className="text-[12px] border border-slate-200 rounded px-2 py-1 bg-white"
+                            >
+                              <option value="serial">串行</option>
+                              <option value="parallel">并行</option>
+                              <option value="conditional">条件分支</option>
+                            </select>
+                            <select
+                              value={st.toolName || ''}
+                              onChange={(e) => {
+                                const toolName = e.target.value;
+                                const toolMeta = WHITELISTED_DAG_TOOLS.find((t) => t.name === toolName);
+                                updatePreviewNode(idx, {
+                                  toolName: toolName || undefined,
+                                  isHighRisk: toolMeta?.riskLevel === 'high',
+                                  requiresApproval: toolMeta?.riskLevel === 'high',
+                                });
+                              }}
+                              className="text-[12px] border border-slate-200 rounded px-2 py-1 bg-white font-mono max-w-[210px]"
+                            >
+                              <option value="">-- 未绑定执行器 --</option>
+                              {WHITELISTED_DAG_TOOLS.map((t) => (
+                                <option key={t.name} value={t.name}>
+                                  {t.name}
+                                </option>
+                              ))}
+                            </select>
+                            {plannedPreview.planNodes.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => removePreviewNode(idx)}
+                                className="p-1 text-slate-400 hover:text-red-600 rounded"
+                                title="移除步骤"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </div>
-                        {st.isHighRisk && <span className="text-[13px] text-amber-700 font-medium shrink-0">需人工授权</span>}
+                        <div className="text-[12px] text-slate-600 tabular-nums flex flex-wrap items-center gap-x-3 gap-y-1">
+                          <span>目标：{st.objective}</span>
+                          {st.prerequisites.length > 0 && <span>前置：{st.prerequisites.join(', ')}</span>}
+                          <span>排期：{st.startDate} ~ {st.dueDate}</span>
+                          {(st.isHighRisk || st.requiresApproval) && (
+                            <span className="text-amber-700 font-semibold">需高风险人工审批</span>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -396,21 +551,41 @@ export function WorkItemsView() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => navigate('agents', { executionId: latestExec.id })}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[13px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md transition-colors"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      进入调度台
+                    </button>
                     {latestExec.status === '执行中' && (
                       <>
                         <button
                           type="button"
-                          onClick={() => advanceExecutionStep(latestExec.id)}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
+                          disabled={busyAction === `advance:${latestExec.id}`}
+                          onClick={() => void advanceExecutionStep(latestExec.id)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-blue-300 rounded-md transition-colors"
                         >
                           <Play className="w-3.5 h-3.5" />
                           推进下一步
                         </button>
                         <button
                           type="button"
+                          onClick={() => setAutoRunActive((prev) => !prev)}
+                          className={`inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium rounded-md border transition-colors ${
+                            autoRunActive
+                              ? 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700'
+                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                          }`}
+                        >
+                          {autoRunActive ? '自动推进中（点击停止）' : '自动连续推进'}
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => {
                             setAutoRunActive(false);
-                            pauseExecution(latestExec.id, '任务详情页人工暂停');
+                            void pauseExecution(latestExec.id, '任务详情页人工暂停');
                           }}
                           className="inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors"
                         >
@@ -424,7 +599,7 @@ export function WorkItemsView() {
                         type="button"
                         onClick={() => {
                           setAutoRunActive(true);
-                          resumeExecution(latestExec.id);
+                          void resumeExecution(latestExec.id);
                         }}
                         className="inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
                       >
@@ -432,23 +607,62 @@ export function WorkItemsView() {
                         恢复执行
                       </button>
                     )}
+                    {latestExec.status === '等待执行器' && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void resumeExecution(latestExec.id)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium text-white bg-amber-600 hover:bg-amber-700 rounded-md transition-colors"
+                        >
+                          <Play className="w-3.5 h-3.5" />
+                          配置就绪后恢复
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyAction === `replan:${latestExec.id}`}
+                          onClick={() => void replanFailedExecution(latestExec.id)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          AI 动态重规划
+                        </button>
+                      </>
+                    )}
                     {latestExec.status === '失败' && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={busyAction === `replan:${latestExec.id}`}
+                          onClick={() => void replanFailedExecution(latestExec.id)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          AI 失败重规划
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAutoRunActive(true);
+                            void retryExecution(latestExec.id);
+                          }}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          Agent 重试
+                        </button>
+                      </>
+                    )}
+                    {(latestExec.status === '执行中' ||
+                      latestExec.status === '失败' ||
+                      latestExec.status === '已暂停' ||
+                      latestExec.status === '等待执行器' ||
+                      latestExec.status === '待审批') && (
                       <button
                         type="button"
                         onClick={() => {
-                          setAutoRunActive(true);
-                          retryExecution(latestExec.id);
+                          setAutoRunActive(false);
+                          void humanTakeoverExecution(latestExec.id, currentUserId, '从任务详情人工接管');
                         }}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                        Agent 重试
-                      </button>
-                    )}
-                    {(latestExec.status === '执行中' || latestExec.status === '失败' || latestExec.status === '已暂停') && (
-                      <button
-                        type="button"
-                        onClick={() => humanTakeoverExecution(latestExec.id, currentUserId, '从任务详情人工接管')}
                         className="inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-md transition-colors"
                       >
                         <UserCheck className="w-3.5 h-3.5" />
@@ -458,11 +672,29 @@ export function WorkItemsView() {
                   </div>
                 </div>
 
+                {latestExec.status === '待审批' && (
+                  <div className="bg-amber-50 border border-amber-200 rounded-md p-3 text-[13px] text-amber-900">
+                    <strong>高风险执行步骤待人工审批：</strong>
+                    请具备高风险审批权限的负责人核验下方标记为「待审批」的步骤后批准或驳回。
+                  </div>
+                )}
+
+                {latestExec.status === '等待执行器' && (
+                  <div className="bg-amber-50 border border-amber-200 rounded-md p-3 text-[13px] text-amber-900">
+                    <strong>等待真实执行器 / 外部连接器：</strong>
+                    {latestExec.failureReason || '当前步骤所需的外部连接器或工具执行器尚未配置，系统严格拒绝伪造完成。'}
+                  </div>
+                )}
+
                 {/* Progress Bar */}
                 <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
                   <div
                     className={`h-full rounded-full transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                      latestExec.status === '失败' ? 'bg-red-600' : latestExec.status === '待验收' || latestExec.status === '已完成' ? 'bg-emerald-600' : 'bg-blue-700'
+                      latestExec.status === '失败'
+                        ? 'bg-red-600'
+                        : latestExec.status === '待验收' || latestExec.status === '已完成'
+                          ? 'bg-emerald-600'
+                          : 'bg-blue-700'
                     }`}
                     style={{ width: `${latestExec.progressPercent}%` }}
                   />
@@ -476,15 +708,22 @@ export function WorkItemsView() {
                       className={`p-3.5 rounded-md text-[13px] ${
                         st.status === '失败'
                           ? 'bg-red-50/75'
-                          : st.status === '执行中'
-                            ? 'bg-blue-50/60'
-                            : 'bg-slate-50/90'
+                          : st.status === '待审批' || st.status === '等待执行器'
+                            ? 'bg-amber-50/70'
+                            : st.status === '执行中'
+                              ? 'bg-blue-50/60'
+                              : 'bg-slate-50/90'
                       }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="font-semibold text-slate-900">
-                          <span className="tabular-nums text-slate-500 mr-1.5 font-medium">Step 0{st.stepOrder}</span>
-                          {st.title}
+                        <div className="font-semibold text-slate-900 flex flex-wrap items-center gap-1.5">
+                          <span className="tabular-nums text-slate-500 font-medium">Step 0{st.stepOrder}</span>
+                          <span>{st.title}</span>
+                          {st.toolName && (
+                            <span className="font-mono text-[12px] font-normal text-slate-600 bg-white px-1.5 py-0.5 rounded border border-slate-200">
+                              {st.toolName}
+                            </span>
+                          )}
                         </div>
                         <div className="tabular-nums text-[13px] text-slate-500 shrink-0">
                           {st.status} {st.timestamp && `· ${st.timestamp.slice(5)}`} ({st.durationMs}ms)
@@ -494,6 +733,30 @@ export function WorkItemsView() {
                       {st.outputSnippet && (
                         <div className="mt-2 font-mono text-[13px] text-slate-700 bg-white rounded px-2.5 py-1.5">
                           输出：{st.outputSnippet}
+                        </div>
+                      )}
+                      {st.status === '待审批' && canApproveHighRisk && (
+                        <div className="flex items-center gap-2 pt-2">
+                          <button
+                            type="button"
+                            disabled={busyAction === `approve:${latestExec.id}:${st.id}`}
+                            onClick={() =>
+                              void approveExecutionStep(latestExec.id, st.id, true, '任务详情页核验工具参数安全，批准执行')
+                            }
+                            className="px-2.5 py-1 text-[12px] font-medium text-white bg-emerald-600 hover:bg-emerald-700 rounded"
+                          >
+                            批准高风险步骤
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyAction === `approve:${latestExec.id}:${st.id}`}
+                            onClick={() =>
+                              void approveExecutionStep(latestExec.id, st.id, false, '任务详情页人工复核驳回高风险步骤')
+                            }
+                            className="px-2.5 py-1 text-[12px] font-medium text-red-700 border border-red-300 bg-red-50 hover:bg-red-100 rounded"
+                          >
+                            驳回
+                          </button>
                         </div>
                       )}
                     </div>

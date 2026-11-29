@@ -152,6 +152,8 @@ export interface AppState {
   selectedSignalId: string | null;
   selectedDiscoveryId: string | null;
   selectedRiskId: string | null;
+  selectedExecutionId: string | null;
+  dashboardIncludeDemo: boolean;
   workItemFilterDeptId: string | null;
   workItemFilterOwnerId: string | null;
   workItemFilterProjectId: string | null;
@@ -188,6 +190,7 @@ export interface AppState {
   claimProductionAdmin: (newPassword: string) => Promise<{ ok: boolean; adminEmail?: string; error?: string }>;
   refreshBootstrap: () => Promise<void>;
   setViewportMode: (mode: ViewportMode) => void;
+  setDashboardIncludeDemo: (includeDemo: boolean) => void;
   navigate: (
     module: NavModule,
     opts?: {
@@ -196,6 +199,7 @@ export interface AppState {
       signalId?: string | null;
       discoveryId?: string | null;
       riskId?: string | null;
+      executionId?: string | null;
       filterDeptId?: string | null;
       filterOwnerId?: string | null;
       filterProjectId?: string | null;
@@ -291,6 +295,13 @@ export interface AppState {
     params?: { deliverableTitle?: string; deliverableContent?: string; fileName?: string; fileBase64?: string }
   ) => Promise<{ report: DeliverableReviewReport; evidence: Evidence } | null>;
   recommendAssigneesForWorkItem: (workItemId: string, requiredSkills?: string[]) => Promise<AssigneeRecommendationResult | null>;
+  recommendAssigneesByDraft: (params: {
+    title: string;
+    objective: string;
+    requiredSkills?: string[];
+    projectId?: string | null;
+    estimatedEffortPoints?: number;
+  }) => Promise<AssigneeRecommendationResult | null>;
   generateDynamicPlanForWorkItem: (workItemId: string) => Promise<DynamicPlanDraft | null>;
 
   // Custom RBAC Roles & Project-Level Cross-Department Membership
@@ -387,6 +398,8 @@ function createClearedSessionState() {
     selectedSignalId: null as string | null,
     selectedDiscoveryId: null as string | null,
     selectedRiskId: null as string | null,
+    selectedExecutionId: null as string | null,
+    dashboardIncludeDemo: false,
     workItemFilterDeptId: null as string | null,
     workItemFilterOwnerId: null as string | null,
     workItemFilterProjectId: null as string | null,
@@ -632,6 +645,7 @@ export const useAppStore = create<AppState>()((set, get) => {
     },
 
   setViewportMode: (mode) => set({ viewportMode: mode }),
+  setDashboardIncludeDemo: (includeDemo) => set({ dashboardIncludeDemo: includeDemo }),
 
   navigate: (module, opts) =>
     set((state) => ({
@@ -651,6 +665,7 @@ export const useAppStore = create<AppState>()((set, get) => {
       selectedSignalId: opts && 'signalId' in opts ? opts.signalId ?? null : state.selectedSignalId,
       selectedDiscoveryId: opts && 'discoveryId' in opts ? opts.discoveryId ?? null : state.selectedDiscoveryId,
       selectedRiskId: opts && 'riskId' in opts ? opts.riskId ?? null : state.selectedRiskId,
+      selectedExecutionId: opts && 'executionId' in opts ? opts.executionId ?? null : state.selectedExecutionId,
       workItemFilterDeptId:
         opts && 'filterDeptId' in opts
           ? opts.filterDeptId ?? null
@@ -1222,6 +1237,18 @@ export const useAppStore = create<AppState>()((set, get) => {
       return await apiRequest<AssigneeRecommendationResult>(`/workitems/${workItemId}/recommend-assignees`, {
         method: 'POST',
         body: { requiredSkills },
+      });
+    } catch (err) {
+      notifyActionError(err);
+      return null;
+    }
+  },
+
+  recommendAssigneesByDraft: async (params) => {
+    try {
+      return await apiRequest<AssigneeRecommendationResult>('/assignees/recommend', {
+        method: 'POST',
+        body: params,
       });
     } catch (err) {
       notifyActionError(err);

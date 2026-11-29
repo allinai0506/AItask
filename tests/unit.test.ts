@@ -8,6 +8,11 @@ import { evaluateConditionConfig, validateWorkflowDefinition } from '../server/c
 import { recommendAssignees } from '../server/skills/assigneeMatcher';
 import { validateSevenElements } from '../server/skills/sevenElements';
 import { FieldMapping, WORKFLOW_NODE_TYPES } from '../src/types/domain';
+import {
+  buildStandardManualDagPlan,
+  extractDraftsByLocalRules,
+  WHITELISTED_DAG_TOOLS,
+} from '../src/utils/dagPlanBuilder';
 
 describe('Unit Tests - Strict Seven Elements Validation (REQ-003)', () => {
   const db = new HAFlowDatabase(':memory:');
@@ -415,5 +420,54 @@ describe('Unit Tests - Canonical Workflow Node Validation & Safe Condition Evalu
       { title: '用友 ERP 对账异常' }
     );
     assert.equal(r3.matched, true);
+  });
+});
+
+describe('Unit Tests - Offline Whitelisted DAG Builder & Zero-Fabrication Local Splitter', () => {
+  const db = new HAFlowDatabase(':memory:');
+  const users = db.getUsers();
+  const projects = db.getProjects();
+  const workItems = db.getWorkItems();
+  after(() => db.close());
+
+  it('builds a 4-node DAG bound strictly to built-in SQLite whitelisted tools without LLM key', () => {
+    const plan = buildStandardManualDagPlan(workItems[0], 'agt-exec');
+    assert.equal(plan.planNodes.length, 4);
+    const safeTools = new Set(
+      WHITELISTED_DAG_TOOLS.filter((t) => !t.requiresExternalConnector).map((t) => t.name)
+    );
+    for (const node of plan.planNodes) {
+      assert.ok(node.toolName && safeTools.has(node.toolName), `节点 ${node.id} 绑定了非内置安全工具 ${node.toolName}`);
+    }
+    assert.deepEqual(plan.planNodes[0].prerequisites, []);
+    assert.deepEqual(plan.planNodes[1].prerequisites, ['N1']);
+    assert.deepEqual(plan.planNodes[2].prerequisites, ['N1']);
+    assert.deepEqual(plan.planNodes[3].prerequisites, ['N2', 'N3']);
+  });
+
+  it('extracts multi-item meeting minutes locally without fabricating missing 7 elements', () => {
+    const sample = [
+      `1. 请 ${users[0].name} 负责完成 ${projects[0].code} P0 接口压测，2026-12-01 至 2026-12-05，交付标准为 5000 条单据耗时小于 8 秒`,
+      '2. 梳理仓储异常对账单据并核验差异',
+    ].join('\n');
+    const drafts = extractDraftsByLocalRules(sample, '周会纪要', users, projects);
+    assert.equal(drafts.length, 2);
+    // First draft extracted explicit values
+    assert.equal(drafts[0].ownerId, users[0].id);
+    assert.equal(drafts[0].projectId, projects[0].id);
+    assert.equal(drafts[0].priority, 'P0');
+    assert.equal(drafts[0].startDate, '2026-12-01');
+    assert.equal(drafts[0].dueDate, '2026-12-05');
+    assert.ok(drafts[0].acceptanceCriteria.includes('5000 条单据'));
+    assert.deepEqual(drafts[0].missingFields, []);
+    // Second draft leaves unmentioned fields strictly empty (no fabricated defaults)
+    assert.equal(drafts[1].ownerId, '');
+    assert.equal(drafts[1].startDate, '');
+    assert.equal(drafts[1].dueDate, '');
+    assert.equal(drafts[1].priority, '');
+    assert.equal(drafts[1].projectId, null);
+    assert.ok(drafts[1].missingFields.includes('责任人'));
+    assert.ok(drafts[1].missingFields.includes('开始时间'));
+    assert.ok(drafts[1].missingFields.includes('截止时间'));
   });
 });
