@@ -1,8 +1,9 @@
-import { ArrowRight, Database, Info, Lock, RefreshCw, ShieldAlert } from 'lucide-react';
+import { ArrowRight, Database, Download, Info, Lock, RefreshCw, ShieldAlert } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { apiRequest, isSessionUnauthorizedError } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
 import { DashboardDataProvenance, MetricFormulaTransparency } from '../../types/domain';
+import { downloadCsvFile, downloadJsonFile } from '../../utils/exportData';
 
 type ScopeTab = 'personal' | 'department' | 'enterprise';
 
@@ -146,6 +147,72 @@ export function AnalyticsView() {
   const scopedMetrics = metricDefinitions.filter((m) => m.scope === scope);
   const provenance = (scope === 'enterprise' ? strategic?.dataProvenance : diag?.dataProvenance) || null;
 
+  const handleExportCsv = () => {
+    const stamp = new Date().toISOString().slice(0, 10);
+    const provenanceNote = provenance
+      ? `数据来源声明：${provenance.containsDemoSeedData ? '含演示种子预览样本（非真实经营结果）' : '纯真实数据库业务统计'} · ${provenance.disclaimer}`
+      : '数据来源：服务端实时 SQLite 统计';
+
+    if (scope === 'personal' && diag) {
+      downloadCsvFile(
+        `haflow-analytics-personal-${stamp}.csv`,
+        ['成员', '岗位', '部门', '活跃点数', '周容量点数', '负载率(%)', '高复杂度任务', 'Agent协同率(%)', '已完成', '任务总数', '按期验收率'],
+        diag.personalRanking.map((r) => [
+          r.userName,
+          r.title,
+          r.departmentName,
+          r.activePoints,
+          r.weeklyCapacityPoints,
+          r.loadPercent,
+          r.highComplexityCount,
+          r.agentCollabRate,
+          r.completedCount,
+          r.totalCount,
+          r.onTimeRate === null ? '暂无已验收项' : `${r.onTimeRate}%`,
+        ]),
+        [provenanceNote]
+      );
+      showToast('已导出个人多维工作分析报表 (CSV)', 'success');
+    } else if (scope === 'department' && diag) {
+      downloadCsvFile(
+        `haflow-analytics-department-${stamp}.csv`,
+        ['部门', '有效任务总量', '完成率(%)', '延期率(%)', '阻塞任务', 'Agent协同事项', '效能指数'],
+        diag.departmentRanking.map((d) => [
+          d.departmentName,
+          d.total,
+          d.total === 0 ? '暂无样本' : d.completionRate,
+          d.overdueRate,
+          d.blocked,
+          d.agentCount,
+          d.efficiencyIndex === null ? '暂无样本' : d.efficiencyIndex,
+        ]),
+        [provenanceNote]
+      );
+      showToast('已导出部门交付与效能分析报表 (CSV)', 'success');
+    } else if (scope === 'enterprise' && strategic) {
+      downloadCsvFile(
+        `haflow-analytics-enterprise-${stamp}.csv`,
+        ['业务价值类别', '任务总数', '已完成数', '占比(%)'],
+        strategic.valueBreakdown.map((vb) => [vb.category, vb.total, vb.done, vb.sharePercent]),
+        [
+          provenanceNote,
+          `战略关联覆盖率：${strategic.kpis.strategicCoverageRate ?? '暂无样本'}% · 按期验收率：${strategic.kpis.onTimeAcceptanceRate ?? '暂无样本'}% · 证据数：${strategic.kpis.evidenceCount}`,
+        ]
+      );
+      showToast('已导出企业价值与战略对齐报表 (CSV)', 'success');
+    }
+  };
+
+  const handleExportJson = () => {
+    const stamp = new Date().toISOString().slice(0, 10);
+    const payload =
+      scope === 'enterprise' && strategic
+        ? { scope, exportedAt: new Date().toISOString(), ...strategic }
+        : { scope, exportedAt: new Date().toISOString(), ...diag };
+    downloadJsonFile(`haflow-analytics-${scope}-${stamp}.json`, payload);
+    showToast('已导出结构化分析报告 (JSON，含完整数据口径声明)', 'success');
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -156,7 +223,7 @@ export function AnalyticsView() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2 self-start">
+        <div className="flex flex-wrap items-center gap-2 self-start">
           <div className="flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-lg">
             {(
               [
@@ -183,6 +250,24 @@ export function AnalyticsView() {
               </button>
             ))}
           </div>
+          <button
+            type="button"
+            disabled={loading || (!diag && !strategic)}
+            onClick={handleExportCsv}
+            className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-slate-200 bg-white text-[13px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>导出 CSV</span>
+          </button>
+          <button
+            type="button"
+            disabled={loading || (!diag && !strategic)}
+            onClick={handleExportJson}
+            className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-slate-200 bg-white text-[13px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>导出 JSON</span>
+          </button>
           <button
             type="button"
             disabled={loading}

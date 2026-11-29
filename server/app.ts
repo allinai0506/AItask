@@ -2,7 +2,9 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  AgentDistilledRule,
   Evidence,
+  ExtensionConfigKey,
   Priority,
   ProjectMemberRole,
   Role,
@@ -42,6 +44,7 @@ import {
   validateWorkItemSubtasks,
 } from './skills/sevenElements';
 import { TaskSchedulingSkill } from './skills/taskSchedulingSkill';
+import { runScopedHybridSearch, SearchEntityFilter, SearchMode } from './search/hybridSearch';
 
 export function createHAFlowApp(options?: {
   dbPath?: string;
@@ -850,6 +853,12 @@ export function createHAFlowApp(options?: {
             strategicGoals: [],
           };
 
+    const canReadBridgeCfg =
+      security.hasPermission(req.auth!, 'connector:read') || security.hasPermission(req.auth!, 'org:manage');
+    const canReadDirSsoCfg = security.hasPermission(req.auth!, 'org:manage');
+    const bridgeCfgRow = canReadBridgeCfg ? db.getExtensionConfig('bridge_storage') : null;
+    const dirSsoCfgRow = canReadDirSsoCfg ? db.getExtensionConfig('directory_sso') : null;
+
     res.json({
       organization: scopedOrg,
       departments: filtered.departments,
@@ -872,6 +881,9 @@ export function createHAFlowApp(options?: {
       workflows: filtered.workflows,
       workflowRuns: filtered.workflowRuns,
       transactions: filtered.transactions,
+      agentDistilledRules: db.getAgentDistilledRules(),
+      bridgePanelConfig: bridgeCfgRow?.config || null,
+      directorySsoConfig: dirSsoCfgRow?.config || null,
       llmStatus: llm.getStatus(),
       auditIntegrity: canViewAudit ? db.verifyAuditLogIntegrity() : null,
       rbacMatrix: security.getPolicyMatrix(),
@@ -880,6 +892,325 @@ export function createHAFlowApp(options?: {
       currentRole: req.auth!.role,
       permissions: req.auth!.permissions,
     });
+  });
+
+  // ---- Server-Side RBAC-Scoped Hybrid Search ----
+  api.get('/search', security.requireAuth, (req, res) => {
+    const query = typeof req.query.q === 'string' ? req.query.q : '';
+    const mode: SearchMode = req.query.mode === 'keyword' ? 'keyword' : 'semantic';
+    const entity = (typeof req.query.entity === 'string' ? req.query.entity : 'all') as SearchEntityFilter;
+    const limit = req.query.limit ? Number(req.query.limit) : undefined;
+
+    const filtered = security.filterBootstrapForAuth(req.auth!, {
+      departments: db.getDepartments(),
+      users: db.getUsers(),
+      sources: db.getSources(),
+      signals: db.getSignals(),
+      workItems: db.getWorkItems(),
+      projects: db.getProjects(),
+      projectMembers: db.getProjectMembers(),
+      dependencies: db.getDependencies(),
+      executions: db.getExecutions(),
+      evidence: db.getEvidence(),
+      approvals: db.getApprovals(),
+      events: [],
+      discoveries: discoveryEngine.hydrateDiscoveriesFromDb(db.getDiscoveries()),
+      riskAlerts: db.getRiskAlerts(),
+      workflows: [],
+      workflowRuns: [],
+      transactions: [],
+    });
+
+    const dataScopeLabel =
+      DATA_SCOPE_LABELS[req.auth!.role.dataScope || 'self_department'] || req.auth!.role.name;
+
+    const result = runScopedHybridSearch({
+      query,
+      mode,
+      entity,
+      limit,
+      dataScope: dataScopeLabel,
+      workItems: filtered.workItems,
+      signals: filtered.signals,
+      evidence: filtered.evidence,
+      discoveries: filtered.discoveries,
+      projects: filtered.projects,
+      riskAlerts: filtered.riskAlerts,
+    });
+
+    res.json(result);
+  });
+
+  // ---- Persisted Agent Distilled Rules ----
+  const VALID_RULE_STATUSES = new Set<AgentDistilledRule['status']>(['已发布生效', '待人工审核', '已停用']);
+
+  const canManageAgentRules = (auth: NonNullable<express.Request['auth']>) =>
+    security.hasPermission(auth, 'execution:control') || security.hasPermission(auth, 'org:manage');
+
+  api.get('/agent-rules', security.requireAuth, (_req, res) => {
+    res.json({ rules: db.getAgentDistilledRules() });
+  });
+
+  api.post('/agent-rules', security.requireAuth, (req, res) => {
+    if (!canManageAgentRules(req.auth!)) {
+      security.denyWithAudit(res, req.auth!, {
+        entityType: 'System',
+        entityId: 'agent_distilled_rules',
+        action: '越权新增 Agent 经验规则被拦截',
+        detail: `${req.auth!.user.name}（${req.auth!.role.name}）尝试新增 Agent 经验规则，缺少 execution:control 或 org:manage 权限。`,
+        message: '权限不足：仅管理员或具备执行控制权限的角色可沉淀/维护 Agent 规则',
+      });
+      return;
+    }
+
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+    const targetAgent = typeof req.body?.targetAgent === 'string' ? req.body.targetAgent.trim() : '';
+    const condition = typeof req.body?.condition === 'string' ? req.body.condition.trim() : '';
+    const action = typeof req.body?.action === 'string' ? req.body.action.trim() : '';
+    const status = (req.body?.status || '待人工审核') as AgentDistilledRule['status'];
+    const version = typeof req.body?.version === 'string' && req.body.version.trim() ? req.body.version.trim().slice(0, 32) : 'v1.0';
+    const sourceRef = typeof req.body?.sourceRef === 'string' ? req.body.sourceRef.trim().slice(0, 120) : undefined;
+    const sourceSampleId =
+      typeof req.body?.sourceSampleId === 'string' ? req.body.sourceSampleId.trim().slice(0, 120) : undefined;
+    const confidence = Number(req.body?.confidence ?? 92);
+    const hitCount = Number(req.body?.hitCount ?? 0);
+
+    if (!title || title.length > 120 || !targetAgent || targetAgent.length > 80 || !condition || condition.length > 500 || !action || action.length > 500) {
+      res.status(400).json({ error: '规则标题、生效范围、触发条件与约束动作均为必填项，且不得超出长度限制' });
+      return;
+    }
+    if (!VALID_RULE_STATUSES.has(status)) {
+      res.status(400).json({ error: '非法的规则状态' });
+      return;
+    }
+
+    const existing = db.getAgentDistilledRules();
+    if (sourceSampleId && existing.some((r) => r.sourceSampleId === sourceSampleId)) {
+      res.status(409).json({ error: '该纠偏样本已提炼过规则，请勿重复创建' });
+      return;
+    }
+
+    const id = `RULE-${String(existing.length + 1).padStart(3, '0')}-${Date.now().toString().slice(-4)}`;
+    const saved = db.upsertAgentDistilledRule({
+      id,
+      title,
+      targetAgent,
+      condition,
+      action,
+      confidence: Number.isFinite(confidence) ? Math.max(0, Math.min(100, Math.round(confidence))) : 92,
+      hitCount: Number.isFinite(hitCount) ? Math.max(0, Math.round(hitCount)) : 0,
+      status,
+      version,
+      sourceRef,
+      sourceSampleId,
+      createdBy: req.auth!.user.id,
+      updatedAt: nowTimestamp(),
+    });
+
+    security.recordAudit({
+      actorType: 'human',
+      actorId: req.auth!.user.id,
+      actorName: req.auth!.user.name,
+      category: 'Agent执行',
+      entityType: 'System',
+      entityId: saved.id,
+      action: '新增 Agent 经验规则',
+      result: '成功',
+      detail: `${req.auth!.user.name} 沉淀 Agent 经验规则「${saved.title}」（状态：${saved.status}，范围：${saved.targetAgent}）。`,
+    });
+
+    res.status(201).json(saved);
+  });
+
+  api.patch('/agent-rules/:id', security.requireAuth, (req, res) => {
+    if (!canManageAgentRules(req.auth!)) {
+      security.denyWithAudit(res, req.auth!, {
+        entityType: 'System',
+        entityId: String(req.params.id),
+        action: '越权更新 Agent 经验规则被拦截',
+        detail: `${req.auth!.user.name} 尝试修改 Agent 规则 ${req.params.id}，缺少权限。`,
+        message: '权限不足：无权变更 Agent 经验规则状态',
+      });
+      return;
+    }
+
+    const ruleId = String(req.params.id);
+    const existing = db.getAgentDistilledRules().find((r) => r.id === ruleId);
+    if (!existing) {
+      res.status(404).json({ error: '未找到指定 Agent 规则' });
+      return;
+    }
+
+    const nextStatus =
+      req.body?.status !== undefined ? (req.body.status as AgentDistilledRule['status']) : existing.status;
+    if (!VALID_RULE_STATUSES.has(nextStatus)) {
+      res.status(400).json({ error: '非法的规则状态' });
+      return;
+    }
+    const nextTitle = typeof req.body?.title === 'string' && req.body.title.trim() ? req.body.title.trim().slice(0, 120) : existing.title;
+    const nextCondition =
+      typeof req.body?.condition === 'string' && req.body.condition.trim() ? req.body.condition.trim().slice(0, 500) : existing.condition;
+    const nextAction =
+      typeof req.body?.action === 'string' && req.body.action.trim() ? req.body.action.trim().slice(0, 500) : existing.action;
+
+    const updated = db.upsertAgentDistilledRule({
+      ...existing,
+      title: nextTitle,
+      condition: nextCondition,
+      action: nextAction,
+      status: nextStatus,
+      updatedAt: nowTimestamp(),
+    });
+
+    security.recordAudit({
+      actorType: 'human',
+      actorId: req.auth!.user.id,
+      actorName: req.auth!.user.name,
+      category: 'Agent执行',
+      entityType: 'System',
+      entityId: updated.id,
+      action: '更新 Agent 经验规则状态',
+      result: '成功',
+      detail: `${req.auth!.user.name} 将规则「${updated.title}」状态更新为「${updated.status}」。`,
+    });
+
+    res.json(updated);
+  });
+
+  api.delete('/agent-rules/:id', security.requireAuth, (req, res) => {
+    if (!canManageAgentRules(req.auth!)) {
+      security.denyWithAudit(res, req.auth!, {
+        entityType: 'System',
+        entityId: String(req.params.id),
+        action: '越权删除 Agent 经验规则被拦截',
+        detail: `${req.auth!.user.name} 尝试删除 Agent 规则 ${req.params.id}，缺少权限。`,
+        message: '权限不足：无权删除 Agent 经验规则',
+      });
+      return;
+    }
+
+    const ruleId = String(req.params.id);
+    const existing = db.getAgentDistilledRules().find((r) => r.id === ruleId);
+    if (!existing) {
+      res.status(404).json({ error: '未找到指定 Agent 规则' });
+      return;
+    }
+
+    db.deleteAgentDistilledRule(ruleId);
+    security.recordAudit({
+      actorType: 'human',
+      actorId: req.auth!.user.id,
+      actorName: req.auth!.user.name,
+      category: 'Agent执行',
+      entityType: 'System',
+      entityId: ruleId,
+      action: '删除 Agent 经验规则',
+      result: '成功',
+      detail: `${req.auth!.user.name} 删除了 Agent 经验规则「${existing.title}」。`,
+    });
+
+    res.json({ ok: true, id: ruleId });
+  });
+
+  // ---- Persisted Non-Secret Extension Panel Configs (bridge_storage / directory_sso) ----
+  const ALLOWED_EXTENSION_KEYS = new Set<ExtensionConfigKey>(['bridge_storage', 'directory_sso']);
+  const FORBIDDEN_SECRET_KEY_REGEX = /(secret|password|passwd|token|apikey|api_key|privatekey|private_key|accesskey|access_key)/i;
+
+  function findForbiddenSecretKey(obj: unknown, depth = 0): string | null {
+    if (depth > 8) return 'max_nesting_depth_exceeded';
+    if (!obj || typeof obj !== 'object') return null;
+    if (Array.isArray(obj)) {
+      for (const item of obj) {
+        const hit = findForbiddenSecretKey(item, depth + 1);
+        if (hit) return hit;
+      }
+      return null;
+    }
+    for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+      if (FORBIDDEN_SECRET_KEY_REGEX.test(k)) return k;
+      const hit = findForbiddenSecretKey(v, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  api.get('/extension-configs/:key', security.requireAuth, (req, res) => {
+    const key = String(req.params.key) as ExtensionConfigKey;
+    if (!ALLOWED_EXTENSION_KEYS.has(key)) {
+      res.status(400).json({ error: '不支持的扩展配置键' });
+      return;
+    }
+    const allowed =
+      key === 'directory_sso'
+        ? security.hasPermission(req.auth!, 'org:manage')
+        : security.hasPermission(req.auth!, 'connector:read') || security.hasPermission(req.auth!, 'org:manage');
+    if (!allowed) {
+      security.denyWithAudit(res, req.auth!, {
+        entityType: 'System',
+        entityId: `ext_config:${key}`,
+        action: '越权读取系统扩展配置被拦截',
+        detail: `${req.auth!.user.name} 尝试读取扩展配置 ${key}，权限不足。`,
+        message: '权限不足：无法查看该系统扩展配置',
+      });
+      return;
+    }
+    const row = db.getExtensionConfig(key);
+    res.json({ configKey: key, config: row?.config || null, updatedBy: row?.updatedBy || null, updatedAt: row?.updatedAt || null });
+  });
+
+  api.put('/extension-configs/:key', security.requireAuth, (req, res) => {
+    const key = String(req.params.key) as ExtensionConfigKey;
+    if (!ALLOWED_EXTENSION_KEYS.has(key)) {
+      res.status(400).json({ error: '不支持的扩展配置键' });
+      return;
+    }
+    const allowed =
+      key === 'directory_sso'
+        ? security.hasPermission(req.auth!, 'org:manage')
+        : security.hasPermission(req.auth!, 'connector:manage') || security.hasPermission(req.auth!, 'org:manage');
+    if (!allowed) {
+      security.denyWithAudit(res, req.auth!, {
+        entityType: 'System',
+        entityId: `ext_config:${key}`,
+        action: '越权修改系统扩展配置被拦截',
+        detail: `${req.auth!.user.name}（${req.auth!.role.name}）尝试修改扩展配置 ${key}，已被服务端拒绝。`,
+        message: '权限不足：无权保存该系统扩展配置',
+      });
+      return;
+    }
+
+    const payload = req.body?.config;
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      res.status(400).json({ error: 'config 必须为非空 JSON 对象' });
+      return;
+    }
+    const forbiddenKey = findForbiddenSecretKey(payload);
+    if (forbiddenKey) {
+      res.status(400).json({
+        error: `安全拦截：禁止在扩展配置中保存敏感密钥字段 (${forbiddenKey})，所有凭据必须通过服务端环境变量注入`,
+      });
+      return;
+    }
+    const serialized = JSON.stringify(payload);
+    if (serialized.length > 16384) {
+      res.status(400).json({ error: '扩展配置体超过 16KB 限制' });
+      return;
+    }
+
+    const saved = db.upsertExtensionConfig(key, payload as Record<string, unknown>, req.auth!.user.id);
+    security.recordAudit({
+      actorType: 'human',
+      actorId: req.auth!.user.id,
+      actorName: req.auth!.user.name,
+      category: key === 'directory_sso' ? '权限变更' : '系统集成',
+      entityType: 'System',
+      entityId: `ext_config:${key}`,
+      action: key === 'directory_sso' ? '保存通讯录同步与 SSO 非敏感配置' : '保存桥接与存储架构非敏感配置',
+      result: '成功',
+      detail: `${req.auth!.user.name} 更新并持久化了扩展配置 ${key}（已校验不含任何明文密钥）。`,
+    });
+
+    res.json(saved);
   });
 
   // ---- Append-Only Audit Logs & Integrity Verification ----

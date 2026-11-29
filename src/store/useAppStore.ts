@@ -8,6 +8,7 @@ import {
 } from '../services/apiClient';
 import {
   Agent,
+  AgentDistilledRule,
   Approval,
   AssigneeRecommendationResult,
   AuditEvent,
@@ -100,18 +101,7 @@ export interface RoleMatrixEntry {
   resources: Record<string, { actions: string[]; scopeRule: string }>;
 }
 
-export interface AgentDistilledRule {
-  id: string;
-  title: string;
-  targetAgent: string;
-  condition: string;
-  action: string;
-  confidence: number;
-  hitCount: number;
-  status: '已发布生效' | '待人工审核' | '已停用';
-  version: string;
-  sourceRef?: string;
-}
+export type { AgentDistilledRule };
 
 export interface BridgePanelState {
   jdbcDriver: 'sqlserver' | 'oracle' | 'mysql' | 'dm8';
@@ -168,6 +158,9 @@ interface BootstrapPayload {
   workflows: WorkflowDefinition[];
   workflowRuns: WorkflowRun[];
   transactions: TransactionRecord[];
+  agentDistilledRules?: AgentDistilledRule[];
+  bridgePanelConfig?: Partial<BridgePanelState> | null;
+  directorySsoConfig?: Partial<DirectorySsoPanelState> | null;
   llmStatus: LLMStatusInfo;
   auditIntegrity?: AuditIntegrityStatus | null;
   currentUser: User;
@@ -325,6 +318,10 @@ export interface AppState {
     input: Partial<WorkItem> & { title: string; allowPendingConfirmation?: boolean }
   ) => Promise<WorkItem | null>;
   updateProjectStatus: (projectId: string, status: Project['status']) => Promise<void>;
+  updateProject: (
+    projectId: string,
+    patch: Partial<Pick<Project, 'name' | 'objective' | 'ownerId' | 'startDate' | 'endDate' | 'priority' | 'status' | 'strategicGoalId' | 'riskSummary'>>
+  ) => Promise<Project | null>;
 
   // Work Items & Smart Matching / Dynamic Planning
   createWorkItem: (
@@ -381,10 +378,14 @@ export interface AppState {
       availableHoursPerWeek?: number;
     }
   ) => Promise<boolean>;
-  promoteCorrectionToRule: (sampleId: string, rule: Omit<AgentDistilledRule, 'id'>) => void;
-  toggleDistilledRuleStatus: (ruleId: string, nextStatus: AgentDistilledRule['status']) => void;
+  promoteCorrectionToRule: (sampleId: string, rule: Omit<AgentDistilledRule, 'id'>) => Promise<boolean>;
+  toggleDistilledRuleStatus: (ruleId: string, nextStatus: AgentDistilledRule['status']) => Promise<boolean>;
+  deleteDistilledRule: (ruleId: string) => Promise<boolean>;
   updateBridgePanelState: (patch: Partial<BridgePanelState>) => void;
+  saveBridgePanelConfig: () => Promise<boolean>;
   updateDirectorySsoPanelState: (patch: Partial<DirectorySsoPanelState>) => void;
+  saveDirectorySsoConfig: () => Promise<boolean>;
+  verifyAuditIntegrity: () => Promise<AuditIntegrityStatus | null>;
   fetchProjectEligibleMembers: (projectId: string) => Promise<EligibleProjectMember[]>;
   addProjectMember: (projectId: string, userId: string, projectRole: ProjectMemberRole) => Promise<boolean>;
   removeProjectMember: (projectId: string, userId: string) => Promise<boolean>;
@@ -771,6 +772,21 @@ export const useAppStore = create<AppState>()((set, get) => {
         workflows: data.workflows,
         workflowRuns: data.workflowRuns,
         transactions: data.transactions,
+        agentDistilledRules:
+          Array.isArray(data.agentDistilledRules) && data.agentDistilledRules.length > 0
+            ? data.agentDistilledRules
+            : data.agentDistilledRules ?? state.agentDistilledRules,
+        promotedCorrectionIds: Array.isArray(data.agentDistilledRules)
+          ? data.agentDistilledRules
+              .map((r) => r.sourceSampleId)
+              .filter((id): id is string => Boolean(id))
+          : state.promotedCorrectionIds,
+        bridgePanelState: data.bridgePanelConfig
+          ? { ...INITIAL_BRIDGE_PANEL_STATE, ...data.bridgePanelConfig }
+          : state.bridgePanelState,
+        directorySsoPanelState: data.directorySsoConfig
+          ? { ...INITIAL_DIRECTORY_SSO_STATE, ...data.directorySsoConfig }
+          : state.directorySsoPanelState,
         llmStatus: data.llmStatus,
         auditIntegrity: data.auditIntegrity ?? null,
         currentUserId: data.currentUser.id,
@@ -1793,27 +1809,78 @@ export const useAppStore = create<AppState>()((set, get) => {
     }
   },
 
-  promoteCorrectionToRule: (sampleId, rule) => {
-    const existing = get().agentDistilledRules;
-    if (get().promotedCorrectionIds.includes(sampleId)) return;
-    const nextRule: AgentDistilledRule = {
-      ...rule,
-      id: `RULE-${String(existing.length + 1).padStart(3, '0')}`,
-    };
-    set((s) => ({
-      agentDistilledRules: [nextRule, ...s.agentDistilledRules],
-      promotedCorrectionIds: [...s.promotedCorrectionIds, sampleId],
-    }));
-    notifyActionSuccess(`已提炼规则「${nextRule.title}」并加入主状态规则库（待人工审核）`, 'success');
+  updateProject: async (projectId, patch) => {
+    const actionKey = `project:update:${projectId}`;
+    set({ busyAction: actionKey });
+    try {
+      const updated = await apiRequest<Project>(`/projects/${projectId}`, {
+        method: 'PATCH',
+        body: patch,
+      });
+      await get().refreshBootstrap();
+      notifyActionSuccess(`项目「${updated.name}」信息已保存并写入审计日志`, 'success');
+      return updated;
+    } catch (err) {
+      notifyActionError(err);
+      return null;
+    } finally {
+      clearBusyIfMatches(actionKey);
+    }
   },
 
-  toggleDistilledRuleStatus: (ruleId, nextStatus) => {
-    set((s) => ({
-      agentDistilledRules: s.agentDistilledRules.map((r) =>
-        r.id === ruleId ? { ...r, status: nextStatus } : r
-      ),
-    }));
-    notifyActionSuccess(`规则 ${ruleId} 状态已切换为「${nextStatus}」`, 'info');
+  promoteCorrectionToRule: async (sampleId, rule) => {
+    if (get().promotedCorrectionIds.includes(sampleId)) return false;
+    const actionKey = `agent-rule:promote:${sampleId}`;
+    set({ busyAction: actionKey });
+    try {
+      const saved = await apiRequest<AgentDistilledRule>('/agent-rules', {
+        method: 'POST',
+        body: { ...rule, sourceSampleId: sampleId },
+      });
+      await get().refreshBootstrap();
+      notifyActionSuccess(`已将规则「${saved.title}」持久化保存至 SQLite 规则库`, 'success');
+      return true;
+    } catch (err) {
+      notifyActionError(err);
+      return false;
+    } finally {
+      clearBusyIfMatches(actionKey);
+    }
+  },
+
+  toggleDistilledRuleStatus: async (ruleId, nextStatus) => {
+    const actionKey = `agent-rule:status:${ruleId}`;
+    set({ busyAction: actionKey });
+    try {
+      await apiRequest<AgentDistilledRule>(`/agent-rules/${ruleId}`, {
+        method: 'PATCH',
+        body: { status: nextStatus },
+      });
+      await get().refreshBootstrap();
+      notifyActionSuccess(`规则 ${ruleId} 状态已持久化切换为「${nextStatus}」`, 'info');
+      return true;
+    } catch (err) {
+      notifyActionError(err);
+      return false;
+    } finally {
+      clearBusyIfMatches(actionKey);
+    }
+  },
+
+  deleteDistilledRule: async (ruleId) => {
+    const actionKey = `agent-rule:delete:${ruleId}`;
+    set({ busyAction: actionKey });
+    try {
+      await apiRequest(`/agent-rules/${ruleId}`, { method: 'DELETE' });
+      await get().refreshBootstrap();
+      notifyActionSuccess(`已删除规则 ${ruleId}`, 'info');
+      return true;
+    } catch (err) {
+      notifyActionError(err);
+      return false;
+    } finally {
+      clearBusyIfMatches(actionKey);
+    }
   },
 
   updateBridgePanelState: (patch) => {
@@ -1822,10 +1889,69 @@ export const useAppStore = create<AppState>()((set, get) => {
     }));
   },
 
+  saveBridgePanelConfig: async () => {
+    const actionKey = 'ext-config:bridge_storage';
+    set({ busyAction: actionKey });
+    try {
+      await apiRequest('/extension-configs/bridge_storage', {
+        method: 'PUT',
+        body: { config: get().bridgePanelState },
+      });
+      await get().refreshBootstrap();
+      notifyActionSuccess('桥接与存储架构非敏感配置已持久化至 SQLite 并记录审计日志', 'success');
+      return true;
+    } catch (err) {
+      notifyActionError(err);
+      return false;
+    } finally {
+      clearBusyIfMatches(actionKey);
+    }
+  },
+
   updateDirectorySsoPanelState: (patch) => {
     set((s) => ({
       directorySsoPanelState: { ...s.directorySsoPanelState, ...patch },
     }));
+  },
+
+  saveDirectorySsoConfig: async () => {
+    const actionKey = 'ext-config:directory_sso';
+    set({ busyAction: actionKey });
+    try {
+      await apiRequest('/extension-configs/directory_sso', {
+        method: 'PUT',
+        body: { config: get().directorySsoPanelState },
+      });
+      await get().refreshBootstrap();
+      notifyActionSuccess('通讯录同步与 SSO 非敏感策略已持久化至 SQLite 并记录审计日志', 'success');
+      return true;
+    } catch (err) {
+      notifyActionError(err);
+      return false;
+    } finally {
+      clearBusyIfMatches(actionKey);
+    }
+  },
+
+  verifyAuditIntegrity: async () => {
+    const actionKey = 'audit:verify-integrity';
+    set({ busyAction: actionKey });
+    try {
+      const integrity = await apiRequest<AuditIntegrityStatus>('/audit-logs/integrity');
+      set({ auditIntegrity: integrity });
+      notifyActionSuccess(
+        integrity.chainValid
+          ? `审计哈希链实时校验通过（${integrity.chainedCount}/${integrity.totalCount} 条完整上链）`
+          : `警告：审计哈希链检测到 ${integrity.brokenIds.length} 条异常记录`,
+        integrity.chainValid ? 'success' : 'warning'
+      );
+      return integrity;
+    } catch (err) {
+      notifyActionError(err);
+      return null;
+    } finally {
+      clearBusyIfMatches(actionKey);
+    }
   },
 
   resetDemoData: async () => {

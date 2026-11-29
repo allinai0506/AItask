@@ -1,7 +1,8 @@
-import { Building2, FileText, Link2, Pencil, Plus, Save, ShieldCheck, Target, Trash2, UserPlus, Users, X } from 'lucide-react';
+import { Building2, Download, FileText, Link2, Pencil, Plus, RefreshCw, Save, ShieldCheck, Target, Trash2, UserPlus, Users, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { EligibleProjectMember, useAppStore } from '../../store/useAppStore';
 import { Organization, ProjectMemberRole, Role, RoleDataScope, User } from '../../types/domain';
+import { downloadCsvFile, downloadJsonFile } from '../../utils/exportData';
 import { getUserWorkload } from '../../utils/metrics';
 import { DirectorySyncAndSsoPanel } from './DirectorySyncAndSsoPanel';
 
@@ -73,6 +74,8 @@ export function OrganizationView() {
     assignUserRole,
     updateStrategicGoals,
     updateUserProfile,
+    verifyAuditIntegrity,
+    showToast,
     fetchProjectEligibleMembers,
     addProjectMember,
     removeProjectMember,
@@ -936,6 +939,67 @@ export function OrganizationView() {
                     <span className="text-slate-600">
                       演示重置策略：{auditIntegrity.demoResetAllowed ? '允许（保留全部审计历史）' : '生产环境已禁止'}
                     </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={busyAction === 'audit:verify-integrity'}
+                      onClick={() => void verifyAuditIntegrity()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-medium text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 disabled:opacity-50 rounded"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${busyAction === 'audit:verify-integrity' ? 'animate-spin' : ''}`} />
+                      <span>实时核验哈希链</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={filteredEvents.length === 0}
+                      onClick={() => {
+                        const stamp = new Date().toISOString().slice(0, 10);
+                        downloadCsvFile(
+                          `haflow-audit-${stamp}.csv`,
+                          ['ID', '时间', '分类', '操作人', '实体类型', '实体ID', '动作', '结果', '详情', '哈希摘要'],
+                          filteredEvents.map((ev) => [
+                            ev.id,
+                            ev.timestamp,
+                            ev.category || '任务编辑',
+                            ev.actorName,
+                            ev.entityType,
+                            ev.entityId,
+                            ev.action,
+                            ev.result || '成功',
+                            ev.detail,
+                            ev.entryHash || '',
+                          ]),
+                          [
+                            `HAFlow 不可变审计日志导出 · 分类：${auditCat} · 哈希链校验：${auditIntegrity.chainValid ? '通过' : '异常'} (${auditIntegrity.chainedCount}/${auditIntegrity.totalCount})`,
+                          ]
+                        );
+                        showToast(`已导出 ${filteredEvents.length} 条合规审计日志 (CSV)`, 'success');
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>导出 CSV</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={filteredEvents.length === 0}
+                      onClick={() => {
+                        const stamp = new Date().toISOString().slice(0, 10);
+                        downloadJsonFile(`haflow-audit-${stamp}.json`, {
+                          exportedAt: new Date().toISOString(),
+                          categoryFilter: auditCat,
+                          integrity: auditIntegrity,
+                          total: filteredEvents.length,
+                          events: filteredEvents,
+                        });
+                        showToast(`已导出 ${filteredEvents.length} 条合规审计日志 (JSON)`, 'success');
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>导出 JSON</span>
+                    </button>
                   </div>
                 </div>
               )}

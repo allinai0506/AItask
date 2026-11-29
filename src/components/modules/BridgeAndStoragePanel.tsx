@@ -6,6 +6,7 @@ import {
   HardDrive,
   Play,
   RefreshCw,
+  Save,
   Send,
   Server,
   ShieldCheck,
@@ -87,14 +88,17 @@ export function BridgeAndStoragePanel() {
     discoveries,
     sources,
     permissions,
+    busyAction,
     bridgePanelState,
     updateBridgePanelState,
+    saveBridgePanelConfig,
     submitManualSignal,
     navigate,
     showToast,
   } = useAppStore();
 
   const canManageOrg = permissions.includes('org:manage');
+  const canSaveBridge = permissions.includes('connector:manage') || canManageOrg;
   const canIngestSignal = permissions.includes('signal:write');
 
   // Transient UI state (config values live in global bridgePanelState so switching tabs keeps them)
@@ -295,6 +299,17 @@ export function BridgeAndStoragePanel() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {canSaveBridge && (
+              <button
+                type="button"
+                disabled={busyAction === 'ext-config:bridge_storage'}
+                onClick={() => void saveBridgePanelConfig()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 rounded-md transition-colors"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{busyAction === 'ext-config:bridge_storage' ? '落库保存中...' : '保存非敏感配置至 SQLite'}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => navigate('inbox')}

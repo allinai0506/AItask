@@ -25,6 +25,7 @@ import { FieldCollectionSkill } from '../skills/fieldCollectionSkill';
 import {
   formatSevenElementsError,
   isFormalWorkItemStatus,
+  isValidIsoDate,
   validateProjectCreationInput,
   validateSevenElements,
   validateWorkItemSubtasks,
@@ -1553,6 +1554,110 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
         action: '更新项目状态',
         result: '成功',
         detail: `${req.auth!.user.name} 将项目 ${prj.id} 状态更新为「${updated.status}」。`,
+      });
+      res.json(updated);
+    }
+  );
+
+  router.patch(
+    '/projects/:id',
+    security.requireAuth,
+    security.requirePermission('project:write'),
+    (req, res) => {
+      const prj = db.getProjects().find((p) => p.id === req.params.id);
+      if (!prj) {
+        res.status(404).json({ error: '未找到项目' });
+        return;
+      }
+      if (!security.canManageProject(req.auth!, prj)) {
+        security.denyWithAudit(res, req.auth!, {
+          entityType: 'Project',
+          entityId: prj.id,
+          action: '越权编辑跨部门项目信息被拦截',
+          detail: `${req.auth!.user.name}（${req.auth!.role.name}）尝试编辑跨部门项目 ${prj.id}，服务端返回 403。`,
+          message: '数据权限不足：无权编辑其他部门的项目信息',
+        });
+        return;
+      }
+
+      const VALID_PROJECT_STATUSES = new Set<Project['status']>(['规划中', '进行中', '有风险', '已完成']);
+      const VALID_PRIORITIES = new Set<Priority>(['P0', 'P1', 'P2', 'P3']);
+
+      const nextName =
+        req.body?.name !== undefined ? String(req.body.name).trim() : prj.name;
+      const nextObjective =
+        req.body?.objective !== undefined ? String(req.body.objective).trim() : prj.objective;
+      const nextOwnerId =
+        req.body?.ownerId !== undefined ? String(req.body.ownerId).trim() : prj.ownerId;
+      const nextStartDate =
+        req.body?.startDate !== undefined ? String(req.body.startDate).trim() : prj.startDate;
+      const nextEndDate =
+        req.body?.endDate !== undefined ? String(req.body.endDate).trim() : prj.endDate;
+      const nextPriority =
+        req.body?.priority !== undefined ? (String(req.body.priority).trim() as Priority) : prj.priority;
+      const nextStatus =
+        req.body?.status !== undefined ? (String(req.body.status).trim() as Project['status']) : prj.status;
+      const nextStrategicGoalId =
+        req.body?.strategicGoalId !== undefined ? String(req.body.strategicGoalId).trim() : prj.strategicGoalId;
+      const nextRiskSummary =
+        req.body?.riskSummary !== undefined ? String(req.body.riskSummary).trim().slice(0, 600) : prj.riskSummary;
+
+      if (!nextName || nextName.length > 120) {
+        res.status(400).json({ error: '项目名称不能为空且不超过 120 字' });
+        return;
+      }
+      if (!nextObjective || nextObjective.length > 600) {
+        res.status(400).json({ error: '项目目标不能为空且不超过 600 字' });
+        return;
+      }
+      if (!VALID_PRIORITIES.has(nextPriority)) {
+        res.status(400).json({ error: '优先级仅支持 P0 / P1 / P2 / P3' });
+        return;
+      }
+      if (!VALID_PROJECT_STATUSES.has(nextStatus)) {
+        res.status(400).json({ error: '项目状态无效' });
+        return;
+      }
+      if (!isValidIsoDate(nextStartDate) || !isValidIsoDate(nextEndDate) || nextStartDate > nextEndDate) {
+        res.status(400).json({ error: '起止日期格式须为 YYYY-MM-DD，且开始日期不得晚于结束日期' });
+        return;
+      }
+      const ownerExists = db.getUsers().some((u) => u.id === nextOwnerId);
+      if (!ownerExists) {
+        res.status(400).json({ error: '指定的项目负责人不存在' });
+        return;
+      }
+      if (nextStrategicGoalId) {
+        const goalExists = db.getOrganization().strategicGoals.some((g) => g.id === nextStrategicGoalId);
+        if (!goalExists) {
+          res.status(400).json({ error: '指定的企业战略目标不存在' });
+          return;
+        }
+      }
+
+      const updated: Project = {
+        ...prj,
+        name: nextName,
+        objective: nextObjective,
+        ownerId: nextOwnerId,
+        startDate: nextStartDate,
+        endDate: nextEndDate,
+        priority: nextPriority,
+        status: nextStatus,
+        strategicGoalId: nextStrategicGoalId,
+        riskSummary: nextRiskSummary,
+      };
+      db.upsertProject(updated);
+      security.recordAudit({
+        actorType: 'human',
+        actorId: req.auth!.user.id,
+        actorName: req.auth!.user.name,
+        category: '任务编辑',
+        entityType: 'Project',
+        entityId: prj.id,
+        action: '更新项目详情',
+        result: '成功',
+        detail: `${req.auth!.user.name} 更新了项目 ${prj.id}（${updated.name}，周期 ${updated.startDate}~${updated.endDate}，状态 ${updated.status}）。`,
       });
       res.json(updated);
     }

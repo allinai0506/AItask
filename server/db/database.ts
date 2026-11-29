@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
   Agent,
+  AgentDistilledRule,
   Approval,
   AuditEvent,
   AuditIntegrityStatus,
@@ -12,6 +13,7 @@ import {
   Evidence,
   Execution,
   ExecutionStepInvocation,
+  ExtensionConfigKey,
   MetricDefinition,
   Organization,
   Project,
@@ -325,6 +327,8 @@ export class HAFlowDatabase {
     // 'audit_logs' MUST NEVER be included in reset deletions.
     // Audit history is strictly append-only (also enforced by SQLite BEFORE UPDATE / BEFORE DELETE triggers).
     const tables = [
+      'agent_distilled_rules',
+      'system_extension_configs',
       'auth_login_attempts',
       'workflow_runs',
       'workflows',
@@ -455,6 +459,54 @@ export class HAFlowDatabase {
         this.insertAuditLog(ev, { skipIfExists: Boolean(options?.preserveExistingAudit) });
       }
       for (const wf of bundle.workflows) this.upsertWorkflow(wf);
+
+      const baselineRules: AgentDistilledRule[] = [
+        {
+          id: 'RULE-001',
+          title: '性能与压测类交付物量化指标硬校验',
+          targetAgent: '交付物 AI 验收辅审引擎',
+          condition: '验收标准含「压测 / 并发 / 响应时间」',
+          action: '缺少并发数、错误率或 P99 延迟任一指标时，结论强制降级为「需补充材料」',
+          confidence: 96,
+          hitCount: 19,
+          status: '已发布生效',
+          version: 'v1.2',
+          sourceRef: 'BASELINE',
+          createdBy: 'system',
+          updatedAt: nowTimestamp(),
+        },
+        {
+          id: 'RULE-002',
+          title: '高风险写回 ERP 动作双人复核边界',
+          targetAgent: 'Master Agent · DAG 调度器',
+          condition: '执行步骤调用 SAP / 用友 / 金蝶 状态写回工具且涉及金额字段',
+          action: '自动插入「人工审批卡点」节点，严禁 Agent 静默自动执行',
+          confidence: 99,
+          hitCount: 34,
+          status: '已发布生效',
+          version: 'v1.1',
+          sourceRef: 'BASELINE',
+          createdBy: 'system',
+          updatedAt: nowTimestamp(),
+        },
+        {
+          id: 'RULE-003',
+          title: '跨部门依赖阻塞 24 小时自动升级策略',
+          targetAgent: '风控巡检与自动催办 Agent',
+          condition: 'P0/P1 任务处于「阻塞」状态超过 24 小时且催办未响应',
+          action: '自动抄送关联部门负责人并生成风险升级简报',
+          confidence: 91,
+          hitCount: 12,
+          status: '待人工审核',
+          version: 'v1.3-rc',
+          sourceRef: 'BASELINE',
+          createdBy: 'system',
+          updatedAt: nowTimestamp(),
+        },
+      ];
+      for (const rule of baselineRules) {
+        this.upsertAgentDistilledRule(rule);
+      }
 
       this.db.exec('COMMIT');
     } catch (err) {
@@ -634,6 +686,106 @@ export class HAFlowDatabase {
         userId
       );
     return this.getUsers().find((u) => u.id === userId) || null;
+  }
+
+  public getAgentDistilledRules(): AgentDistilledRule[] {
+    const rows = this.db
+      .prepare('SELECT * FROM agent_distilled_rules ORDER BY updated_at DESC, id ASC')
+      .all() as Record<string, unknown>[];
+    return rows.map((r) => ({
+      id: String(r.id),
+      title: String(r.title),
+      targetAgent: String(r.target_agent),
+      condition: String(r.condition_text),
+      action: String(r.action_text),
+      confidence: Number(r.confidence ?? 90),
+      hitCount: Number(r.hit_count ?? 0),
+      status: String(r.status) as AgentDistilledRule['status'],
+      version: String(r.version ?? 'v1.0'),
+      sourceRef: r.source_ref ? String(r.source_ref) : undefined,
+      sourceSampleId: r.source_sample_id ? String(r.source_sample_id) : undefined,
+      createdBy: r.created_by ? String(r.created_by) : 'system',
+      updatedAt: r.updated_at ? String(r.updated_at) : undefined,
+    }));
+  }
+
+  public upsertAgentDistilledRule(rule: AgentDistilledRule): AgentDistilledRule {
+    const updatedAt = rule.updatedAt || nowTimestamp();
+    this.db
+      .prepare(
+        `INSERT INTO agent_distilled_rules (
+          id, title, target_agent, condition_text, action_text, confidence, hit_count,
+          status, version, source_ref, source_sample_id, created_by, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          title = excluded.title,
+          target_agent = excluded.target_agent,
+          condition_text = excluded.condition_text,
+          action_text = excluded.action_text,
+          confidence = excluded.confidence,
+          hit_count = excluded.hit_count,
+          status = excluded.status,
+          version = excluded.version,
+          source_ref = excluded.source_ref,
+          source_sample_id = excluded.source_sample_id,
+          created_by = excluded.created_by,
+          updated_at = excluded.updated_at`
+      )
+      .run(
+        rule.id,
+        rule.title,
+        rule.targetAgent,
+        rule.condition,
+        rule.action,
+        Math.max(0, Math.min(100, Math.round(Number(rule.confidence) || 90))),
+        Math.max(0, Math.round(Number(rule.hitCount) || 0)),
+        rule.status,
+        rule.version || 'v1.0',
+        rule.sourceRef ?? null,
+        rule.sourceSampleId ?? null,
+        rule.createdBy || 'system',
+        updatedAt
+      );
+    return { ...rule, updatedAt };
+  }
+
+  public deleteAgentDistilledRule(id: string): boolean {
+    const info = this.db.prepare('DELETE FROM agent_distilled_rules WHERE id = ?').run(id);
+    return Number(info.changes || 0) > 0;
+  }
+
+  public getExtensionConfig(
+    key: ExtensionConfigKey
+  ): { configKey: ExtensionConfigKey; config: Record<string, unknown>; updatedBy: string; updatedAt: string } | null {
+    const r = this.db
+      .prepare('SELECT config_key, config_json, updated_by, updated_at FROM system_extension_configs WHERE config_key = ?')
+      .get(key) as Record<string, unknown> | undefined;
+    if (!r) return null;
+    return {
+      configKey: String(r.config_key) as ExtensionConfigKey,
+      config: parseJson<Record<string, unknown>>(r.config_json, {}),
+      updatedBy: String(r.updated_by),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  public upsertExtensionConfig(
+    key: ExtensionConfigKey,
+    config: Record<string, unknown>,
+    updatedBy: string
+  ): { configKey: ExtensionConfigKey; config: Record<string, unknown>; updatedBy: string; updatedAt: string } {
+    const updatedAt = nowTimestamp();
+    this.db
+      .prepare(
+        `INSERT INTO system_extension_configs (config_key, config_json, updated_by, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(config_key) DO UPDATE SET
+           config_json = excluded.config_json,
+           updated_by = excluded.updated_by,
+           updated_at = excluded.updated_at`
+      )
+      .run(key, JSON.stringify(config), updatedBy, updatedAt);
+    return { configKey: key, config, updatedBy, updatedAt };
   }
 
   public getProjectMembers(projectId?: string): ProjectMember[] {

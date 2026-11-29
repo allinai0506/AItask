@@ -991,3 +991,51 @@ export type NavModule =
   | 'analytics'
   | 'integrations'
   | 'organization';
+
+export interface AgentDistilledRule {
+  id: string;
+  title: string;
+  targetAgent: string;
+  condition: string;
+  action: string;
+  confidence: number;
+  hitCount: number;
+  status: '已发布生效' | '待人工审核' | '已停用';
+  version: string;
+  sourceRef?: string;
+  sourceSampleId?: string;
+  createdBy?: string;
+  updatedAt?: string;
+}
+
+export type ExtensionConfigKey = 'bridge_storage' | 'directory_sso';
+
+export interface GlobalSearchResultItem {
+  id: string;
+  entityType: 'workitem' | 'signal' | 'evidence' | 'discovery' | 'project' | 'risk';
+  entityLabel: string;
+  title: string;
+  snippet: string;
+  meta: string;
+  score: number;
+  matchedConcepts: string[];
+  targetModule: NavModule;
+  navOpts: {
+    workItemId?: string | null;
+    projectId?: string | null;
+    signalId?: string | null;
+    discoveryId?: string | null;
+    riskId?: string | null;
+  };
+}
+
+export interface GlobalSearchResponse {
+  query: string;
+  mode: 'semantic' | 'keyword';
+  entity: string;
+  dataScope: string;
+  totalIndexedCount: number;
+  countsByEntity: Record<'all' | 'workitem' | 'signal' | 'evidence' | 'discovery' | 'project' | 'risk', number>;
+  results: GlobalSearchResultItem[];
+}
+

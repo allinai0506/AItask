@@ -7,6 +7,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  Trash2,
   TrendingUp,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
@@ -71,6 +72,9 @@ export function AgentRulesLearningPanel() {
     promotedCorrectionIds,
     promoteCorrectionToRule,
     toggleDistilledRuleStatus,
+    deleteDistilledRule,
+    permissions,
+    busyAction,
     events,
     workItems,
     evidence,
@@ -79,6 +83,8 @@ export function AgentRulesLearningPanel() {
     navigate,
     showToast,
   } = useAppStore();
+
+  const canManageRules = permissions.includes('execution:control') || permissions.includes('org:manage');
 
   const [statusFilter, setStatusFilter] = useState<'全部' | AgentDistilledRule['status']>('全部');
   const [evaluating, setEvaluating] = useState(false);
@@ -187,9 +193,9 @@ export function AgentRulesLearningPanel() {
     [evidence]
   );
 
-  const handlePromoteSample = (sample: CorrectionSample) => {
+  const handlePromoteSample = async (sample: CorrectionSample) => {
     if (promotedCorrectionIds.includes(sample.id)) return;
-    promoteCorrectionToRule(sample.id, {
+    await promoteCorrectionToRule(sample.id, {
       title: sample.proposedRuleTitle,
       targetAgent: sample.targetSkill,
       condition: sample.proposedCondition,
@@ -358,12 +364,18 @@ export function AgentRulesLearningPanel() {
                   </div>
                   <button
                     type="button"
-                    disabled={promoted}
-                    onClick={() => handlePromoteSample(s)}
+                    disabled={promoted || !canManageRules || busyAction === `agent-rule:promote:${s.id}`}
+                    onClick={() => void handlePromoteSample(s)}
                     className="inline-flex items-center gap-1 px-3 py-1.5 text-[12px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 rounded-md transition-colors shrink-0"
                   >
-                    <span>{promoted ? '已提炼至主状态规则库' : '一键提炼为企业规则'}</span>
-                    {!promoted && <ArrowRight className="w-3.5 h-3.5" />}
+                    <span>
+                      {promoted
+                        ? '已持久化至 SQLite 规则库'
+                        : !canManageRules
+                          ? '需管理员/控制权限'
+                          : '一键提炼并落库保存'}
+                    </span>
+                    {!promoted && canManageRules && <ArrowRight className="w-3.5 h-3.5" />}
                   </button>
                 </div>
               </div>
@@ -381,7 +393,7 @@ export function AgentRulesLearningPanel() {
               <span>企业级 Agent 经验规则沉淀库 ({agentDistilledRules.length})</span>
             </h2>
             <p className="text-[13px] text-slate-500 mt-0.5">
-              所有提炼规则已接入主状态管理（跨模块切换保留），审核发布后可用于 Agent 护栏与复核策略参考
+              所有提炼规则均持久化存储于服务端 SQLite（重启不丢失）并写入不可篡改审计日志，审核发布后用于 Agent 护栏策略
             </p>
           </div>
           <div className="inline-flex bg-slate-100 rounded-md p-1 gap-1 text-[13px]">
@@ -423,23 +435,40 @@ export function AgentRulesLearningPanel() {
                   >
                     {rule.status}
                   </span>
-                  {rule.status !== '已发布生效' ? (
-                    <button
-                      type="button"
-                      onClick={() => toggleDistilledRuleStatus(rule.id, '已发布生效')}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded"
-                    >
-                      <ShieldCheck className="w-3.5 h-3.5" />
-                      <span>审核并发布</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => toggleDistilledRuleStatus(rule.id, '已停用')}
-                      className="px-2.5 py-1 text-[12px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded"
-                    >
-                      暂停规则
-                    </button>
+                  {canManageRules && (
+                    <>
+                      {rule.status !== '已发布生效' ? (
+                        <button
+                          type="button"
+                          disabled={busyAction === `agent-rule:status:${rule.id}`}
+                          onClick={() => void toggleDistilledRuleStatus(rule.id, '已发布生效')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 rounded"
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          <span>审核并发布</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busyAction === `agent-rule:status:${rule.id}`}
+                          onClick={() => void toggleDistilledRuleStatus(rule.id, '已停用')}
+                          className="px-2.5 py-1 text-[12px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded"
+                        >
+                          暂停规则
+                        </button>
+                      )}
+                      {rule.sourceRef !== 'BASELINE' && (
+                        <button
+                          type="button"
+                          disabled={busyAction === `agent-rule:delete:${rule.id}`}
+                          onClick={() => void deleteDistilledRule(rule.id)}
+                          title="删除该自定义经验规则"
+                          className="p-1 text-slate-400 hover:text-red-600 rounded"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </>
                   )}
                 </div>
               </div>

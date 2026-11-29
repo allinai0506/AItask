@@ -6,7 +6,10 @@ import {
   GitBranch,
   Kanban,
   List,
+  Pencil,
   Plus,
+  Save,
+  Trash2,
 } from 'lucide-react';
 import { useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
@@ -28,12 +31,20 @@ export function ProjectsView() {
     executions,
     organization,
     selectedProjectId,
+    permissions,
+    busyAction,
     navigate,
     createProject,
     createProjectWorkItem,
     updateProjectStatus,
+    updateProject,
     updateWorkItem,
+    addDependency,
+    removeDependency,
   } = useAppStore();
+
+  const canWriteProject = permissions.includes('project:write');
+  const canWriteWorkItem = permissions.includes('workitem:write');
 
   const [viewMode, setViewMode] = useState<ProjectViewMode>('list');
   const [showCreate, setShowCreate] = useState(false);
@@ -46,6 +57,24 @@ export function ProjectsView() {
   const [newPriority, setNewPriority] = useState<string>('');
   const [newStrategicGoalId, setNewStrategicGoalId] = useState<string>('');
 
+  // Project inline edit state
+  const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editObj, setEditObj] = useState('');
+  const [editOwner, setEditOwner] = useState('');
+  const [editStartDate, setEditStartDate] = useState('');
+  const [editEndDate, setEditEndDate] = useState('');
+  const [editPriority, setEditPriority] = useState<Priority>('P1');
+  const [editStrategicGoalId, setEditStrategicGoalId] = useState('');
+  const [editRiskSummary, setEditRiskSummary] = useState('');
+
+  // Project dependency inline add state
+  const [showAddDep, setShowAddDep] = useState(false);
+  const [depFromId, setDepFromId] = useState('');
+  const [depToId, setDepToId] = useState('');
+  const [depType, setDepType] = useState<'blocks' | 'relates_to'>('blocks');
+  const [depNote, setDepNote] = useState('');
+
   // Project Subtask creation form (unified strict 7-element validation)
   const [showAddSubtask, setShowAddSubtask] = useState(false);
   const [subTitle, setSubTitle] = useState('');
@@ -57,6 +86,44 @@ export function ProjectsView() {
   const [subCriteria, setSubCriteria] = useState('');
 
   const selectedProject = projects.find((p) => p.id === selectedProjectId) || null;
+
+  const openEditProject = (prj: Project) => {
+    setEditingProjectId(prj.id);
+    setEditName(prj.name);
+    setEditObj(prj.objective);
+    setEditOwner(prj.ownerId);
+    setEditStartDate(prj.startDate);
+    setEditEndDate(prj.endDate);
+    setEditPriority(prj.priority);
+    setEditStrategicGoalId(prj.strategicGoalId || '');
+    setEditRiskSummary(prj.riskSummary || '');
+  };
+
+  const handleSaveProjectEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedProject || !editName.trim() || !editObj.trim() || editStartDate > editEndDate) return;
+    const saved = await updateProject(selectedProject.id, {
+      name: editName.trim(),
+      objective: editObj.trim(),
+      ownerId: editOwner,
+      startDate: editStartDate,
+      endDate: editEndDate,
+      priority: editPriority,
+      strategicGoalId: editStrategicGoalId,
+      riskSummary: editRiskSummary.trim(),
+    });
+    if (saved) setEditingProjectId(null);
+  };
+
+  const handleAddProjectDependency = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!depFromId || !depToId || depFromId === depToId) return;
+    await addDependency(depFromId, depToId, depType, depNote.trim() || undefined);
+    setDepFromId('');
+    setDepToId('');
+    setDepNote('');
+    setShowAddDep(false);
+  };
 
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -143,7 +210,21 @@ export function ProjectsView() {
             <PriorityText priority={selectedProject.priority} />
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {canWriteProject && (
+              <button
+                type="button"
+                onClick={() =>
+                  editingProjectId === selectedProject.id
+                    ? setEditingProjectId(null)
+                    : openEditProject(selectedProject)
+                }
+                className="inline-flex items-center gap-1.5 text-[13px] font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-md px-3 py-1.5 transition-colors"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>{editingProjectId === selectedProject.id ? '取消编辑' : '编辑项目信息'}</span>
+              </button>
+            )}
             <label className="text-[13px] text-slate-500">项目状态</label>
             <select
               value={selectedProject.status}
@@ -157,6 +238,131 @@ export function ProjectsView() {
             </select>
           </div>
         </div>
+
+        {/* Inline Project Edit Form */}
+        {editingProjectId === selectedProject.id && (
+          <form onSubmit={handleSaveProjectEdit} className="bg-white border border-blue-200 rounded-lg p-5 space-y-4 text-[13px]">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+              <span className="text-base font-semibold text-slate-900">编辑项目详情（{selectedProject.code}）</span>
+              <span className="text-[12px] text-slate-500">修改将持久化至 SQLite 并写入审计日志</span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="md:col-span-2">
+                <label className="block font-medium text-slate-700 mb-1">项目名称 *</label>
+                <input
+                  required
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">项目负责人 *</label>
+                <select
+                  value={editOwner}
+                  onChange={(e) => setEditOwner(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                >
+                  {users.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.name}（{u.title}）
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">优先级 *</label>
+                <select
+                  value={editPriority}
+                  onChange={(e) => setEditPriority(e.target.value as Priority)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                >
+                  <option value="P0">P0</option>
+                  <option value="P1">P1</option>
+                  <option value="P2">P2</option>
+                  <option value="P3">P3</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">开始日期 *</label>
+                <input
+                  type="date"
+                  required
+                  value={editStartDate}
+                  onChange={(e) => setEditStartDate(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">结束日期 *</label>
+                <input
+                  type="date"
+                  required
+                  value={editEndDate}
+                  onChange={(e) => setEditEndDate(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="block font-medium text-slate-700 mb-1">对齐企业战略目标</label>
+                <select
+                  value={editStrategicGoalId}
+                  onChange={(e) => setEditStrategicGoalId(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                >
+                  <option value="">暂不关联战略目标</option>
+                  {organization.strategicGoals.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.title} ({g.targetMetric})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="md:col-span-2">
+                <label className="block font-medium text-slate-700 mb-1">项目目标 *</label>
+                <textarea
+                  rows={2}
+                  required
+                  value={editObj}
+                  onChange={(e) => setEditObj(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="block font-medium text-slate-700 mb-1">项目风险摘要</label>
+                <textarea
+                  rows={2}
+                  value={editRiskSummary}
+                  onChange={(e) => setEditRiskSummary(e.target.value)}
+                  placeholder="记录当前关键风险点或缓解进展..."
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingProjectId(null)}
+                className="px-3.5 py-2 text-slate-600 border border-slate-200 rounded-md hover:bg-slate-50"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  busyAction === `project:update:${selectedProject.id}` ||
+                  !editName.trim() ||
+                  !editObj.trim() ||
+                  editStartDate > editEndDate
+                }
+                className="inline-flex items-center gap-1.5 px-4 py-2 font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 rounded-md"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{busyAction === `project:update:${selectedProject.id}` ? '保存中...' : '保存项目修改'}</span>
+              </button>
+            </div>
+          </form>
+        )}
 
         {/* Project Summary Header */}
         <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
@@ -393,22 +599,112 @@ export function ProjectsView() {
         {/* Bottom 3-column details: Dependencies, Deliverables, Evidence & Executions */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <section className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
-            <h3 className="text-base font-semibold text-slate-900 flex items-center gap-1.5 tabular-nums">
-              <GitBranch className="w-4 h-4 text-slate-500" />
-              任务依赖关系 ({prjDeps.length})
-            </h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-base font-semibold text-slate-900 flex items-center gap-1.5 tabular-nums">
+                <GitBranch className="w-4 h-4 text-slate-500" />
+                任务依赖关系 ({prjDeps.length})
+              </h3>
+              {canWriteWorkItem && prjItems.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAddDep(!showAddDep)}
+                  className="inline-flex items-center gap-1 text-[12px] font-medium text-blue-700 hover:underline"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{showAddDep ? '收起' : '新增依赖'}</span>
+                </button>
+              )}
+            </div>
+
+            {showAddDep && (
+              <form onSubmit={handleAddProjectDependency} className="bg-slate-50 border border-slate-200 rounded-md p-3 space-y-2 text-[12px]">
+                <select
+                  required
+                  value={depFromId}
+                  onChange={(e) => setDepFromId(e.target.value)}
+                  className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white"
+                >
+                  <option value="">-- 前置/来源任务 --</option>
+                  {prjItems.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.id} · {w.title}
+                    </option>
+                  ))}
+                </select>
+                <div className="grid grid-cols-3 gap-2">
+                  <select
+                    value={depType}
+                    onChange={(e) => setDepType(e.target.value as 'blocks' | 'relates_to')}
+                    className="px-2 py-1.5 border border-slate-300 rounded bg-white"
+                  >
+                    <option value="blocks">阻塞 →</option>
+                    <option value="relates_to">关联 →</option>
+                  </select>
+                  <select
+                    required
+                    value={depToId}
+                    onChange={(e) => setDepToId(e.target.value)}
+                    className="col-span-2 px-2 py-1.5 border border-slate-300 rounded bg-white"
+                  >
+                    <option value="">-- 目标/被阻塞任务 --</option>
+                    {prjItems
+                      .filter((w) => w.id !== depFromId)
+                      .map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.id} · {w.title}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <input
+                  value={depNote}
+                  onChange={(e) => setDepNote(e.target.value)}
+                  placeholder="依赖说明（可选）"
+                  className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white"
+                />
+                <div className="flex justify-end gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowAddDep(false)}
+                    className="px-2.5 py-1 text-slate-600 bg-white border border-slate-200 rounded"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={!depFromId || !depToId || depFromId === depToId}
+                    className="px-2.5 py-1 font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 rounded"
+                  >
+                    添加依赖
+                  </button>
+                </div>
+              </form>
+            )}
+
             {prjDeps.length === 0 ? (
               <p className="text-[13px] text-slate-500">暂无显式任务依赖</p>
             ) : (
               <div className="divide-y divide-slate-200/70">
                 {prjDeps.map((dep) => (
                   <div key={dep.id} className="py-2.5 first:pt-0 last:pb-0 text-[13px] space-y-1">
-                    <div className="tabular-nums text-slate-800 font-medium">
-                      {dep.fromWorkItemId}{' '}
-                      <span className={dep.type === 'blocks' ? 'text-red-600' : 'text-blue-700'}>
-                        {dep.type === 'blocks' ? '阻塞 →' : '关联 →'}
-                      </span>{' '}
-                      {dep.toWorkItemId}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="tabular-nums text-slate-800 font-medium">
+                        {dep.fromWorkItemId}{' '}
+                        <span className={dep.type === 'blocks' ? 'text-red-600' : 'text-blue-700'}>
+                          {dep.type === 'blocks' ? '阻塞 →' : '关联 →'}
+                        </span>{' '}
+                        {dep.toWorkItemId}
+                      </div>
+                      {canWriteWorkItem && (
+                        <button
+                          type="button"
+                          onClick={() => void removeDependency(dep.id)}
+                          title="移除该依赖关系"
+                          className="p-1 text-slate-400 hover:text-red-600 rounded"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                     {dep.note && <div className="text-slate-600">{dep.note}</div>}
                   </div>

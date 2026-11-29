@@ -5,6 +5,7 @@ import {
   KeyRound,
   Link2,
   RefreshCw,
+  Save,
   ShieldCheck,
   Users,
 } from 'lucide-react';
@@ -135,11 +136,16 @@ export function DirectorySyncAndSsoPanel() {
     roles,
     sources,
     authStatus,
+    permissions,
+    busyAction,
     directorySsoPanelState,
     updateDirectorySsoPanelState,
+    saveDirectorySsoConfig,
     navigate,
     showToast,
   } = useAppStore();
+
+  const canManageOrg = permissions.includes('org:manage');
 
   const state = directorySsoPanelState;
   const selectedProviderId = state.selectedProviderId;
@@ -323,15 +329,28 @@ export function DirectorySyncAndSsoPanel() {
               联动后端真实连接器就绪状态与当前组织（{departments.length} 部门 / {users.length} 成员），所有开关与策略切换页面后自动保留
             </p>
           </div>
-          <button
-            type="button"
-            disabled={syncing}
-            onClick={handleRunSyncPreview}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-blue-400 rounded-md transition-colors"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-            <span>{syncing ? '增量同步比对中...' : `立即同步 ${activeMeta.name}`}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {canManageOrg && (
+              <button
+                type="button"
+                disabled={busyAction === 'ext-config:directory_sso'}
+                onClick={() => void saveDirectorySsoConfig()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 rounded-md transition-colors"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{busyAction === 'ext-config:directory_sso' ? '落库保存中...' : '保存非敏感策略至 SQLite'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={handleRunSyncPreview}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-blue-400 rounded-md transition-colors"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+              <span>{syncing ? '增量同步比对中...' : `立即同步 ${activeMeta.name}`}</span>
+            </button>
+          </div>
         </div>
 
         {/* Provider Selector Cards with Live Connector Readiness */}
