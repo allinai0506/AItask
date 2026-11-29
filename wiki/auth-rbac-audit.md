@@ -14,12 +14,14 @@ updated: 2026-11-29
 - **会话**：明文 token（32 字节随机 hex）只在登录响应出现一次；库中仅存 SHA-256 哈希（`sessions.token_hash` 为 PRIMARY KEY，等值查找）。绝对超时 `SESSION_TTL_MINUTES`（默认 480），空闲超时 `SESSION_IDLE_MINUTES`（默认 120，滑动窗口，touch 有 60 秒节流）。过期会话**惰性删除**（仅在该 token 再次使用时物理 DELETE）。
 - **注销/改密**：均为物理 DELETE；改密保留当前会话、吊销其余全部。
 - **生产防护**：演示账号禁用（403 `DEMO_ACCOUNT_DISABLED_IN_PRODUCTION`）、弱密码黑名单拦截（403 `WEAK_PASSWORD_BLOCKED`）、`ADMIN_INITIAL_PASSWORD` ≥12 位强校验 + 一次性 `claim-admin` 认领路径（仅 usr-shen、仅首次）。
+- **企业微信 OAuth2 扫码登录**：服务端实现 `GET /api/auth/wecom/url` → `open.work.weixin.qq.com/wwopen/sso/qrConnect` → `GET /api/auth/wecom/callback`（调用 `qyapi.weixin.qq.com` `gettoken` + `auth/getuserinfo` + `user/get`）→ 匹配本地启用员工 → 签发 60 秒一次性 `exchangeCode`（绝不通过 `postMessage` 明文传递 Bearer Token）→ `POST /api/auth/wecom/exchange` 换取真实服务端会话并写只追加审计；未配 `WECOM_CORP_ID`/`WECOM_AGENT_ID`/`WECOM_AGENT_SECRET` 时严格 Fail-Closed 返回 503。
 
 Evidence:
-- `server/security/auditAndRbac.ts#login / resolveSession / logout / changePassword / claimProductionAdmin`
+- `server/security/auditAndRbac.ts#login / createSessionForUser / resolveSession / logout / changePassword / claimProductionAdmin`
+- `server/security/wecomOAuth.ts#WeComOAuthService`
 - `server/db/seedBootstrap.ts#hashPasswordWithSalt / hashLegacyPassword`
 - `db/migrations/006_auth_hardening.sql`
-- `tests/auth_security.test.ts`（用例 1~7）
+- `tests/auth_security.test.ts`（用例 1~7）、`tests/wecom_oauth.test.ts`
 
 ## 身份边界（结构性忽略）
 

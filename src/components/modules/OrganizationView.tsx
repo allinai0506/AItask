@@ -1,4 +1,4 @@
-import { Building2, Download, FileText, Link2, Pencil, Plus, RefreshCw, Save, ShieldCheck, Target, Trash2, UserPlus, Users, X } from 'lucide-react';
+import { Building2, Download, FileText, Link2, PackagePlus, Pencil, Plus, RefreshCw, Save, ShieldCheck, Target, Trash2, UserPlus, Users, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { EligibleProjectMember, useAppStore } from '../../store/useAppStore';
 import { Organization, ProjectMemberRole, Role, RoleDataScope, User } from '../../types/domain';
@@ -63,11 +63,13 @@ export function OrganizationView() {
     auditIntegrity,
     currentUserId,
     currentRole,
+    authStatus,
     permissions,
     rbacMatrix,
     allPermissionActions,
     busyAction,
     navigate,
+    deployDemoPack,
     createCustomRole,
     updateCustomRole,
     deleteCustomRole,
@@ -450,6 +452,21 @@ export function OrganizationView() {
               </div>
               {canManageOrg && (
                 <div className="flex flex-wrap items-center gap-2">
+                  {authStatus?.allowTestAccounts && authStatus?.demoResetAllowed !== false && !goalEditing && (
+                    <button
+                      type="button"
+                      disabled={busyAction === 'admin:deploy-demo-pack'}
+                      onClick={() => void deployDemoPack()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-md"
+                    >
+                      <PackagePlus className="w-3.5 h-3.5" />
+                      <span>
+                        {busyAction === 'admin:deploy-demo-pack'
+                          ? '正在部署演示数据包...'
+                          : '一键部署演示数据包（3项目+5任务+目标与画像）'}
+                      </span>
+                    </button>
+                  )}
                   {!goalEditing ? (
                     <button
                       type="button"

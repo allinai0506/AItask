@@ -34,7 +34,7 @@
 | REQ-019 | 多端响应与工业 PDA 现场适配 | 已实现 Web 端 PC / 移动端 / 工业 PDA 高对比现场终端（异常快报、开工/阻塞/完工提验、评论、个人看板、RBAC/七要素约束、实时 SQLite 同步）；**边界**：未实现原生 iOS/Android App 或 PDA 硬件扫码头/NFC SDK | **部分完成** | — | `src/components/layout/AppShell.tsx`, `src/components/modules/DashboardView.tsx`, `src/components/modules/WorkItemsView.tsx` | `tests/mobile_and_pda.test.ts` (Test 1~4) |
 | REQ-020 | 自动化测试与 GitHub Actions CI | `tests/*.test.ts` 全量自动化测试覆盖（含 P2 持久化、RBAC 混合检索、项目编辑与安全导出套件），配置 Node.js 22 CI（`npm ci` / `npm run lint` / `npm run build` / `npm test`） | **已完成** | — | `.github/workflows/ci.yml`, `package.json`, `package-lock.json`, `tests/*.test.ts` | `npm run lint`、`npm run build`、`npm test`（全量实测通过） |
 | REQ-021 | 生产部署运维与文档同步 | 统一 `.env.example` / `README.md` / `docs/DEPLOYMENT.md` 环境变量名、生产强校验启动脚本、`/api/health/live|ready` 探针、优雅停机与 5 份同步文档 | **已完成** | — | `server.ts`, `server/security/runtimeConfig.ts`, `.env.example`, `README.md`, `docs/ARCHITECTURE.md`, `docs/DEPLOYMENT.md`, `docs/USER_GUIDE.md`, `docs/REQUIREMENTS_MATRIX.md` | `tests/database_and_deployment.test.ts` (Test 4, 5, 6, 7) |
-| REQ-022 | 企业级统一身份认证（SSO / OIDC / SAML / LDAP / 企微钉钉免登） | 对接企业目录服务（AD/LDAP）、OIDC/SAML 单点登录与 MFA 多因子认证（当前仅支持非敏感策略配置落库，不含真实外部 IdP 认证链路） | **未完成** | — | 当前仅实现本地账号密码认证（`server/security/auditAndRbac.ts`），未集成外部 IdP | — |
+| REQ-022 | 企业级统一身份认证（企业微信 OAuth2 / OIDC / SAML / LDAP / 钉钉飞书免登） | 已打通真实企业微信 OAuth2 扫码登录（`GET /api/auth/wecom/url` → `open.work.weixin.qq.com` → `/api/auth/wecom/callback` 调 `qyapi.weixin.qq.com` 验签 → 一次性 `exchangeCode` 换取服务端会话并留痕审计）；**边界**：钉钉/飞书免登、OIDC/SAML/LDAP 与 MFA 仍待外部 IdP 接入 | **部分完成** | **外部环境待验证**（企业微信真实扫码需配置 `WECOM_CORP_ID`、`WECOM_AGENT_ID`、`WECOM_AGENT_SECRET` 与回调域） | `server/security/wecomOAuth.ts`, `server/security/auditAndRbac.ts`, `server/app.ts`, `src/components/auth/LoginView.tsx` | `tests/wecom_oauth.test.ts` (Test 1~2) |
 
 ---
 
@@ -43,11 +43,11 @@
 以下能力均已在代码中完成真实协议适配、加密校验、防伪造拦截与本地自动化测试，但**在未注入真实企业密钥/网络环境前不得宣称已在真实外部系统生产验证通过**：
 
 1. **云端 / 私有化大模型在线推理**（`GEMINI_API_KEY` 或 `LLM_PROVIDER=openai_compatible` + `LLM_BASE_URL` + `LLM_API_KEY`）：
-   - 影响功能：会议纪要多任务 AI 抽取、AI 主动工作发现综合、DAG 动态规划与失败重规划、AI 个人周期工作总结。
+   - 影响功能：会议纪要多任务 AI 抽取、AI 主动工作发现综合、DAG 动态规划与失败重规划、AI 个人/部门/企业周期总结。
    - 当前保障：无密钥时全部严格返回 `503 LLM_NOT_CONFIGURED`，不伪造输出。
-2. **8 大企业外部系统真实租户联调与双向回写**：
-   - 钉钉（`DINGTALK_*`）、飞书（`FEISHU_*`）、企业微信（`WECOM_*`）、SAP S/4HANA（`SAP_*`）、用友 YonBIP（`YONYOU_*`）、金蝶云·苍穹（`KINGDEE_*`）、泛微 OA（`WEAVER_*`）、腾讯会议（`TENCENT_MEETING_*`）。
-   - 当前保障：未配置凭据时连接器统一返回 `mode: 'external_env_required', delivered: false`；内网连接器出站受 `CONNECTOR_INTRANET_ALLOWLIST` 管控且无条件阻断云元数据地址；生产环境入站 Webhook 强制校验加密签名。
+2. **企业微信 OAuth2 扫码登录与 8 大企业外部系统真实租户联调**：
+   - 企业微信 OAuth2 登录（`WECOM_CORP_ID`, `WECOM_AGENT_ID`, `WECOM_AGENT_SECRET`）及钉钉（`DINGTALK_*`）、飞书（`FEISHU_*`）、企业微信消息（`WECOM_*`）、SAP S/4HANA（`SAP_*`）、用友 YonBIP（`YONYOU_*`）、金蝶云·苍穹（`KINGDEE_*`）、泛微 OA（`WEAVER_*`）、腾讯会议（`TENCENT_MEETING_*`）。
+   - 当前保障：未配置凭据时企微 OAuth 返回 `503 WECOM_OAUTH_NOT_CONFIGURED`，连接器统一返回 `mode: 'external_env_required', delivered: false`；内网连接器出站受 `CONNECTOR_INTRANET_ALLOWLIST` 管控且无条件阻断云元数据地址；生产环境入站 Webhook 强制校验加密签名。
 3. **自动风控真实 IM 群催办与 Agent 外部工具执行**：
    - 影响功能：`riskMonitor` 自动催办通知（`risk_notifications`）、`toolExecutor` 中的 `connector.writeback` / `connector.notify`。
    - 当前保障：未配置凭据时分别诚实标记为 `待配置连接器` 与 `等待执行器`，绝不伪造发送成功或执行成功。
@@ -59,5 +59,5 @@
 为避免把模拟能力、HTTP 网关替代方案或 Web 响应式视图写成生产级原生能力，特此明确列出边界：
 1. **原生 JDBC 数据库直连与桌面 RPA 非侵入式 UI 自动化**：金蝶与泛微 OA 适配器当前通过认证 HTTP/JSON 网关收发报文（`PARTIAL / 部分完成`），不包含原生 Java/JDBC 驱动直连，也不包含无头浏览器或桌面 RPA UI 控件录制执行引擎。
 2. **原生移动端 / 工业 PDA 硬件能力**：当前移动端与工业 PDA 为响应式 Web 界面（`PARTIAL / 部分完成`），不包含原生 iOS/Android App 离线包或工业 PDA 物理扫码头/NFC 硬件驱动接入。
-3. **企业 IdP 单点登录与多因子认证**：OIDC / SAML / LDAP / 钉钉飞书免登 / MFA 尚未开发（`未完成`）。
+3. **企业 IdP 单点登录与多因子认证**：企业微信 OAuth2 扫码登录已打通真实协议链路；钉钉/飞书真实免登、OIDC / SAML / LDAP 与 MFA 尚未接入外部 IdP（`部分完成`）。
 4. **多实例高可用集群数据库**：当前基于单机 `node:sqlite` + WAL 持久化与热备恢复，未引入 PostgreSQL 或分布式锁集群（符合当前阶段不引入额外基础设施的架构约束）。

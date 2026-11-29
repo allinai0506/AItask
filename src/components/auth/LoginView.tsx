@@ -1,7 +1,10 @@
 import {
   AlertCircle,
   Building2,
+  Check,
   CheckCircle2,
+  Copy,
+  ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
@@ -10,7 +13,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import { FormEvent, useState } from 'react';
+import { FormEvent, useEffect, useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 
 type SsoProviderType = 'wecom' | 'dingtalk' | 'feishu' | 'oidc';
@@ -27,7 +30,7 @@ const SSO_PROVIDERS: {
     id: 'wecom',
     label: '企业微信扫码免登',
     shortLabel: '企业微信',
-    protocol: 'WeCom OAuth2 / 通讯录同步',
+    protocol: 'WeCom OAuth2 / 真实扫码认证',
     endpointHint: 'https://open.work.weixin.qq.com/wwopen/sso/qrConnect',
     accentClass: 'text-emerald-700 bg-emerald-50 border-emerald-200',
   },
@@ -57,8 +60,29 @@ const SSO_PROVIDERS: {
   },
 ];
 
+function isTrustedOAuthOrigin(origin: string): boolean {
+  if (!origin) return false;
+  if (typeof window !== 'undefined' && origin === window.location.origin) return true;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.hostname.endsWith('.run.app')) return true;
+    if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') return true;
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 export function LoginView() {
-  const { authStatus, authError, busyAction, loginWithPassword, claimProductionAdmin } = useAppStore();
+  const {
+    authStatus,
+    authError,
+    busyAction,
+    loginWithPassword,
+    requestWeComOAuthUrl,
+    completeWeComOAuthExchange,
+    claimProductionAdmin,
+  } = useAppStore();
 
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
@@ -70,14 +94,43 @@ export function LoginView() {
   const [claimError, setClaimError] = useState<string | null>(null);
   const [claimDoneEmail, setClaimDoneEmail] = useState<string | null>(null);
 
-  // Enterprise SSO / IM 免登 prototype modal state
+  // Enterprise SSO / IM 免登 modal state
   const [activeSso, setActiveSso] = useState<SsoProviderType | null>(null);
   const [ssoDomain, setSsoDomain] = useState('xinghai.cn');
   const [ssoSelectedEmail, setSsoSelectedEmail] = useState('');
   const [ssoStep, setSsoStep] = useState<'ready' | 'verifying'>('ready');
+  const [wecomError, setWecomError] = useState<string | null>(null);
+  const [copiedCallback, setCopiedCallback] = useState(false);
 
-  const isLoggingIn = busyAction === 'auth:login';
+  const isLoggingIn = busyAction === 'auth:login' || busyAction === 'auth:wecom';
   const isClaiming = busyAction === 'auth:claim-admin';
+  const wecomStatus = authStatus?.wecomOAuth;
+  const isWeComRealConfigured = Boolean(wecomStatus?.configured);
+
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      if (!isTrustedOAuthOrigin(event.origin)) return;
+      const data = event.data as { type?: string; exchangeCode?: string; error?: string } | null;
+      if (!data || typeof data !== 'object') return;
+
+      if (data.type === 'WECOM_OAUTH_CALLBACK' && typeof data.exchangeCode === 'string' && data.exchangeCode) {
+        setWecomError(null);
+        setSsoStep('verifying');
+        void completeWeComOAuthExchange(data.exchangeCode).then((ok) => {
+          setSsoStep('ready');
+          if (ok) {
+            setActiveSso(null);
+          }
+        });
+      } else if (data.type === 'WECOM_OAUTH_ERROR') {
+        setSsoStep('ready');
+        setWecomError(data.error || '企业微信授权失败，请重试');
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, [completeWeComOAuthExchange]);
 
   const handleLoginSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -110,8 +163,44 @@ export function LoginView() {
   const openSsoModal = (provider: SsoProviderType) => {
     setActiveSso(provider);
     setSsoStep('ready');
+    setWecomError(null);
+    setCopiedCallback(false);
     const firstDemo = authStatus?.demoAccounts?.[0]?.email || '';
     setSsoSelectedEmail(firstDemo);
+  };
+
+  const handleStartRealWeComOAuth = async () => {
+    setWecomError(null);
+    setSsoStep('verifying');
+    const res = await requestWeComOAuthUrl();
+    if (!res.ok) {
+      setSsoStep('ready');
+      setWecomError(res.error);
+      return;
+    }
+    const popup = window.open(
+      res.url,
+      'haflow_wecom_oauth_popup',
+      'width=620,height=720,menubar=no,toolbar=no,location=yes,status=no'
+    );
+    if (!popup) {
+      setSsoStep('ready');
+      setWecomError('浏览器拦截了企业微信授权弹窗，请允许弹出窗口后重试');
+      return;
+    }
+    setSsoStep('ready');
+  };
+
+  const handleCopyCallbackUrl = async () => {
+    const url = wecomStatus?.callbackUrl;
+    if (!url || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedCallback(true);
+      setTimeout(() => setCopiedCallback(false), 1800);
+    } catch {
+      // Clipboard unavailable in restricted iframe
+    }
   };
 
   const handlePrototypeSsoLogin = async () => {
@@ -267,17 +356,27 @@ export function LoginView() {
               </div>
 
               <div className="grid grid-cols-3 gap-2">
-                {SSO_PROVIDERS.slice(0, 3).map((provider) => (
-                  <button
-                    key={provider.id}
-                    type="button"
-                    onClick={() => openSsoModal(provider.id)}
-                    className="py-2 px-2.5 text-[13px] font-medium text-slate-700 bg-slate-50 hover:bg-blue-50/60 hover:text-blue-700 border border-slate-200 hover:border-blue-200 rounded-md transition-colors inline-flex items-center justify-center gap-1.5"
-                  >
-                    <QrCode className="w-3.5 h-3.5 shrink-0" />
-                    <span>{provider.shortLabel}</span>
-                  </button>
-                ))}
+                {SSO_PROVIDERS.slice(0, 3).map((provider) => {
+                  const isWeComReady = provider.id === 'wecom' && isWeComRealConfigured;
+                  return (
+                    <button
+                      key={provider.id}
+                      type="button"
+                      onClick={() => openSsoModal(provider.id)}
+                      className={`py-2 px-2.5 text-[13px] font-medium border rounded-md transition-colors inline-flex items-center justify-center gap-1.5 ${
+                        isWeComReady
+                          ? 'text-emerald-800 bg-emerald-50/70 hover:bg-emerald-50 border-emerald-300'
+                          : 'text-slate-700 bg-slate-50 hover:bg-blue-50/60 hover:text-blue-700 border-slate-200 hover:border-blue-200'
+                      }`}
+                    >
+                      <QrCode className="w-3.5 h-3.5 shrink-0" />
+                      <span>{provider.shortLabel}</span>
+                      {isWeComReady && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 shrink-0" title="已接入真实 OAuth2" />
+                      )}
+                    </button>
+                  );
+                })}
               </div>
 
               <button
@@ -334,7 +433,7 @@ export function LoginView() {
         )}
       </div>
 
-      {/* Enterprise SSO / IM 免登 Preview Modal */}
+      {/* Enterprise SSO / IM 免登 Modal */}
       {activeSso && activeSsoMeta && (
         <div
           className="fixed inset-0 z-50 bg-slate-950/45 flex items-center justify-center p-4"
@@ -362,10 +461,95 @@ export function LoginView() {
             <div className="p-5 space-y-4 text-[13px]">
               <div className={`rounded-md border px-3 py-2 flex items-center justify-between ${activeSsoMeta.accentClass}`}>
                 <span className="font-medium">{activeSsoMeta.protocol}</span>
-                <span className="text-[12px]">原型流转预览</span>
+                <span className="text-[12px] font-medium">
+                  {activeSso === 'wecom'
+                    ? isWeComRealConfigured
+                      ? '真实 OAuth2 已就绪'
+                      : '真实通道已实现 · 待配凭据'
+                    : '原型流转预览'}
+                </span>
               </div>
 
-              {activeSso !== 'oidc' ? (
+              {activeSso === 'wecom' ? (
+                <div className="space-y-3.5">
+                  {wecomError && (
+                    <div className="bg-red-50 border border-red-200 text-red-700 rounded-md px-3.5 py-2.5 flex items-start gap-2 text-[12px] leading-relaxed">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{wecomError}</span>
+                    </div>
+                  )}
+
+                  {isWeComRealConfigured ? (
+                    <div className="bg-emerald-50/70 border border-emerald-200 rounded-lg p-4 space-y-3">
+                      <div className="flex items-start gap-2 text-emerald-900">
+                        <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-700" />
+                        <div className="space-y-1">
+                          <div className="font-semibold">企业微信 OAuth2 扫码登录已打通</div>
+                          <p className="text-[12px] text-emerald-800/90 leading-relaxed">
+                            点击下方按钮将打开企业微信官方扫码授权页，验证企业通讯录身份后通过一次性交换码签发服务端会话并写入审计日志。
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isLoggingIn || ssoStep === 'verifying'}
+                        onClick={() => void handleStartRealWeComOAuth()}
+                        className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-md transition-colors inline-flex items-center justify-center gap-2"
+                      >
+                        <ExternalLink className="w-4 h-4" />
+                        <span>
+                          {ssoStep === 'verifying' || isLoggingIn
+                            ? '正在完成企业微信身份验签...'
+                            : '打开企业微信扫码授权窗口'}
+                        </span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-3">
+                      <div className="font-semibold text-slate-900">
+                        真实企业微信 OAuth2 接口已就绪，填入凭据即可直接扫码登录
+                      </div>
+                      <div className="text-[12px] text-slate-600 space-y-1.5 leading-relaxed">
+                        <div>
+                          当前服务端尚未配置以下环境变量（严格 Fail-Closed，未配凭据时不会伪造企微验签）：
+                        </div>
+                        <div className="flex flex-wrap gap-1.5 pt-0.5">
+                          {(wecomStatus?.missingEnvVars || ['WECOM_CORP_ID', 'WECOM_AGENT_ID', 'WECOM_AGENT_SECRET']).map(
+                            (envKey) => (
+                              <code
+                                key={envKey}
+                                className="px-2 py-0.5 bg-white border border-slate-300 rounded text-[11px] font-mono text-slate-800"
+                              >
+                                {envKey}
+                              </code>
+                            )
+                          )}
+                        </div>
+                      </div>
+                      {wecomStatus?.callbackUrl && (
+                        <div className="space-y-1">
+                          <div className="text-[12px] font-medium text-slate-700">
+                            企业微信后台「授权回调域 / 回调地址」：
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <code className="flex-1 min-w-0 truncate px-2.5 py-1.5 bg-white border border-slate-300 rounded text-[11px] font-mono text-slate-800">
+                              {wecomStatus.callbackUrl}
+                            </code>
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyCallbackUrl()}
+                              className="px-2.5 py-1.5 text-[12px] font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded inline-flex items-center gap-1 shrink-0"
+                            >
+                              {copiedCallback ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
+                              <span>{copiedCallback ? '已复制' : '复制'}</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : activeSso !== 'oidc' ? (
                 <div className="flex flex-col items-center justify-center py-4 bg-slate-50 border border-slate-200/80 rounded-lg space-y-2.5">
                   <div className="w-36 h-36 bg-white border border-slate-200 rounded-lg p-3 flex flex-col items-center justify-center gap-2 shadow-xs">
                     <QrCode className="w-20 h-20 text-slate-800 stroke-[1.5]" />
@@ -401,12 +585,12 @@ export function LoginView() {
                 </div>
               )}
 
-              {/* In non-production prototype mode, allow testing seamless login through real backend auth */}
+              {/* In non-production mode, allow testing seamless login through real backend auth */}
               {authStatus?.allowTestAccounts && authStatus.demoAccounts && authStatus.demoAccounts.length > 0 ? (
                 <div className="border-t border-slate-200 pt-4 space-y-3">
                   <div>
                     <label className="block font-medium text-slate-700 mb-1">
-                      原型演示：选择模拟授权的企业员工身份（走真实服务端鉴权）
+                      开发测试环境模拟预览：选择测试员工身份（走真实服务端鉴权）
                     </label>
                     <select
                       value={ssoSelectedEmail}
@@ -431,11 +615,11 @@ export function LoginView() {
                       : `模拟 ${activeSsoMeta.shortLabel} 授权并免登进入系统`}
                   </button>
                 </div>
-              ) : (
+              ) : activeSso !== 'wecom' || !isWeComRealConfigured ? (
                 <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-md px-3.5 py-2.5 text-[12px] leading-relaxed">
-                  当前为生产安全模式，尚未在服务端配置真实企业 IdP 凭据。请联系管理员在「组织、RBAC 与审计 → 通讯录同步与 SSO 认证」完成对接。
+                  当前为生产安全模式，已禁用演示快捷登录。请联系管理员在服务端配置真实企业 IdP 凭据后启用免登。
                 </div>
-              )}
+              ) : null}
             </div>
           </div>
         </div>
@@ -443,4 +627,5 @@ export function LoginView() {
     </div>
   );
 }
+
 

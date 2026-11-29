@@ -81,7 +81,7 @@ npm test
 | 会话与认证 | `SESSION_TTL_MINUTES` / `SESSION_IDLE_MINUTES` | `480` / `120` | 服务端会话绝对有效期与空闲超时（分钟） |
 | 生产密钥 | `ADMIN_INITIAL_PASSWORD` / `DEMO_USER_PASSWORD` | 空 | 生产高管初始强密码（≥12 位）；`DEMO_USER_PASSWORD` 仅开发测试生效，生产自动忽略 |
 | 连接器安全 | `CONNECTOR_INTRANET_ALLOWLIST` / `CONNECTOR_STRICT_WEBHOOK_SIGNATURE` | 空 / `false`（生产强制 `true`） | 出站内网白名单与入站 Webhook 加密验签开关 |
-| 外部系统凭据（外部环境待验证） | `DINGTALK_*`, `FEISHU_*`, `WECOM_*`, `SAP_*`, `YONYOU_*`, `KINGDEE_*`, `WEAVER_*`, `TENCENT_MEETING_*` | 空 | 详见 `.env.example` 与 `docs/DEPLOYMENT.md`；未配置时连接器诚实返回待配置，不伪造成功 |
+| 外部系统凭据（外部环境待验证） | `DINGTALK_*`, `FEISHU_*`, `WECOM_*`（含 `WECOM_CORP_ID`/`WECOM_AGENT_ID`/`WECOM_AGENT_SECRET` 用于企业微信 OAuth2 登录与消息）, `SAP_*`, `YONYOU_*`, `KINGDEE_*`, `WEAVER_*`, `TENCENT_MEETING_*` | 空 | 详见 `.env.example` 与 `docs/DEPLOYMENT.md`；未配置时连接器与企微 OAuth 均诚实返回待配置，不伪造成功 |
 
 > 所有密钥仅通过服务端环境变量或运维 Secrets 注入，前端界面不保存、也不暴露任何 API Key 或生产凭证。
 

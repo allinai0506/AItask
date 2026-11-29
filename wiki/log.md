@@ -55,3 +55,11 @@ PR #1 审核发现的 2 处失实表述，逐条对照代码验证后修正：
 ## [2026-11-29] update | P2 闭环补齐（看板周期筛选与趋势图、部门/企业 AI 复盘、统一审批通知、看板拖拽/甘特图与移动/PDA 增强）
 
 同步 analytics-dashboards.md：补充四大看板 `period=all|week|month|quarter|custom` 周期筛选、`completionTrend` 6 桶真实趋势序列、`POST /api/analytics/scope-report` 部门/企业 AI 复盘（严格 RBAC 与 503 Fail-Closed）以及 `POST /api/work-items/:id/deliverables` 现场照片（JPG/PNG/WEBP 魔数校验）上传支持；新增 `tests/p2_final_closure.test.ts` 验证。
+
+## [2026-11-29] update | 真实企业微信 OAuth2 扫码登录打通
+
+同步 `auth-rbac-audit.md`、`.env.example`、`README.md` 与 `docs/DEPLOYMENT.md`：新增 `server/security/wecomOAuth.ts` 与 `SecurityService.createSessionForUser`，打通 `GET /api/auth/wecom/url`、`GET /api/auth/wecom/callback`（含尾部斜杠兼容、单次 state 防重放、真实 `qyapi.weixin.qq.com` `gettoken`/`auth/getuserinfo`/`user/get` 调用、60 秒单次 `exchangeCode`）、`POST /api/auth/wecom/exchange` 及登录页弹窗回传，并新增 `tests/wecom_oauth.test.ts` 验证。
+
+## [2026-11-29] update | 一键部署企业演示数据包与首次登录看板即时可视
+
+新增 `server/db/demoPack.ts` 与 `POST /api/admin/deploy-demo-pack`（仅非生产环境 + `org:manage` 权限 + 幂等事务入库 + 只追加审计），一键写入 3 个跨部门项目案例、5 个合规七要素会议纪要任务、4 项战略目标与 12 名成员技能画像，并配套前端首次非生产登录自动预览兜底与 `tests/demo_pack.test.ts` 验证。

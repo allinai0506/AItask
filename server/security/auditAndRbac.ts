@@ -800,6 +800,69 @@ export class SecurityService {
     };
   }
 
+  public createSessionForUser(
+    user: User,
+    options?: { authMethod?: string; clientIp?: string; detail?: string }
+  ):
+    | {
+        ok: true;
+        token: string;
+        user: User;
+        role: Role;
+        permissions: PermissionAction[];
+        expiresAt: string;
+      }
+    | { ok: false; status: number; code: 'USER_INACTIVE'; error: string } {
+    if (!user.active) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'USER_INACTIVE',
+        error: '账号已停用，无法签发服务端会话',
+      };
+    }
+
+    const nowMs = Date.now();
+    const roles = this.db.getRoles();
+    const role = roles.find((r) => r.id === user.roleId) || roles[0];
+    const token = crypto.randomBytes(32).toString('hex');
+    const tokenHash = hashToken(token);
+    const createdAtIso = new Date(nowMs).toISOString();
+    const expiresAt = new Date(nowMs + this.getSessionTtlMinutes() * 60 * 1000).toISOString();
+
+    this.db.db
+      .prepare(
+        `INSERT INTO sessions (token_hash, user_id, created_at, expires_at, last_active_at, revoked_at)
+         VALUES (?, ?, ?, ?, ?, NULL)`
+      )
+      .run(tokenHash, user.id, createdAtIso, expiresAt, createdAtIso);
+
+    const permissions = this.resolvePermissionsForRole(role);
+    const clientIp = options?.clientIp || 'unknown';
+    this.recordAudit({
+      actorType: 'human',
+      actorId: user.id,
+      actorName: user.name,
+      category: '权限变更',
+      entityType: 'Auth',
+      entityId: user.id,
+      action: options?.authMethod || '企业单点登录签发服务端会话',
+      result: '成功',
+      detail:
+        options?.detail ||
+        `${user.name}（${role.name}，来源 ${clientIp}）通过企业 OAuth2 校验并建立服务端会话（有效期至 ${expiresAt.slice(0, 19).replace('T', ' ')}）。`,
+    });
+
+    return {
+      ok: true,
+      token,
+      user,
+      role,
+      permissions,
+      expiresAt,
+    };
+  }
+
   public logout(token: string, actor?: { id: string; name: string }): boolean {
     if (!token) return false;
     const tokenHash = hashToken(token);

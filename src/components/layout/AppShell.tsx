@@ -19,6 +19,7 @@ import {
   MessageSquare,
   Mic,
   Monitor,
+  PackagePlus,
   Plug,
   Plus,
   QrCode,
@@ -112,6 +113,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     selectedProjectId,
     toastMessage,
     clearToast,
+    deployDemoPack,
     resetDemoData,
     updateWorkItem,
     submitManualSignal,
@@ -867,15 +869,27 @@ export function AppShell({ children }: { children: ReactNode }) {
           </button>
 
           {permissions.includes('org:manage') && authStatus?.allowTestAccounts && authStatus?.demoResetAllowed !== false && (
-            <button
-              type="button"
-              onClick={() => void resetDemoData()}
-              title="重置开发测试环境业务数据（受只追加保护，历史审计日志不会删除）"
-              className="inline-flex items-center gap-1 text-[13px] text-slate-600 hover:text-slate-900 whitespace-nowrap"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>重置库</span>
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={busyAction === 'admin:deploy-demo-pack'}
+                onClick={() => void deployDemoPack()}
+                title="一键部署 3 个跨部门项目、5 个会议纪要任务、战略目标与成员技能画像"
+                className="inline-flex items-center gap-1 text-[13px] font-medium text-blue-700 hover:text-blue-800 disabled:opacity-50 whitespace-nowrap"
+              >
+                <PackagePlus className="w-3.5 h-3.5" />
+                <span>{busyAction === 'admin:deploy-demo-pack' ? '部署中' : '演示包'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void resetDemoData()}
+                title="重置开发测试环境业务数据（受只追加保护，历史审计日志不会删除）"
+                className="inline-flex items-center gap-1 text-[13px] text-slate-600 hover:text-slate-900 whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>重置库</span>
+              </button>
+            </>
           )}
 
           <button

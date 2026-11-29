@@ -21,6 +21,7 @@ import { AnalyticsService } from './analytics/analyticsService';
 import { ConnectorManager, WorkflowEngine } from './connectors/connectorAndWorkflowEngine';
 import { TransactionManager } from './connectors/mappingAndTransaction';
 import { HAFlowDatabase } from './db/database';
+import { deployEnterpriseDemoPack } from './db/demoPack';
 import { hashPasswordWithSalt, nowTimestamp, todayIso } from './db/seedBootstrap';
 import { defaultLLMClient, EnterpriseLLMClient } from './llm/llmClient';
 import { createIntegrationAndAnalyticsRouter, handleRouteError } from './routes/integrationAndAnalyticsRoutes';
@@ -33,6 +34,7 @@ import {
   VALID_PERMISSION_SET,
 } from './security/auditAndRbac';
 import { validateRuntimeSecurityConfig } from './security/runtimeConfig';
+import { WeComOAuthService } from './security/wecomOAuth';
 import { DeliverableAcceptanceReviewer } from './skills/acceptanceReviewer';
 import { recommendAssignees } from './skills/assigneeMatcher';
 import { parseUploadedDocument, sanitizeDocumentFileName } from './skills/documentParser';
@@ -78,6 +80,14 @@ export function createHAFlowApp(options?: {
   const workflowEngine = new WorkflowEngine(db, connectorManager, security);
   const analytics = new AnalyticsService(db, llm);
   const acceptanceReviewer = new DeliverableAcceptanceReviewer(db, llm, security);
+  const wecomOAuth = new WeComOAuthService(db, security, { fetchImpl: options?.fetchImpl });
+
+  const resolveRequestOrigin = (req: express.Request): string | undefined => {
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+    const host = String(req.headers['x-forwarded-host'] || req.get('host') || '').split(',')[0].trim();
+    if (!host) return undefined;
+    return `${proto}://${host}`;
+  };
 
   const checkDraining = () => Boolean(options?.isShuttingDown?.());
 
@@ -271,9 +281,71 @@ export function createHAFlowApp(options?: {
     }
   });
 
-  // ---- Auth (Real Server-Side Password Authentication, Logout, Lockout & Session Management) ----
-  api.get('/auth/status', (_req, res) => {
-    res.json(security.getAuthRuntimeStatus());
+  // ---- Auth (Real Server-Side Password Authentication, WeCom OAuth2, Logout, Lockout & Session Management) ----
+  api.get('/auth/status', (req, res) => {
+    res.json({
+      ...security.getAuthRuntimeStatus(),
+      wecomOAuth: wecomOAuth.getPublicStatus(resolveRequestOrigin(req)),
+    });
+  });
+
+  api.get('/auth/wecom/url', (req, res) => {
+    const openerOrigin = typeof req.query.openerOrigin === 'string' ? req.query.openerOrigin : undefined;
+    const result = wecomOAuth.createAuthorizationUrl({
+      reqOrigin: resolveRequestOrigin(req),
+      openerOrigin,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({
+        error: result.error,
+        code: result.code,
+        missingEnvVars: result.missingEnvVars,
+        callbackUrl: result.callbackUrl,
+      });
+      return;
+    }
+    res.json({
+      url: result.url,
+      callbackUrl: result.callbackUrl,
+    });
+  });
+
+  const handleWeComOAuthCallback = async (req: express.Request, res: express.Response) => {
+    const code = typeof req.query.code === 'string' ? req.query.code : '';
+    const state = typeof req.query.state === 'string' ? req.query.state : '';
+    const clientIp = String(req.ip || req.socket?.remoteAddress || 'unknown');
+    const result = await wecomOAuth.handleCallback({ code, state, clientIp });
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(result.ok ? 200 : 400).send(wecomOAuth.renderCallbackHtml(result));
+  };
+
+  api.get('/auth/wecom/callback', (req, res) => {
+    void handleWeComOAuthCallback(req, res);
+  });
+  api.get('/auth/wecom/callback/', (req, res) => {
+    void handleWeComOAuthCallback(req, res);
+  });
+
+  api.post('/auth/wecom/exchange', (req, res) => {
+    const exchangeCode = String(req.body?.exchangeCode || '').trim();
+    const clientIp = String(req.ip || req.socket?.remoteAddress || 'unknown');
+    const result = wecomOAuth.exchangeCodeForSession(exchangeCode, clientIp);
+    if (!result.ok) {
+      res.status(result.status).json({
+        error: result.error,
+        code: result.code,
+      });
+      return;
+    }
+    res.json({
+      token: result.token,
+      user: result.user,
+      role: result.role,
+      permissions: result.permissions,
+      expiresAt: result.expiresAt,
+      authMethod: 'wecom_oauth2',
+    });
   });
 
   api.get('/auth/rbac-matrix', security.requireAuth, (req, res) => {
@@ -2148,6 +2220,47 @@ export function createHAFlowApp(options?: {
         detail: `${req.auth!.user.name} 将演示业务数据恢复至基准状态，历史审计日志（${preservedAuditCount} 条）受只追加保护已完整保留。`,
       });
       res.json({ ok: true, preservedAuditCount, auditEventId: auditEv.id });
+    } catch (err) {
+      handleRouteError(err, res);
+    }
+  });
+
+  api.post('/admin/deploy-demo-pack', security.requireAuth, security.requirePermission('org:manage'), (req, res) => {
+    if (isProductionEnv()) {
+      security.recordAudit({
+        actorType: 'human',
+        actorId: req.auth!.user.id,
+        actorName: req.auth!.user.name,
+        category: '权限变更',
+        entityType: 'Auth',
+        entityId: 'SYSTEM',
+        action: '生产环境拦截一键部署演示数据包请求',
+        result: '拒绝',
+        detail: `${req.auth!.user.name} 尝试在生产环境部署演示数据包，服务端已强制拒绝并写入审计日志。`,
+      });
+      res.status(403).json({
+        error: '生产环境禁止部署演示数据包，请通过真实业务入口录入数据',
+        code: 'PRODUCTION_DEMO_PACK_FORBIDDEN',
+      });
+      return;
+    }
+    try {
+      const result = deployEnterpriseDemoPack(db, {
+        id: req.auth!.user.id,
+        name: req.auth!.user.name,
+      });
+      const auditEv = security.recordAudit({
+        actorType: 'human',
+        actorId: req.auth!.user.id,
+        actorName: req.auth!.user.name,
+        category: '系统集成',
+        entityType: 'System',
+        entityId: 'DEMO_PACK',
+        action: '一键部署企业演示数据包',
+        result: '成功',
+        detail: `${req.auth!.user.name} 已一键部署演示数据包：${result.projectsCount} 个跨部门项目案例、${result.meetingTasksCount} 条会议纪要合规任务、${result.strategicGoalsCount} 项战略目标及 ${result.memberProfilesCount} 名成员技能画像，看板即刻可视。`,
+      });
+      res.status(201).json({ ...result, auditEventId: auditEv.id });
     } catch (err) {
       handleRouteError(err, res);
     }

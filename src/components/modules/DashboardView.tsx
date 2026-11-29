@@ -12,6 +12,7 @@ import {
   Gauge,
   Info,
   Lock,
+  PackagePlus,
   RefreshCw,
   ShieldAlert,
   Sparkles,
@@ -284,10 +285,16 @@ function ProvenanceBanner({
   provenance,
   includeDemo,
   onToggleDemo,
+  canDeployDemoPack,
+  deployingDemoPack,
+  onDeployDemoPack,
 }: {
   provenance: DashboardDataProvenance;
   includeDemo: boolean;
   onToggleDemo: () => void;
+  canDeployDemoPack: boolean;
+  deployingDemoPack: boolean;
+  onDeployDemoPack: () => void;
 }) {
   const isDemoVisible = provenance.containsDemoSeedData;
   const toneClass = isDemoVisible
@@ -307,7 +314,7 @@ function ProvenanceBanner({
         <div className="space-y-0.5">
           <div className="font-semibold">
             {isDemoVisible
-              ? '演示种子样本预览（非真实经营结果）'
+              ? '演示种子样本预览（首次登录自动开启可视预览，非真实经营结果）'
               : provenance.mode === 'empty'
                 ? '真实业务数据模式（当前权限范围内暂无真实新增业务记录）'
                 : '真实数据库统计模式（已隔离初始化演示种子数据）'}
@@ -315,30 +322,37 @@ function ProvenanceBanner({
           <div className="opacity-90">{provenance.disclaimer}</div>
           <div className="text-[13px] tabular-nums opacity-85">
             数据源：{provenance.databaseSource} · 真实任务 {provenance.liveWorkItemCount} 条 · 演示种子任务{' '}
-            {provenance.seedDemoWorkItemCount} 条（{includeDemo ? '当前已临时纳入预览' : '默认已严格排除'}）
+            {provenance.seedDemoWorkItemCount} 条（{includeDemo ? '当前已纳入预览' : '已严格排除'}）
           </div>
         </div>
       </div>
 
-      {provenance.demoPreviewAllowed && provenance.seedDemoWorkItemCount > 0 && (
-        <button
-          type="button"
-          onClick={onToggleDemo}
-          className={`shrink-0 px-3.5 py-2 rounded-md text-[13px] font-medium border transition-colors ${
-            includeDemo
-              ? 'bg-amber-700 text-white border-amber-700 hover:bg-amber-800'
-              : provenance.mode === 'empty'
-                ? 'bg-blue-700 text-white border-blue-700 hover:bg-blue-800'
+      <div className="flex flex-wrap items-center gap-2 shrink-0">
+        {canDeployDemoPack && (
+          <button
+            type="button"
+            disabled={deployingDemoPack}
+            onClick={onDeployDemoPack}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-[13px] font-semibold bg-blue-700 text-white hover:bg-blue-800 disabled:opacity-50 transition-colors whitespace-nowrap"
+          >
+            <PackagePlus className="w-3.5 h-3.5 shrink-0" />
+            <span>{deployingDemoPack ? '正在部署数据包...' : '一键部署演示数据包'}</span>
+          </button>
+        )}
+        {provenance.demoPreviewAllowed && provenance.seedDemoWorkItemCount > 0 && (
+          <button
+            type="button"
+            onClick={onToggleDemo}
+            className={`px-3.5 py-2 rounded-md text-[13px] font-medium border transition-colors whitespace-nowrap ${
+              includeDemo
+                ? 'bg-amber-700 text-white border-amber-700 hover:bg-amber-800'
                 : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
-          }`}
-        >
-          {includeDemo
-            ? '切回纯真实业务数据（全看板同步）'
-            : provenance.mode === 'empty'
-              ? '一键开启演示样本预览（全看板同步）'
-              : '预览初始化演示样本（非经营结果）'}
-        </button>
-      )}
+            }`}
+          >
+            {includeDemo ? '切回纯真实业务数据' : '预览初始化演示样本'}
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -374,13 +388,16 @@ export function DashboardView() {
     currentUserId,
     currentRole,
     permissions,
+    authStatus,
     personalSummaries,
     busyAction,
     workItems,
     projects,
     approvals,
     dashboardIncludeDemo,
+    lastDemoPackDeploy,
     setDashboardIncludeDemo,
+    deployDemoPack,
     generatePersonalSummaryWithAI,
     navigate,
     showToast,
@@ -388,6 +405,10 @@ export function DashboardView() {
 
   const canViewDept = permissions.includes('analytics:department');
   const canViewEnterprise = permissions.includes('analytics:enterprise');
+  const canDeployDemoPack = Boolean(
+    permissions.includes('org:manage') && authStatus?.allowTestAccounts && authStatus?.demoResetAllowed !== false
+  );
+  const deployingDemoPack = busyAction === 'admin:deploy-demo-pack';
 
   const [tab, setTab] = useState<DashboardTab>('personal');
   const includeDemo = dashboardIncludeDemo;
@@ -461,7 +482,7 @@ export function DashboardView() {
 
   useEffect(() => {
     void loadActiveDashboard();
-  }, [loadActiveDashboard, currentUserId, workItems.length, projects.length, approvals.length]);
+  }, [loadActiveDashboard, currentUserId, workItems.length, projects.length, approvals.length, lastDemoPackDeploy?.deployedAt]);
 
   const personalReport = personalSummaries[currentUserId];
 
@@ -771,7 +792,55 @@ export function DashboardView() {
           provenance={activeProvenance}
           includeDemo={includeDemo}
           onToggleDemo={() => setDashboardIncludeDemo(!includeDemo)}
+          canDeployDemoPack={canDeployDemoPack}
+          deployingDemoPack={deployingDemoPack}
+          onDeployDemoPack={() => {
+            void deployDemoPack();
+          }}
         />
+      )}
+
+      {/* Deployed Demo Pack Quick Summary Strip */}
+      {lastDemoPackDeploy && (
+        <div className="bg-blue-50/70 border border-blue-200 rounded-lg px-4 py-3 text-[13px] flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+          <div className="flex items-start gap-2 text-blue-950">
+            <CheckCircle2 className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <div className="font-semibold">
+                演示数据包已部署至 SQLite（{lastDemoPackDeploy.deployedAt}）：{lastDemoPackDeploy.projectsCount}{' '}
+                个跨部门项目 · {lastDemoPackDeploy.meetingTasksCount} 个会议纪要任务 ·{' '}
+                {lastDemoPackDeploy.strategicGoalsCount} 项战略目标 · {lastDemoPackDeploy.memberProfilesCount}{' '}
+                名成员技能画像
+              </div>
+              <div className="text-[12px] text-blue-900/80">
+                所有案例已按真实业务数据口径入库，四大看板、项目甘特图、收件箱与智能选人推荐现已全面可视。
+              </div>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => navigate('projects')}
+              className="px-2.5 py-1.5 rounded bg-white border border-blue-200 text-blue-800 hover:bg-blue-100/70 text-[12px] font-medium"
+            >
+              查看 3 个跨部门项目
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('inbox')}
+              className="px-2.5 py-1.5 rounded bg-white border border-blue-200 text-blue-800 hover:bg-blue-100/70 text-[12px] font-medium"
+            >
+              查看 5 条会议纪要
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('organization')}
+              className="px-2.5 py-1.5 rounded bg-white border border-blue-200 text-blue-800 hover:bg-blue-100/70 text-[12px] font-medium"
+            >
+              核验战略目标与技能画像
+            </button>
+          </div>
+        </div>
       )}
 
       {errorMsg && (

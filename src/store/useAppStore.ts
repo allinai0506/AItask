@@ -79,6 +79,30 @@ export interface LLMStatusInfo {
   message: string;
 }
 
+export interface WeComOAuthPublicStatus {
+  provider: 'wecom';
+  providerName: string;
+  configured: boolean;
+  missingEnvVars: string[];
+  callbackUrl: string;
+}
+
+export interface DemoPackDeployResult {
+  ok: true;
+  deployedAt: string;
+  projectsCount: number;
+  meetingTasksCount: number;
+  strategicGoalsCount: number;
+  memberProfilesCount: number;
+  projectIds: string[];
+  workItemIds: string[];
+  signalIds: string[];
+  summary: {
+    projects: Array<{ id: string; code: string; name: string; departmentId: string; strategicGoalId: string }>;
+    tasks: Array<{ id: string; title: string; status: string; projectId: string; ownerId: string }>;
+  };
+}
+
 export interface AuthRuntimeStatus {
   mode: 'production' | 'development' | 'test';
   allowTestAccounts: boolean;
@@ -86,6 +110,7 @@ export interface AuthRuntimeStatus {
   requiresAdminClaim: boolean;
   sessionTtlMinutes: number;
   sessionIdleMinutes: number;
+  wecomOAuth?: WeComOAuthPublicStatus;
   demoAccounts?: Array<{
     id: string;
     name: string;
@@ -195,6 +220,8 @@ export interface AppState {
   selectedRiskId: string | null;
   selectedExecutionId: string | null;
   dashboardIncludeDemo: boolean;
+  dashboardDemoToggledByUser: boolean;
+  lastDemoPackDeploy: DemoPackDeployResult | null;
   workItemFilterDeptId: string | null;
   workItemFilterOwnerId: string | null;
   workItemFilterProjectId: string | null;
@@ -231,6 +258,8 @@ export interface AppState {
 
   checkAuthStatus: () => Promise<void>;
   loginWithPassword: (identifier: string, password: string) => Promise<boolean>;
+  requestWeComOAuthUrl: () => Promise<{ ok: true; url: string; callbackUrl: string } | { ok: false; error: string }>;
+  completeWeComOAuthExchange: (exchangeCode: string) => Promise<boolean>;
   logout: () => Promise<void>;
   handleUnauthorized: (message?: string) => void;
   changePassword: (currentPassword: string, newPassword: string) => Promise<{ ok: boolean; error?: string }>;
@@ -504,6 +533,7 @@ export interface AppState {
   // Analytics Personal Summary
   generatePersonalSummaryWithAI: (userId?: string, includeDemo?: boolean) => Promise<PersonalSummaryReport | null>;
 
+  deployDemoPack: () => Promise<DemoPackDeployResult | null>;
   resetDemoData: () => Promise<void>;
 }
 
@@ -612,6 +642,8 @@ function createClearedSessionState() {
     selectedRiskId: null as string | null,
     selectedExecutionId: null as string | null,
     dashboardIncludeDemo: false,
+    dashboardDemoToggledByUser: false,
+    lastDemoPackDeploy: null as DemoPackDeployResult | null,
     workItemFilterDeptId: null as string | null,
     workItemFilterOwnerId: null as string | null,
     workItemFilterProjectId: null as string | null,
@@ -749,6 +781,69 @@ export const useAppStore = create<AppState>()((set, get) => {
       }
     },
 
+    requestWeComOAuthUrl: async () => {
+      try {
+        const openerOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+        const query = openerOrigin ? `?openerOrigin=${encodeURIComponent(openerOrigin)}` : '';
+        const res = await apiRequest<{ url: string; callbackUrl: string }>(`/auth/wecom/url${query}`);
+        return { ok: true, url: res.url, callbackUrl: res.callbackUrl };
+      } catch (err) {
+        return { ok: false, error: errText(err) };
+      }
+    },
+
+    completeWeComOAuthExchange: async (exchangeCode) => {
+      const loginEpoch = ++sessionEpoch;
+      set({ busyAction: 'auth:wecom', authError: null });
+      try {
+        const loginRes = await apiRequest<{
+          token: string;
+          user: User;
+          role: Role;
+          permissions: string[];
+        }>('/auth/wecom/exchange', {
+          method: 'POST',
+          body: { exchangeCode },
+        });
+        if (loginEpoch !== sessionEpoch) {
+          return false;
+        }
+        setMemoryAuthToken(loginRes.token);
+        set({
+          currentUserId: loginRes.user.id,
+          currentRole: loginRes.role,
+          permissions: loginRes.permissions,
+        });
+        await get().refreshBootstrap();
+        if (loginEpoch !== sessionEpoch || getMemoryAuthToken() !== loginRes.token) {
+          return false;
+        }
+        set({
+          isAuthenticated: true,
+          authError: null,
+          activeModule: 'dashboard',
+          toastMessage: {
+            id: Date.now(),
+            text: `企业微信扫码认证成功，欢迎回来，${loginRes.user.name}（${loginRes.role.name}）`,
+            tone: 'success',
+          },
+        });
+        return true;
+      } catch (err) {
+        if (loginEpoch === sessionEpoch) {
+          sessionEpoch += 1;
+          setMemoryAuthToken(null);
+          set({
+            ...createClearedSessionState(),
+            authError: errText(err),
+          });
+        }
+        return false;
+      } finally {
+        clearBusyIfMatches('auth:wecom');
+      }
+    },
+
     logout: async () => {
       sessionEpoch += 1;
       const tokenToRevoke = getMemoryAuthToken();
@@ -824,67 +919,76 @@ export const useAppStore = create<AppState>()((set, get) => {
       if (epochAtStart !== sessionEpoch || !getMemoryAuthToken() || getMemoryAuthToken() !== tokenAtStart) {
         return;
       }
-      set((state) => ({
-        organization: data.organization,
-        departments: data.departments,
-        roles: data.roles,
-        users: data.users,
-        agents: data.agents,
-        sources: data.sources,
-        signals: data.signals,
-        workItems: data.workItems,
-        projects: data.projects,
-        projectMembers: data.projectMembers || [],
-        dependencies: data.dependencies,
-        executions: data.executions,
-        evidence: data.evidence,
-        approvals: data.approvals,
-        events: data.events,
-        metricDefinitions: data.metricDefinitions,
-        discoveries: data.discoveries,
-        riskAlerts: data.riskAlerts,
-        workflows: data.workflows,
-        workflowRuns: data.workflowRuns,
-        transactions: data.transactions,
-        agentDistilledRules:
-          Array.isArray(data.agentDistilledRules) && data.agentDistilledRules.length > 0
+      set((state) => {
+        const liveWorkCount = data.workItems.filter((w) => w.dataOrigin !== 'seed_demo').length;
+        const allowPreview = Boolean(state.authStatus?.allowTestAccounts);
+        const autoIncludeDemo = !state.dashboardDemoToggledByUser
+          ? allowPreview && liveWorkCount === 0
+          : state.dashboardIncludeDemo;
+        return {
+          organization: data.organization,
+          departments: data.departments,
+          roles: data.roles,
+          users: data.users,
+          agents: data.agents,
+          sources: data.sources,
+          signals: data.signals,
+          workItems: data.workItems,
+          projects: data.projects,
+          projectMembers: data.projectMembers || [],
+          dependencies: data.dependencies,
+          executions: data.executions,
+          evidence: data.evidence,
+          approvals: data.approvals,
+          events: data.events,
+          metricDefinitions: data.metricDefinitions,
+          discoveries: data.discoveries,
+          riskAlerts: data.riskAlerts,
+          workflows: data.workflows,
+          workflowRuns: data.workflowRuns,
+          transactions: data.transactions,
+          agentDistilledRules:
+            Array.isArray(data.agentDistilledRules) && data.agentDistilledRules.length > 0
+              ? data.agentDistilledRules
+              : data.agentDistilledRules ?? state.agentDistilledRules,
+          promotedCorrectionIds: Array.isArray(data.agentDistilledRules)
             ? data.agentDistilledRules
-            : data.agentDistilledRules ?? state.agentDistilledRules,
-        promotedCorrectionIds: Array.isArray(data.agentDistilledRules)
-          ? data.agentDistilledRules
-              .map((r) => r.sourceSampleId)
-              .filter((id): id is string => Boolean(id))
-          : state.promotedCorrectionIds,
-        bridgePanelState: data.bridgePanelConfig
-          ? { ...INITIAL_BRIDGE_PANEL_STATE, ...data.bridgePanelConfig }
-          : state.bridgePanelState,
-        directorySsoPanelState: data.directorySsoConfig
-          ? { ...INITIAL_DIRECTORY_SSO_STATE, ...data.directorySsoConfig }
-          : state.directorySsoPanelState,
-        llmStatus: data.llmStatus,
-        auditIntegrity: data.auditIntegrity ?? null,
-        currentUserId: data.currentUser.id,
-        currentRole: data.currentRole,
-        permissions: data.permissions,
-        rbacMatrix: data.rbacMatrix || [],
-        allPermissionActions: data.allPermissionActions || [],
-        selectedSignalId:
-          state.selectedSignalId && data.signals.some((s) => s.id === state.selectedSignalId)
-            ? state.selectedSignalId
-            : data.signals[0]?.id || null,
-        selectedDiscoveryId:
-          state.selectedDiscoveryId && data.discoveries.some((d) => d.id === state.selectedDiscoveryId)
-            ? state.selectedDiscoveryId
-            : data.discoveries[0]?.id || null,
-        selectedRiskId:
-          state.selectedRiskId && data.riskAlerts.some((r) => r.id === state.selectedRiskId)
-            ? state.selectedRiskId
-            : data.riskAlerts[0]?.id || null,
-      }));
+                .map((r) => r.sourceSampleId)
+                .filter((id): id is string => Boolean(id))
+            : state.promotedCorrectionIds,
+          bridgePanelState: data.bridgePanelConfig
+            ? { ...INITIAL_BRIDGE_PANEL_STATE, ...data.bridgePanelConfig }
+            : state.bridgePanelState,
+          directorySsoPanelState: data.directorySsoConfig
+            ? { ...INITIAL_DIRECTORY_SSO_STATE, ...data.directorySsoConfig }
+            : state.directorySsoPanelState,
+          llmStatus: data.llmStatus,
+          auditIntegrity: data.auditIntegrity ?? null,
+          currentUserId: data.currentUser.id,
+          currentRole: data.currentRole,
+          permissions: data.permissions,
+          rbacMatrix: data.rbacMatrix || [],
+          allPermissionActions: data.allPermissionActions || [],
+          dashboardIncludeDemo: autoIncludeDemo,
+          selectedSignalId:
+            state.selectedSignalId && data.signals.some((s) => s.id === state.selectedSignalId)
+              ? state.selectedSignalId
+              : data.signals[0]?.id || null,
+          selectedDiscoveryId:
+            state.selectedDiscoveryId && data.discoveries.some((d) => d.id === state.selectedDiscoveryId)
+              ? state.selectedDiscoveryId
+              : data.discoveries[0]?.id || null,
+          selectedRiskId:
+            state.selectedRiskId && data.riskAlerts.some((r) => r.id === state.selectedRiskId)
+              ? state.selectedRiskId
+              : data.riskAlerts[0]?.id || null,
+        };
+      });
     },
 
   setViewportMode: (mode) => set({ viewportMode: mode }),
-  setDashboardIncludeDemo: (includeDemo) => set({ dashboardIncludeDemo: includeDemo }),
+  setDashboardIncludeDemo: (includeDemo) =>
+    set({ dashboardIncludeDemo: includeDemo, dashboardDemoToggledByUser: true }),
 
   navigate: (module, opts) =>
     set((state) => ({
@@ -2200,11 +2304,38 @@ export const useAppStore = create<AppState>()((set, get) => {
     }
   },
 
+  deployDemoPack: async () => {
+    const actionKey = 'admin:deploy-demo-pack';
+    set({ busyAction: actionKey });
+    try {
+      const res = await apiRequest<DemoPackDeployResult>('/admin/deploy-demo-pack', {
+        method: 'POST',
+      });
+      set({
+        dashboardIncludeDemo: false,
+        dashboardDemoToggledByUser: true,
+        lastDemoPackDeploy: res,
+      });
+      await get().refreshBootstrap();
+      notifyActionSuccess(
+        `演示数据包部署成功：已写入 ${res.projectsCount} 个跨部门项目、${res.meetingTasksCount} 条会议纪要任务、${res.strategicGoalsCount} 项战略目标及 ${res.memberProfilesCount} 名成员技能画像`,
+        'success'
+      );
+      return res;
+    } catch (err) {
+      notifyActionError(err);
+      return null;
+    } finally {
+      clearBusyIfMatches(actionKey);
+    }
+  },
+
   resetDemoData: async () => {
     try {
       const res = await apiRequest<{ ok: boolean; preservedAuditCount?: number }>('/admin/reset', {
         method: 'POST',
       });
+      set({ dashboardDemoToggledByUser: false, lastDemoPackDeploy: null });
       await get().refreshBootstrap();
       notifyActionSuccess(
         `演示业务数据已重置（${res.preservedAuditCount ?? 0} 条历史审计日志受只追加保护已完整保留）`,
