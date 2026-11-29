@@ -38,3 +38,12 @@ updated: 2026-11-29
 - data-model pragma 清单补 `temp_store=MEMORY`
 
 其余全部吻合（装配顺序、锁定/会话参数、弱密码双名单、reset 26 表、哈希链 rowid 序、租约 30s/1s-300s、退避常量、一致性巡检 8 类、201/200 去重、5 分钟防重放窗唯一属于钉钉、fail-closed 恰 8 个测试文件等）。
+
+## [2026-11-29] update | 修复 Codex 审核 2 个 P2
+
+PR #1 审核发现的 2 处失实表述，逐条对照代码验证后修正：
+
+- agent-execution.md 崩溃恢复：删除「自然续跑」误导表述，明确**恢复只重新入队、不会自动推进**——服务端无执行驱动定时器（runtimeEntry 唯一定时器是 5 分钟风险巡检），续跑需显式 `POST /api/executions/:id/advance` 或前端 auto-run 开关（`autoRunActive` 默认 `false`）。
+- analytics-dashboards.md：删除 personal-summary「失败降级路径」的不实 claim——`generatePersonalSummaryWithLLM` 直 await 无 catch，错误经 handleRouteError 原样返回；显式标注其与执行摘要降级模式的差异，防止消费方据不存在路径设计。
+
+两处均先验证属实再修改（runtimeEntry 定时器、WorkItemsView autoRunActive 默认值、analyticsService 无 catch、路由转发）。执行摘要的降级表述（agent-execution.md:21）经核实正确，保留。

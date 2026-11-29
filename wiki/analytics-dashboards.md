@@ -37,11 +37,12 @@ Evidence:
 ## 数据口径（FACT）
 
 - 指标实时取自 SQLite（经 `HAFlowDatabase` reader），非前端计算汇总；工作负载计算复用 `src/utils/metrics.ts#getUserWorkload`（同一函数被 [[risk-monitoring]] 的过载检测使用——口径单源）。
-- AI 个人总结（`personal-summary`）走 LLM，未配置密钥时 503 fail-closed；fail 时有基于真实数据的客观降级路径（同执行摘要模式）。
+- AI 个人总结（`personal-summary`）走 LLM，未配置密钥时 503 fail-closed；**LLM 调用失败时没有降级路径**——`AnalyticsService.generatePersonalSummaryWithLLM` 直接 `await llm.generateJson` 且无 catch，错误经路由 `handleRouteError` 原样返回（未配置=503、供应商故障=错误响应）。注意这与 Agent 执行摘要的降级模式**不同**（执行摘要在 `executionRuntime` 内有 try/catch 与基于真实证据的客观回退），不要把两者混淆或据此设计依赖"降级摘要"的消费方。
 
 Evidence:
 - `src/utils/metrics.ts#getUserWorkload`
-- `server/routes/integrationAndAnalyticsRoutes.ts`（personal-summary 段）
+- `server/analytics/analyticsService.ts#generatePersonalSummaryWithLLM`（直 await 无 catch）
+- `server/routes/integrationAndAnalyticsRoutes.ts`（personal-summary 段，catch → `handleRouteError`）
 - `tests/e2e_scenarios.test.ts` Scenario 5
 
 **UNKNOWN**：`analyticsService.ts` 内部各指标的确切计算公式细节未逐一核对（页面有意不复制易漂移的公式清单，需要时以 `metric_definitions` 表与 `analyticsService.ts` 为准）。
