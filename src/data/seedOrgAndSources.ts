@@ -59,6 +59,7 @@ export const SEED_USERS: User[] = [
   { id: 'usr-song', name: '宋雪', email: 'song.xue@xinghai.cn', title: '高级结算专员', departmentId: 'dept-fin', roleId: 'role-ic', initials: '宋', avatarColor: '#D97706', weeklyCapacityPoints: 18, active: true },
   { id: 'usr-xu', name: '许晴', email: 'xu.qing@xinghai.cn', title: '运营与客户成功总监', departmentId: 'dept-ops', roleId: 'role-dept-lead', initials: '许', avatarColor: '#7C3AED', weeklyCapacityPoints: 20, active: true },
   { id: 'usr-ma', name: '马骁', email: 'ma.xiao@xinghai.cn', title: '交付督办专员', departmentId: 'dept-ops', roleId: 'role-ic', initials: '马', avatarColor: '#6D28D9', weeklyCapacityPoints: 18, active: true },
+  { id: 'usr-lwr', name: '卢文融', email: 'lwr@iboran.com', title: '企业数字化负责人', departmentId: 'dept-exec', roleId: 'role-dept-lead', initials: '卢', avatarColor: '#0F766E', weeklyCapacityPoints: 20, active: true },
 ];
 
 export const SEED_AGENTS: Agent[] = [

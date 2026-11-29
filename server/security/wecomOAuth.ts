@@ -16,7 +16,28 @@ interface PendingStateEntry {
   createdAtMs: number;
   openerOrigin: string | null;
   callbackUrl: string;
+  pollToken: string;
 }
+
+type PendingPollEntry =
+  | {
+      status: 'pending';
+      createdAtMs: number;
+    }
+  | {
+      status: 'success';
+      createdAtMs: number;
+      settledAtMs: number;
+      exchangeCode: string;
+      userName: string;
+    }
+  | {
+      status: 'error';
+      createdAtMs: number;
+      settledAtMs: number;
+      code: string;
+      error: string;
+    };
 
 interface PendingExchangeEntry {
   createdAtMs: number;
@@ -69,6 +90,7 @@ function safeJsonForScript(value: unknown): string {
 export class WeComOAuthService {
   private readonly fetchFn: typeof fetch;
   private readonly pendingStates = new Map<string, PendingStateEntry>();
+  private readonly pendingPolls = new Map<string, PendingPollEntry>();
   private readonly pendingExchanges = new Map<string, PendingExchangeEntry>();
 
   constructor(
@@ -113,6 +135,15 @@ export class WeComOAuthService {
         this.pendingStates.delete(key);
       }
     }
+    for (const [key, entry] of this.pendingPolls.entries()) {
+      if (entry.status === 'pending') {
+        if (nowMs - entry.createdAtMs > STATE_TTL_MS) {
+          this.pendingPolls.delete(key);
+        }
+      } else if (nowMs - entry.settledAtMs > EXCHANGE_TTL_MS) {
+        this.pendingPolls.delete(key);
+      }
+    }
     for (const [key, entry] of this.pendingExchanges.entries()) {
       if (nowMs - entry.createdAtMs > EXCHANGE_TTL_MS) {
         this.pendingExchanges.delete(key);
@@ -124,7 +155,7 @@ export class WeComOAuthService {
     reqOrigin?: string;
     openerOrigin?: string;
   }):
-    | { ok: true; url: string; state: string; callbackUrl: string }
+    | { ok: true; url: string; embedUrl: string; state: string; pollToken: string; callbackUrl: string }
     | { ok: false; status: number; code: 'WECOM_OAUTH_NOT_CONFIGURED'; error: string; missingEnvVars: string[]; callbackUrl: string } {
     this.pruneExpired();
     const { corpId, agentId, missingEnvVars } = this.getCredentials();
@@ -141,13 +172,20 @@ export class WeComOAuthService {
       };
     }
 
+    const nowMs = Date.now();
     const state = crypto.randomBytes(24).toString('hex');
+    const pollToken = crypto.randomBytes(24).toString('hex');
     const openerOrigin = sanitizeOrigin(params?.openerOrigin) || sanitizeOrigin(process.env.APP_URL) || sanitizeOrigin(params?.reqOrigin);
 
     this.pendingStates.set(state, {
-      createdAtMs: Date.now(),
+      createdAtMs: nowMs,
       openerOrigin,
       callbackUrl,
+      pollToken,
+    });
+    this.pendingPolls.set(pollToken, {
+      status: 'pending',
+      createdAtMs: nowMs,
     });
 
     const query = new URLSearchParams({
@@ -157,12 +195,56 @@ export class WeComOAuthService {
       state,
     });
 
+    const embedQuery = new URLSearchParams({
+      appid: corpId,
+      agentid: agentId,
+      redirect_uri: callbackUrl,
+      state,
+      version: '1.2.7',
+      login_type: 'jssdk',
+      self_redirect: 'true',
+    });
+
     return {
       ok: true,
       url: `${WECOM_QR_AUTHORIZE_BASE}?${query.toString()}`,
+      embedUrl: `${WECOM_QR_AUTHORIZE_BASE}?${embedQuery.toString()}`,
       state,
+      pollToken,
       callbackUrl,
     };
+  }
+
+  public pollAuthorizationResult(pollToken: string):
+    | { status: 'pending' }
+    | { status: 'success'; exchangeCode: string; userName: string }
+    | { status: 'error'; code: string; error: string }
+    | { status: 'expired' } {
+    this.pruneExpired();
+    const trimmed = String(pollToken || '').trim();
+    if (!trimmed) return { status: 'expired' };
+    const entry = this.pendingPolls.get(trimmed);
+    if (!entry) return { status: 'expired' };
+    if (entry.status === 'pending') {
+      return { status: 'pending' };
+    }
+    // Single-use once settled
+    this.pendingPolls.delete(trimmed);
+    if (entry.status === 'success') {
+      return { status: 'success', exchangeCode: entry.exchangeCode, userName: entry.userName };
+    }
+    return { status: 'error', code: entry.code, error: entry.error };
+  }
+
+  private settlePollError(pollToken: string, code: string, error: string) {
+    const existing = this.pendingPolls.get(pollToken);
+    this.pendingPolls.set(pollToken, {
+      status: 'error',
+      createdAtMs: existing?.createdAtMs ?? Date.now(),
+      settledAtMs: Date.now(),
+      code,
+      error,
+    });
   }
 
   private matchLocalUser(profile: {
@@ -225,6 +307,13 @@ export class WeComOAuthService {
     this.pendingStates.delete(state); // Strictly single-use
 
     if (!stateEntry || Date.now() - stateEntry.createdAtMs > STATE_TTL_MS) {
+      if (stateEntry?.pollToken) {
+        this.settlePollError(
+          stateEntry.pollToken,
+          'INVALID_OR_EXPIRED_STATE',
+          '授权会话已失效或已被使用，请关闭窗口后重新点击企业微信登录'
+        );
+      }
       this.security.recordAudit({
         actorType: 'human',
         actorId: 'wecom-oauth',
@@ -244,23 +333,23 @@ export class WeComOAuthService {
       };
     }
 
-    if (!code) {
+    const fail = (errCode: string, errMsg: string) => {
+      this.settlePollError(stateEntry.pollToken, errCode, errMsg);
       return {
-        ok: false,
-        code: 'MISSING_AUTH_CODE',
-        error: '未收到企业微信授权码（code），可能您已取消授权',
+        ok: false as const,
+        code: errCode,
+        error: errMsg,
         openerOrigin: stateEntry.openerOrigin,
       };
+    };
+
+    if (!code) {
+      return fail('MISSING_AUTH_CODE', '未收到企业微信授权码（code），可能您已取消授权');
     }
 
     const { corpId, agentSecret, missingEnvVars } = this.getCredentials();
     if (missingEnvVars.length > 0) {
-      return {
-        ok: false,
-        code: 'WECOM_OAUTH_NOT_CONFIGURED',
-        error: `服务端未配置企业微信凭据（缺少 ${missingEnvVars.join(', ')}）`,
-        openerOrigin: stateEntry.openerOrigin,
-      };
+      return fail('WECOM_OAUTH_NOT_CONFIGURED', `服务端未配置企业微信凭据（缺少 ${missingEnvVars.join(', ')}）`);
     }
 
     try {
@@ -268,33 +357,21 @@ export class WeComOAuthService {
       const tokenUrl = `${WECOM_API_BASE}/gettoken?corpid=${encodeURIComponent(corpId)}&corpsecret=${encodeURIComponent(agentSecret)}`;
       const tokenRes = await this.fetchFn(tokenUrl, { method: 'GET' });
       if (!tokenRes.ok) {
-        return {
-          ok: false,
-          code: 'WECOM_TOKEN_HTTP_ERROR',
-          error: `无法连接企业微信认证接口（HTTP ${tokenRes.status}）`,
-          openerOrigin: stateEntry.openerOrigin,
-        };
+        return fail('WECOM_TOKEN_HTTP_ERROR', `无法连接企业微信认证接口（HTTP ${tokenRes.status}）`);
       }
       const tokenData = (await tokenRes.json()) as { errcode?: number; errmsg?: string; access_token?: string };
       if ((tokenData.errcode ?? 0) !== 0 || !tokenData.access_token) {
-        return {
-          ok: false,
-          code: 'WECOM_TOKEN_API_ERROR',
-          error: `获取企业微信 access_token 失败：${tokenData.errmsg || `errcode=${tokenData.errcode}`}`,
-          openerOrigin: stateEntry.openerOrigin,
-        };
+        return fail(
+          'WECOM_TOKEN_API_ERROR',
+          `获取企业微信 access_token 失败：${tokenData.errmsg || `errcode=${tokenData.errcode}`}`
+        );
       }
 
       // Step 2: Resolve authorized member userid via auth/getuserinfo
       const userInfoUrl = `${WECOM_API_BASE}/auth/getuserinfo?access_token=${encodeURIComponent(tokenData.access_token)}&code=${encodeURIComponent(code)}`;
       const userInfoRes = await this.fetchFn(userInfoUrl, { method: 'GET' });
       if (!userInfoRes.ok) {
-        return {
-          ok: false,
-          code: 'WECOM_USERINFO_HTTP_ERROR',
-          error: `查询企业微信扫码身份失败（HTTP ${userInfoRes.status}）`,
-          openerOrigin: stateEntry.openerOrigin,
-        };
+        return fail('WECOM_USERINFO_HTTP_ERROR', `查询企业微信扫码身份失败（HTTP ${userInfoRes.status}）`);
       }
       const userInfo = (await userInfoRes.json()) as {
         errcode?: number;
@@ -307,14 +384,12 @@ export class WeComOAuthService {
       const wecomUserId = String(userInfo.userid || userInfo.UserId || '').trim();
       if ((userInfo.errcode ?? 0) !== 0 || !wecomUserId) {
         const isExternal = Boolean(userInfo.openid || userInfo.OpenId);
-        return {
-          ok: false,
-          code: isExternal ? 'WECOM_EXTERNAL_USER_FORBIDDEN' : 'WECOM_USERINFO_API_ERROR',
-          error: isExternal
+        return fail(
+          isExternal ? 'WECOM_EXTERNAL_USER_FORBIDDEN' : 'WECOM_USERINFO_API_ERROR',
+          isExternal
             ? '仅限本企业内部通讯录成员使用企业微信登录，外部联系人无法访问'
-            : `企业微信校验授权码失败：${userInfo.errmsg || `errcode=${userInfo.errcode}`}`,
-          openerOrigin: stateEntry.openerOrigin,
-        };
+            : `企业微信校验授权码失败：${userInfo.errmsg || `errcode=${userInfo.errcode}`}`
+        );
       }
 
       // Step 3: Fetch member profile (email / biz_mail / name / status) via user/get
@@ -355,12 +430,7 @@ export class WeComOAuthService {
           result: '拒绝',
           detail: `企业微信成员 ${profile.name || wecomUserId} 在企微侧处于禁用状态，已拒绝签发会话。`,
         });
-        return {
-          ok: false,
-          code: 'WECOM_USER_DISABLED',
-          error: '您的企业微信账号已被禁用，请联系企业管理员',
-          openerOrigin: stateEntry.openerOrigin,
-        };
+        return fail('WECOM_USER_DISABLED', '您的企业微信账号已被禁用，请联系企业管理员');
       }
 
       const matchedUser = this.matchLocalUser(profile);
@@ -376,21 +446,27 @@ export class WeComOAuthService {
           result: '拒绝',
           detail: `企业微信成员 ${profile.name || wecomUserId}（userid=${wecomUserId}，来源 ${clientIp}）未匹配到系统内已启用的员工邮箱/账号，已拒绝登录。`,
         });
-        return {
-          ok: false,
-          code: 'WECOM_USER_NOT_MAPPED',
-          error: `未在 HAFlow 组织通讯录中找到与企业微信成员「${profile.name || wecomUserId}」匹配的启用账号，请联系管理员先同步通讯录或核对企业邮箱`,
-          openerOrigin: stateEntry.openerOrigin,
-        };
+        return fail(
+          'WECOM_USER_NOT_MAPPED',
+          `未在 HAFlow 组织通讯录中找到与企业微信成员「${profile.name || wecomUserId}」匹配的启用账号，请联系管理员先同步通讯录或核对企业邮箱`
+        );
       }
 
       // Issue short-lived single-use opaque exchange code (never pass raw Bearer token through postMessage HTML)
+      const nowMs = Date.now();
       const exchangeCode = crypto.randomBytes(24).toString('hex');
       this.pendingExchanges.set(exchangeCode, {
-        createdAtMs: Date.now(),
+        createdAtMs: nowMs,
         userId: matchedUser.id,
         wecomUserId,
         wecomName: profile.name || matchedUser.name,
+      });
+      this.pendingPolls.set(stateEntry.pollToken, {
+        status: 'success',
+        createdAtMs: stateEntry.createdAtMs,
+        settledAtMs: nowMs,
+        exchangeCode,
+        userName: matchedUser.name,
       });
 
       return {
@@ -400,12 +476,10 @@ export class WeComOAuthService {
         userName: matchedUser.name,
       };
     } catch (err) {
-      return {
-        ok: false,
-        code: 'WECOM_OAUTH_NETWORK_ERROR',
-        error: `企业微信认证通信异常：${err instanceof Error ? err.message : String(err)}`,
-        openerOrigin: stateEntry.openerOrigin,
-      };
+      return fail(
+        'WECOM_OAUTH_NETWORK_ERROR',
+        `企业微信认证通信异常：${err instanceof Error ? err.message : String(err)}`
+      );
     }
   }
 
@@ -459,10 +533,9 @@ export class WeComOAuthService {
       ? { type: 'WECOM_OAUTH_CALLBACK', exchangeCode: result.exchangeCode }
       : { type: 'WECOM_OAUTH_ERROR', code: result.code, error: result.error };
 
-    const targetOrigin = result.openerOrigin || '*';
     const title = result.ok ? '企业微信授权成功' : '企业微信授权失败';
     const message = result.ok
-      ? `欢迎回来，${result.userName}。正在安全返回 HAFlow，此窗口将自动关闭...`
+      ? `欢迎回来，${result.userName}！主窗口正在自动完成登录，您可以安全关闭此窗口。`
       : result.error;
 
     return `<!doctype html>
@@ -474,7 +547,7 @@ export class WeComOAuthService {
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #f8fafc; color: #0f172a; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 24px; }
     .card { max-width: 420px; width: 100%; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 24px; box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06); }
-    h1 { font-size: 16px; margin: 0 0 8px; }
+    h1 { font-size: 16px; margin: 0 0 8px; color: ${result.ok ? '#047857' : '#b91c1c'}; }
     p { font-size: 13px; color: #475569; line-height: 1.6; margin: 0; }
   </style>
 </head>
@@ -486,16 +559,27 @@ export class WeComOAuthService {
   <script>
     (function () {
       var payload = ${safeJsonForScript(payload)};
-      var targetOrigin = ${safeJsonForScript(targetOrigin)};
       try {
-        if (window.opener && !window.opener.closed) {
-          window.opener.postMessage(payload, targetOrigin);
-          window.close();
-          return;
+        if (typeof BroadcastChannel !== 'undefined') {
+          var ch = new BroadcastChannel('haflow_wecom_oauth');
+          ch.postMessage(payload);
+          ch.close();
         }
       } catch (e) {}
-      if (payload.type === 'WECOM_OAUTH_CALLBACK') {
-        window.location.href = '/';
+      try {
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage(payload, '*');
+        }
+      } catch (e) {}
+      try {
+        if (window.opener && !window.opener.closed) {
+          window.opener.postMessage(payload, '*');
+        }
+      } catch (e) {}
+      if (payload.type === 'WECOM_OAUTH_CALLBACK' && window.opener) {
+        setTimeout(function () {
+          try { window.close(); } catch (e) {}
+        }, 400);
       }
     })();
   </script>

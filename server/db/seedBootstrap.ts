@@ -180,6 +180,13 @@ const USER_SKILLS_MAP: Record<
     onTimeRate: 92,
     completed: 33,
   },
+  'usr-lwr': {
+    skills: ['企业协同', '企业微信集成', '项目管理', '跨部门统筹', '流程治理'],
+    responsibilities: ['企业级任务中枢推进', '企业微信协同与跨部门项目管理'],
+    availableHours: 36,
+    onTimeRate: 96,
+    completed: 28,
+  },
 };
 
 export function buildEnrichedUsers(): (User & {

@@ -295,6 +295,7 @@ export function createHAFlowApp(options?: {
       reqOrigin: resolveRequestOrigin(req),
       openerOrigin,
     });
+    res.setHeader('Cache-Control', 'no-store');
     if (!result.ok) {
       res.status(result.status).json({
         error: result.error,
@@ -306,7 +307,32 @@ export function createHAFlowApp(options?: {
     }
     res.json({
       url: result.url,
+      embedUrl: result.embedUrl,
       callbackUrl: result.callbackUrl,
+      pollToken: result.pollToken,
+    });
+  });
+
+  api.get('/auth/wecom/poll', (req, res) => {
+    const pollToken = typeof req.query.pollToken === 'string' ? req.query.pollToken : '';
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(wecomOAuth.pollAuthorizationResult(pollToken));
+  });
+
+  api.post('/auth/wecom/complete', async (req, res) => {
+    const code = String(req.body?.code || '').trim();
+    const state = String(req.body?.state || '').trim();
+    const clientIp = String(req.ip || req.socket?.remoteAddress || 'unknown');
+    const result = await wecomOAuth.handleCallback({ code, state, clientIp });
+    res.setHeader('Cache-Control', 'no-store');
+    if (!result.ok) {
+      res.status(400).json({ error: result.error, code: result.code });
+      return;
+    }
+    res.json({
+      ok: true,
+      exchangeCode: result.exchangeCode,
+      userName: result.userName,
     });
   });
 

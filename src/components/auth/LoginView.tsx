@@ -10,10 +10,11 @@ import {
   KeyRound,
   Lock,
   QrCode,
+  RefreshCw,
   ShieldCheck,
   X,
 } from 'lucide-react';
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 
 type SsoProviderType = 'wecom' | 'dingtalk' | 'feishu' | 'oidc';
@@ -73,6 +74,20 @@ function isTrustedOAuthOrigin(origin: string): boolean {
   return false;
 }
 
+function isWeComProviderOrigin(origin: string): boolean {
+  if (!origin) return false;
+  try {
+    const parsed = new URL(origin);
+    return (
+      parsed.hostname === 'open.work.weixin.qq.com' ||
+      parsed.hostname.endsWith('.work.weixin.qq.com') ||
+      parsed.hostname === 'open.wecom.tencent.com'
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function LoginView() {
   const {
     authStatus,
@@ -80,6 +95,8 @@ export function LoginView() {
     busyAction,
     loginWithPassword,
     requestWeComOAuthUrl,
+    completeWeComCallbackCode,
+    pollWeComOAuthResult,
     completeWeComOAuthExchange,
     claimProductionAdmin,
   } = useAppStore();
@@ -100,37 +117,168 @@ export function LoginView() {
   const [ssoSelectedEmail, setSsoSelectedEmail] = useState('');
   const [ssoStep, setSsoStep] = useState<'ready' | 'verifying'>('ready');
   const [wecomError, setWecomError] = useState<string | null>(null);
+  const [wecomPollToken, setWecomPollToken] = useState<string | null>(null);
+  const [wecomEmbedUrl, setWecomEmbedUrl] = useState<string | null>(null);
+  const [wecomPopupUrl, setWecomPopupUrl] = useState<string | null>(null);
+  const [wecomQrLoading, setWecomQrLoading] = useState(false);
   const [copiedCallback, setCopiedCallback] = useState(false);
+
+  const wecomIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const consumedExchangeCodesRef = useRef<Set<string>>(new Set());
+  const handledCallbackStatesRef = useRef<Set<string>>(new Set());
 
   const isLoggingIn = busyAction === 'auth:login' || busyAction === 'auth:wecom';
   const isClaiming = busyAction === 'auth:claim-admin';
   const wecomStatus = authStatus?.wecomOAuth;
   const isWeComRealConfigured = Boolean(wecomStatus?.configured);
 
-  useEffect(() => {
-    const handleMessage = (event: MessageEvent) => {
-      if (!isTrustedOAuthOrigin(event.origin)) return;
-      const data = event.data as { type?: string; exchangeCode?: string; error?: string } | null;
-      if (!data || typeof data !== 'object') return;
+  const consumeWeComExchangeCode = useCallback(
+    (exchangeCode: string) => {
+      const code = exchangeCode.trim();
+      if (!code || consumedExchangeCodesRef.current.has(code)) return;
+      consumedExchangeCodesRef.current.add(code);
+      setWecomPollToken(null);
+      setWecomError(null);
+      setSsoStep('verifying');
+      void completeWeComOAuthExchange(code).then((ok) => {
+        setSsoStep('ready');
+        if (ok) {
+          setActiveSso(null);
+        }
+      });
+    },
+    [completeWeComOAuthExchange]
+  );
 
+  const loadWeComQrSession = useCallback(async () => {
+    setWecomError(null);
+    setWecomPollToken(null);
+    setWecomEmbedUrl(null);
+    setWecomPopupUrl(null);
+    setWecomQrLoading(true);
+    const res = await requestWeComOAuthUrl();
+    setWecomQrLoading(false);
+    if (!res.ok) {
+      setWecomError(res.error);
+      return;
+    }
+    setWecomEmbedUrl(res.embedUrl);
+    setWecomPopupUrl(res.url);
+    setWecomPollToken(res.pollToken);
+  }, [requestWeComOAuthUrl]);
+
+  // Channel 1 & 2: postMessage (both WeCom official jssdk redirect message & callback page) + BroadcastChannel
+  useEffect(() => {
+    const handlePayload = (data: { type?: string; exchangeCode?: string; error?: string } | null) => {
+      if (!data || typeof data !== 'object') return;
       if (data.type === 'WECOM_OAUTH_CALLBACK' && typeof data.exchangeCode === 'string' && data.exchangeCode) {
-        setWecomError(null);
-        setSsoStep('verifying');
-        void completeWeComOAuthExchange(data.exchangeCode).then((ok) => {
-          setSsoStep('ready');
-          if (ok) {
-            setActiveSso(null);
-          }
-        });
+        consumeWeComExchangeCode(data.exchangeCode);
       } else if (data.type === 'WECOM_OAUTH_ERROR') {
+        setWecomPollToken(null);
         setSsoStep('ready');
         setWecomError(data.error || '企业微信授权失败，请重试');
       }
     };
 
+    const handleMessage = (event: MessageEvent) => {
+      // Official WeCom wwLogin iframe sends callback URL string when ask_usePostMessage handshake is enabled
+      if (isWeComProviderOrigin(event.origin) && typeof event.data === 'string' && /^https?:\/\//i.test(event.data)) {
+        try {
+          const parsed = new URL(event.data);
+          if (parsed.pathname.startsWith('/api/auth/wecom/callback')) {
+            const code = (parsed.searchParams.get('code') || '').trim();
+            const state = (parsed.searchParams.get('state') || '').trim();
+            if (code && state && !handledCallbackStatesRef.current.has(state)) {
+              handledCallbackStatesRef.current.add(state);
+              setWecomPollToken(null);
+              setWecomError(null);
+              setSsoStep('verifying');
+              void completeWeComCallbackCode(code, state).then((res) => {
+                if (res.ok) {
+                  consumeWeComExchangeCode(res.exchangeCode);
+                } else {
+                  setSsoStep('ready');
+                  setWecomError(res.error);
+                }
+              });
+            }
+          }
+        } catch {
+          // Ignore malformed provider messages
+        }
+        return;
+      }
+
+      if (!isTrustedOAuthOrigin(event.origin)) return;
+      handlePayload(event.data as { type?: string; exchangeCode?: string; error?: string } | null);
+    };
+
     window.addEventListener('message', handleMessage);
-    return () => window.removeEventListener('message', handleMessage);
-  }, [completeWeComOAuthExchange]);
+
+    let channel: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        channel = new BroadcastChannel('haflow_wecom_oauth');
+        channel.onmessage = (ev) => {
+          handlePayload(ev.data as { type?: string; exchangeCode?: string; error?: string } | null);
+        };
+      }
+    } catch {
+      // BroadcastChannel unavailable in restricted browser contexts
+    }
+
+    return () => {
+      window.removeEventListener('message', handleMessage);
+      try {
+        channel?.close();
+      } catch {
+        // ignore
+      }
+    };
+  }, [completeWeComCallbackCode, consumeWeComExchangeCode]);
+
+  // Channel 3: Server-side single-use pollToken bridge (works even when COOP severs window.opener & Chrome partitions iframe storage)
+  useEffect(() => {
+    if (!wecomPollToken || activeSso !== 'wecom') return;
+    let cancelled = false;
+    let inFlight = false;
+    const startedAt = Date.now();
+
+    const tick = async () => {
+      if (cancelled || inFlight) return;
+      if (Date.now() - startedAt > 4 * 60 * 1000) {
+        setWecomPollToken(null);
+        setWecomError('企业微信扫码授权已超时，请重新点击按钮发起扫码');
+        return;
+      }
+      inFlight = true;
+      try {
+        const result = await pollWeComOAuthResult(wecomPollToken);
+        if (cancelled) return;
+        if (result.status === 'success') {
+          consumeWeComExchangeCode(result.exchangeCode);
+        } else if (result.status === 'error') {
+          setWecomPollToken(null);
+          setSsoStep('ready');
+          setWecomError(result.error || '企业微信授权失败，请重试');
+        } else if (result.status === 'expired') {
+          setWecomPollToken(null);
+          setSsoStep('ready');
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const timer = window.setInterval(() => {
+      void tick();
+    }, 1000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [wecomPollToken, activeSso, pollWeComOAuthResult, consumeWeComExchangeCode]);
 
   const handleLoginSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -164,31 +312,47 @@ export function LoginView() {
     setActiveSso(provider);
     setSsoStep('ready');
     setWecomError(null);
+    setWecomPollToken(null);
+    setWecomEmbedUrl(null);
+    setWecomPopupUrl(null);
     setCopiedCallback(false);
     const firstDemo = authStatus?.demoAccounts?.[0]?.email || '';
     setSsoSelectedEmail(firstDemo);
+    if (provider === 'wecom' && isWeComRealConfigured) {
+      void loadWeComQrSession();
+    }
   };
 
-  const handleStartRealWeComOAuth = async () => {
+  const closeSsoModal = () => {
+    setActiveSso(null);
+    setWecomPollToken(null);
+    setWecomEmbedUrl(null);
+    setWecomPopupUrl(null);
+    setSsoStep('ready');
+  };
+
+  const handleOpenWeComPopupFallback = async () => {
     setWecomError(null);
-    setSsoStep('verifying');
-    const res = await requestWeComOAuthUrl();
-    if (!res.ok) {
-      setSsoStep('ready');
-      setWecomError(res.error);
-      return;
+    let targetUrl = wecomPopupUrl;
+    if (!targetUrl) {
+      const res = await requestWeComOAuthUrl();
+      if (!res.ok) {
+        setWecomError(res.error);
+        return;
+      }
+      targetUrl = res.url;
+      setWecomEmbedUrl(res.embedUrl);
+      setWecomPopupUrl(res.url);
+      setWecomPollToken(res.pollToken);
     }
     const popup = window.open(
-      res.url,
+      targetUrl,
       'haflow_wecom_oauth_popup',
       'width=620,height=720,menubar=no,toolbar=no,location=yes,status=no'
     );
     if (!popup) {
-      setSsoStep('ready');
-      setWecomError('浏览器拦截了企业微信授权弹窗，请允许弹出窗口后重试');
-      return;
+      setWecomError('浏览器拦截了弹出窗口，请直接使用上方内嵌二维码扫码，或允许弹窗后重试');
     }
-    setSsoStep('ready');
   };
 
   const handleCopyCallbackUrl = async () => {
@@ -437,7 +601,7 @@ export function LoginView() {
       {activeSso && activeSsoMeta && (
         <div
           className="fixed inset-0 z-50 bg-slate-950/45 flex items-center justify-center p-4"
-          onClick={() => setActiveSso(null)}
+          onClick={closeSsoModal}
         >
           <div
             className="bg-white border border-slate-200 rounded-xl w-full max-w-md shadow-xl overflow-hidden"
@@ -451,7 +615,7 @@ export function LoginView() {
               <button
                 type="button"
                 aria-label="关闭 SSO 弹窗"
-                onClick={() => setActiveSso(null)}
+                onClick={closeSsoModal}
                 className="text-slate-500 hover:text-slate-800 p-1 rounded"
               >
                 <X className="w-4 h-4" />
@@ -459,19 +623,17 @@ export function LoginView() {
             </div>
 
             <div className="p-5 space-y-4 text-[13px]">
-              <div className={`rounded-md border px-3 py-2 flex items-center justify-between ${activeSsoMeta.accentClass}`}>
-                <span className="font-medium">{activeSsoMeta.protocol}</span>
-                <span className="text-[12px] font-medium">
-                  {activeSso === 'wecom'
-                    ? isWeComRealConfigured
-                      ? '真实 OAuth2 已就绪'
-                      : '真实通道已实现 · 待配凭据'
-                    : '原型流转预览'}
-                </span>
-              </div>
+              {!(activeSso === 'wecom' && isWeComRealConfigured) && (
+                <div className={`rounded-md border px-3 py-2 flex items-center justify-between ${activeSsoMeta.accentClass}`}>
+                  <span className="font-medium">{activeSsoMeta.protocol}</span>
+                  <span className="text-[12px] font-medium">
+                    {activeSso === 'wecom' ? '真实通道已实现 · 待配凭据' : '原型流转预览'}
+                  </span>
+                </div>
+              )}
 
               {activeSso === 'wecom' ? (
-                <div className="space-y-3.5">
+                <div className="space-y-3">
                   {wecomError && (
                     <div className="bg-red-50 border border-red-200 text-red-700 rounded-md px-3.5 py-2.5 flex items-start gap-2 text-[12px] leading-relaxed">
                       <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -480,29 +642,61 @@ export function LoginView() {
                   )}
 
                   {isWeComRealConfigured ? (
-                    <div className="bg-emerald-50/70 border border-emerald-200 rounded-lg p-4 space-y-3">
-                      <div className="flex items-start gap-2 text-emerald-900">
-                        <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-700" />
-                        <div className="space-y-1">
-                          <div className="font-semibold">企业微信 OAuth2 扫码登录已打通</div>
-                          <p className="text-[12px] text-emerald-800/90 leading-relaxed">
-                            点击下方按钮将打开企业微信官方扫码授权页，验证企业通讯录身份后通过一次性交换码签发服务端会话并写入审计日志。
-                          </p>
+                    <div className="space-y-2.5">
+                      <div className="relative flex items-center justify-center bg-white border border-slate-200 rounded-lg overflow-hidden h-[360px]">
+                        {ssoStep === 'verifying' || isLoggingIn ? (
+                          <div className="flex flex-col items-center gap-2 text-slate-600">
+                            <RefreshCw className="w-5 h-5 animate-spin text-emerald-700" />
+                            <span className="text-[13px] font-medium text-slate-800">正在完成身份验签并进入系统...</span>
+                          </div>
+                        ) : wecomQrLoading || !wecomEmbedUrl ? (
+                          <div className="flex flex-col items-center gap-2 text-slate-500">
+                            <RefreshCw className="w-5 h-5 animate-spin text-slate-400" />
+                            <span className="text-[12px]">正在加载企业微信二维码...</span>
+                          </div>
+                        ) : (
+                          <iframe
+                            ref={wecomIframeRef}
+                            src={wecomEmbedUrl}
+                            title="企业微信扫码登录"
+                            width="300"
+                            height="356"
+                            frameBorder="0"
+                            scrolling="no"
+                            className="w-[300px] h-[356px] border-0"
+                            onLoad={() => {
+                              try {
+                                wecomIframeRef.current?.contentWindow?.postMessage('ask_usePostMessage', '*');
+                              } catch {
+                                // Fallback to self_redirect + pollToken
+                              }
+                            }}
+                          />
+                        )}
+                      </div>
+                      <div className="flex items-center justify-between text-[12px] text-slate-500 px-0.5">
+                        <span>请使用企业微信手机端扫码确认</span>
+                        <div className="flex items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() => void loadWeComQrSession()}
+                            disabled={wecomQrLoading || isLoggingIn || ssoStep === 'verifying'}
+                            className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-900 disabled:opacity-50"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            <span>刷新二维码</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleOpenWeComPopupFallback()}
+                            disabled={wecomQrLoading || isLoggingIn || ssoStep === 'verifying'}
+                            className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-900 disabled:opacity-50"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            <span>新窗口打开</span>
+                          </button>
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        disabled={isLoggingIn || ssoStep === 'verifying'}
-                        onClick={() => void handleStartRealWeComOAuth()}
-                        className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-md transition-colors inline-flex items-center justify-center gap-2"
-                      >
-                        <ExternalLink className="w-4 h-4" />
-                        <span>
-                          {ssoStep === 'verifying' || isLoggingIn
-                            ? '正在完成企业微信身份验签...'
-                            : '打开企业微信扫码授权窗口'}
-                        </span>
-                      </button>
                     </div>
                   ) : (
                     <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-3">

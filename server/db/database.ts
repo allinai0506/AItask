@@ -316,6 +316,47 @@ export class HAFlowDatabase {
     const row = this.db.prepare('SELECT COUNT(*) as cnt FROM organizations').get() as { cnt: number };
     if (row.cnt === 0) {
       this.seedDatabase();
+      this.checkpointWal();
+      return;
+    }
+    if (!isProductionRuntime()) {
+      const existing = this.db
+        .prepare("SELECT id FROM users WHERE id = 'usr-lwr' OR lower(email) = 'lwr@iboran.com' LIMIT 1")
+        .get() as { id?: string } | undefined;
+      if (!existing?.id) {
+        const bundle = buildRebasedSeedBundle();
+        const seedLwr = bundle.users.find((u) => u.id === 'usr-lwr');
+        if (seedLwr) {
+          this.db
+            .prepare(
+              `INSERT OR IGNORE INTO users (id, name, email, password_hash, title, department_id, role_id, initials, avatar_color,
+                weekly_capacity_points, available_hours_per_week, skills_json, responsibilities_json,
+                historical_on_time_rate, historical_completed_count, active, is_demo_account, must_change_password)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            )
+            .run(
+              seedLwr.id,
+              seedLwr.name,
+              seedLwr.email.toLowerCase(),
+              seedLwr.passwordHash,
+              seedLwr.title,
+              seedLwr.departmentId,
+              seedLwr.roleId,
+              seedLwr.initials,
+              seedLwr.avatarColor,
+              seedLwr.weeklyCapacityPoints,
+              seedLwr.availableHoursPerWeek ?? 36,
+              JSON.stringify(seedLwr.skills ?? []),
+              JSON.stringify(seedLwr.responsibilities ?? []),
+              seedLwr.historicalOnTimeRate ?? 96,
+              seedLwr.historicalCompletedCount ?? 28,
+              seedLwr.active ? 1 : 0,
+              seedLwr.isDemoAccount ? 1 : 0,
+              seedLwr.mustChangePassword ? 1 : 0
+            );
+          this.checkpointWal();
+        }
+      }
     }
   }
 
@@ -763,6 +804,7 @@ export class HAFlowDatabase {
         0,
         params.mustChangePassword ? 1 : 0
       );
+    this.checkpointWal();
     return this.getUsers().find((u) => u.id === params.id)!;
   }
 
@@ -792,6 +834,7 @@ export class HAFlowDatabase {
          WHERE id = ?`
       )
       .run(nextName, nextInitials, nextTitle, nextDept, nextRole, nextActive ? 1 : 0, userId);
+    this.checkpointWal();
     return this.getUsers().find((u) => u.id === userId) || null;
   }
 
@@ -799,7 +842,11 @@ export class HAFlowDatabase {
     this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
     this.db.prepare('DELETE FROM project_members WHERE user_id = ?').run(userId);
     const info = this.db.prepare('DELETE FROM users WHERE id = ?').run(userId);
-    return Number(info.changes || 0) > 0;
+    if (Number(info.changes || 0) > 0) {
+      this.checkpointWal();
+      return true;
+    }
+    return false;
   }
 
   public getAgentDistilledRules(): AgentDistilledRule[] {

@@ -57,7 +57,7 @@ export default function App() {
   }, [checkAuthStatus, handleUnauthorized]);
 
   useEffect(() => {
-    if (isBootstrapping || busyAction === 'auth:login') {
+    if (isBootstrapping || busyAction === 'auth:login' || busyAction === 'auth:wecom') {
       return;
     }
     if (isAuthenticated && !hasValidSession) {

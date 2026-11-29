@@ -133,20 +133,33 @@ describe('WeCom Real OAuth2 Login Integration', () => {
       const statusData = (await statusRes.json()) as { wecomOAuth?: { configured: boolean } };
       assert.equal(statusData.wecomOAuth?.configured, true);
 
-      // 2. Request real WeCom QR connect URL
+      // 2. Request real WeCom QR connect URL + inline embedUrl + opaque pollToken
       const urlRes = await fetch(
         `${server.baseUrl}/api/auth/wecom/url?openerOrigin=${encodeURIComponent('https://haflow.example.com')}`
       );
       assert.equal(urlRes.status, 200);
-      const { url } = (await urlRes.json()) as { url: string };
+      const { url, embedUrl, pollToken } = (await urlRes.json()) as {
+        url: string;
+        embedUrl: string;
+        pollToken: string;
+      };
+      assert.ok(pollToken && pollToken.length >= 32, 'pollToken 必须是高熵随机值');
       const parsed = new URL(url);
       assert.equal(parsed.origin, 'https://open.work.weixin.qq.com');
       assert.equal(parsed.pathname, '/wwopen/sso/qrConnect');
       assert.equal(parsed.searchParams.get('appid'), 'ww_real_corp_12345');
       assert.equal(parsed.searchParams.get('agentid'), '1000042');
       assert.equal(parsed.searchParams.get('redirect_uri'), 'https://haflow.example.com/api/auth/wecom/callback');
+      const parsedEmbed = new URL(embedUrl);
+      assert.equal(parsedEmbed.searchParams.get('login_type'), 'jssdk');
+      assert.equal(parsedEmbed.searchParams.get('self_redirect'), 'true');
       const state = parsed.searchParams.get('state') || '';
       assert.ok(state.length >= 32, 'state 必须是高熵随机值');
+
+      // Poll before callback completes must report pending
+      const prePollRes = await fetch(`${server.baseUrl}/api/auth/wecom/poll?pollToken=${encodeURIComponent(pollToken)}`);
+      assert.equal(prePollRes.status, 200);
+      assert.deepEqual(await prePollRes.json(), { status: 'pending' });
 
       // 3. Invalid CSRF state must be rejected cleanly
       const badStateRes = await fetch(`${server.baseUrl}/api/auth/wecom/callback?code=any&state=forged_state`);
@@ -164,6 +177,16 @@ describe('WeCom Real OAuth2 Login Integration', () => {
       const match = cbHtml.match(/"exchangeCode":"([a-f0-9]+)"/);
       assert.ok(match && match[1], '回调页面必须包含一次性 exchangeCode');
       const exchangeCode = match[1];
+
+      // Poll after callback completes delivers exchangeCode (even when COOP severs window.opener) & is strictly single-use
+      const postPollRes = await fetch(`${server.baseUrl}/api/auth/wecom/poll?pollToken=${encodeURIComponent(pollToken)}`);
+      assert.equal(postPollRes.status, 200);
+      const postPollData = (await postPollRes.json()) as { status: string; exchangeCode?: string };
+      assert.equal(postPollData.status, 'success');
+      assert.equal(postPollData.exchangeCode, exchangeCode);
+
+      const secondPollRes = await fetch(`${server.baseUrl}/api/auth/wecom/poll?pollToken=${encodeURIComponent(pollToken)}`);
+      assert.deepEqual(await secondPollRes.json(), { status: 'expired' });
 
       // Confirm real WeCom API endpoints were invoked
       assert.ok(calledUrls.some((u) => u.includes('/cgi-bin/gettoken')));
@@ -214,9 +237,9 @@ describe('WeCom Real OAuth2 Login Integration', () => {
         '企业微信登录必须写入不可变审计日志'
       );
 
-      // 9. Unmapped WeCom user must be rejected (no auto privilege escalation)
+      // 9. Unmapped WeCom user must be rejected (no auto privilege escalation) and propagated via pollToken
       const urlRes2 = await fetch(`${server.baseUrl}/api/auth/wecom/url`);
-      const { url: url2 } = (await urlRes2.json()) as { url: string };
+      const { url: url2, pollToken: pollToken2 } = (await urlRes2.json()) as { url: string; pollToken: string };
       const state2 = new URL(url2).searchParams.get('state') || '';
       const unmappedCb = await fetch(
         `${server.baseUrl}/api/auth/wecom/callback?code=code_unmapped_user&state=${encodeURIComponent(state2)}`
@@ -224,6 +247,11 @@ describe('WeCom Real OAuth2 Login Integration', () => {
       assert.equal(unmappedCb.status, 400);
       const unmappedHtml = await unmappedCb.text();
       assert.ok(unmappedHtml.includes('WECOM_USER_NOT_MAPPED'));
+
+      const errPollRes = await fetch(`${server.baseUrl}/api/auth/wecom/poll?pollToken=${encodeURIComponent(pollToken2)}`);
+      const errPollData = (await errPollRes.json()) as { status: string; code?: string };
+      assert.equal(errPollData.status, 'error');
+      assert.equal(errPollData.code, 'WECOM_USER_NOT_MAPPED');
     } finally {
       await server.close();
       for (const [k, v] of Object.entries(prev)) {

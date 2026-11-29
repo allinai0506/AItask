@@ -258,7 +258,19 @@ export interface AppState {
 
   checkAuthStatus: () => Promise<void>;
   loginWithPassword: (identifier: string, password: string) => Promise<boolean>;
-  requestWeComOAuthUrl: () => Promise<{ ok: true; url: string; callbackUrl: string } | { ok: false; error: string }>;
+  requestWeComOAuthUrl: () => Promise<
+    { ok: true; url: string; embedUrl: string; callbackUrl: string; pollToken: string } | { ok: false; error: string }
+  >;
+  completeWeComCallbackCode: (
+    code: string,
+    state: string
+  ) => Promise<{ ok: true; exchangeCode: string; userName: string } | { ok: false; error: string }>;
+  pollWeComOAuthResult: (pollToken: string) => Promise<
+    | { status: 'pending' }
+    | { status: 'success'; exchangeCode: string; userName: string }
+    | { status: 'error'; code: string; error: string }
+    | { status: 'expired' }
+  >;
   completeWeComOAuthExchange: (exchangeCode: string) => Promise<boolean>;
   logout: () => Promise<void>;
   handleUnauthorized: (message?: string) => void;
@@ -785,10 +797,43 @@ export const useAppStore = create<AppState>()((set, get) => {
       try {
         const openerOrigin = typeof window !== 'undefined' ? window.location.origin : '';
         const query = openerOrigin ? `?openerOrigin=${encodeURIComponent(openerOrigin)}` : '';
-        const res = await apiRequest<{ url: string; callbackUrl: string }>(`/auth/wecom/url${query}`);
-        return { ok: true, url: res.url, callbackUrl: res.callbackUrl };
+        const res = await apiRequest<{ url: string; embedUrl: string; callbackUrl: string; pollToken: string }>(
+          `/auth/wecom/url${query}`
+        );
+        return {
+          ok: true,
+          url: res.url,
+          embedUrl: res.embedUrl || res.url,
+          callbackUrl: res.callbackUrl,
+          pollToken: res.pollToken,
+        };
       } catch (err) {
         return { ok: false, error: errText(err) };
+      }
+    },
+
+    completeWeComCallbackCode: async (code, state) => {
+      try {
+        const res = await apiRequest<{ ok: true; exchangeCode: string; userName: string }>('/auth/wecom/complete', {
+          method: 'POST',
+          body: { code, state },
+        });
+        return { ok: true, exchangeCode: res.exchangeCode, userName: res.userName };
+      } catch (err) {
+        return { ok: false, error: errText(err) };
+      }
+    },
+
+    pollWeComOAuthResult: async (pollToken) => {
+      try {
+        return await apiRequest<
+          | { status: 'pending' }
+          | { status: 'success'; exchangeCode: string; userName: string }
+          | { status: 'error'; code: string; error: string }
+          | { status: 'expired' }
+        >(`/auth/wecom/poll?pollToken=${encodeURIComponent(pollToken)}`);
+      } catch {
+        return { status: 'pending' };
       }
     },
 
