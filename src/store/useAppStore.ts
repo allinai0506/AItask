@@ -2403,7 +2403,7 @@ export const useAppStore = create<AppState>()((set, get) => {
     try {
       const res = await apiRequest<DemoPackDeployResult>('/admin/deploy-demo-pack', {
         method: 'POST',
-        body: JSON.stringify({ packId }),
+        body: { packId },
       });
       set({
         dashboardIncludeDemo: false,

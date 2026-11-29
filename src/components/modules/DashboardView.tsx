@@ -504,6 +504,12 @@ export function DashboardView() {
     void loadActiveDashboard();
   }, [loadActiveDashboard, currentUserId, workItems.length, projects.length, approvals.length, lastDemoPackDeploy?.deployedAt]);
 
+  useEffect(() => {
+    if (lastDemoPackDeploy?.deployedAt && canViewEnterprise) {
+      setTab('strategic');
+    }
+  }, [lastDemoPackDeploy?.deployedAt, canViewEnterprise]);
+
   const personalReport = personalSummaries[currentUserId];
 
   const generateScopeReport = async (scope: 'department' | 'enterprise', departmentId?: string) => {
@@ -513,14 +519,14 @@ export function DashboardView() {
     try {
       const report = await apiRequest<ScopeSummaryReport>('/analytics/scope-report', {
         method: 'POST',
-        body: JSON.stringify({
+        body: {
           scope,
           departmentId: scope === 'department' ? departmentId : undefined,
           includeDemo,
           period,
           startDate: period === 'custom' ? customStart : undefined,
           endDate: period === 'custom' ? customEnd : undefined,
-        }),
+        },
       });
       setScopeReports((prev) => ({ ...prev, [key]: report }));
       showToast(`已生成${scope === 'enterprise' ? '企业战略' : '部门运营'} AI 总结报告`, 'success');
@@ -816,7 +822,11 @@ export function DashboardView() {
           deployingDemoPack={deployingDemoPack}
           activePackId={lastDemoPackDeploy?.packId}
           onDeployDemoPack={(packId) => {
-            void deployDemoPack(packId);
+            void deployDemoPack(packId).then((res) => {
+              if (res && canViewEnterprise) {
+                setTab('strategic');
+              }
+            });
           }}
         />
       )}
