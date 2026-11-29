@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   CheckCircle2,
+  Eye,
   FlaskConical,
   GitBranch,
   Layers,
@@ -11,6 +12,7 @@ import {
   Plug,
   Plus,
   RefreshCw,
+  RotateCcw,
   Save,
   Send,
   Server,
@@ -24,6 +26,7 @@ import { useAppStore } from '../../store/useAppStore';
 import {
   ConnectorProtocol,
   ConsistencyCheckReport,
+  FieldMapping,
   TransactionRecord,
   WORKFLOW_NODE_TYPES,
   WorkflowDefinition,
@@ -33,7 +36,7 @@ import {
   WorkflowNodeType,
 } from '../../types/domain';
 import { BridgeAndStoragePanel } from './BridgeAndStoragePanel';
-import { ConnectorOption, WorkflowCanvas } from './WorkflowCanvas';
+import { ConnectorOption, WorkflowCanvas, WorkflowRunTraceOverlay } from './WorkflowCanvas';
 
 interface ConnectorDiagnostic {
   id: string;
@@ -128,8 +131,10 @@ export function IntegrationsView() {
   const [reconcilingTxId, setReconcilingTxId] = useState<string | null>(null);
   const [txNotice, setTxNotice] = useState<string | null>(null);
   const [sandboxRuns, setSandboxRuns] = useState<SandboxWorkflowRun[]>([]);
+  const [selectedTraceRunId, setSelectedTraceRunId] = useState<string | null>(null);
 
   const canManageWorkflow = permissions.includes('workflow:manage');
+  const canManageConnector = permissions.includes('connector:manage');
 
   // Always load least-privilege enterprise system directory when full connector list is restricted by RBAC
   useEffect(() => {
@@ -270,6 +275,126 @@ export function IntegrationsView() {
     warnings: string[];
     appliedRuleCount: number;
   } | null>(null);
+  const [mappingDrafts, setMappingDrafts] = useState<FieldMapping[]>([]);
+  const [enumMapTexts, setEnumMapTexts] = useState<Record<number, string>>({});
+  const [mappingDirty, setMappingDirty] = useState(false);
+  const [mappingSaving, setMappingSaving] = useState(false);
+
+  const syncMappingDraftsFromSource = (source?: typeof selectedSource) => {
+    const list = source?.fieldMappings ? structuredClone(source.fieldMappings) : [];
+    setMappingDrafts(list);
+    const nextTexts: Record<number, string> = {};
+    list.forEach((m, i) => {
+      nextTexts[i] = m.enumMap ? JSON.stringify(m.enumMap) : '';
+    });
+    setEnumMapTexts(nextTexts);
+    setMappingDirty(false);
+  };
+
+  useEffect(() => {
+    syncMappingDraftsFromSource(selectedSource);
+    setMappingResult(null);
+  }, [selectedSource?.id, selectedSource?.fieldMappings]);
+
+  const handleUpdateMappingRow = (idx: number, patch: Partial<FieldMapping>) => {
+    setMappingDrafts((prev) => prev.map((m, i) => (i === idx ? { ...m, ...patch } : m)));
+    setMappingDirty(true);
+  };
+
+  const handleAddMappingRow = () => {
+    const nextIdx = mappingDrafts.length;
+    setMappingDrafts((prev) => [
+      ...prev,
+      {
+        externalField: '',
+        externalType: 'string',
+        internalField: 'title',
+        targetType: 'string',
+        required: false,
+        defaultValue: '',
+        transformRule: '直接映射',
+        onError: 'skip',
+      },
+    ]);
+    setEnumMapTexts((prev) => ({ ...prev, [nextIdx]: '' }));
+    setMappingDirty(true);
+  };
+
+  const handleRemoveMappingRow = (idx: number) => {
+    const nextList = mappingDrafts.filter((_, i) => i !== idx);
+    setMappingDrafts(nextList);
+    const nextTexts: Record<number, string> = {};
+    nextList.forEach((m, i) => {
+      nextTexts[i] = m.enumMap ? JSON.stringify(m.enumMap) : '';
+    });
+    setEnumMapTexts(nextTexts);
+    setMappingDirty(true);
+  };
+
+  const buildValidatedMappingDrafts = (): FieldMapping[] | null => {
+    const result: FieldMapping[] = [];
+    for (let i = 0; i < mappingDrafts.length; i += 1) {
+      const m = mappingDrafts[i];
+      if (!m.externalField.trim() || !m.internalField.trim()) {
+        showToast(`第 ${i + 1} 条映射规则缺少「源字段路径」或「目标内部字段」`, 'warning');
+        return null;
+      }
+      const rawEnum = (enumMapTexts[i] ?? '').trim();
+      let parsedEnum: Record<string, string> | undefined;
+      if (rawEnum) {
+        try {
+          const obj = JSON.parse(rawEnum);
+          if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+            showToast(`第 ${i + 1} 条映射规则的枚举映射必须是 JSON 对象（如 {"1":"P0"}）`, 'warning');
+            return null;
+          }
+          parsedEnum = Object.fromEntries(
+            Object.entries(obj as Record<string, unknown>).map(([k, v]) => [String(k), String(v)])
+          );
+        } catch {
+          showToast(`第 ${i + 1} 条映射规则的枚举映射 JSON 语法错误`, 'warning');
+          return null;
+        }
+      }
+      const validTargetTypes: Array<NonNullable<FieldMapping['targetType']>> = [
+        'string',
+        'number',
+        'boolean',
+        'date',
+        'array',
+      ];
+      const targetType: NonNullable<FieldMapping['targetType']> = validTargetTypes.includes(
+        m.targetType as NonNullable<FieldMapping['targetType']>
+      )
+        ? (m.targetType as NonNullable<FieldMapping['targetType']>)
+        : 'string';
+      result.push({
+        ...m,
+        externalField: m.externalField.trim(),
+        internalField: m.internalField.trim(),
+        externalType: m.externalType || targetType,
+        targetType,
+        defaultValue: m.defaultValue?.trim() || undefined,
+        transformRule: m.transformRule?.trim() || '直接映射',
+        enumMap: parsedEnum,
+        onError: m.onError || 'skip',
+      });
+    }
+    return result;
+  };
+
+  const handleSaveMappingRules = async () => {
+    if (!selectedSource) return;
+    const validated = buildValidatedMappingDrafts();
+    if (!validated) return;
+    setMappingSaving(true);
+    try {
+      await updateConnectorConfig(selectedSource.id, { fieldMappings: validated });
+      setMappingDirty(false);
+    } finally {
+      setMappingSaving(false);
+    }
+  };
 
   // Low-Code Workflow Designer State
   const [selectedWfId, setSelectedWfId] = useState(workflows[0]?.id || '');
@@ -296,6 +421,29 @@ export function IntegrationsView() {
   );
 
   const currentWf = editingWf || activeWf;
+
+  const activeRunTrace: WorkflowRunTraceOverlay | null = useMemo(() => {
+    if (!selectedTraceRunId || !currentWf) return null;
+    const sbx = sandboxRuns.find((r) => r.id === selectedTraceRunId);
+    if (sbx && (sbx.workflowId === currentWf.id || (!currentWf.id && sbx.workflowId === 'draft'))) {
+      return {
+        runId: sbx.id,
+        status: sbx.status,
+        isSandbox: true,
+        nodeLogs: sbx.nodeLogs,
+      };
+    }
+    const realRun = workflowRuns.find((r) => r.id === selectedTraceRunId);
+    if (realRun && realRun.workflowId === currentWf.id) {
+      return {
+        runId: realRun.id,
+        status: realRun.status,
+        isSandbox: false,
+        nodeLogs: realRun.nodeLogs,
+      };
+    }
+    return null;
+  }, [selectedTraceRunId, currentWf, sandboxRuns, workflowRuns]);
 
   const ensureEditCopy = (): WorkflowDefinition | null => {
     if (!currentWf) return null;
@@ -414,9 +562,11 @@ export function IntegrationsView() {
 
   const handleRunMappingTest = async () => {
     if (!selectedSource) return;
+    const validatedRules = buildValidatedMappingDrafts();
+    if (!validatedRules) return;
     try {
       const parsed = JSON.parse(samplePayload) as Record<string, unknown>;
-      const res = await testConnectorMapping(selectedSource.id, parsed);
+      const res = await testConnectorMapping(selectedSource.id, parsed, validatedRules);
       if (res) setMappingResult(res);
     } catch {
       setMappingResult({
@@ -561,10 +711,11 @@ export function IntegrationsView() {
         ...result,
       };
       setSandboxRuns((prev) => [run, ...prev.slice(0, 9)]);
+      setSelectedTraceRunId(run.id);
       showToast(
         run.status === '沙箱等待审批'
-          ? `前端沙箱演练 (${run.id}) 已挂起在人工审批节点，可在右侧交互模拟批准/驳回`
-          : `前端沙箱演练 (${run.id}) 完整跑通（模拟外部回执，未真实调用外部系统）`,
+          ? `前端沙箱演练 (${run.id}) 已挂起在人工审批节点，画布已高亮运行轨迹`
+          : `前端沙箱演练 (${run.id}) 完整跑通，画布已高亮运行轨迹（模拟外部回执，未真实调用外部系统）`,
         'info'
       );
     } catch {
@@ -1083,6 +1234,8 @@ export function IntegrationsView() {
                   workflow={currentWf}
                   connectors={connectorOptions}
                   onChange={(nextWf) => setEditingWf(nextWf)}
+                  activeRunTrace={activeRunTrace}
+                  onClearTrace={() => setSelectedTraceRunId(null)}
                 />
               ) : (
                 <>
@@ -1408,10 +1561,11 @@ export function IntegrationsView() {
                 <button
                   type="button"
                   disabled={!currentWf?.id || currentWf.status === '已暂停'}
-                  onClick={() => {
+                  onClick={async () => {
                     if (!currentWf?.id) return;
                     try {
-                      void runWorkflow(currentWf.id, JSON.parse(wfTestPayload), false);
+                      const run = await runWorkflow(currentWf.id, JSON.parse(wfTestPayload), false);
+                      if (run) setSelectedTraceRunId(run.id);
                     } catch {
                       showToast('测试报文 JSON 格式非法，请检查语法', 'warning');
                     }
@@ -1432,10 +1586,11 @@ export function IntegrationsView() {
                 <button
                   type="button"
                   disabled={!currentWf?.id || currentWf.status === '已暂停'}
-                  onClick={() => {
+                  onClick={async () => {
                     if (!currentWf?.id) return;
                     try {
-                      void runWorkflow(currentWf.id, JSON.parse(wfTestPayload), true);
+                      const run = await runWorkflow(currentWf.id, JSON.parse(wfTestPayload), true);
+                      if (run) setSelectedTraceRunId(run.id);
                     } catch {
                       showToast('测试报文 JSON 格式非法，请检查语法', 'warning');
                     }
@@ -1462,10 +1617,14 @@ export function IntegrationsView() {
                 </div>
               ) : (
                 <div className="space-y-2.5 max-h-[340px] overflow-y-auto">
-                  {sandboxRuns.map((sr) => (
+                  {sandboxRuns.map((sr) => {
+                    const isTraced = selectedTraceRunId === sr.id;
+                    return (
                     <div
                       key={sr.id}
-                      className="bg-blue-50/50 border border-blue-200/80 rounded-md p-3 text-[13px] space-y-1.5"
+                      className={`border rounded-md p-3 text-[13px] space-y-1.5 transition-colors ${
+                        isTraced ? 'bg-blue-50 border-blue-600 ring-1 ring-blue-200' : 'bg-blue-50/50 border-blue-200/80'
+                      }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2 tabular-nums">
                         <div className="flex items-center gap-2">
@@ -1475,17 +1634,34 @@ export function IntegrationsView() {
                           </span>
                           <span className="text-slate-600">{sr.workflowName}</span>
                         </div>
-                        <span
-                          className={
-                            sr.status === '沙箱演练通过'
-                              ? 'text-emerald-700 font-semibold'
-                              : sr.status === '沙箱等待审批'
-                                ? 'text-blue-700 font-semibold'
-                                : 'text-red-600 font-semibold'
-                          }
-                        >
-                          {sr.status} ({sr.durationMs}ms)
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDesignerViewMode('canvas');
+                              setSelectedTraceRunId(isTraced ? null : sr.id);
+                            }}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[12px] font-medium transition-colors ${
+                              isTraced
+                                ? 'bg-blue-700 text-white'
+                                : 'bg-white text-blue-700 border border-blue-200 hover:bg-blue-50'
+                            }`}
+                          >
+                            <Eye className="w-3 h-3" />
+                            <span>{isTraced ? '画布高亮中' : '画布高亮'}</span>
+                          </button>
+                          <span
+                            className={
+                              sr.status === '沙箱演练通过'
+                                ? 'text-emerald-700 font-semibold'
+                                : sr.status === '沙箱等待审批'
+                                  ? 'text-blue-700 font-semibold'
+                                  : 'text-red-600 font-semibold'
+                            }
+                          >
+                            {sr.status} ({sr.durationMs}ms)
+                          </span>
+                        </div>
                       </div>
                       <div className="text-[13px] text-slate-700 leading-relaxed">
                         {sr.nodeLogs.map((nl) => `${nl.nodeLabel}[${nl.status}]`).join(' → ')}
@@ -1509,25 +1685,55 @@ export function IntegrationsView() {
                         </div>
                       )}
                     </div>
-                  ))}
+                    );
+                  })}
 
-                  {workflowRuns.map((r) => (
-                    <div key={r.id} className="bg-slate-50/90 rounded-md p-3 text-[13px] space-y-1.5">
-                      <div className="flex items-center justify-between tabular-nums">
+                  {workflowRuns.map((r) => {
+                    const isTraced = selectedTraceRunId === r.id;
+                    const matchesCurrentWf = currentWf?.id === r.workflowId;
+                    return (
+                    <div
+                      key={r.id}
+                      className={`rounded-md p-3 text-[13px] space-y-1.5 border transition-colors ${
+                        isTraced ? 'bg-blue-50/70 border-blue-600 ring-1 ring-blue-200' : 'bg-slate-50/90 border-transparent'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 tabular-nums">
                         <span className="font-semibold text-slate-800">{r.id}</span>
-                        <span
-                          className={
-                            r.status === '成功'
-                              ? 'text-emerald-700 font-semibold'
-                              : r.status === '等待审批'
-                                ? 'text-blue-700 font-semibold'
-                                : r.status === '已补偿'
-                                  ? 'text-amber-700 font-semibold'
-                                  : 'text-red-600 font-semibold'
-                          }
-                        >
-                          {r.status} ({r.durationMs}ms)
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!matchesCurrentWf) {
+                                setSelectedWfId(r.workflowId);
+                                setEditingWf(null);
+                              }
+                              setDesignerViewMode('canvas');
+                              setSelectedTraceRunId(isTraced ? null : r.id);
+                            }}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[12px] font-medium transition-colors ${
+                              isTraced
+                                ? 'bg-blue-700 text-white'
+                                : 'bg-white text-slate-700 border border-slate-200 hover:border-blue-300 hover:text-blue-700'
+                            }`}
+                          >
+                            <Eye className="w-3 h-3" />
+                            <span>{isTraced ? '画布高亮中' : '画布高亮'}</span>
+                          </button>
+                          <span
+                            className={
+                              r.status === '成功'
+                                ? 'text-emerald-700 font-semibold'
+                                : r.status === '等待审批'
+                                  ? 'text-blue-700 font-semibold'
+                                  : r.status === '已补偿'
+                                    ? 'text-amber-700 font-semibold'
+                                    : 'text-red-600 font-semibold'
+                            }
+                          >
+                            {r.status} ({r.durationMs}ms)
+                          </span>
+                        </div>
                       </div>
                       <div className="text-[13px] text-slate-600 leading-relaxed">
                         {r.nodeLogs.map((nl) => `${nl.nodeLabel}[${nl.status}]`).join(' → ')}
@@ -1546,14 +1752,20 @@ export function IntegrationsView() {
                         <div className="flex items-center gap-2 pt-1">
                           <button
                             type="button"
-                            onClick={() => void decideWorkflowApproval(r.id, true, '控制台复核批准继续执行')}
+                            onClick={async () => {
+                              const updated = await decideWorkflowApproval(r.id, true, '控制台复核批准继续执行');
+                              if (updated) setSelectedTraceRunId(updated.id);
+                            }}
                             className="inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" /> 批准并继续
                           </button>
                           <button
                             type="button"
-                            onClick={() => void decideWorkflowApproval(r.id, false, '控制台人工复核驳回')}
+                            onClick={async () => {
+                              const updated = await decideWorkflowApproval(r.id, false, '控制台人工复核驳回');
+                              if (updated) setSelectedTraceRunId(updated.id);
+                            }}
                             className="inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-md transition-colors"
                           >
                             <XCircle className="w-3.5 h-3.5" /> 驳回
@@ -1561,7 +1773,8 @@ export function IntegrationsView() {
                         </div>
                       )}
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -1574,50 +1787,177 @@ export function IntegrationsView() {
         <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-semibold text-slate-900">数据映射与转换引擎测试台</h2>
+              <h2 className="text-base font-semibold text-slate-900">数据映射与转换引擎测试台（可在线增删改并持久化落库）</h2>
               <p className="text-[13px] text-slate-500 mt-0.5">
-                支持源字段路径提取、类型转换、默认值、必填校验、枚举映射与异常处理，并可一键以真实 Webhook 写入收件箱
+                支持源字段路径提取、类型转换、默认值、必填校验、枚举映射与异常处理；修改草稿即可直接测试，保存后落盘 SQLite 并生效于 Webhook 与工作流
               </p>
             </div>
-            <select
-              value={selectedSource.id}
-              onChange={(e) => setSelectedSourceId(e.target.value)}
-              className="text-[13px] border border-slate-300 rounded-md px-3 py-2 bg-white font-medium"
-            >
-              {sources.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name} ({s.fieldMappings.length} 条规则)
-                </option>
-              ))}
-            </select>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={selectedSource.id}
+                onChange={(e) => setSelectedSourceId(e.target.value)}
+                className="text-[13px] border border-slate-300 rounded-md px-3 py-2 bg-white font-medium"
+              >
+                {sources.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.fieldMappings.length} 条规则)
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={handleAddMappingRow}
+                className="inline-flex items-center gap-1 px-3 py-2 text-[13px] font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-md transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" /> 新增映射规则
+              </button>
+              {mappingDirty && (
+                <button
+                  type="button"
+                  onClick={() => syncMappingDraftsFromSource(selectedSource)}
+                  className="inline-flex items-center gap-1 px-3 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" /> 还原
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={!mappingDirty || !canManageConnector || mappingSaving}
+                onClick={() => void handleSaveMappingRules()}
+                title={!canManageConnector ? '当前角色缺少 connector:manage 权限，仅可在线试算' : '将字段映射规则持久化保存到数据库'}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 rounded-md transition-colors"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{mappingSaving ? '保存中...' : mappingDirty ? '保存映射规则 *' : '已同步数据库'}</span>
+              </button>
+            </div>
           </div>
+
+          {!canManageConnector && (
+            <div className="bg-amber-50 border border-amber-200 rounded-md px-3.5 py-2 text-[12px] text-amber-900">
+              当前角色无 <code>connector:manage</code> 权限，您仍可在下方增删改映射草稿并点击「执行映射校验」实时试算，但持久化落库需由集成管理员或企业高管保存。
+            </div>
+          )}
 
           <div className="overflow-x-auto rounded-md border border-slate-200">
             <table className="w-full text-[13px] text-left">
               <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
                 <tr>
-                  <th className="px-3.5 py-2.5 font-medium">源字段路径</th>
-                  <th className="px-3.5 py-2.5 font-medium">目标内部字段</th>
-                  <th className="px-3.5 py-2.5 font-medium">目标类型</th>
-                  <th className="px-3.5 py-2.5 font-medium">必填 / 默认值</th>
-                  <th className="px-3.5 py-2.5 font-medium">转换与枚举规则</th>
+                  <th className="px-2.5 py-2.5 font-medium">源字段路径 *</th>
+                  <th className="px-2.5 py-2.5 font-medium">目标内部字段 *</th>
+                  <th className="px-2.5 py-2.5 font-medium">目标类型</th>
+                  <th className="px-2.5 py-2.5 font-medium">必填</th>
+                  <th className="px-2.5 py-2.5 font-medium">默认值</th>
+                  <th className="px-2.5 py-2.5 font-medium">转换说明</th>
+                  <th className="px-2.5 py-2.5 font-medium">枚举映射 (JSON)</th>
+                  <th className="px-2.5 py-2.5 font-medium">异常策略</th>
+                  <th className="px-2.5 py-2.5 text-right font-medium">操作</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {selectedSource.fieldMappings.map((m, idx) => (
-                  <tr key={idx}>
-                    <td className="px-3.5 py-2.5 font-mono text-slate-800">{m.externalField}</td>
-                    <td className="px-3.5 py-2.5 font-mono text-blue-700">{m.internalField}</td>
-                    <td className="px-3.5 py-2.5 font-mono text-slate-500">{m.targetType || m.externalType}</td>
-                    <td className="px-3.5 py-2.5 text-slate-600">
-                      {m.required ? '必填' : '可选'} {m.defaultValue ? `/ 默认: ${m.defaultValue}` : ''}
-                    </td>
-                    <td className="px-3.5 py-2.5 text-slate-600">
-                      {m.transformRule}
-                      {m.enumMap ? <span className="font-mono ml-1">({JSON.stringify(m.enumMap)})</span> : ''}
+                {mappingDrafts.length === 0 ? (
+                  <tr>
+                    <td colSpan={9} className="px-4 py-6 text-center text-slate-500">
+                      当前连接器暂无字段映射规则，可点击上方「新增映射规则」添加。
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  mappingDrafts.map((m, idx) => (
+                    <tr key={idx} className="align-middle hover:bg-slate-50/60">
+                      <td className="px-2.5 py-2 min-w-[140px]">
+                        <input
+                          value={m.externalField}
+                          onChange={(e) => handleUpdateMappingRow(idx, { externalField: e.target.value })}
+                          placeholder="如 data.billNo"
+                          className="w-full font-mono text-[12px] px-2 py-1.5 border border-slate-300 rounded bg-white"
+                        />
+                      </td>
+                      <td className="px-2.5 py-2 min-w-[130px]">
+                        <input
+                          value={m.internalField}
+                          onChange={(e) => handleUpdateMappingRow(idx, { internalField: e.target.value })}
+                          placeholder="如 priority / title"
+                          className="w-full font-mono text-[12px] text-blue-700 px-2 py-1.5 border border-slate-300 rounded bg-white"
+                        />
+                      </td>
+                      <td className="px-2.5 py-2">
+                        <select
+                          value={m.targetType || 'string'}
+                          onChange={(e) =>
+                            handleUpdateMappingRow(idx, {
+                              targetType: e.target.value as FieldMapping['targetType'],
+                            })
+                          }
+                          className="font-mono text-[12px] px-2 py-1.5 border border-slate-300 rounded bg-white"
+                        >
+                          <option value="string">string</option>
+                          <option value="number">number</option>
+                          <option value="boolean">boolean</option>
+                          <option value="date">date</option>
+                          <option value="array">array</option>
+                        </select>
+                      </td>
+                      <td className="px-2.5 py-2 text-center">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(m.required)}
+                          onChange={(e) => handleUpdateMappingRow(idx, { required: e.target.checked })}
+                          aria-label={`第 ${idx + 1} 行必填`}
+                        />
+                      </td>
+                      <td className="px-2.5 py-2 min-w-[96px]">
+                        <input
+                          value={m.defaultValue || ''}
+                          onChange={(e) => handleUpdateMappingRow(idx, { defaultValue: e.target.value })}
+                          placeholder="留空不补默认"
+                          className="w-full text-[12px] px-2 py-1.5 border border-slate-300 rounded bg-white"
+                        />
+                      </td>
+                      <td className="px-2.5 py-2 min-w-[120px]">
+                        <input
+                          value={m.transformRule || ''}
+                          onChange={(e) => handleUpdateMappingRow(idx, { transformRule: e.target.value })}
+                          placeholder="转换规则说明"
+                          className="w-full text-[12px] px-2 py-1.5 border border-slate-300 rounded bg-white"
+                        />
+                      </td>
+                      <td className="px-2.5 py-2 min-w-[170px]">
+                        <input
+                          value={enumMapTexts[idx] ?? ''}
+                          onChange={(e) => {
+                            setEnumMapTexts((prev) => ({ ...prev, [idx]: e.target.value }));
+                            setMappingDirty(true);
+                          }}
+                          placeholder='{"1":"P0","2":"P1"}'
+                          className="w-full font-mono text-[12px] px-2 py-1.5 border border-slate-300 rounded bg-white"
+                        />
+                      </td>
+                      <td className="px-2.5 py-2">
+                        <select
+                          value={m.onError || 'skip'}
+                          onChange={(e) =>
+                            handleUpdateMappingRow(idx, { onError: e.target.value as FieldMapping['onError'] })
+                          }
+                          className="font-mono text-[12px] px-2 py-1.5 border border-slate-300 rounded bg-white"
+                        >
+                          <option value="skip">skip (跳过告警)</option>
+                          <option value="fail">fail (严格阻断)</option>
+                          <option value="default">default (使用默认)</option>
+                        </select>
+                      </td>
+                      <td className="px-2.5 py-2 text-right">
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveMappingRow(idx)}
+                          className="p-1 text-slate-400 hover:text-red-600 rounded"
+                          title="删除此映射规则"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>

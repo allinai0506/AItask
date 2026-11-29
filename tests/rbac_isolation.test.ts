@@ -617,4 +617,109 @@ describe('RBAC & Data-Permission Isolation (All 4 Roles × 12 Resources × Objec
     assert.ok(denials.some((d) => d.actorId === 'usr-zhou'), 'Audit must record cross-dept DEPT_LEAD denials');
     assert.ok(denials.some((d) => d.actorId === 'usr-zhao'), 'Audit must record INTEGRATION_ADMIN denials');
   });
+
+  it('7. Enforces RBAC, referential integrity, and persistence for Strategic Goals and User Profile maintenance', async () => {
+    const bootRes = await apiReq(baseUrl, 'GET', '/api/bootstrap', execToken);
+    assert.equal(bootRes.status, 200);
+    const org = bootRes.data.organization as {
+      strategicGoals: Array<{ id: string; title: string; targetMetric: string; ownerDeptId: string }>;
+    };
+    assert.ok(org.strategicGoals.length > 0);
+
+    // A. Strategic Goals: non-admin (MEMBER / DEPT_LEAD) -> 403
+    assert.equal(
+      (
+        await apiReq(baseUrl, 'PATCH', '/api/organization/strategic-goals', prodMemberToken, {
+          strategicGoals: org.strategicGoals,
+        })
+      ).status,
+      403
+    );
+    assert.equal(
+      (
+        await apiReq(baseUrl, 'PATCH', '/api/organization/strategic-goals', salesLeadToken, {
+          strategicGoals: org.strategicGoals,
+        })
+      ).status,
+      403
+    );
+
+    // Deleting a goal referenced by existing projects must be blocked with 409
+    const removeAllRes = await apiReq(baseUrl, 'PATCH', '/api/organization/strategic-goals', execToken, {
+      strategicGoals: [
+        { id: 'sg-new-only', title: '仅新增目标', quarter: '2026 Q4', targetMetric: '效率 +15%', ownerDeptId: 'dept-prod' },
+      ],
+    });
+    assert.equal(removeAllRes.status, 409, 'Deleting project-referenced strategic goals must return 409');
+
+    // EXECUTIVE adding a new goal alongside existing goals -> 200 and persists
+    const appendedGoals = [
+      ...org.strategicGoals,
+      { id: 'sg-p1-added', title: 'AI 交付闭环提效专项', quarter: '2026 Q4', targetMetric: '按期率 >= 95%', ownerDeptId: 'dept-prod' },
+    ];
+    const saveGoalsRes = await apiReq(baseUrl, 'PATCH', '/api/organization/strategic-goals', execToken, {
+      strategicGoals: appendedGoals,
+    });
+    assert.equal(saveGoalsRes.status, 200);
+    const reloadedBoot = await apiReq(baseUrl, 'GET', '/api/bootstrap', execToken);
+    const reloadedOrg = reloadedBoot.data.organization as {
+      strategicGoals: Array<{ id: string; title: string }>;
+    };
+    assert.ok(
+      reloadedOrg.strategicGoals.some((g) => g.id === 'sg-p1-added' && g.title === 'AI 交付闭环提效专项'),
+      'Updated strategic goals must persist in SQLite'
+    );
+
+    // B. User Skills & Capacity Profile: MEMBER -> 403, cross-dept DEPT_LEAD -> 403
+    assert.equal(
+      (
+        await apiReq(baseUrl, 'PATCH', '/api/users/usr-he/profile', prodMemberToken, {
+          skills: ['越权自改'],
+          availableHoursPerWeek: 40,
+        })
+      ).status,
+      403
+    );
+    assert.equal(
+      (
+        await apiReq(baseUrl, 'PATCH', '/api/users/usr-he/profile', salesLeadToken, {
+          skills: ['跨部门越权修改'],
+          availableHoursPerWeek: 32,
+        })
+      ).status,
+      403
+    );
+
+    // Invalid capacity range -> 400
+    assert.equal(
+      (
+        await apiReq(baseUrl, 'PATCH', '/api/users/usr-tang/profile', salesLeadToken, {
+          weeklyCapacityPoints: 999,
+        })
+      ).status,
+      400
+    );
+
+    // Own-dept DEPT_LEAD (usr-zhou, dept-sales) updating subordinate usr-tang -> 200 & persisted
+    const updateProfileRes = await apiReq(baseUrl, 'PATCH', '/api/users/usr-tang/profile', salesLeadToken, {
+      title: '高级大客户交付经理',
+      skills: ['大客户方案', '招投标', '合同评审'],
+      responsibilities: ['华东区重点商机推进', '客户验收签收'],
+      weeklyCapacityPoints: 14,
+      availableHoursPerWeek: 40,
+    });
+    assert.equal(updateProfileRes.status, 200);
+    const updatedUser = updateProfileRes.data.user as {
+      id: string;
+      title: string;
+      skills: string[];
+      weeklyCapacityPoints: number;
+      availableHoursPerWeek: number;
+    };
+    assert.equal(updatedUser.title, '高级大客户交付经理');
+    assert.deepEqual(updatedUser.skills, ['大客户方案', '招投标', '合同评审']);
+    assert.equal(updatedUser.weeklyCapacityPoints, 14);
+    assert.equal(updatedUser.availableHoursPerWeek, 40);
+  });
 });
+

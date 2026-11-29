@@ -1,7 +1,7 @@
-import { Building2, FileText, Link2, Pencil, Plus, ShieldCheck, Trash2, UserPlus, Users, X } from 'lucide-react';
+import { Building2, FileText, Link2, Pencil, Plus, Save, ShieldCheck, Target, Trash2, UserPlus, Users, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { EligibleProjectMember, useAppStore } from '../../store/useAppStore';
-import { ProjectMemberRole, Role, RoleDataScope } from '../../types/domain';
+import { Organization, ProjectMemberRole, Role, RoleDataScope, User } from '../../types/domain';
 import { getUserWorkload } from '../../utils/metrics';
 import { DirectorySyncAndSsoPanel } from './DirectorySyncAndSsoPanel';
 
@@ -71,6 +71,8 @@ export function OrganizationView() {
     updateCustomRole,
     deleteCustomRole,
     assignUserRole,
+    updateStrategicGoals,
+    updateUserProfile,
     fetchProjectEligibleMembers,
     addProjectMember,
     removeProjectMember,
@@ -95,6 +97,96 @@ export function OrganizationView() {
   const [selectedProjectRole, setSelectedProjectRole] = useState<ProjectMemberRole>('project_editor');
 
   const canManageOrg = permissions.includes('org:manage');
+  const myDeptId = users.find((u) => u.id === currentUserId)?.departmentId;
+
+  // Strategic Goals inline editing state
+  const [goalEditing, setGoalEditing] = useState(false);
+  const [goalDrafts, setGoalDrafts] = useState<Organization['strategicGoals']>(organization.strategicGoals || []);
+
+  useEffect(() => {
+    if (!goalEditing) {
+      setGoalDrafts(organization.strategicGoals || []);
+    }
+  }, [organization.strategicGoals, goalEditing]);
+
+  // User Skills / Capacity Profile Modal state
+  const [editingProfileUser, setEditingProfileUser] = useState<User | null>(null);
+  const [profileTitle, setProfileTitle] = useState('');
+  const [profileSkillsText, setProfileSkillsText] = useState('');
+  const [profileRespText, setProfileRespText] = useState('');
+  const [profileWeeklyPoints, setProfileWeeklyPoints] = useState(10);
+  const [profileAvailableHours, setProfileAvailableHours] = useState(36);
+
+  const canEditUserProfile = (target: User) => {
+    if (canManageOrg || currentRole?.dataScope === 'enterprise' || currentRole?.code === 'EXECUTIVE') return true;
+    if (
+      (currentRole?.code === 'DEPT_LEAD' || currentRole?.dataScope === 'department') &&
+      myDeptId &&
+      target.departmentId === myDeptId
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const openEditProfileModal = (u: User) => {
+    setEditingProfileUser(u);
+    setProfileTitle(u.title || '');
+    setProfileSkillsText((u.skills || []).join('、'));
+    setProfileRespText((u.responsibilities || []).join('、'));
+    setProfileWeeklyPoints(u.weeklyCapacityPoints || 10);
+    setProfileAvailableHours(u.availableHoursPerWeek ?? 36);
+  };
+
+  const handleSaveUserProfile = async () => {
+    if (!editingProfileUser) return;
+    const skills = profileSkillsText
+      .split(/[,，、;\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const responsibilities = profileRespText
+      .split(/[,，、;\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const ok = await updateUserProfile(editingProfileUser.id, {
+      title: profileTitle.trim(),
+      skills,
+      responsibilities,
+      weeklyCapacityPoints: Number(profileWeeklyPoints),
+      availableHoursPerWeek: Number(profileAvailableHours),
+    });
+    if (ok) setEditingProfileUser(null);
+  };
+
+  const handleAddGoalDraft = () => {
+    setGoalEditing(true);
+    setGoalDrafts((prev) => [
+      ...prev,
+      {
+        id: `sg-${Date.now().toString().slice(-5)}`,
+        title: '',
+        quarter: '2026 Q4',
+        targetMetric: '',
+        ownerDeptId: departments[0]?.id || '',
+      },
+    ]);
+  };
+
+  const handleSaveGoals = async () => {
+    const cleaned = goalDrafts.map((g) => ({
+      ...g,
+      id: g.id.trim(),
+      title: g.title.trim(),
+      quarter: (g.quarter || '2026 Q4').trim(),
+      targetMetric: g.targetMetric.trim(),
+      ownerDeptId: g.ownerDeptId.trim(),
+    }));
+    if (cleaned.length === 0 || cleaned.some((g) => !g.title || !g.quarter || !g.targetMetric || !g.ownerDeptId)) {
+      return;
+    }
+    const ok = await updateStrategicGoals(cleaned);
+    if (ok) setGoalEditing(false);
+  };
 
   const activeProject = projects.find((p) => p.id === selectedProjectId) || projects[0];
   const currentProjectMembers = useMemo(
@@ -238,6 +330,177 @@ export function OrganizationView() {
 
       {tab === 'org' && (
         <div className="space-y-4">
+          {/* Enterprise Strategic Goals Maintenance */}
+          <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900 flex items-center gap-1.5 tabular-nums">
+                  <Target className="w-4 h-4 text-blue-700" />
+                  <span>企业年度战略目标 ({organization.strategicGoals.length})</span>
+                </h2>
+                <p className="text-[13px] text-slate-500 mt-0.5">
+                  新建项目与企业战略看板将实时对齐此处维护的战略目标；已被项目引用的战略目标受外键保护不可直接删除
+                </p>
+              </div>
+              {canManageOrg && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {!goalEditing ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGoalDrafts(structuredClone(organization.strategicGoals || []));
+                        setGoalEditing(true);
+                      }}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-md"
+                    >
+                      <Pencil className="w-3.5 h-3.5" /> 维护战略目标
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleAddGoalDraft}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-md"
+                      >
+                        <Plus className="w-3.5 h-3.5" /> 新增目标
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setGoalDrafts(organization.strategicGoals || []);
+                          setGoalEditing(false);
+                        }}
+                        className="px-3 py-1.5 text-[13px] text-slate-600 border border-slate-200 bg-white hover:bg-slate-50 rounded-md"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        disabled={
+                          busyAction === 'org:strategic-goals' ||
+                          goalDrafts.length === 0 ||
+                          goalDrafts.some((g) => !g.title.trim() || !g.targetMetric.trim() || !g.ownerDeptId)
+                        }
+                        onClick={() => void handleSaveGoals()}
+                        className="inline-flex items-center gap-1 px-3.5 py-1.5 text-[13px] font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 rounded-md"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        <span>{busyAction === 'org:strategic-goals' ? '保存中...' : '保存战略目标'}</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {goalEditing ? (
+              <div className="space-y-2.5">
+                {goalDrafts.map((g, idx) => {
+                  const linkedCount = projects.filter((p) => p.strategicGoalId === g.id).length;
+                  return (
+                    <div
+                      key={g.id}
+                      className="grid grid-cols-1 md:grid-cols-12 gap-2 items-center bg-slate-50/90 border border-slate-200 rounded-md p-3 text-[13px]"
+                    >
+                      <div className="md:col-span-4">
+                        <input
+                          value={g.title}
+                          onChange={(e) =>
+                            setGoalDrafts((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, title: e.target.value } : item))
+                            )
+                          }
+                          placeholder="战略目标标题 *"
+                          className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                        />
+                      </div>
+                      <div className="md:col-span-2">
+                        <input
+                          value={g.quarter}
+                          onChange={(e) =>
+                            setGoalDrafts((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, quarter: e.target.value } : item))
+                            )
+                          }
+                          placeholder="周期 如 2026 Q4 *"
+                          className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white tabular-nums"
+                        />
+                      </div>
+                      <div className="md:col-span-3">
+                        <input
+                          value={g.targetMetric}
+                          onChange={(e) =>
+                            setGoalDrafts((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, targetMetric: e.target.value } : item))
+                            )
+                          }
+                          placeholder="量化指标（如 交付周期 -25%）*"
+                          className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                        />
+                      </div>
+                      <div className="md:col-span-2">
+                        <select
+                          value={g.ownerDeptId}
+                          onChange={(e) =>
+                            setGoalDrafts((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, ownerDeptId: e.target.value } : item))
+                            )
+                          }
+                          className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                        >
+                          <option value="">-- 牵头部门 --</option>
+                          {departments.map((d) => (
+                            <option key={d.id} value={d.id}>
+                              {d.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="md:col-span-1 flex items-center justify-end gap-1.5">
+                        {linkedCount > 0 ? (
+                          <span
+                            className="text-[11px] text-slate-500 whitespace-nowrap tabular-nums"
+                            title={`已有 ${linkedCount} 个项目关联此目标，不可删除`}
+                          >
+                            {linkedCount}项目
+                          </span>
+                        ) : (
+                          goalDrafts.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => setGoalDrafts((prev) => prev.filter((_, i) => i !== idx))}
+                              className="p-1 text-slate-400 hover:text-red-600 rounded"
+                              title="删除该战略目标"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-[13px]">
+                {organization.strategicGoals.map((g) => {
+                  const dept = departments.find((d) => d.id === g.ownerDeptId);
+                  const linkedCount = projects.filter((p) => p.strategicGoalId === g.id).length;
+                  return (
+                    <div key={g.id} className="bg-slate-50/80 border border-slate-200/80 rounded-md p-3.5 space-y-1.5">
+                      <div className="font-semibold text-slate-900">{g.title}</div>
+                      <div className="text-blue-700 font-medium">目标指标：{g.targetMetric}</div>
+                      <div className="flex items-center justify-between text-[12px] text-slate-500 pt-1 border-t border-slate-200/60 tabular-nums">
+                        <span>牵头：{dept?.name || g.ownerDeptId}</span>
+                        <span>关联 {linkedCount} 个项目</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
             {departments.map((d) => {
               const mgr = users.find((u) => u.id === d.managerId);
@@ -275,8 +538,10 @@ export function OrganizationView() {
                     <th className="py-2.5">成员 / 岗位</th>
                     <th className="py-2.5">部门 / 角色</th>
                     <th className="py-2.5">专业技能标签</th>
+                    <th className="py-2.5 text-right">周容量 / 工时</th>
                     <th className="py-2.5 text-right">按期率</th>
                     <th className="py-2.5 text-right">当前负载</th>
+                    <th className="py-2.5 text-right">能力维护</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -284,6 +549,7 @@ export function OrganizationView() {
                     const dept = departments.find((d) => d.id === u.departmentId);
                     const role = roles.find((r) => r.id === u.roleId);
                     const wl = getUserWorkload(u, workItems);
+                    const editable = canEditUserProfile(u);
                     return (
                       <tr
                         key={u.id}
@@ -317,6 +583,9 @@ export function OrganizationView() {
                         <td className="py-2.5 text-slate-600 max-w-sm">
                           {(u.skills || []).join(' · ') || '通用协同'}
                         </td>
+                        <td className="py-2.5 text-right tabular-nums text-slate-700 whitespace-nowrap">
+                          {u.weeklyCapacityPoints} 点 / {u.availableHoursPerWeek ?? 36}h
+                        </td>
                         <td className="py-2.5 text-right tabular-nums text-emerald-700 font-medium">
                           {wl.onTimeRate}%
                         </td>
@@ -324,6 +593,19 @@ export function OrganizationView() {
                           <span className={wl.loadPercent >= 100 ? 'text-red-600 font-semibold' : 'text-slate-700'}>
                             {wl.loadPercent}%
                           </span>
+                        </td>
+                        <td className="py-2.5 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                          {editable ? (
+                            <button
+                              type="button"
+                              onClick={() => openEditProfileModal(u)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded transition-colors"
+                            >
+                              <Pencil className="w-3 h-3" /> 技能/工时
+                            </button>
+                          ) : (
+                            <span className="text-[12px] text-slate-400">只读</span>
+                          )}
                         </td>
                       </tr>
                     );
@@ -809,6 +1091,112 @@ export function OrganizationView() {
                 className="px-4 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 rounded-md transition-colors"
               >
                 {editingRole ? '保存角色策略' : '创建自定义角色'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Edit User Skills & Capacity Modal */}
+      {editingProfileUser && (
+        <div className="fixed inset-0 z-50 bg-slate-950/40 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-lg w-full max-w-lg shadow-xl overflow-hidden flex flex-col">
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  维护成员能力画像：{editingProfileUser.name}
+                </h2>
+                <p className="text-[12px] text-slate-500 mt-0.5">
+                  修改技能标签与周工时后将立即落盘 SQLite，并实时影响「智能选人」算法评分与负载计算
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="关闭成员能力弹窗"
+                onClick={() => setEditingProfileUser(null)}
+                className="text-slate-500 hover:text-slate-800 p-1 rounded"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3.5 text-[13px]">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">岗位头衔 *</label>
+                <input
+                  value={profileTitle}
+                  onChange={(e) => setProfileTitle(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:border-blue-700 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  专业技能标签（用顿号「、」或逗号分隔）
+                </label>
+                <input
+                  value={profileSkillsText}
+                  onChange={(e) => setProfileSkillsText(e.target.value)}
+                  placeholder="例如：ERP 集成、用友 API、SQL、网关限流"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:border-blue-700 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">岗位职责关键词（顿号或逗号分隔）</label>
+                <input
+                  value={profileRespText}
+                  onChange={(e) => setProfileRespText(e.target.value)}
+                  placeholder="例如：系统集成架构、高并发故障排查"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:border-blue-700 focus:outline-none"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">每周任务容量点数 (1~100)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={profileWeeklyPoints}
+                    onChange={(e) => setProfileWeeklyPoints(Number(e.target.value))}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">每周可用工时 (1~80 小时)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={80}
+                    value={profileAvailableHours}
+                    onChange={(e) => setProfileAvailableHours(Number(e.target.value))}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 px-5 py-3.5 border-t border-slate-200 bg-slate-50/60">
+              <button
+                type="button"
+                onClick={() => setEditingProfileUser(null)}
+                className="px-3.5 py-2 text-[13px] text-slate-600 border border-slate-200 bg-white hover:bg-slate-50 rounded-md"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={
+                  !profileTitle.trim() ||
+                  busyAction === `user:profile:${editingProfileUser.id}` ||
+                  profileWeeklyPoints < 1 ||
+                  profileWeeklyPoints > 100 ||
+                  profileAvailableHours < 1 ||
+                  profileAvailableHours > 80
+                }
+                onClick={() => void handleSaveUserProfile()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 rounded-md transition-colors"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{busyAction === `user:profile:${editingProfileUser.id}` ? '保存中...' : '保存能力画像'}</span>
               </button>
             </div>
           </div>

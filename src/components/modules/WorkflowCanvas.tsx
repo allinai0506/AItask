@@ -37,10 +37,25 @@ export interface ConnectorOption {
   protocol?: string;
 }
 
+export interface WorkflowRunTraceOverlay {
+  runId: string;
+  status: string;
+  isSandbox?: boolean;
+  nodeLogs: Array<{
+    nodeId: string;
+    nodeLabel: string;
+    status: string;
+    detail: string;
+    durationMs?: number;
+  }>;
+}
+
 interface WorkflowCanvasProps {
   workflow: WorkflowDefinition;
   connectors: ConnectorOption[];
   onChange: (next: WorkflowDefinition) => void;
+  activeRunTrace?: WorkflowRunTraceOverlay | null;
+  onClearTrace?: () => void;
 }
 
 const NODE_WIDTH = 220;
@@ -188,7 +203,21 @@ function computeAutoLayoutPositions(nodes: WorkflowNode[], edges: WorkflowEdge[]
   return positions;
 }
 
-export function WorkflowCanvas({ workflow, connectors, onChange }: WorkflowCanvasProps) {
+function classifyTraceStatus(status: string): 'ok' | 'waiting' | 'error' | 'compensated' | 'skipped' {
+  if (/失败|驳回|异常|error/i.test(status)) return 'error';
+  if (/补偿|回滚/i.test(status)) return 'compensated';
+  if (/等待|挂起/i.test(status)) return 'waiting';
+  if (/跳过/i.test(status)) return 'skipped';
+  return 'ok';
+}
+
+export function WorkflowCanvas({
+  workflow,
+  connectors,
+  onChange,
+  activeRunTrace,
+  onClearTrace,
+}: WorkflowCanvasProps) {
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const [zoom, setZoom] = useState<number>(1);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
@@ -245,6 +274,42 @@ export function WorkflowCanvas({ workflow, connectors, onChange }: WorkflowCanva
     for (const c of connectors) map.set(c.id, c.name);
     return map;
   }, [connectors]);
+
+  const traceNodeMap = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        order: number;
+        status: string;
+        detail: string;
+        durationMs?: number;
+        kind: 'ok' | 'waiting' | 'error' | 'compensated' | 'skipped';
+      }
+    >();
+    if (!activeRunTrace) return map;
+    activeRunTrace.nodeLogs.forEach((nl, idx) => {
+      map.set(nl.nodeId, {
+        order: idx + 1,
+        status: nl.status,
+        detail: nl.detail,
+        durationMs: nl.durationMs,
+        kind: classifyTraceStatus(nl.status),
+      });
+    });
+    return map;
+  }, [activeRunTrace]);
+
+  const traversedEdgeIds = useMemo(() => {
+    const set = new Set<string>();
+    if (!activeRunTrace || activeRunTrace.nodeLogs.length < 2) return set;
+    for (let i = 0; i < activeRunTrace.nodeLogs.length - 1; i += 1) {
+      const fromId = activeRunTrace.nodeLogs[i].nodeId;
+      const toId = activeRunTrace.nodeLogs[i + 1].nodeId;
+      const matching = edges.filter((e) => e.source === fromId && e.target === toId);
+      for (const m of matching) set.add(m.id);
+    }
+    return set;
+  }, [activeRunTrace, edges]);
 
   const autoPositions = useMemo(
     () => computeAutoLayoutPositions(workflow.nodes, edges),
@@ -670,6 +735,34 @@ export function WorkflowCanvas({ workflow, connectors, onChange }: WorkflowCanva
         })}
       </div>
 
+      {/* Live Run Trace Highlight Banner */}
+      {activeRunTrace && (
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-blue-50/90 border-b border-blue-200 px-3.5 py-2 text-[12px] shrink-0">
+          <div className="flex flex-wrap items-center gap-2 text-blue-950">
+            <span className="font-semibold">运行轨迹高亮：</span>
+            <span className="font-mono font-semibold">{activeRunTrace.runId}</span>
+            {activeRunTrace.isSandbox && (
+              <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 font-medium">
+                前端沙箱演练
+              </span>
+            )}
+            <span className="font-semibold text-blue-800">[{activeRunTrace.status}]</span>
+            <span className="text-slate-600 tabular-nums">
+              已高亮 {activeRunTrace.nodeLogs.length} 个经过节点（点击节点可在右侧查看轨迹详情）
+            </span>
+          </div>
+          {onClearTrace && (
+            <button
+              type="button"
+              onClick={onClearTrace}
+              className="px-2 py-0.5 text-[12px] font-medium text-blue-800 bg-white border border-blue-200 hover:bg-blue-100 rounded transition-colors"
+            >
+              清除高亮
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Main Workspace: Expansive Canvas + Collapsible Right Inspector */}
       <div
         className={`flex flex-col lg:flex-row min-h-0 ${
@@ -752,12 +845,21 @@ export function WorkflowCanvas({ workflow, connectors, onChange }: WorkflowCanva
                   const midX = (x1 + x2) / 2;
                   const midY = (y1 + y2) / 2 - 10;
                   const isSelected = selectedEdgeId === edge.id;
-                  const stroke = isSelected ? '#1d4ed8' : BRANCH_STROKE[edge.branch] || '#64748b';
+                  const isTraversed = traversedEdgeIds.has(edge.id);
+                  const hasTrace = Boolean(activeRunTrace);
+                  const stroke = isSelected
+                    ? '#1d4ed8'
+                    : isTraversed
+                      ? edge.branch === 'on_error'
+                        ? '#dc2626'
+                        : '#059669'
+                      : BRANCH_STROKE[edge.branch] || '#64748b';
+                  const edgeOpacity = hasTrace && !isTraversed && !isSelected ? 0.28 : 1;
                   const textLabel = edge.label || (edge.branch === 'default' ? '' : edge.branch);
                   const pillWidth = Math.max(76, Math.min(148, textLabel.length * 10 + 18));
 
                   return (
-                    <g key={edge.id} className="pointer-events-auto cursor-pointer">
+                    <g key={edge.id} opacity={edgeOpacity} className="pointer-events-auto cursor-pointer">
                       <path
                         d={pathD}
                         fill="none"
@@ -775,7 +877,7 @@ export function WorkflowCanvas({ workflow, connectors, onChange }: WorkflowCanva
                         d={pathD}
                         fill="none"
                         stroke={stroke}
-                        strokeWidth={isSelected ? 2.5 : 1.75}
+                        strokeWidth={isSelected ? 3 : isTraversed ? 3 : 1.75}
                         strokeDasharray={edge.branch === 'on_error' ? '5 4' : undefined}
                         markerEnd={`url(#wf-arrow-${edge.branch})`}
                         onPointerDown={(e) => e.stopPropagation()}
@@ -870,6 +972,20 @@ export function WorkflowCanvas({ workflow, connectors, onChange }: WorkflowCanva
                                 } · ${String(node.config.writebackStatus || '已同步')}`
                               : `坐标 (${pos.x}, ${pos.y})`;
 
+                const traceHit = traceNodeMap.get(node.id);
+                const hasTrace = Boolean(activeRunTrace);
+                const traceBorderClass = traceHit
+                  ? traceHit.kind === 'error'
+                    ? 'border-red-500 ring-2 ring-red-200 shadow-md z-20'
+                    : traceHit.kind === 'waiting'
+                      ? 'border-blue-600 ring-2 ring-blue-200 shadow-md z-20'
+                      : traceHit.kind === 'compensated'
+                        ? 'border-amber-500 ring-2 ring-amber-200 shadow-md z-20'
+                        : 'border-emerald-500 ring-2 ring-emerald-200 shadow-md z-20'
+                  : hasTrace
+                    ? 'border-slate-200 opacity-50 shadow-none z-10'
+                    : 'border-slate-300 hover:border-slate-400 shadow-xs z-10';
+
                 return (
                   <div
                     key={node.id}
@@ -884,12 +1000,29 @@ export function WorkflowCanvas({ workflow, connectors, onChange }: WorkflowCanva
                       width: NODE_WIDTH,
                       height: NODE_HEIGHT,
                     }}
-                    className={`absolute bg-white rounded-md border transition-shadow cursor-move flex flex-col justify-between ${
+                    className={`absolute bg-white rounded-md border transition-all cursor-move flex flex-col justify-between ${
                       isSelected
-                        ? 'border-blue-700 ring-2 ring-blue-100 shadow-md z-20'
-                        : 'border-slate-300 hover:border-slate-400 shadow-xs z-10'
+                        ? 'border-blue-700 ring-2 ring-blue-200 shadow-md z-30'
+                        : traceBorderClass
                     }`}
                   >
+                    {/* Live Execution Step Badge */}
+                    {traceHit && (
+                      <div
+                        className={`absolute -top-2.5 right-2 px-1.5 py-0.5 rounded text-[10px] font-semibold shadow-2xs tabular-nums ${
+                          traceHit.kind === 'error'
+                            ? 'bg-red-600 text-white'
+                            : traceHit.kind === 'waiting'
+                              ? 'bg-blue-700 text-white'
+                              : traceHit.kind === 'compensated'
+                                ? 'bg-amber-600 text-white'
+                                : 'bg-emerald-600 text-white'
+                        }`}
+                      >
+                        #{traceHit.order} · {traceHit.status}
+                      </div>
+                    )}
+
                     {/* Input Port (Left) */}
                     <div
                       onPointerUp={(e) => handleCompleteWire(e, node)}
@@ -916,7 +1049,9 @@ export function WorkflowCanvas({ workflow, connectors, onChange }: WorkflowCanva
 
                     <div className="px-2.5 py-1.5 flex-1 flex flex-col justify-center min-w-0">
                       <div className="text-[13px] font-semibold text-slate-900 truncate">{node.label}</div>
-                      <div className="text-[12px] text-slate-500 truncate tabular-nums">{subline}</div>
+                      <div className="text-[12px] text-slate-500 truncate tabular-nums">
+                        {traceHit ? traceHit.detail : subline}
+                      </div>
                     </div>
                   </div>
                 );
@@ -961,6 +1096,19 @@ export function WorkflowCanvas({ workflow, connectors, onChange }: WorkflowCanva
                     className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md focus:border-blue-700 focus:outline-none"
                   />
                 </div>
+
+                {activeRunTrace && traceNodeMap.has(selectedNode.id) && (() => {
+                  const hit = traceNodeMap.get(selectedNode.id)!;
+                  return (
+                    <div className="rounded-md border border-blue-200 bg-blue-50/70 p-2.5 space-y-1 text-[12px]">
+                      <div className="flex items-center justify-between font-semibold text-blue-950">
+                        <span>轨迹节点 #{hit.order}</span>
+                        <span>{hit.status}</span>
+                      </div>
+                      <div className="text-slate-700 leading-relaxed">{hit.detail}</div>
+                    </div>
+                  );
+                })()}
 
                 {selectedNode.type === 'trigger' && (
                   <div>

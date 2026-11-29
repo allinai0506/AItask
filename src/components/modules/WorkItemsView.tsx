@@ -37,6 +37,7 @@ import {
 } from '../../utils/dagPlanBuilder';
 import { isOverdue } from '../../utils/metrics';
 import { AssigneeDisplay, PriorityText, WorkItemStatusText } from '../shared/StatusLabels';
+import { TaskDagGraph } from '../shared/TaskDagGraph';
 
 const ALL_STATUSES: WorkItemStatus[] = [
   '待确认',
@@ -442,6 +443,12 @@ export function WorkItemsView() {
                       新增步骤
                     </button>
                   </div>
+                  <TaskDagGraph
+                    mode="plan"
+                    planNodes={plannedPreview.planNodes}
+                    compact
+                    title="拆解计划 DAG 拓扑预览"
+                  />
                   <div className="divide-y divide-slate-200/70 bg-slate-50/70 rounded-md">
                     {plannedPreview.planNodes.map((st, idx) => (
                       <div key={st.id} className="p-3 text-[13px] space-y-2">
@@ -699,6 +706,14 @@ export function WorkItemsView() {
                     style={{ width: `${latestExec.progressPercent}%` }}
                   />
                 </div>
+
+                {/* Visual Execution DAG Graph */}
+                <TaskDagGraph
+                  mode="execution"
+                  steps={latestExec.steps}
+                  compact
+                  title="任务执行 DAG 拓扑轨迹"
+                />
 
                 {/* Execution Steps Log */}
                 <div className="space-y-2">

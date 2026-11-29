@@ -24,6 +24,7 @@ import {
   WHITELISTED_DAG_TOOLS,
 } from '../../utils/dagPlanBuilder';
 import { AgentStatusBadge, PriorityBadge } from '../shared/StatusLabels';
+import { TaskDagGraph } from '../shared/TaskDagGraph';
 import { AgentRulesLearningPanel } from './AgentRulesLearningPanel';
 
 export function AgentsView() {
@@ -63,6 +64,7 @@ export function AgentsView() {
   const [selectedExecId, setSelectedExecId] = useState(selectedExecutionId || executions[0]?.id || '');
   const [takeoverUserId, setTakeoverUserId] = useState(users[1]?.id || 'usr-lin');
   const [assigningUserId, setAssigningUserId] = useState<string | null>(null);
+  const [highlightedStepId, setHighlightedStepId] = useState<string | null>(null);
 
   useEffect(() => {
     if (selectedExecutionId && executions.some((e) => e.id === selectedExecutionId)) {
@@ -403,6 +405,12 @@ export function AgentsView() {
               </div>
             )}
 
+            <TaskDagGraph
+              mode="plan"
+              planNodes={planPreview.planNodes}
+              title="DAG 拓扑执行图预览（随下方编辑实时刷新）"
+            />
+
             <div className="bg-white rounded-md divide-y divide-slate-200/80 overflow-hidden">
               {planPreview.planNodes.map((node, idx) => (
                 <div key={node.id} className="p-3.5 space-y-2 text-[13px]">
@@ -697,17 +705,31 @@ export function AgentsView() {
               </div>
             )}
 
+            {/* Visual DAG Execution Topology */}
+            <TaskDagGraph
+              mode="execution"
+              steps={activeExec.steps}
+              selectedId={highlightedStepId}
+              onSelectNode={(id) => setHighlightedStepId((prev) => (prev === id ? null : id))}
+              title="实时执行 DAG 拓扑与状态轨迹（点击节点定位下方步骤详情）"
+            />
+
             {/* Step-by-Step Trace */}
             <div className="divide-y divide-slate-200/80 border-t border-slate-100">
-              {activeExec.steps.map((st) => (
+              {activeExec.steps.map((st) => {
+                const isSelected = highlightedStepId === st.id || (st.planNodeId && highlightedStepId === st.planNodeId);
+                return (
                 <div
                   key={st.id}
-                  className={`py-3 px-2 flex items-start justify-between gap-3 text-[13px] rounded-md ${
-                    st.status === '已阻断'
-                      ? 'bg-rose-50/50 my-1'
-                      : st.status === '已跳过'
-                        ? 'bg-slate-50/70 my-1'
-                        : ''
+                  onClick={() => setHighlightedStepId(st.id)}
+                  className={`py-3 px-2.5 flex items-start justify-between gap-3 text-[13px] rounded-md cursor-pointer transition-colors ${
+                    isSelected
+                      ? 'bg-blue-50/80 ring-1 ring-blue-300 my-1'
+                      : st.status === '已阻断'
+                        ? 'bg-rose-50/50 my-1'
+                        : st.status === '已跳过'
+                          ? 'bg-slate-50/70 my-1'
+                          : ''
                   }`}
                 >
                   <div className="space-y-1 flex-1 min-w-0">
@@ -818,7 +840,8 @@ export function AgentsView() {
                     {st.durationMs > 0 && <div className="text-slate-500 mt-0.5">{st.durationMs}ms</div>}
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
 
             {activeExec.resultSummary && (

@@ -1,6 +1,7 @@
 import {
   CheckCircle2,
   Copy,
+  ExternalLink,
   KeyRound,
   Link2,
   RefreshCw,
@@ -8,24 +9,17 @@ import {
   Users,
 } from 'lucide-react';
 import { useState } from 'react';
-import { useAppStore } from '../../store/useAppStore';
+import { DirectorySsoPanelState, useAppStore } from '../../store/useAppStore';
 
 type DirectoryProviderId = 'wecom' | 'dingtalk' | 'feishu';
 type SsoProtocol = 'oidc' | 'saml' | 'im_sso';
 
-interface DirectoryProviderConfig {
+interface ProviderMeta {
   id: DirectoryProviderId;
+  connectorId: string;
   name: string;
   corpLabel: string;
   corpId: string;
-  enabled: boolean;
-  frequency: '15m' | '1h' | 'daily' | 'manual';
-  scope: 'all' | 'selected';
-  conflictStrategy: 'keep_local_role' | 'overwrite_all';
-  autoDisableDeparted: boolean;
-  lastSyncAt: string;
-  syncedDepts: number;
-  syncedUsers: number;
 }
 
 interface SyncDiffItem {
@@ -34,7 +28,6 @@ interface SyncDiffItem {
   targetName: string;
   detail: string;
   mappedRole: string;
-  applied: boolean;
 }
 
 interface SyncLogItem {
@@ -46,48 +39,27 @@ interface SyncLogItem {
   status: '预览完成' | '已同步（原型）';
 }
 
-const INITIAL_PROVIDERS: DirectoryProviderConfig[] = [
+const PROVIDER_METAS: ProviderMeta[] = [
   {
     id: 'wecom',
+    connectorId: 'src-wecom',
     name: '企业微信通讯录',
     corpLabel: 'CorpID',
     corpId: 'ww8a92c4e1f0******',
-    enabled: true,
-    frequency: '15m',
-    scope: 'all',
-    conflictStrategy: 'keep_local_role',
-    autoDisableDeparted: true,
-    lastSyncAt: '2026-11-28 06:00:12',
-    syncedDepts: 6,
-    syncedUsers: 12,
   },
   {
     id: 'dingtalk',
+    connectorId: 'src-dingtalk',
     name: '钉钉企业通讯录',
     corpLabel: 'CorpId / AppKey',
     corpId: 'ding9f30a82e******',
-    enabled: false,
-    frequency: '1h',
-    scope: 'all',
-    conflictStrategy: 'keep_local_role',
-    autoDisableDeparted: true,
-    lastSyncAt: '尚未首次同步',
-    syncedDepts: 0,
-    syncedUsers: 0,
   },
   {
     id: 'feishu',
+    connectorId: 'src-feishu',
     name: '飞书组织架构',
     corpLabel: 'Tenant Key / App ID',
     corpId: 'cli_a62f19d0******',
-    enabled: false,
-    frequency: 'daily',
-    scope: 'selected',
-    conflictStrategy: 'keep_local_role',
-    autoDisableDeparted: false,
-    lastSyncAt: '尚未首次同步',
-    syncedDepts: 0,
-    syncedUsers: 0,
   },
 ];
 
@@ -99,7 +71,6 @@ const SAMPLE_SYNC_DIFFS: Record<DirectoryProviderId, SyncDiffItem[]> = {
       targetName: '华南交付与实施部 (DEPT-HN)',
       detail: '上级部门：星海智造总部 · 部门负责人：周明远',
       mappedRole: '自动建立部门节点',
-      applied: false,
     },
     {
       id: 'diff-2',
@@ -107,7 +78,6 @@ const SAMPLE_SYNC_DIFFS: Record<DirectoryProviderId, SyncDiffItem[]> = {
       targetName: '陆嘉禾 · 高级交付架构师',
       detail: 'lu.jh@xinghai.cn · 归属：华南交付与实施部',
       mappedRole: '默认映射：项目执行成员',
-      applied: false,
     },
     {
       id: 'diff-3',
@@ -115,7 +85,6 @@ const SAMPLE_SYNC_DIFFS: Record<DirectoryProviderId, SyncDiffItem[]> = {
       targetName: '宋雪 · 财务高级专员',
       detail: '财务部 → 业财协同专项组（保留既有 RBAC 角色）',
       mappedRole: '保留原角色',
-      applied: false,
     },
     {
       id: 'diff-4',
@@ -123,7 +92,6 @@ const SAMPLE_SYNC_DIFFS: Record<DirectoryProviderId, SyncDiffItem[]> = {
       targetName: '高启明 · 外包测试工程师',
       detail: '企微通讯录已离职，建议冻结登录并触发名下 1 项任务交接提醒',
       mappedRole: '待管理员确认冻结',
-      applied: false,
     },
   ],
   dingtalk: [
@@ -133,7 +101,6 @@ const SAMPLE_SYNC_DIFFS: Record<DirectoryProviderId, SyncDiffItem[]> = {
       targetName: '陈志豪 · 供应链计划专员',
       detail: 'chen.zh@xinghai.cn · 归属：供应链与交付部',
       mappedRole: '默认映射：项目执行成员',
-      applied: false,
     },
     {
       id: 'diff-d2',
@@ -141,7 +108,6 @@ const SAMPLE_SYNC_DIFFS: Record<DirectoryProviderId, SyncDiffItem[]> = {
       targetName: '许婉清 · ERP 实施顾问',
       detail: 'xu.wq@xinghai.cn · 归属：IT 与数字化部',
       mappedRole: '默认映射：系统集成工程师',
-      applied: false,
     },
   ],
   feishu: [
@@ -151,7 +117,6 @@ const SAMPLE_SYNC_DIFFS: Record<DirectoryProviderId, SyncDiffItem[]> = {
       targetName: 'AI 效能创新实验室 (DEPT-AI)',
       detail: '飞书一级部门 · 同步范围：已勾选',
       mappedRole: '自动建立部门节点',
-      applied: false,
     },
     {
       id: 'diff-f2',
@@ -159,23 +124,35 @@ const SAMPLE_SYNC_DIFFS: Record<DirectoryProviderId, SyncDiffItem[]> = {
       targetName: '沈亦安 · 流程自动化工程师',
       detail: 'shen.ya@xinghai.cn · 归属：AI 效能创新实验室',
       mappedRole: '默认映射：系统集成工程师',
-      applied: false,
     },
   ],
 };
 
 export function DirectorySyncAndSsoPanel() {
-  const { departments, users, roles, showToast } = useAppStore();
+  const {
+    departments,
+    users,
+    roles,
+    sources,
+    authStatus,
+    directorySsoPanelState,
+    updateDirectorySsoPanelState,
+    navigate,
+    showToast,
+  } = useAppStore();
 
-  const [providers, setProviders] = useState<DirectoryProviderConfig[]>(() =>
-    INITIAL_PROVIDERS.map((p) =>
-      p.id === 'wecom' ? { ...p, syncedDepts: departments.length, syncedUsers: users.length } : p
-    )
-  );
-  const [selectedProviderId, setSelectedProviderId] = useState<DirectoryProviderId>('wecom');
+  const state = directorySsoPanelState;
+  const selectedProviderId = state.selectedProviderId;
+  const activeMeta = PROVIDER_METAS.find((p) => p.id === selectedProviderId) || PROVIDER_METAS[0];
+  const activeDiffs = SAMPLE_SYNC_DIFFS[selectedProviderId] || [];
+
   const [syncing, setSyncing] = useState(false);
   const [syncStageText, setSyncStageText] = useState('');
-  const [diffMap, setDiffMap] = useState<Record<DirectoryProviderId, SyncDiffItem[]>>(SAMPLE_SYNC_DIFFS);
+  const [lastSyncMap, setLastSyncMap] = useState<Record<DirectoryProviderId, string>>({
+    wecom: '2026-11-28 06:00:12',
+    dingtalk: '尚未首次同步',
+    feishu: '尚未首次同步',
+  });
   const [showDiffPreview, setShowDiffPreview] = useState<Record<DirectoryProviderId, boolean>>({
     wecom: true,
     dingtalk: false,
@@ -187,22 +164,11 @@ export function DirectorySyncAndSsoPanel() {
       providerName: '企业微信通讯录',
       timestamp: '2026-11-28 06:00:12',
       trigger: '定时增量任务 (每 15 分钟)',
-      summary: `部门 ${departments.length} 个无变更，成员 ${users.length} 人校验一致，发现 4 条待确认增量`,
+      summary: `当前实时组织 ${departments.length} 个部门、${users.length} 名成员校验一致，待确认增量 ${SAMPLE_SYNC_DIFFS.wecom.length} 条`,
       status: '预览完成',
     },
   ]);
 
-  // SSO Configuration State
-  const [ssoProtocol, setSsoProtocol] = useState<SsoProtocol>('oidc');
-  const [ssoEnabled, setSsoEnabled] = useState(true);
-  const [forceSsoOnly, setForceSsoOnly] = useState(false);
-  const [jitProvisioning, setJitProvisioning] = useState(true);
-  const [oidcIssuer, setOidcIssuer] = useState('https://sso.xinghai.cn/oidc/v1');
-  const [oidcClientId, setOidcClientId] = useState('haflow-enterprise-hub');
-  const [oidcClientSecret, setOidcClientSecret] = useState('sk_oidc_************************');
-  const [samlEntityId, setSamlEntityId] = useState('urn:xinghai:idp:adfs:prod');
-  const [samlSsoUrl, setSamlSsoUrl] = useState('https://adfs.xinghai.cn/adfs/ls/saml2');
-  const [defaultRoleId, setDefaultRoleId] = useState(roles[roles.length - 1]?.id || 'role-member');
   const [testingSso, setTestingSso] = useState(false);
   const [ssoTestResult, setSsoTestResult] = useState<{
     ok: boolean;
@@ -210,39 +176,33 @@ export function DirectorySyncAndSsoPanel() {
     checks: { label: string; detail: string; passed: boolean }[];
   } | null>(null);
 
-  const activeProvider = providers.find((p) => p.id === selectedProviderId) || providers[0];
-  const activeDiffs = diffMap[selectedProviderId] || [];
   const callbackUrl =
     typeof window !== 'undefined'
-      ? `${window.location.origin}/api/auth/sso/${ssoProtocol}/callback`
+      ? `${window.location.origin}/api/auth/sso/${state.ssoProtocol}/callback`
       : 'https://haflow.corp.internal/api/auth/sso/oidc/callback';
 
-  const updateProvider = (patch: Partial<DirectoryProviderConfig>) => {
-    setProviders((prev) => prev.map((p) => (p.id === selectedProviderId ? { ...p, ...patch } : p)));
-  };
+  const getRealConnector = (connectorId: string) => sources.find((s) => s.id === connectorId);
 
   const handleRunSyncPreview = () => {
     if (syncing) return;
     setSyncing(true);
-    setSyncStageText(`正在连接 ${activeProvider.name} 拉取部门树...`);
+    setSyncStageText(`正在连接 ${activeMeta.name} 拉取部门树...`);
     setTimeout(() => {
       setSyncStageText('正在比对成员邮箱、部门归属与离职状态...');
-    }, 450);
+    }, 350);
     setTimeout(() => {
       const nowStr = new Date().toISOString().replace('T', ' ').slice(0, 19);
       setSyncing(false);
       setSyncStageText('');
       setShowDiffPreview((prev) => ({ ...prev, [selectedProviderId]: true }));
-      updateProvider({
-        enabled: true,
-        lastSyncAt: nowStr,
-        syncedDepts: departments.length + (selectedProviderId === 'wecom' ? 1 : 0),
-        syncedUsers: users.length,
+      setLastSyncMap((prev) => ({ ...prev, [selectedProviderId]: nowStr }));
+      updateDirectorySsoPanelState({
+        providerEnabled: { ...state.providerEnabled, [selectedProviderId]: true },
       });
       setSyncLogs((prev) => [
         {
           id: `log-${Date.now()}`,
-          providerName: activeProvider.name,
+          providerName: activeMeta.name,
           timestamp: nowStr,
           trigger: '管理员手动触发同步预览',
           summary: `扫描完成，识别 ${activeDiffs.length} 条组织与人员增量变更（待确认应用）`,
@@ -250,28 +210,26 @@ export function DirectorySyncAndSsoPanel() {
         },
         ...prev,
       ]);
-      showToast(`${activeProvider.name} 增量比对完成（原型演示），发现 ${activeDiffs.length} 条变更待确认`);
-    }, 950);
+      showToast(`${activeMeta.name} 增量比对完成（原型演示），发现 ${activeDiffs.length} 条变更待确认`, 'info');
+    }, 750);
   };
 
   const handleApplyDiffPreview = () => {
     const nowStr = new Date().toISOString().replace('T', ' ').slice(0, 19);
-    setDiffMap((prev) => ({
-      ...prev,
-      [selectedProviderId]: prev[selectedProviderId].map((item) => ({ ...item, applied: true })),
-    }));
+    const nextApplied = Array.from(new Set([...state.appliedDiffIds, ...activeDiffs.map((d) => d.id)]));
+    updateDirectorySsoPanelState({ appliedDiffIds: nextApplied });
     setSyncLogs((prev) => [
       {
         id: `log-${Date.now()}`,
-        providerName: activeProvider.name,
+        providerName: activeMeta.name,
         timestamp: nowStr,
         trigger: '确认应用通讯录增量',
-        summary: `已按原型规则演练应用 ${activeDiffs.length} 条变更（未改动后端持久化库）`,
+        summary: `已标记应用 ${activeDiffs.length} 条增量预览并同步主状态（生产环境需接入真实企业通讯录 API）`,
         status: '已同步（原型）',
       },
       ...prev,
     ]);
-    showToast(`已完成 ${activeProvider.name} 变更预览应用（原型模式，生产接入真实企业通讯录 API 后自动落库）`);
+    showToast(`已完成 ${activeMeta.name} 变更预览应用并保留在全局主状态`, 'success');
   };
 
   const handleTestSso = () => {
@@ -279,20 +237,21 @@ export function DirectorySyncAndSsoPanel() {
     setTimeout(() => {
       setTestingSso(false);
       const validUrl =
-        ssoProtocol === 'oidc'
-          ? /^https?:\/\/.+/.test(oidcIssuer.trim())
-          : ssoProtocol === 'saml'
-            ? /^https?:\/\/.+/.test(samlSsoUrl.trim())
+        state.ssoProtocol === 'oidc'
+          ? /^https?:\/\/.+/.test(state.oidcIssuer.trim())
+          : state.ssoProtocol === 'saml'
+            ? /^https?:\/\/.+/.test(state.samlSsoUrl.trim())
             : true;
+      const connector = getRealConnector(activeMeta.connectorId);
       setSsoTestResult({
         ok: validUrl,
         checkedAt: new Date().toISOString().replace('T', ' ').slice(0, 19),
         checks: [
           {
             label:
-              ssoProtocol === 'oidc'
+              state.ssoProtocol === 'oidc'
                 ? 'OIDC Discovery 文档格式校验'
-                : ssoProtocol === 'saml'
+                : state.ssoProtocol === 'saml'
                   ? 'SAML 2.0 IdP Metadata 格式校验'
                   : '企业 IM OAuth2 免登回调域校验',
             detail: validUrl
@@ -301,40 +260,67 @@ export function DirectorySyncAndSsoPanel() {
             passed: validUrl,
           },
           {
-            label: '属性声明与 RBAC 角色映射校验',
-            detail: `email / name / department 映射已配置，JIT 首次登录默认角色已绑定`,
+            label: '当前服务端会话安全策略（实时读取）',
+            detail: authStatus
+              ? `运行模式 ${authStatus.mode} · 会话 TTL ${authStatus.sessionTtlMinutes} 分钟 · 闲置超时 ${authStatus.sessionIdleMinutes} 分钟`
+              : '服务端已启用 Bearer Token 会话管理与 RBAC 鉴权',
             passed: true,
           },
           {
-            label: '外部企业 IdP 连通性状态',
-            detail: '原型展示模式：生产部署配置真实 IdP 凭据后即可开启真实 SSO 签发与免登跳转',
-            passed: true,
+            label: '外部企业 IdP / IM 凭据就绪状态',
+            detail: connector?.externalEnvReady
+              ? `${connector.name} 服务端凭据已就绪`
+              : '外部环境待验证：生产部署配置真实 IdP / IM 环境变量后即可启用真实免登签发',
+            passed: Boolean(connector?.externalEnvReady),
           },
         ],
       });
-      showToast('SSO 配置格式与声明映射检测完成（原型预览）');
-    }, 550);
+      showToast('SSO 配置格式与服务端会话策略检测完成', 'info');
+    }, 450);
   };
 
   const copyCallback = () => {
     if (typeof navigator !== 'undefined' && navigator.clipboard) {
       void navigator.clipboard.writeText(callbackUrl);
-      showToast('已复制 SSO 回调地址（Redirect URI）');
+      showToast('已复制 SSO 回调地址（Redirect URI）', 'info');
     }
   };
 
+  const allDiffsApplied = activeDiffs.every((d) => state.appliedDiffIds.includes(d.id));
+
   return (
     <div className="space-y-5">
+      {/* Real Server Auth Policy Strip */}
+      {authStatus && (
+        <div className="bg-slate-50/90 border border-slate-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-[13px]">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-700 tabular-nums">
+            <span className="font-semibold text-slate-900">当前服务端认证策略（实时）：</span>
+            <span>运行模式：<strong className="font-mono text-blue-700">{authStatus.mode}</strong></span>
+            <span>会话有效期：<strong>{authStatus.sessionTtlMinutes} 分钟</strong></span>
+            <span>闲置超时：<strong>{authStatus.sessionIdleMinutes} 分钟</strong></span>
+            <span>演示账号：{authStatus.allowTestAccounts ? '开发期允许' : '生产已禁用'}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => navigate('integrations')}
+            className="inline-flex items-center gap-1 text-[12px] font-medium text-blue-700 hover:underline"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span>前往连接器中心核验企微/钉钉/飞书凭据</span>
+          </button>
+        </div>
+      )}
+
       {/* Section 1: Enterprise Directory Auto-Sync */}
       <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
           <div>
             <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
               <Users className="w-4 h-4 text-blue-700" />
-              <span>企业通讯录自动同步（企微 / 钉钉 / 飞书）</span>
+              <span>企业通讯录自动同步（企微 / 钉钉 / 飞书 · 配置已接入主状态）</span>
             </h2>
             <p className="text-[13px] text-slate-500 mt-0.5">
-              支持自动拉取部门树、员工岗位与离职状态，并与 HAFlow 本地 RBAC 角色安全映射（原型演示界面）
+              联动后端真实连接器就绪状态与当前组织（{departments.length} 部门 / {users.length} 成员），所有开关与策略切换页面后自动保留
             </p>
           </div>
           <button
@@ -344,19 +330,21 @@ export function DirectorySyncAndSsoPanel() {
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-blue-400 rounded-md transition-colors"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-            <span>{syncing ? '增量同步比对中...' : `立即同步 ${activeProvider.name}`}</span>
+            <span>{syncing ? '增量同步比对中...' : `立即同步 ${activeMeta.name}`}</span>
           </button>
         </div>
 
-        {/* Provider Selector Cards */}
+        {/* Provider Selector Cards with Live Connector Readiness */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          {providers.map((p) => {
+          {PROVIDER_METAS.map((p) => {
             const active = p.id === selectedProviderId;
+            const enabled = state.providerEnabled[p.id];
+            const realConn = getRealConnector(p.connectorId);
             return (
               <button
                 key={p.id}
                 type="button"
-                onClick={() => setSelectedProviderId(p.id)}
+                onClick={() => updateDirectorySsoPanelState({ selectedProviderId: p.id })}
                 className={`text-left rounded-lg border p-4 transition-colors space-y-2 ${
                   active
                     ? 'border-blue-700 bg-blue-50/40'
@@ -367,20 +355,23 @@ export function DirectorySyncAndSsoPanel() {
                   <span className="text-sm font-semibold text-slate-900">{p.name}</span>
                   <span
                     className={`text-[12px] font-medium px-2 py-0.5 rounded ${
-                      p.enabled ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'
+                      enabled ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'
                     }`}
                   >
-                    {p.enabled ? '已启用定时同步' : '未启用'}
+                    {enabled ? '已启用同步策略' : '未启用'}
                   </span>
                 </div>
-                <div className="text-[12px] font-mono text-slate-500">
-                  {p.corpLabel}: {p.corpId}
+                <div className="text-[12px] text-slate-600 flex items-center justify-between gap-2">
+                  <span className="font-mono">{p.corpLabel}: {p.corpId}</span>
+                  <span className={realConn?.externalEnvReady ? 'text-emerald-700 font-medium' : 'text-amber-700 font-medium'}>
+                    {realConn?.externalEnvReady ? '真实凭据就绪' : '外部环境待验证'}
+                  </span>
                 </div>
                 <div className="flex items-center justify-between text-[12px] text-slate-500 pt-1 border-t border-slate-100 tabular-nums">
                   <span>
-                    {p.syncedDepts} 部门 · {p.syncedUsers} 成员
+                    实时组织：{departments.length} 部门 · {users.length} 成员
                   </span>
-                  <span>{p.lastSyncAt}</span>
+                  <span>{lastSyncMap[p.id]}</span>
                 </div>
               </button>
             );
@@ -394,14 +385,19 @@ export function DirectorySyncAndSsoPanel() {
           </div>
         )}
 
-        {/* Sync Policy Form */}
+        {/* Sync Policy Form (Zustand-backed) */}
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3 bg-slate-50/80 border border-slate-200/80 rounded-lg p-4 text-[13px]">
           <div>
             <label className="block font-medium text-slate-700 mb-1">同步频率</label>
             <select
-              value={activeProvider.frequency}
+              value={state.providerFrequency[selectedProviderId]}
               onChange={(e) =>
-                updateProvider({ frequency: e.target.value as DirectoryProviderConfig['frequency'] })
+                updateDirectorySsoPanelState({
+                  providerFrequency: {
+                    ...state.providerFrequency,
+                    [selectedProviderId]: e.target.value as DirectorySsoPanelState['providerFrequency'][DirectoryProviderId],
+                  },
+                })
               }
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
             >
@@ -415,9 +411,14 @@ export function DirectorySyncAndSsoPanel() {
           <div>
             <label className="block font-medium text-slate-700 mb-1">组织同步范围</label>
             <select
-              value={activeProvider.scope}
+              value={state.providerScope[selectedProviderId]}
               onChange={(e) =>
-                updateProvider({ scope: e.target.value as DirectoryProviderConfig['scope'] })
+                updateDirectorySsoPanelState({
+                  providerScope: {
+                    ...state.providerScope,
+                    [selectedProviderId]: e.target.value as 'all' | 'selected',
+                  },
+                })
               }
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
             >
@@ -429,10 +430,13 @@ export function DirectorySyncAndSsoPanel() {
           <div>
             <label className="block font-medium text-slate-700 mb-1">角色冲突策略</label>
             <select
-              value={activeProvider.conflictStrategy}
+              value={state.providerConflict[selectedProviderId]}
               onChange={(e) =>
-                updateProvider({
-                  conflictStrategy: e.target.value as DirectoryProviderConfig['conflictStrategy'],
+                updateDirectorySsoPanelState({
+                  providerConflict: {
+                    ...state.providerConflict,
+                    [selectedProviderId]: e.target.value as 'keep_local_role' | 'overwrite_all',
+                  },
                 })
               }
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
@@ -446,16 +450,24 @@ export function DirectorySyncAndSsoPanel() {
             <label className="flex items-center gap-2 text-slate-700 pt-1">
               <input
                 type="checkbox"
-                checked={activeProvider.enabled}
-                onChange={(e) => updateProvider({ enabled: e.target.checked })}
+                checked={state.providerEnabled[selectedProviderId]}
+                onChange={(e) =>
+                  updateDirectorySsoPanelState({
+                    providerEnabled: { ...state.providerEnabled, [selectedProviderId]: e.target.checked },
+                  })
+                }
               />
               <span>启用该数据源自动同步</span>
             </label>
             <label className="flex items-center gap-2 text-slate-700">
               <input
                 type="checkbox"
-                checked={activeProvider.autoDisableDeparted}
-                onChange={(e) => updateProvider({ autoDisableDeparted: e.target.checked })}
+                checked={state.providerAutoDisable[selectedProviderId]}
+                onChange={(e) =>
+                  updateDirectorySsoPanelState({
+                    providerAutoDisable: { ...state.providerAutoDisable, [selectedProviderId]: e.target.checked },
+                  })
+                }
               />
               <span>离职人员自动冻结并触发交接提醒</span>
             </label>
@@ -467,15 +479,15 @@ export function DirectorySyncAndSsoPanel() {
           <div className="border border-slate-200 rounded-lg overflow-hidden">
             <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
               <span className="text-[13px] font-semibold text-slate-900">
-                {activeProvider.name} · 组织与人员增量变更预览 ({activeDiffs.length} 条)
+                {activeMeta.name} · 组织与人员增量变更预览 ({activeDiffs.length} 条)
               </span>
               <button
                 type="button"
                 onClick={handleApplyDiffPreview}
-                disabled={activeDiffs.every((d) => d.applied)}
+                disabled={allDiffsApplied}
                 className="px-3 py-1 text-[12px] font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 rounded-md transition-colors"
               >
-                {activeDiffs.every((d) => d.applied) ? '已演练应用全部增量' : '确认应用增量预览'}
+                {allDiffsApplied ? '已演练应用全部增量' : '确认应用增量预览'}
               </button>
             </div>
             <div className="overflow-x-auto">
@@ -490,37 +502,40 @@ export function DirectorySyncAndSsoPanel() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {activeDiffs.map((item) => (
-                    <tr key={item.id}>
-                      <td className="py-2.5 px-4 whitespace-nowrap font-medium">
-                        <span
-                          className={
-                            item.changeType === '离职待停用'
-                              ? 'text-red-700'
-                              : item.changeType === '部门调动'
-                                ? 'text-amber-700'
-                                : 'text-blue-700'
-                          }
-                        >
-                          {item.changeType}
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-4 font-medium text-slate-900 whitespace-nowrap">
-                        {item.targetName}
-                      </td>
-                      <td className="py-2.5 px-4 text-slate-600">{item.detail}</td>
-                      <td className="py-2.5 px-4 text-slate-700 whitespace-nowrap">{item.mappedRole}</td>
-                      <td className="py-2.5 px-4 whitespace-nowrap">
-                        {item.applied ? (
-                          <span className="text-emerald-700 font-medium inline-flex items-center gap-1">
-                            <CheckCircle2 className="w-3.5 h-3.5" /> 已演练应用
+                  {activeDiffs.map((item) => {
+                    const applied = state.appliedDiffIds.includes(item.id);
+                    return (
+                      <tr key={item.id}>
+                        <td className="py-2.5 px-4 whitespace-nowrap font-medium">
+                          <span
+                            className={
+                              item.changeType === '离职待停用'
+                                ? 'text-red-700'
+                                : item.changeType === '部门调动'
+                                  ? 'text-amber-700'
+                                  : 'text-blue-700'
+                            }
+                          >
+                            {item.changeType}
                           </span>
-                        ) : (
-                          <span className="text-amber-700 font-medium">待确认</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                        </td>
+                        <td className="py-2.5 px-4 font-medium text-slate-900 whitespace-nowrap">
+                          {item.targetName}
+                        </td>
+                        <td className="py-2.5 px-4 text-slate-600">{item.detail}</td>
+                        <td className="py-2.5 px-4 text-slate-700 whitespace-nowrap">{item.mappedRole}</td>
+                        <td className="py-2.5 px-4 whitespace-nowrap">
+                          {applied ? (
+                            <span className="text-emerald-700 font-medium inline-flex items-center gap-1">
+                              <CheckCircle2 className="w-3.5 h-3.5" /> 已演练应用
+                            </span>
+                          ) : (
+                            <span className="text-amber-700 font-medium">待确认</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -559,20 +574,18 @@ export function DirectorySyncAndSsoPanel() {
               <span>企业单点登录（OIDC / SAML 2.0 / 企微钉钉飞书免登）</span>
             </h2>
             <p className="text-[13px] text-slate-500 mt-0.5">
-              对接企业统一身份平台（Okta / Azure AD / Authing / ADFS）及协同办公客户端一键免登，并与登录页入口联动
+              对接企业统一身份平台（Okta / Azure AD / Authing / ADFS）及协同办公客户端免登，配置已接入主状态跨页保留
             </p>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={testingSso}
-              onClick={handleTestSso}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md transition-colors"
-            >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span>{testingSso ? '校验中...' : '检测 IdP 配置与声明映射'}</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            disabled={testingSso}
+            onClick={handleTestSso}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md transition-colors"
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>{testingSso ? '校验中...' : '检测 IdP 配置与会话策略'}</span>
+          </button>
         </div>
 
         {/* Protocol Tabs */}
@@ -586,9 +599,9 @@ export function DirectorySyncAndSsoPanel() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setSsoProtocol(item.id)}
+                onClick={() => updateDirectorySsoPanelState({ ssoProtocol: item.id as SsoProtocol })}
                 className={`px-3 py-1.5 rounded font-medium transition-colors ${
-                  ssoProtocol === item.id ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  state.ssoProtocol === item.id ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 {item.label}
@@ -598,15 +611,27 @@ export function DirectorySyncAndSsoPanel() {
 
           <div className="flex flex-wrap items-center gap-4 text-[13px] text-slate-700">
             <label className="flex items-center gap-1.5">
-              <input type="checkbox" checked={ssoEnabled} onChange={(e) => setSsoEnabled(e.target.checked)} />
+              <input
+                type="checkbox"
+                checked={state.ssoEnabled}
+                onChange={(e) => updateDirectorySsoPanelState({ ssoEnabled: e.target.checked })}
+              />
               <span>启用企业 SSO 登录入口</span>
             </label>
             <label className="flex items-center gap-1.5">
-              <input type="checkbox" checked={jitProvisioning} onChange={(e) => setJitProvisioning(e.target.checked)} />
+              <input
+                type="checkbox"
+                checked={state.jitProvisioning}
+                onChange={(e) => updateDirectorySsoPanelState({ jitProvisioning: e.target.checked })}
+              />
               <span>首次免登自动建号 (JIT)</span>
             </label>
             <label className="flex items-center gap-1.5">
-              <input type="checkbox" checked={forceSsoOnly} onChange={(e) => setForceSsoOnly(e.target.checked)} />
+              <input
+                type="checkbox"
+                checked={state.forceSsoOnly}
+                onChange={(e) => updateDirectorySsoPanelState({ forceSsoOnly: e.target.checked })}
+              />
               <span>生产环境强制仅 SSO 登录</span>
             </label>
           </div>
@@ -614,50 +639,50 @@ export function DirectorySyncAndSsoPanel() {
 
         {/* Protocol Config Fields */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-[13px]">
-          {ssoProtocol === 'oidc' && (
+          {state.ssoProtocol === 'oidc' && (
             <>
               <div>
                 <label className="block font-medium text-slate-700 mb-1">OIDC Issuer / Discovery URL</label>
                 <input
-                  value={oidcIssuer}
-                  onChange={(e) => setOidcIssuer(e.target.value)}
+                  value={state.oidcIssuer}
+                  onChange={(e) => updateDirectorySsoPanelState({ oidcIssuer: e.target.value })}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono"
                 />
               </div>
               <div>
                 <label className="block font-medium text-slate-700 mb-1">Client ID</label>
                 <input
-                  value={oidcClientId}
-                  onChange={(e) => setOidcClientId(e.target.value)}
+                  value={state.oidcClientId}
+                  onChange={(e) => updateDirectorySsoPanelState({ oidcClientId: e.target.value })}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono"
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-700 mb-1">Client Secret（服务端环境变量注入）</label>
+                <label className="block font-medium text-slate-700 mb-1">Client Secret（仅通过服务端环境变量注入）</label>
                 <input
-                  value={oidcClientSecret}
-                  onChange={(e) => setOidcClientSecret(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono"
+                  readOnly
+                  value="由服务端环境变量注入（前端禁止保存明文密钥）"
+                  className="w-full px-3 py-2 text-sm border border-slate-200 bg-slate-50 text-slate-500 rounded-md"
                 />
               </div>
             </>
           )}
 
-          {ssoProtocol === 'saml' && (
+          {state.ssoProtocol === 'saml' && (
             <>
               <div>
                 <label className="block font-medium text-slate-700 mb-1">IdP Entity ID</label>
                 <input
-                  value={samlEntityId}
-                  onChange={(e) => setSamlEntityId(e.target.value)}
+                  value={state.samlEntityId}
+                  onChange={(e) => updateDirectorySsoPanelState({ samlEntityId: e.target.value })}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono"
                 />
               </div>
               <div>
                 <label className="block font-medium text-slate-700 mb-1">IdP Single Sign-On Service URL</label>
                 <input
-                  value={samlSsoUrl}
-                  onChange={(e) => setSamlSsoUrl(e.target.value)}
+                  value={state.samlSsoUrl}
+                  onChange={(e) => updateDirectorySsoPanelState({ samlSsoUrl: e.target.value })}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono"
                 />
               </div>
@@ -672,22 +697,21 @@ export function DirectorySyncAndSsoPanel() {
             </>
           )}
 
-          {ssoProtocol === 'im_sso' && (
-            <>
-              <div className="md:col-span-2 grid grid-cols-1 md:grid-cols-3 gap-3">
-                {[
-                  { name: '企业微信工作台免登', appId: 'AgentId: 1000042', status: '已绑定通讯录数据源' },
-                  { name: '钉钉扫码 / H5 免登', appId: 'AppKey: ding9f30***', status: '待配置回调白名单' },
-                  { name: '飞书网页 / 客户端免登', appId: 'AppID: cli_a62f***', status: '待配置回调白名单' },
-                ].map((im) => (
-                  <div key={im.name} className="border border-slate-200 rounded-md p-3.5 bg-slate-50/70 space-y-1">
-                    <div className="font-semibold text-slate-900">{im.name}</div>
-                    <div className="font-mono text-[12px] text-slate-600">{im.appId}</div>
-                    <div className="text-[12px] text-blue-700 font-medium">{im.status}</div>
+          {state.ssoProtocol === 'im_sso' && (
+            <div className="md:col-span-2 grid grid-cols-1 md:grid-cols-3 gap-3">
+              {PROVIDER_METAS.map((pm) => {
+                const conn = getRealConnector(pm.connectorId);
+                return (
+                  <div key={pm.id} className="border border-slate-200 rounded-md p-3.5 bg-slate-50/70 space-y-1">
+                    <div className="font-semibold text-slate-900">{pm.name} 免登</div>
+                    <div className="font-mono text-[12px] text-slate-600">{pm.corpLabel}: {pm.corpId}</div>
+                    <div className={`text-[12px] font-medium ${conn?.externalEnvReady ? 'text-emerald-700' : 'text-amber-700'}`}>
+                      {conn?.externalEnvReady ? '后端凭据已就绪' : '外部环境待验证（需配置连接器环境变量）'}
+                    </div>
                   </div>
-                ))}
-              </div>
-            </>
+                );
+              })}
+            </div>
           )}
 
           <div>
@@ -727,8 +751,8 @@ export function DirectorySyncAndSsoPanel() {
             <div>
               <label className="block font-medium text-slate-700 mb-1">首次免登默认 RBAC 角色</label>
               <select
-                value={defaultRoleId}
-                onChange={(e) => setDefaultRoleId(e.target.value)}
+                value={state.defaultRoleId}
+                onChange={(e) => updateDirectorySsoPanelState({ defaultRoleId: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
                 {roles.map((r) => (
@@ -755,7 +779,7 @@ export function DirectorySyncAndSsoPanel() {
               {ssoTestResult.checks.map((c) => (
                 <div key={c.label} className="flex items-start gap-2">
                   <CheckCircle2
-                    className={`w-4 h-4 shrink-0 mt-0.5 ${c.passed ? 'text-emerald-600' : 'text-red-600'}`}
+                    className={`w-4 h-4 shrink-0 mt-0.5 ${c.passed ? 'text-emerald-600' : 'text-amber-600'}`}
                   />
                   <div>
                     <span className="font-medium text-slate-900">{c.label}：</span>

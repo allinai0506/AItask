@@ -512,6 +512,216 @@ export function createHAFlowApp(options?: {
     }
   });
 
+  api.patch(
+    '/organization/strategic-goals',
+    security.requireAuth,
+    security.requirePermission('org:manage'),
+    (req, res) => {
+      try {
+        const rawGoals = req.body?.strategicGoals;
+        if (!Array.isArray(rawGoals) || rawGoals.length === 0) {
+          res.status(400).json({ error: '企业战略目标列表不能为空，至少保留 1 项战略目标' });
+          return;
+        }
+        if (rawGoals.length > 30) {
+          res.status(400).json({ error: '战略目标数量不能超过 30 项' });
+          return;
+        }
+
+        const departments = db.getDepartments();
+        const deptIdSet = new Set(departments.map((d) => d.id));
+        const seenIds = new Set<string>();
+        const normalizedGoals: Array<{
+          id: string;
+          title: string;
+          quarter: string;
+          ownerDeptId: string;
+          targetMetric: string;
+        }> = [];
+
+        for (let i = 0; i < rawGoals.length; i += 1) {
+          const item = rawGoals[i] as Record<string, unknown>;
+          const id = String(item?.id || `sg-${Date.now().toString(36)}-${i + 1}`).trim();
+          const title = String(item?.title || '').trim();
+          const quarter = String(item?.quarter || '').trim();
+          const ownerDeptId = String(item?.ownerDeptId || '').trim();
+          const targetMetric = String(item?.targetMetric || '').trim();
+
+          if (!id || id.length > 48 || seenIds.has(id)) {
+            res.status(400).json({ error: `第 ${i + 1} 条战略目标 ID 无效或重复` });
+            return;
+          }
+          if (!title || title.length > 120) {
+            res.status(400).json({ error: `第 ${i + 1} 条战略目标名称不能为空且不超过 120 字` });
+            return;
+          }
+          if (!quarter || quarter.length > 32) {
+            res.status(400).json({ error: `战略目标「${title}」缺少有效周期（如 2026 Q4）` });
+            return;
+          }
+          if (!deptIdSet.has(ownerDeptId)) {
+            res.status(400).json({ error: `战略目标「${title}」指定的归属部门 ${ownerDeptId} 不存在` });
+            return;
+          }
+          if (!targetMetric || targetMetric.length > 200) {
+            res.status(400).json({ error: `战略目标「${title}」缺少衡量指标且不超过 200 字` });
+            return;
+          }
+          seenIds.add(id);
+          normalizedGoals.push({ id, title, quarter, ownerDeptId, targetMetric });
+        }
+
+        // Prevent deleting a strategic goal still referenced by active projects
+        const projects = db.getProjects();
+        const referencedMissing = projects.find((p) => p.strategicGoalId && !seenIds.has(p.strategicGoalId));
+        if (referencedMissing) {
+          res.status(409).json({
+            error: `战略目标 ${referencedMissing.strategicGoalId} 仍被项目「${referencedMissing.name}」(${referencedMissing.code}) 关联，请先调整项目归属后再删除`,
+          });
+          return;
+        }
+
+        const org = db.getOrganization();
+        const updatedOrg = db.updateOrganizationStrategicGoals(org.id, normalizedGoals);
+        security.recordAudit({
+          actorType: 'human',
+          actorId: req.auth!.user.id,
+          actorName: req.auth!.user.name,
+          category: '权限变更',
+          entityType: 'System',
+          entityId: updatedOrg.id,
+          action: '维护企业战略目标清单',
+          result: '成功',
+          detail: `${req.auth!.user.name} 更新了企业战略目标配置，当前共 ${updatedOrg.strategicGoals.length} 项战略目标（${updatedOrg.strategicGoals.map((g) => g.title).slice(0, 3).join('、')}）。`,
+        });
+        res.json({ organization: updatedOrg });
+      } catch (err) {
+        handleRouteError(err, res);
+      }
+    }
+  );
+
+  api.patch('/users/:id/profile', security.requireAuth, (req, res) => {
+    try {
+      const targetUser = db.getUsers().find((u) => u.id === req.params.id);
+      if (!targetUser) {
+        res.status(404).json({ error: '未找到目标成员' });
+        return;
+      }
+
+      const canManageOrg = security.hasPermission(req.auth!, 'org:manage');
+      const canManageTargetDept =
+        security.isDepartmentManagerScope(req.auth!) &&
+        security.canManageDepartment(req.auth!, targetUser.departmentId);
+
+      if (!canManageOrg && !canManageTargetDept) {
+        security.denyWithAudit(res, req.auth!, {
+          entityType: 'Auth',
+          entityId: targetUser.id,
+          action: '越权修改成员技能或工时配置被拦截',
+          detail: `${req.auth!.user.name}（${req.auth!.role.name}）尝试修改 ${targetUser.name} 的技能/工时画像，服务端返回 403。`,
+          message: '权限不足：仅企业管理员或该成员所属部门负责人可维护成员技能与工时负载参数',
+        });
+        return;
+      }
+
+      const patch: {
+        title?: string;
+        skills?: string[];
+        responsibilities?: string[];
+        weeklyCapacityPoints?: number;
+        availableHoursPerWeek?: number;
+      } = {};
+
+      if (req.body?.title !== undefined) {
+        const title = String(req.body.title).trim();
+        if (!title || title.length > 60) {
+          res.status(400).json({ error: '岗位名称不能为空且不超过 60 字' });
+          return;
+        }
+        patch.title = title;
+      }
+
+      if (req.body?.skills !== undefined) {
+        if (!Array.isArray(req.body.skills)) {
+          res.status(400).json({ error: 'skills 必须为字符串数组' });
+          return;
+        }
+        const cleaned: string[] = Array.from(
+          new Set<string>(
+            (req.body.skills as unknown[])
+              .map((s) => String(s ?? '').trim())
+              .filter(Boolean)
+          )
+        );
+        if (cleaned.length > 20 || cleaned.some((s) => s.length > 40)) {
+          res.status(400).json({ error: '专业技能标签最多 20 项，且每项不超过 40 字' });
+          return;
+        }
+        patch.skills = cleaned;
+      }
+
+      if (req.body?.responsibilities !== undefined) {
+        if (!Array.isArray(req.body.responsibilities)) {
+          res.status(400).json({ error: 'responsibilities 必须为字符串数组' });
+          return;
+        }
+        const cleanedResp: string[] = Array.from(
+          new Set<string>(
+            (req.body.responsibilities as unknown[])
+              .map((s) => String(s ?? '').trim())
+              .filter(Boolean)
+          )
+        );
+        if (cleanedResp.length > 15 || cleanedResp.some((s) => s.length > 80)) {
+          res.status(400).json({ error: '岗位职责标签最多 15 项，且每项不超过 80 字' });
+          return;
+        }
+        patch.responsibilities = cleanedResp;
+      }
+
+      if (req.body?.weeklyCapacityPoints !== undefined) {
+        const pts = Number(req.body.weeklyCapacityPoints);
+        if (!Number.isFinite(pts) || !Number.isInteger(pts) || pts < 1 || pts > 100) {
+          res.status(400).json({ error: '每周容量点数须为 1 ~ 100 之间的整数' });
+          return;
+        }
+        patch.weeklyCapacityPoints = pts;
+      }
+
+      if (req.body?.availableHoursPerWeek !== undefined) {
+        const hrs = Number(req.body.availableHoursPerWeek);
+        if (!Number.isFinite(hrs) || hrs < 1 || hrs > 80) {
+          res.status(400).json({ error: '每周可用工时须在 1 ~ 80 小时之间' });
+          return;
+        }
+        patch.availableHoursPerWeek = Math.round(hrs * 10) / 10;
+      }
+
+      const updatedUser = db.updateUserProfile(targetUser.id, patch);
+      if (!updatedUser) {
+        res.status(404).json({ error: '未找到目标成员' });
+        return;
+      }
+
+      security.recordAudit({
+        actorType: 'human',
+        actorId: req.auth!.user.id,
+        actorName: req.auth!.user.name,
+        category: '权限变更',
+        entityType: 'Auth',
+        entityId: updatedUser.id,
+        action: '更新成员技能与工时能力画像',
+        result: '成功',
+        detail: `${req.auth!.user.name} 更新了 ${updatedUser.name} 的能力画像：技能 [${(updatedUser.skills || []).join('、') || '无'}]，周容量 ${updatedUser.weeklyCapacityPoints} 点 / ${updatedUser.availableHoursPerWeek ?? 36}h。`,
+      });
+
+      res.json({ user: updatedUser });
+    } catch (err) {
+      handleRouteError(err, res);
+    }
+  });
+
   api.get('/auth/directory', security.requireAuth, (req, res) => {
     const roles = db.getRoles();
     const departments = db.getDepartments();

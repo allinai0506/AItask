@@ -44,6 +44,7 @@ export function ProjectsView() {
   const [newStartDate, setNewStartDate] = useState('');
   const [newEndDate, setNewEndDate] = useState('');
   const [newPriority, setNewPriority] = useState<string>('');
+  const [newStrategicGoalId, setNewStrategicGoalId] = useState<string>('');
 
   // Project Subtask creation form (unified strict 7-element validation)
   const [showAddSubtask, setShowAddSubtask] = useState(false);
@@ -70,7 +71,7 @@ export function ProjectsView() {
       startDate: newStartDate,
       endDate: newEndDate,
       priority: newPriority as Priority,
-      strategicGoalId: organization.strategicGoals[0].id,
+      strategicGoalId: newStrategicGoalId || organization.strategicGoals[0]?.id || '',
     });
     if (!p) return;
     setNewName('');
@@ -80,6 +81,7 @@ export function ProjectsView() {
     setNewStartDate('');
     setNewEndDate('');
     setNewPriority('');
+    setNewStrategicGoalId('');
     setShowCreate(false);
     navigate('projects', { projectId: p.id });
   };
@@ -577,15 +579,35 @@ export function ProjectsView() {
               />
             </div>
           </div>
-          <div>
-            <label className="block text-[13px] font-medium text-slate-700 mb-1">项目目标 *</label>
-            <input
-              required
-              value={newObj}
-              onChange={(e) => setNewObj(e.target.value)}
-              placeholder="简述可衡量的项目交付目标..."
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-            />
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="md:col-span-2">
+              <label className="block text-[13px] font-medium text-slate-700 mb-1">项目目标 *</label>
+              <input
+                required
+                value={newObj}
+                onChange={(e) => setNewObj(e.target.value)}
+                placeholder="简述可衡量的项目交付目标..."
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label className="block text-[13px] font-medium text-slate-700 mb-1">对齐企业战略目标</label>
+              <select
+                value={newStrategicGoalId || organization.strategicGoals[0]?.id || ''}
+                onChange={(e) => setNewStrategicGoalId(e.target.value)}
+                className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-md bg-white"
+              >
+                {organization.strategicGoals.length === 0 ? (
+                  <option value="">暂未配置战略目标</option>
+                ) : (
+                  organization.strategicGoals.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.title} ({g.targetMetric})
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
           </div>
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setShowCreate(false)} className="px-3.5 py-2 text-[13px] text-slate-600 border border-slate-200 hover:bg-slate-50 rounded-md">

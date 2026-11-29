@@ -100,6 +100,52 @@ export interface RoleMatrixEntry {
   resources: Record<string, { actions: string[]; scopeRule: string }>;
 }
 
+export interface AgentDistilledRule {
+  id: string;
+  title: string;
+  targetAgent: string;
+  condition: string;
+  action: string;
+  confidence: number;
+  hitCount: number;
+  status: '已发布生效' | '待人工审核' | '已停用';
+  version: string;
+  sourceRef?: string;
+}
+
+export interface BridgePanelState {
+  jdbcDriver: 'sqlserver' | 'oracle' | 'mysql' | 'dm8';
+  jdbcHost: string;
+  jdbcSql: string;
+  storageEngine: 'sqlite' | 'postgres_pgvector';
+  pgHost: string;
+  pgDatabase: string;
+  pgPoolSize: string;
+  pgReadReplica: boolean;
+  embeddingModel: string;
+  rpaExtractedDelta: Record<string, number>;
+  rpaLastRunAt: Record<string, string>;
+}
+
+export interface DirectorySsoPanelState {
+  selectedProviderId: 'wecom' | 'dingtalk' | 'feishu';
+  providerEnabled: Record<'wecom' | 'dingtalk' | 'feishu', boolean>;
+  providerFrequency: Record<'wecom' | 'dingtalk' | 'feishu', '15m' | '1h' | 'daily' | 'manual'>;
+  providerScope: Record<'wecom' | 'dingtalk' | 'feishu', 'all' | 'selected'>;
+  providerConflict: Record<'wecom' | 'dingtalk' | 'feishu', 'keep_local_role' | 'overwrite_all'>;
+  providerAutoDisable: Record<'wecom' | 'dingtalk' | 'feishu', boolean>;
+  appliedDiffIds: string[];
+  ssoProtocol: 'oidc' | 'saml' | 'im_sso';
+  ssoEnabled: boolean;
+  forceSsoOnly: boolean;
+  jitProvisioning: boolean;
+  oidcIssuer: string;
+  oidcClientId: string;
+  samlEntityId: string;
+  samlSsoUrl: string;
+  defaultRoleId: string;
+}
+
 interface BootstrapPayload {
   organization: Organization;
   departments: Department[];
@@ -181,6 +227,12 @@ export interface AppState {
   workflowRuns: WorkflowRun[];
   transactions: TransactionRecord[];
   personalSummaries: Record<string, PersonalSummaryReport>;
+
+  // Connected extension panels shared state (in-memory Zustand store)
+  agentDistilledRules: AgentDistilledRule[];
+  promotedCorrectionIds: string[];
+  bridgePanelState: BridgePanelState;
+  directorySsoPanelState: DirectorySsoPanelState;
 
   checkAuthStatus: () => Promise<void>;
   loginWithPassword: (identifier: string, password: string) => Promise<boolean>;
@@ -318,6 +370,21 @@ export interface AppState {
   ) => Promise<Role | null>;
   deleteCustomRole: (roleId: string) => Promise<boolean>;
   assignUserRole: (userId: string, roleId: string) => Promise<boolean>;
+  updateStrategicGoals: (strategicGoals: Organization['strategicGoals']) => Promise<boolean>;
+  updateUserProfile: (
+    userId: string,
+    patch: {
+      title?: string;
+      skills?: string[];
+      responsibilities?: string[];
+      weeklyCapacityPoints?: number;
+      availableHoursPerWeek?: number;
+    }
+  ) => Promise<boolean>;
+  promoteCorrectionToRule: (sampleId: string, rule: Omit<AgentDistilledRule, 'id'>) => void;
+  toggleDistilledRuleStatus: (ruleId: string, nextStatus: AgentDistilledRule['status']) => void;
+  updateBridgePanelState: (patch: Partial<BridgePanelState>) => void;
+  updateDirectorySsoPanelState: (patch: Partial<DirectorySsoPanelState>) => void;
   fetchProjectEligibleMembers: (projectId: string) => Promise<EligibleProjectMember[]>;
   addProjectMember: (projectId: string, userId: string, projectRole: ProjectMemberRole) => Promise<boolean>;
   removeProjectMember: (projectId: string, userId: string) => Promise<boolean>;
@@ -375,6 +442,76 @@ const EMPTY_ORGANIZATION: Organization = {
   strategicGoals: [],
 };
 
+const INITIAL_DISTILLED_RULES: AgentDistilledRule[] = [
+  {
+    id: 'RULE-001',
+    title: '性能与压测类交付物量化指标硬校验',
+    targetAgent: '交付物 AI 验收辅审引擎',
+    condition: '验收标准含「压测 / 并发 / 响应时间」',
+    action: '缺少并发数、错误率或 P99 延迟任一指标时，结论强制降级为「需补充材料」',
+    confidence: 96,
+    hitCount: 19,
+    status: '已发布生效',
+    version: 'v1.2',
+  },
+  {
+    id: 'RULE-002',
+    title: '高风险写回 ERP 动作双人复核边界',
+    targetAgent: 'Master Agent · DAG 调度器',
+    condition: '执行步骤调用 SAP / 用友 / 金蝶 状态写回工具且涉及金额字段',
+    action: '自动插入「人工审批卡点」节点，严禁 Agent 静默自动执行',
+    confidence: 99,
+    hitCount: 34,
+    status: '已发布生效',
+    version: 'v1.1',
+  },
+  {
+    id: 'RULE-003',
+    title: '跨部门依赖阻塞 24 小时自动升级策略',
+    targetAgent: '风控巡检与自动催办 Agent',
+    condition: 'P0/P1 任务处于「阻塞」状态超过 24 小时且催办未响应',
+    action: '自动抄送关联部门负责人并生成风险升级简报',
+    confidence: 91,
+    hitCount: 12,
+    status: '待人工审核',
+    version: 'v1.3-rc',
+  },
+];
+
+const INITIAL_BRIDGE_PANEL_STATE: BridgePanelState = {
+  jdbcDriver: 'sqlserver',
+  jdbcHost: '10.20.4.18:1433/Kingdee_EAS_Prod',
+  jdbcSql:
+    'SELECT TOP 20 fnumber AS doc_no, fmodule AS system_mod, fcreator AS owner_name, famount AS amount_masked, fmodifytime AS updated_at FROM t_ar_reconcile WHERE fmodifytime > :last_cursor ORDER BY fmodifytime ASC',
+  storageEngine: 'sqlite',
+  pgHost: 'pg-ha-cluster.xinghai.internal:5432',
+  pgDatabase: 'haflow_enterprise_prod',
+  pgPoolSize: '32',
+  pgReadReplica: true,
+  embeddingModel: 'text-embedding-004 (768d)',
+  rpaExtractedDelta: {},
+  rpaLastRunAt: {},
+};
+
+const INITIAL_DIRECTORY_SSO_STATE: DirectorySsoPanelState = {
+  selectedProviderId: 'wecom',
+  providerEnabled: { wecom: true, dingtalk: false, feishu: false },
+  providerFrequency: { wecom: '15m', dingtalk: '1h', feishu: 'daily' },
+  providerScope: { wecom: 'all', dingtalk: 'all', feishu: 'selected' },
+  providerConflict: { wecom: 'keep_local_role', dingtalk: 'keep_local_role', feishu: 'keep_local_role' },
+  providerAutoDisable: { wecom: true, dingtalk: true, feishu: false },
+  appliedDiffIds: [],
+  ssoProtocol: 'oidc',
+  ssoEnabled: true,
+  forceSsoOnly: false,
+  jitProvisioning: true,
+  oidcIssuer: 'https://sso.xinghai.cn/oidc/v1',
+  oidcClientId: 'haflow-enterprise-hub',
+  samlEntityId: 'urn:xinghai:idp:adfs:prod',
+  samlSsoUrl: 'https://adfs.xinghai.cn/adfs/ls/saml2',
+  defaultRoleId: 'role-member',
+};
+
 // Monotonic session epoch invalidates in-flight async responses after 401/logout/re-login.
 let sessionEpoch = 0;
 
@@ -427,6 +564,18 @@ function createClearedSessionState() {
     workflowRuns: [] as WorkflowRun[],
     transactions: [] as TransactionRecord[],
     personalSummaries: {} as Record<string, PersonalSummaryReport>,
+    agentDistilledRules: INITIAL_DISTILLED_RULES.map((r) => ({ ...r })),
+    promotedCorrectionIds: ['CORR-203'] as string[],
+    bridgePanelState: { ...INITIAL_BRIDGE_PANEL_STATE, rpaExtractedDelta: {}, rpaLastRunAt: {} },
+    directorySsoPanelState: {
+      ...INITIAL_DIRECTORY_SSO_STATE,
+      providerEnabled: { ...INITIAL_DIRECTORY_SSO_STATE.providerEnabled },
+      providerFrequency: { ...INITIAL_DIRECTORY_SSO_STATE.providerFrequency },
+      providerScope: { ...INITIAL_DIRECTORY_SSO_STATE.providerScope },
+      providerConflict: { ...INITIAL_DIRECTORY_SSO_STATE.providerConflict },
+      providerAutoDisable: { ...INITIAL_DIRECTORY_SSO_STATE.providerAutoDisable },
+      appliedDiffIds: [],
+    },
   };
 }
 
@@ -1601,6 +1750,82 @@ export const useAppStore = create<AppState>()((set, get) => {
     } finally {
       clearBusyIfMatches(actionKey);
     }
+  },
+
+  updateStrategicGoals: async (strategicGoals) => {
+    const actionKey = 'org:strategic-goals';
+    set({ busyAction: actionKey });
+    try {
+      await apiRequest<{ organization: Organization }>('/organization/strategic-goals', {
+        method: 'PATCH',
+        body: { strategicGoals },
+      });
+      await get().refreshBootstrap();
+      notifyActionSuccess(`企业战略目标已落库保存（共 ${strategicGoals.length} 项）`, 'success');
+      return true;
+    } catch (err) {
+      notifyActionError(err);
+      return false;
+    } finally {
+      clearBusyIfMatches(actionKey);
+    }
+  },
+
+  updateUserProfile: async (userId, patch) => {
+    const actionKey = `user:profile:${userId}`;
+    set({ busyAction: actionKey });
+    try {
+      const res = await apiRequest<{ user: User }>(`/users/${userId}/profile`, {
+        method: 'PATCH',
+        body: patch,
+      });
+      await get().refreshBootstrap();
+      notifyActionSuccess(
+        `已更新 ${res.user.name} 的技能与周工时能力画像（将实时影响智能选人评分）`,
+        'success'
+      );
+      return true;
+    } catch (err) {
+      notifyActionError(err);
+      return false;
+    } finally {
+      clearBusyIfMatches(actionKey);
+    }
+  },
+
+  promoteCorrectionToRule: (sampleId, rule) => {
+    const existing = get().agentDistilledRules;
+    if (get().promotedCorrectionIds.includes(sampleId)) return;
+    const nextRule: AgentDistilledRule = {
+      ...rule,
+      id: `RULE-${String(existing.length + 1).padStart(3, '0')}`,
+    };
+    set((s) => ({
+      agentDistilledRules: [nextRule, ...s.agentDistilledRules],
+      promotedCorrectionIds: [...s.promotedCorrectionIds, sampleId],
+    }));
+    notifyActionSuccess(`已提炼规则「${nextRule.title}」并加入主状态规则库（待人工审核）`, 'success');
+  },
+
+  toggleDistilledRuleStatus: (ruleId, nextStatus) => {
+    set((s) => ({
+      agentDistilledRules: s.agentDistilledRules.map((r) =>
+        r.id === ruleId ? { ...r, status: nextStatus } : r
+      ),
+    }));
+    notifyActionSuccess(`规则 ${ruleId} 状态已切换为「${nextStatus}」`, 'info');
+  },
+
+  updateBridgePanelState: (patch) => {
+    set((s) => ({
+      bridgePanelState: { ...s.bridgePanelState, ...patch },
+    }));
+  },
+
+  updateDirectorySsoPanelState: (patch) => {
+    set((s) => ({
+      directorySsoPanelState: { ...s.directorySsoPanelState, ...patch },
+    }));
   },
 
   resetDemoData: async () => {

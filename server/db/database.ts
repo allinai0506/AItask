@@ -586,6 +586,56 @@ export class HAFlowDatabase {
     return Number(info.changes || 0) > 0;
   }
 
+  public updateOrganizationStrategicGoals(
+    orgId: string,
+    strategicGoals: Organization['strategicGoals']
+  ): Organization {
+    this.db
+      .prepare('UPDATE organizations SET strategic_goals_json = ? WHERE id = ?')
+      .run(JSON.stringify(strategicGoals), orgId);
+    return this.getOrganization();
+  }
+
+  public updateUserProfile(
+    userId: string,
+    patch: {
+      title?: string;
+      skills?: string[];
+      responsibilities?: string[];
+      weeklyCapacityPoints?: number;
+      availableHoursPerWeek?: number;
+    }
+  ): User | null {
+    const existing = this.getUsers().find((u) => u.id === userId);
+    if (!existing) return null;
+    const nextTitle = patch.title !== undefined ? patch.title : existing.title;
+    const nextSkills = patch.skills !== undefined ? patch.skills : existing.skills || [];
+    const nextResponsibilities =
+      patch.responsibilities !== undefined ? patch.responsibilities : existing.responsibilities || [];
+    const nextCapacity =
+      patch.weeklyCapacityPoints !== undefined ? patch.weeklyCapacityPoints : existing.weeklyCapacityPoints;
+    const nextHours =
+      patch.availableHoursPerWeek !== undefined
+        ? patch.availableHoursPerWeek
+        : existing.availableHoursPerWeek ?? 36;
+
+    this.db
+      .prepare(
+        `UPDATE users
+         SET title = ?, skills_json = ?, responsibilities_json = ?, weekly_capacity_points = ?, available_hours_per_week = ?
+         WHERE id = ?`
+      )
+      .run(
+        nextTitle,
+        JSON.stringify(nextSkills),
+        JSON.stringify(nextResponsibilities),
+        nextCapacity,
+        nextHours,
+        userId
+      );
+    return this.getUsers().find((u) => u.id === userId) || null;
+  }
+
   public getProjectMembers(projectId?: string): ProjectMember[] {
     const rows = projectId
       ? (this.db

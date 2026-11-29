@@ -2,14 +2,15 @@ import {
   ArrowRight,
   BookOpen,
   CheckCircle2,
+  ExternalLink,
   GitCommit,
   RefreshCw,
   ShieldCheck,
   Sparkles,
   TrendingUp,
 } from 'lucide-react';
-import { useState } from 'react';
-import { useAppStore } from '../../store/useAppStore';
+import { useMemo, useState } from 'react';
+import { AgentDistilledRule, useAppStore } from '../../store/useAppStore';
 
 interface CorrectionSample {
   id: string;
@@ -21,22 +22,11 @@ interface CorrectionSample {
   proposedRuleTitle: string;
   proposedCondition: string;
   proposedAction: string;
-  promoted: boolean;
+  sourceKind: 'real' | 'baseline';
+  relatedWorkItemId?: string;
 }
 
-interface DistilledRule {
-  id: string;
-  title: string;
-  targetAgent: string;
-  condition: string;
-  action: string;
-  confidence: number;
-  hitCount: number;
-  status: '已发布生效' | '待人工审核' | '已停用';
-  version: string;
-}
-
-const INITIAL_SAMPLES: CorrectionSample[] = [
+const BASELINE_SAMPLES: CorrectionSample[] = [
   {
     id: 'CORR-201',
     targetSkill: 'FieldSight 现场采集 Skill',
@@ -47,7 +37,7 @@ const INITIAL_SAMPLES: CorrectionSample[] = [
     proposedRuleTitle: '财务对账类任务强制七要素严检规则',
     proposedCondition: '关键词命中「对账 / 尾差 / 核销」且原文未显式出现截止日期',
     proposedAction: '锁定为「待确认」暂存单并自动 @财务部负责人补全截止日与验收口径',
-    promoted: false,
+    sourceKind: 'baseline',
   },
   {
     id: 'CORR-202',
@@ -59,7 +49,7 @@ const INITIAL_SAMPLES: CorrectionSample[] = [
     proposedRuleTitle: '高并发网关与 ERP 集成类任务专家加权规则',
     proposedCondition: '任务涉及「网关 / 限流 / 504 / ERP 接口」且优先级为 P0 或 P1',
     proposedAction: '技能匹配权重由 0.45 提升至 0.65，优先召回近 90 天有同类交付记录的工程师',
-    promoted: false,
+    sourceKind: 'baseline',
   },
   {
     id: 'CORR-203',
@@ -71,85 +61,145 @@ const INITIAL_SAMPLES: CorrectionSample[] = [
     proposedRuleTitle: '性能与压测类交付物量化指标硬校验',
     proposedCondition: '验收标准含「压测 / 并发 / 响应时间」',
     proposedAction: '若交付物缺少「并发数 + 错误率 + P99 延迟」任意一项，辅审最高结论降级为「需补充材料」',
-    promoted: true,
-  },
-];
-
-const INITIAL_RULES: DistilledRule[] = [
-  {
-    id: 'RULE-001',
-    title: '性能与压测类交付物量化指标硬校验',
-    targetAgent: '交付物 AI 验收辅审引擎',
-    condition: '验收标准含「压测 / 并发 / 响应时间」',
-    action: '缺少并发数、错误率或 P99 延迟任一指标时，结论强制降级为「需补充材料」',
-    confidence: 96,
-    hitCount: 19,
-    status: '已发布生效',
-    version: 'v1.2',
-  },
-  {
-    id: 'RULE-002',
-    title: '高风险写回 ERP 动作双人复核边界',
-    targetAgent: 'Master Agent · DAG 调度器',
-    condition: '执行步骤调用 SAP / 用友 / 金蝶 状态写回工具且涉及金额字段',
-    action: '自动插入「人工审批卡点」节点，严禁 Agent 静默自动执行',
-    confidence: 99,
-    hitCount: 34,
-    status: '已发布生效',
-    version: 'v1.1',
-  },
-  {
-    id: 'RULE-003',
-    title: '跨部门依赖阻塞 24 小时自动升级策略',
-    targetAgent: '风控巡检与自动催办 Agent',
-    condition: 'P0/P1 任务处于「阻塞」状态超过 24 小时且催办未响应',
-    action: '自动抄送关联部门负责人并生成风险升级简报',
-    confidence: 91,
-    hitCount: 12,
-    status: '待人工审核',
-    version: 'v1.3-rc',
+    sourceKind: 'baseline',
   },
 ];
 
 export function AgentRulesLearningPanel() {
-  const { showToast } = useAppStore();
-  const [samples, setSamples] = useState<CorrectionSample[]>(INITIAL_SAMPLES);
-  const [rules, setRules] = useState<DistilledRule[]>(INITIAL_RULES);
-  const [statusFilter, setStatusFilter] = useState<'全部' | DistilledRule['status']>('全部');
+  const {
+    agentDistilledRules,
+    promotedCorrectionIds,
+    promoteCorrectionToRule,
+    toggleDistilledRuleStatus,
+    events,
+    workItems,
+    evidence,
+    executions,
+    approvals,
+    navigate,
+    showToast,
+  } = useAppStore();
+
+  const [statusFilter, setStatusFilter] = useState<'全部' | AgentDistilledRule['status']>('全部');
   const [evaluating, setEvaluating] = useState(false);
   const [evalReport, setEvalReport] = useState<{
     version: string;
     testedCases: number;
-    sevenElementAcc: string;
-    assigneeAcc: string;
-    reviewConsistency: string;
+    sevenElementRate: string;
+    execSuccessRate: string;
+    reviewCount: number;
     completedAt: string;
   } | null>(null);
 
-  const activeRuleCount = rules.filter((r) => r.status === '已发布生效').length;
-  const filteredRules = rules.filter((r) => statusFilter === '全部' || r.status === statusFilter);
+  // Derive real feedback/correction samples from live store events, AI review reports & rejected approvals
+  const liveSamples = useMemo<CorrectionSample[]>(() => {
+    const collected: CorrectionSample[] = [];
+
+    // 1. AI acceptance review reports that flagged gaps or rejections
+    for (const ev of evidence) {
+      if (ev.type === 'AI验收辅审报告' && ev.reviewReport && ev.reviewReport.verdict !== '建议通过') {
+        const linkedWiId = ev.relatedWorkItemId || ev.reviewReport.workItemId;
+        const wi = workItems.find((w) => w.id === linkedWiId);
+        collected.push({
+          id: `LIVE-REV-${ev.id}`,
+          targetSkill: '交付物 AI 验收合规辅审',
+          recordedAt: ev.createdAt,
+          reviewer: ev.createdBy || 'AI 辅审与终审协同',
+          aiOriginal: `任务「${wi?.title || linkedWiId}」辅审得分 ${ev.reviewReport.complianceScore} 分，结论「${ev.reviewReport.verdict}」。`,
+          humanCorrection:
+            ev.reviewReport.missingItems.length > 0
+              ? `缺口项：${ev.reviewReport.missingItems.join('；')}`
+              : ev.reviewReport.summary,
+          proposedRuleTitle: `${wi?.title?.slice(0, 12) || linkedWiId} 交付物验收缺口前置校验`,
+          proposedCondition: `工作事项关联验收标准含「${(wi?.acceptanceCriteria || '交付物核验').slice(0, 24)}」`,
+          proposedAction: `提交验收前自动核对缺失项：${ev.reviewReport.missingItems.slice(0, 2).join('、') || '关键量化证据'}`,
+          sourceKind: 'real',
+          relatedWorkItemId: linkedWiId,
+        });
+      }
+    }
+
+    // 2. Audit events recording human takeover / rejection / reassignment
+    for (const ev of events) {
+      const hit =
+        ev.action.includes('驳回') ||
+        ev.action.includes('退回') ||
+        ev.action.includes('接管') ||
+        ev.action.includes('改派');
+      if (!hit) continue;
+      if (collected.length >= 6) break;
+      const relatedWi = ev.entityType === 'WorkItem' ? workItems.find((w) => w.id === ev.entityId) : undefined;
+      collected.push({
+        id: `LIVE-EVT-${ev.id}`,
+        targetSkill: ev.category === 'Agent执行' ? 'Master Agent · DAG 调度器' : '任务调度与审批风控',
+        recordedAt: ev.timestamp,
+        reviewer: ev.actorName,
+        aiOriginal: `事件对象 ${ev.entityType}:${ev.entityId} 触发「${ev.action}」`,
+        humanCorrection: ev.detail,
+        proposedRuleTitle: `基于 ${ev.actorName} 人工干预沉淀的「${ev.action}」护栏`,
+        proposedCondition: `同类 ${ev.category || '业务'} 事项出现「${ev.action}」触发条件`,
+        proposedAction: `自动提示复核人并记录约束：${ev.detail.slice(0, 48)}`,
+        sourceKind: 'real',
+        relatedWorkItemId: relatedWi?.id,
+      });
+    }
+
+    // 3. Rejected approvals
+    for (const ap of approvals) {
+      if (ap.status !== '已驳回' || collected.length >= 8) continue;
+      collected.push({
+        id: `LIVE-APR-${ap.id}`,
+        targetSkill: '高风险审批边界',
+        recordedAt: ap.decidedAt || ap.createdAt,
+        reviewer: ap.approverId,
+        aiOriginal: `审批单 ${ap.id}（${ap.title}）`,
+        humanCorrection: ap.comment || '人工复核驳回该高风险操作',
+        proposedRuleTitle: `${ap.title.slice(0, 14)} 高风险前置拦截规则`,
+        proposedCondition: `高风险审批事项涉及「${ap.targetType}」`,
+        proposedAction: `执行前强制校验：${ap.comment || '需补齐风险评估与人工双签'}`,
+        sourceKind: 'real',
+        relatedWorkItemId: ap.targetType === 'work_acceptance' ? ap.targetId : undefined,
+      });
+    }
+
+    return collected;
+  }, [evidence, events, approvals, workItems]);
+
+  const allSamples = useMemo(() => [...liveSamples, ...BASELINE_SAMPLES], [liveSamples]);
+  const activeRuleCount = agentDistilledRules.filter((r) => r.status === '已发布生效').length;
+  const filteredRules = agentDistilledRules.filter((r) => statusFilter === '全部' || r.status === statusFilter);
+
+  // Real metrics derived from live store
+  const sevenElementCompleteRate = useMemo(() => {
+    if (workItems.length === 0) return 100;
+    const confirmed = workItems.filter((w) => w.status !== '待确认').length;
+    return Math.round((confirmed / workItems.length) * 1000) / 10;
+  }, [workItems]);
+
+  const execSuccessRate = useMemo(() => {
+    if (executions.length === 0) return 100;
+    const ok = executions.filter((e) => e.status === '已完成' || e.status === '待验收' || e.status === '执行中').length;
+    return Math.round((ok / executions.length) * 1000) / 10;
+  }, [executions]);
+
+  const aiReviewEvidenceCount = useMemo(
+    () => evidence.filter((ev) => ev.type === 'AI验收辅审报告').length,
+    [evidence]
+  );
 
   const handlePromoteSample = (sample: CorrectionSample) => {
-    if (sample.promoted) return;
-    const newRule: DistilledRule = {
-      id: `RULE-00${rules.length + 1}`,
+    if (promotedCorrectionIds.includes(sample.id)) return;
+    promoteCorrectionToRule(sample.id, {
       title: sample.proposedRuleTitle,
       targetAgent: sample.targetSkill,
       condition: sample.proposedCondition,
       action: sample.proposedAction,
-      confidence: 94,
-      hitCount: 0,
+      confidence: sample.sourceKind === 'real' ? 96 : 92,
+      hitCount: sample.sourceKind === 'real' ? 1 : 0,
       status: '待人工审核',
       version: 'v1.3-draft',
-    };
-    setSamples((prev) => prev.map((s) => (s.id === sample.id ? { ...s, promoted: true } : s)));
-    setRules((prev) => [newRule, ...prev]);
-    showToast(`已从纠偏样本 ${sample.id} 提炼规则「${newRule.title}」，进入待审核队列`);
-  };
-
-  const handleToggleRuleStatus = (ruleId: string, nextStatus: DistilledRule['status']) => {
-    setRules((prev) => prev.map((r) => (r.id === ruleId ? { ...r, status: nextStatus } : r)));
-    showToast(`规则 ${ruleId} 状态已切换为「${nextStatus}」（原型演示）`);
+      sourceRef: sample.relatedWorkItemId || sample.id,
+    });
   };
 
   const handleRunEvaluation = () => {
@@ -157,30 +207,31 @@ export function AgentRulesLearningPanel() {
     setEvaluating(true);
     setTimeout(() => {
       setEvaluating(false);
+      const testedCases = Math.max(workItems.length + executions.length + evidence.length, 1);
       setEvalReport({
         version: `v1.3 (含 ${activeRuleCount} 条生效规则)`,
-        testedCases: 128,
-        sevenElementAcc: '93.8% (+2.1%)',
-        assigneeAcc: '91.4% (+3.6%)',
-        reviewConsistency: '96.1% (+1.4%)',
+        testedCases,
+        sevenElementRate: `${sevenElementCompleteRate}%`,
+        execSuccessRate: `${execSuccessRate}%`,
+        reviewCount: aiReviewEvidenceCount,
         completedAt: new Date().toISOString().replace('T', ' ').slice(0, 19),
       });
-      showToast('Agent 规则库离线回归评测完成（128 条历史样本全量回放）');
-    }, 850);
+      showToast(`已基于当前主状态 ${testedCases} 条真实业务记录完成规则回归核验`, 'success');
+    }, 500);
   };
 
   return (
     <div className="space-y-5">
-      {/* KPI & Benchmark Evolution Strip */}
+      {/* KPI & Benchmark Evolution Strip (Connected to Live Store) */}
       <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
           <div>
             <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
               <TrendingUp className="w-4 h-4 text-blue-700" />
-              <span>Agent 策略演进与反馈闭环评测（v1.0 → v1.2）</span>
+              <span>Agent 策略演进与反馈闭环评测（已接入主状态实时统计）</span>
             </h2>
             <p className="text-[13px] text-slate-500 mt-0.5">
-              自动汇总历次人工纠偏、验收驳回与选人改派记录，沉淀为可审计的企业级业务规则，推动 Agent 越用越准（原型中心）
+              自动汇总真实审计纠偏、AI 验收辅审缺口与人工接管事件，沉淀的规则保留在全局主状态中跨页不丢失
             </p>
           </div>
           <button
@@ -190,32 +241,34 @@ export function AgentRulesLearningPanel() {
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-blue-400 rounded-md transition-colors"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${evaluating ? 'animate-spin' : ''}`} />
-            <span>{evaluating ? '历史样本回归评测中...' : '发起增量微调与回归评测'}</span>
+            <span>{evaluating ? '主状态样本回归核验中...' : '基于实时数据执行回归核验'}</span>
           </button>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-[13px]">
           <div className="bg-slate-50/90 border border-slate-200/70 rounded-lg p-3.5 space-y-1">
-            <div className="text-slate-500">七要素提取一次采纳率</div>
-            <div className="text-2xl font-bold tabular-nums text-emerald-700">91.7%</div>
-            <div className="text-[12px] text-slate-500 tabular-nums">较 v1.0 (71.2%) 提升 +20.5%</div>
+            <div className="text-slate-500">七要素完整正式建单率</div>
+            <div className="text-2xl font-bold tabular-nums text-emerald-700">{sevenElementCompleteRate}%</div>
+            <div className="text-[12px] text-slate-500 tabular-nums">统计口径：{workItems.length} 条真实工作事项</div>
           </div>
           <div className="bg-slate-50/90 border border-slate-200/70 rounded-lg p-3.5 space-y-1">
-            <div className="text-slate-500">智能选人人工改派率</div>
-            <div className="text-2xl font-bold tabular-nums text-blue-700">8.6%</div>
-            <div className="text-[12px] text-slate-500 tabular-nums">较 v1.0 (28.0%) 下降 -19.4%</div>
+            <div className="text-slate-500">Agent 执行批次健康率</div>
+            <div className="text-2xl font-bold tabular-nums text-blue-700">{execSuccessRate}%</div>
+            <div className="text-[12px] text-slate-500 tabular-nums">统计口径：{executions.length} 次真实执行批次</div>
           </div>
           <div className="bg-slate-50/90 border border-slate-200/70 rounded-lg p-3.5 space-y-1">
-            <div className="text-slate-500">AI 验收辅审与终审一致率</div>
-            <div className="text-2xl font-bold tabular-nums text-emerald-700">94.7%</div>
-            <div className="text-[12px] text-slate-500 tabular-nums">较 v1.0 (78.4%) 提升 +16.3%</div>
+            <div className="text-slate-500">捕获真实纠偏/辅审样本</div>
+            <div className="text-2xl font-bold tabular-nums text-emerald-700">{liveSamples.length} 条</div>
+            <div className="text-[12px] text-slate-500 tabular-nums">含 {aiReviewEvidenceCount} 份 AI 验收辅审报告</div>
           </div>
           <div className="bg-slate-50/90 border border-slate-200/70 rounded-lg p-3.5 space-y-1">
             <div className="text-slate-500">已发布生效企业规则</div>
             <div className="text-2xl font-bold tabular-nums text-slate-900">
-              {activeRuleCount} / {rules.length}
+              {activeRuleCount} / {agentDistilledRules.length}
             </div>
-            <div className="text-[12px] text-slate-500 tabular-nums">累计拦截偏差 65 次</div>
+            <div className="text-[12px] text-slate-500 tabular-nums">
+              总命中 {agentDistilledRules.reduce((acc, r) => acc + r.hitCount, 0)} 次
+            </div>
           </div>
         </div>
 
@@ -224,16 +277,16 @@ export function AgentRulesLearningPanel() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-semibold text-emerald-900 flex items-center gap-1.5">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                <span>回归评测报告 · {evalReport.version}</span>
+                <span>主状态实时回归核验报告 · {evalReport.version}</span>
               </span>
               <span className="text-[12px] text-emerald-800 tabular-nums">
-                回放 {evalReport.testedCases} 条历史验收/纠偏用例 · {evalReport.completedAt}
+                核验 {evalReport.testedCases} 条实时记录 · {evalReport.completedAt}
               </span>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-emerald-900 tabular-nums">
-              <div>七要素提取准确率：<strong>{evalReport.sevenElementAcc}</strong></div>
-              <div>智能选人命中率：<strong>{evalReport.assigneeAcc}</strong></div>
-              <div>辅审与终审一致率：<strong>{evalReport.reviewConsistency}</strong></div>
+              <div>七要素正式建单率：<strong>{evalReport.sevenElementRate}</strong></div>
+              <div>Agent 执行健康率：<strong>{evalReport.execSuccessRate}</strong></div>
+              <div>AI 验收辅审归档数：<strong>{evalReport.reviewCount} 份</strong></div>
             </div>
           </div>
         )}
@@ -244,55 +297,78 @@ export function AgentRulesLearningPanel() {
         <div className="pb-3 border-b border-slate-100">
           <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
             <GitCommit className="w-4 h-4 text-blue-700" />
-            <span>历史人工纠偏与驳回样本池（Feedback Loop）</span>
+            <span>人工纠偏与驳回样本池 ({allSamples.length} 条 · 其中 {liveSamples.length} 条来自真实系统事件)</span>
           </h2>
           <p className="text-[13px] text-slate-500 mt-0.5">
-            每次人工修正 AI 建议或驳回交付辅审后自动沉淀对比样本，支持一键提炼为企业可复用规则
+            自动拉取主状态中的验收辅审缺口、人工接管与驳回审计事件，支持一键提炼至下方规则库并关联原任务跳转
           </p>
         </div>
 
         <div className="space-y-3">
-          {samples.map((s) => (
-            <div key={s.id} className="border border-slate-200 rounded-lg p-4 space-y-3 text-[13px]">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono font-semibold text-slate-900">{s.id}</span>
-                  <span className="text-slate-300">·</span>
-                  <span className="font-medium text-blue-700">{s.targetSkill}</span>
-                  <span className="text-slate-300">·</span>
-                  <span className="text-slate-500">纠偏人：{s.reviewer}</span>
+          {allSamples.map((s) => {
+            const promoted = promotedCorrectionIds.includes(s.id);
+            return (
+              <div key={s.id} className="border border-slate-200 rounded-lg p-4 space-y-3 text-[13px]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono font-semibold text-slate-900">{s.id}</span>
+                    <span
+                      className={`px-1.5 py-0.5 text-[11px] font-semibold rounded ${
+                        s.sourceKind === 'real'
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {s.sourceKind === 'real' ? '真实系统事件' : '基线示范样本'}
+                    </span>
+                    <span className="font-medium text-blue-700">{s.targetSkill}</span>
+                    <span className="text-slate-300">·</span>
+                    <span className="text-slate-500">来源/复核人：{s.reviewer}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {s.relatedWorkItemId && (
+                      <button
+                        type="button"
+                        onClick={() => navigate('workitems', { workItemId: s.relatedWorkItemId })}
+                        className="inline-flex items-center gap-1 text-[12px] text-blue-700 hover:underline font-medium"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        查看任务 {s.relatedWorkItemId}
+                      </button>
+                    )}
+                    <span className="text-[12px] text-slate-500 tabular-nums">{s.recordedAt}</span>
+                  </div>
                 </div>
-                <span className="text-[12px] text-slate-500 tabular-nums">{s.recordedAt}</span>
-              </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <div className="bg-red-50/60 border border-red-100 rounded-md p-3 space-y-1">
-                  <div className="text-[12px] font-semibold text-red-700">AI 原始输出</div>
-                  <div className="text-slate-700 leading-relaxed">{s.aiOriginal}</div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="bg-red-50/60 border border-red-100 rounded-md p-3 space-y-1">
+                    <div className="text-[12px] font-semibold text-red-700">原始执行 / 辅审输出</div>
+                    <div className="text-slate-700 leading-relaxed">{s.aiOriginal}</div>
+                  </div>
+                  <div className="bg-emerald-50/60 border border-emerald-100 rounded-md p-3 space-y-1">
+                    <div className="text-[12px] font-semibold text-emerald-700">人工纠偏 / 缺口结论</div>
+                    <div className="text-slate-700 leading-relaxed">{s.humanCorrection}</div>
+                  </div>
                 </div>
-                <div className="bg-emerald-50/60 border border-emerald-100 rounded-md p-3 space-y-1">
-                  <div className="text-[12px] font-semibold text-emerald-700">人工纠偏结论</div>
-                  <div className="text-slate-700 leading-relaxed">{s.humanCorrection}</div>
-                </div>
-              </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
-                <div className="flex items-center gap-1.5 text-slate-700 min-w-0">
-                  <Sparkles className="w-3.5 h-3.5 text-blue-700 shrink-0" />
-                  <span className="font-medium truncate">候选规则：{s.proposedRuleTitle}</span>
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
+                  <div className="flex items-center gap-1.5 text-slate-700 min-w-0">
+                    <Sparkles className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+                    <span className="font-medium truncate">候选规则：{s.proposedRuleTitle}</span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={promoted}
+                    onClick={() => handlePromoteSample(s)}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 text-[12px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 rounded-md transition-colors shrink-0"
+                  >
+                    <span>{promoted ? '已提炼至主状态规则库' : '一键提炼为企业规则'}</span>
+                    {!promoted && <ArrowRight className="w-3.5 h-3.5" />}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  disabled={s.promoted}
-                  onClick={() => handlePromoteSample(s)}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 text-[12px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 rounded-md transition-colors shrink-0"
-                >
-                  <span>{s.promoted ? '已提炼至规则库' : '一键提炼为企业规则'}</span>
-                  {!s.promoted && <ArrowRight className="w-3.5 h-3.5" />}
-                </button>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </section>
 
@@ -302,10 +378,10 @@ export function AgentRulesLearningPanel() {
           <div>
             <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
               <BookOpen className="w-4 h-4 text-blue-700" />
-              <span>企业级 Agent 经验规则沉淀库 ({rules.length})</span>
+              <span>企业级 Agent 经验规则沉淀库 ({agentDistilledRules.length})</span>
             </h2>
             <p className="text-[13px] text-slate-500 mt-0.5">
-              所有提炼规则必须经人工审核发布后方可注入 Agent 系统提示词与校验护栏，支持随时灰度停用
+              所有提炼规则已接入主状态管理（跨模块切换保留），审核发布后可用于 Agent 护栏与复核策略参考
             </p>
           </div>
           <div className="inline-flex bg-slate-100 rounded-md p-1 gap-1 text-[13px]">
@@ -350,7 +426,7 @@ export function AgentRulesLearningPanel() {
                   {rule.status !== '已发布生效' ? (
                     <button
                       type="button"
-                      onClick={() => handleToggleRuleStatus(rule.id, '已发布生效')}
+                      onClick={() => toggleDistilledRuleStatus(rule.id, '已发布生效')}
                       className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded"
                     >
                       <ShieldCheck className="w-3.5 h-3.5" />
@@ -359,7 +435,7 @@ export function AgentRulesLearningPanel() {
                   ) : (
                     <button
                       type="button"
-                      onClick={() => handleToggleRuleStatus(rule.id, '已停用')}
+                      onClick={() => toggleDistilledRuleStatus(rule.id, '已停用')}
                       className="px-2.5 py-1 text-[12px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded"
                     >
                       暂停规则
@@ -380,7 +456,10 @@ export function AgentRulesLearningPanel() {
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-slate-500 tabular-nums">
-                <span>生效范围：{rule.targetAgent}</span>
+                <span>
+                  生效范围：{rule.targetAgent}
+                  {rule.sourceRef ? ` · 溯源：${rule.sourceRef}` : ''}
+                </span>
                 <span>置信度 {rule.confidence}% · 历史命中 {rule.hitCount} 次</span>
               </div>
             </div>
