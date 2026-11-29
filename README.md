@@ -78,7 +78,7 @@ npm test
 | 数据库备份 | `DB_BACKUP_DIR` / `DB_BACKUP_RETENTION_COUNT` | `./data/backups` / `14` | 在线热备份目录与保留快照份数 |
 | 大模型接入（外部环境待验证） | `LLM_PROVIDER` / `LLM_MODEL` / `GEMINI_API_KEY` | `gemini` / `gemini-4-hydrogen` / 空 | 默认服务端调用 Gemini；未配置密钥时 AI 接口返回 `503`，不伪造结果 |
 | 私有模型网关（外部环境待验证） | `LLM_BASE_URL` / `LLM_API_KEY` | 空 | 当 `LLM_PROVIDER=openai_compatible` 时使用 |
-| 会话与认证 | `SESSION_TTL_MINUTES` / `SESSION_IDLE_MINUTES` | `480` / `120` | 服务端会话绝对有效期与空闲超时（分钟） |
+| 会话与认证 | `SESSION_TTL_MINUTES` / `SESSION_IDLE_MINUTES` / `SESSION_SECRET`（可选） | `480` / `120` / 进程随机密钥 | 服务端会话绝对有效期与空闲超时（分钟）；配置固定 `SESSION_SECRET`（或 `ADMIN_INITIAL_PASSWORD`）时支持无持久盘容器冷启动后自动续期恢复会话，配合 `HttpOnly` Cookie 抗刷新 |
 | 生产密钥 | `ADMIN_INITIAL_PASSWORD` / `DEMO_USER_PASSWORD` | 空 | 生产高管初始强密码（≥12 位）；`DEMO_USER_PASSWORD` 仅开发测试生效，生产自动忽略 |
 | 连接器安全 | `CONNECTOR_INTRANET_ALLOWLIST` / `CONNECTOR_STRICT_WEBHOOK_SIGNATURE` | 空 / `false`（生产强制 `true`） | 出站内网白名单与入站 Webhook 加密验签开关 |
 | 外部系统凭据（外部环境待验证） | `DINGTALK_*`, `FEISHU_*`, `WECOM_*`（含 `WECOM_CORP_ID`/`WECOM_AGENT_ID`/`WECOM_AGENT_SECRET` 用于企业微信 OAuth2 登录与消息）, `SAP_*`, `YONYOU_*`, `KINGDEE_*`, `WEAVER_*`, `TENCENT_MEETING_*` | 空 | 详见 `.env.example` 与 `docs/DEPLOYMENT.md`；未配置时连接器与企微 OAuth 均诚实返回待配置，不伪造成功 |

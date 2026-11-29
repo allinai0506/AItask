@@ -76,6 +76,9 @@ DB_BACKUP_RETENTION_COUNT="14"
 SESSION_TTL_MINUTES="480"
 SESSION_IDLE_MINUTES="120"
 
+# 可选：固定服务端会话签名密钥（建议 ≥32 位随机字符串，用于 Cloud Run 无持久盘缩容重启后自动恢复有效会话；未配置时若已设 ADMIN_INITIAL_PASSWORD 将自动派生，否则使用进程内随机密钥）
+# SESSION_SECRET=""
+
 # 生产高管（shen.mz@xinghai.cn）初始强密码（环境变量注入要求 ≥12 位、含字母与数字且非弱密码）
 # 若留空，系统会在首次启动登录页提供一次性「管理员强密码认领」入口，认领后永久锁定
 ADMIN_INITIAL_PASSWORD=""

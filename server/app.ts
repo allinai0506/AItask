@@ -27,10 +27,13 @@ import { defaultLLMClient, EnterpriseLLMClient } from './llm/llmClient';
 import { createIntegrationAndAnalyticsRouter, handleRouteError } from './routes/integrationAndAnalyticsRoutes';
 import {
   ALL_PERMISSION_ACTIONS,
+  clearSessionCookie,
   DATA_SCOPE_LABELS,
+  extractSessionTokenFromRequest,
   isProductionEnv,
   PermissionAction,
   SecurityService,
+  setSessionCookie,
   VALID_PERMISSION_SET,
 } from './security/auditAndRbac';
 import { validateRuntimeSecurityConfig } from './security/runtimeConfig';
@@ -289,6 +292,26 @@ export function createHAFlowApp(options?: {
     });
   });
 
+  api.get('/auth/session', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const { token, source } = extractSessionTokenFromRequest(req);
+    const ctx = security.resolveSession(token);
+    if (!ctx) {
+      if (source === 'cookie') {
+        clearSessionCookie(req, res);
+      }
+      res.json({ authenticated: false });
+      return;
+    }
+    res.json({
+      authenticated: true,
+      token: ctx.token,
+      user: ctx.user,
+      role: ctx.role,
+      permissions: ctx.permissions,
+    });
+  });
+
   api.get('/auth/wecom/url', (req, res) => {
     const openerOrigin = typeof req.query.openerOrigin === 'string' ? req.query.openerOrigin : undefined;
     const result = wecomOAuth.createAuthorizationUrl({
@@ -364,6 +387,7 @@ export function createHAFlowApp(options?: {
       });
       return;
     }
+    setSessionCookie(req, res, result.token, security.getSessionTtlMinutes());
     res.json({
       token: result.token,
       user: result.user,
@@ -1440,6 +1464,7 @@ export function createHAFlowApp(options?: {
       });
       return;
     }
+    setSessionCookie(req, res, result.token, security.getSessionTtlMinutes());
     res.json({
       token: result.token,
       user: result.user,
@@ -1452,6 +1477,7 @@ export function createHAFlowApp(options?: {
 
   api.post('/auth/logout', security.requireAuth, (req, res) => {
     security.logout(req.auth!.token, { id: req.auth!.user.id, name: req.auth!.user.name });
+    clearSessionCookie(req, res);
     res.json({ ok: true });
   });
 

@@ -63,3 +63,7 @@ PR #1 审核发现的 2 处失实表述，逐条对照代码验证后修正：
 ## [2026-11-29] update | 一键部署企业演示数据包与首次登录看板即时可视
 
 新增 `server/db/demoPack.ts` 与 `POST /api/admin/deploy-demo-pack`（仅非生产环境 + `org:manage` 权限 + 幂等事务入库 + 只追加审计），一键写入 3 个跨部门项目案例、5 个合规七要素会议纪要任务、4 项战略目标与 12 名成员技能画像，并配套前端首次非生产登录自动预览兜底与 `tests/demo_pack.test.ts` 验证。
+
+## [2026-11-29] update | Cloud Run 免费版抗重启会话恢复与 HttpOnly Cookie 保活
+
+同步 `auth-rbac-audit.md`、`README.md` 与 `docs/DEPLOYMENT.md`：`SecurityService` 升级为 `hf1` HMAC-SHA256 签名会话令牌（支持 `SESSION_SECRET` / `ADMIN_INITIAL_PASSWORD` 派生 / 进程随机密钥兜底），以 `sessions.revoked_at` 墓碑保留严格吊销语义并在无持久盘冷启动时自动水合恢复有效会话；登录与企微换票下发 `HttpOnly` Cookie（含 Cookie 写请求 CSRF 校验）并新增 `GET /api/auth/session` 供前端刷新无感恢复；`Dockerfile` 改为 `CMD ["node", "server.ts"]` 保障 `SIGTERM` 直达；补充 `tests/auth_security.test.ts` 用例 8 与 `tests/frontend_auth_401.test.ts` 刷新恢复测试。

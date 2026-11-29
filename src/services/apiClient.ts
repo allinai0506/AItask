@@ -66,6 +66,7 @@ export async function apiRequest<T>(
   const requestToken = memoryAuthToken;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    'X-Requested-With': 'HAFlow',
     ...(options?.headers || {}),
   };
   if (requestToken && !headers.Authorization) {
@@ -74,6 +75,7 @@ export async function apiRequest<T>(
 
   const resp = await fetch(`/api${path}`, {
     method: options?.method || 'GET',
+    credentials: 'same-origin',
     headers,
     body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
   });
@@ -97,6 +99,7 @@ export async function apiRequest<T>(
       normalizedPath === '/auth/login' ||
       normalizedPath === '/auth/claim-admin' ||
       normalizedPath === '/auth/status' ||
+      normalizedPath === '/auth/session' ||
       normalizedPath === '/auth/logout';
 
     // Wrong current password on /auth/change-password and invalid webhook signatures return 401

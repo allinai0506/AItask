@@ -370,4 +370,41 @@ describe('Frontend 401 Session Cleanup & Anti-Drift Suite', () => {
       false
     );
   });
+
+  it('restores authenticated session silently on page reload via /api/auth/session without touching web storage', async () => {
+    const payload = makeBootstrapPayload('u-cookie', '刷新恢复用户');
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/auth/status')) {
+        return jsonResponse(200, {
+          mode: 'production',
+          allowTestAccounts: false,
+          requiresAdminClaim: false,
+          sessionTtlMinutes: 480,
+          sessionIdleMinutes: 120,
+        });
+      }
+      if (url.endsWith('/api/auth/session')) {
+        return jsonResponse(200, {
+          authenticated: true,
+          token: 'hf1.restored-token.sig',
+          user: payload.currentUser,
+          role: payload.currentRole,
+          permissions: payload.permissions,
+        });
+      }
+      if (url.endsWith('/api/bootstrap')) {
+        return jsonResponse(200, payload);
+      }
+      return jsonResponse(404, { error: 'Not Found' });
+    }) as typeof fetch;
+
+    await useAppStore.getState().checkAuthStatus();
+    const state = useAppStore.getState();
+    assert.equal(state.isBootstrapping, false);
+    assert.equal(state.isAuthenticated, true);
+    assert.equal(state.currentUserId, 'u-cookie');
+    assert.equal(getMemoryAuthToken(), 'hf1.restored-token.sig');
+    assert.equal(state.workItems.length, 1);
+  });
 });

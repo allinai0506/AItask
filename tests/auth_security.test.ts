@@ -348,4 +348,135 @@ describe('P0 Authentication Security & Session Hardening Suite', () => {
     assert.equal(sigAudit.actorId, 'usr-sun', '审计记录中的操作者必须为真实认证用户 usr-sun，绝非伪造的 usr-shen');
     assert.notEqual(sigAudit.actorName, '沈明哲');
   });
+
+  it('8. Recovers HMAC-signed sessions across fresh ephemeral DB cold starts and supports HttpOnly cookie auth with CSRF guard', async () => {
+    const prevSecret = process.env.SESSION_SECRET;
+    process.env.SESSION_SECRET = 'test-cloud-run-session-secret-0123456789abcdef';
+
+    const dirA = fs.mkdtempSync(path.join(os.tmpdir(), 'haflow-coldstart-a-'));
+    const dirB = fs.mkdtempSync(path.join(os.tmpdir(), 'haflow-coldstart-b-'));
+    const appA = createHAFlowApp({ dbPath: path.join(dirA, 'a.sqlite'), llmClient: new EnterpriseLLMClient() });
+    const appB = createHAFlowApp({ dbPath: path.join(dirB, 'b.sqlite'), llmClient: new EnterpriseLLMClient() });
+    const srvA = http.createServer(appA.app);
+    const srvB = http.createServer(appB.app);
+    await new Promise<void>((resolve) => srvA.listen(0, '127.0.0.1', () => resolve()));
+    await new Promise<void>((resolve) => srvB.listen(0, '127.0.0.1', () => resolve()));
+    const addrA = srvA.address();
+    const addrB = srvB.address();
+    if (!addrA || typeof addrA === 'string' || !addrB || typeof addrB === 'string') {
+      throw new Error('Failed to bind cold-start test servers');
+    }
+    const urlA = `http://127.0.0.1:${addrA.port}`;
+    const urlB = `http://127.0.0.1:${addrB.port}`;
+
+    try {
+      // 1. Login on instance A -> receives signed hf1 token + HttpOnly cookie (HTTPS proxy sets Secure; SameSite=None; Partitioned)
+      const loginResp = await fetch(`${urlA}/api/auth/login`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Forwarded-Proto': 'https',
+        },
+        body: JSON.stringify({ identifier: 'shen.mz@xinghai.cn', password: DEV_DEMO_PASSWORD }),
+      });
+      assert.equal(loginResp.status, 200);
+      const setCookie = loginResp.headers.get('set-cookie') || '';
+      assert.match(setCookie, /^haflow_session=/);
+      assert.ok(setCookie.includes('HttpOnly'), '会话 Cookie 必须标记 HttpOnly');
+      assert.ok(setCookie.includes('Secure'), 'HTTPS 代理下必须标记 Secure');
+      assert.ok(setCookie.includes('SameSite=None'), 'HTTPS 代理下必须标记 SameSite=None');
+      assert.ok(setCookie.includes('Partitioned'), 'HTTPS 代理下必须标记 Partitioned');
+
+      const loginData = (await loginResp.json()) as { token: string };
+      assert.ok(loginData.token.startsWith('hf1.'), '签发的令牌应为 hf1 签名格式');
+      const cookiePair = setCookie.split(';')[0];
+
+      // 2. Simulate Cloud Run scale-to-zero cold start: send cookie to brand-new instance B (empty sessions table!)
+      const restoreResp = await fetch(`${urlB}/api/auth/session`, {
+        method: 'GET',
+        headers: { Cookie: cookiePair },
+      });
+      assert.equal(restoreResp.status, 200);
+      const restoreData = (await restoreResp.json()) as {
+        authenticated: boolean;
+        token?: string;
+        user?: { id: string };
+      };
+      assert.equal(restoreData.authenticated, true, '新容器冷启动后应通过签名令牌自动恢复会话');
+      assert.equal(restoreData.user?.id, 'usr-shen');
+      assert.equal(restoreData.token, loginData.token);
+
+      // 3. Cookie-authenticated GET works on instance B
+      const meByCookie = await fetch(`${urlB}/api/auth/me`, {
+        method: 'GET',
+        headers: { Cookie: cookiePair },
+      });
+      assert.equal(meByCookie.status, 200);
+
+      // 4. CSRF guard blocks cross-origin or headerless cookie-authenticated mutations (403)
+      const csrfBadOrigin = await fetch(`${urlB}/api/signals/ingest`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookiePair,
+          Origin: 'https://evil.example.com',
+        },
+        body: JSON.stringify({ title: 'csrf', rawContent: 'csrf', sourceSystem: '人工提交' }),
+      });
+      assert.equal(csrfBadOrigin.status, 403, '跨站 Origin 的 Cookie 写请求必须被 403 拦截');
+
+      const csrfNoHeader = await fetch(`${urlB}/api/signals/ingest`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookiePair,
+        },
+        body: JSON.stringify({ title: 'csrf', rawContent: 'csrf', sourceSystem: '人工提交' }),
+      });
+      assert.equal(csrfNoHeader.status, 403, '缺少 Origin 与 X-Requested-With 的 Cookie 写请求必须被 403 拦截');
+
+      // Same-origin / X-Requested-With cookie mutation succeeds
+      const csrfValid = await fetch(`${urlB}/api/signals/ingest`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookiePair,
+          'X-Requested-With': 'HAFlow',
+        },
+        body: JSON.stringify({ title: '同源 Cookie 写入验证', rawContent: '验证通过', sourceSystem: '人工提交' }),
+      });
+      assert.equal(csrfValid.status, 201);
+
+      // 5. Tampered signed token is strictly rejected with 401
+      const parts = loginData.token.split('.');
+      const tamperedToken = `${parts[0]}.${parts[1]}.${parts[2].slice(0, -4)}AAAA`;
+      const tamperedRes = await apiReq(urlB, 'GET', '/api/auth/me', tamperedToken);
+      assert.equal(tamperedRes.status, 401);
+
+      // 6. Logout on instance B revokes session tombstone AND clears HttpOnly cookie
+      const logoutResp = await fetch(`${urlB}/api/auth/logout`, {
+        method: 'POST',
+        headers: {
+          Cookie: cookiePair,
+          'X-Requested-With': 'HAFlow',
+        },
+      });
+      assert.equal(logoutResp.status, 200);
+      const clearHeader = logoutResp.headers.get('set-cookie') || '';
+      assert.ok(clearHeader.includes('haflow_session=') && clearHeader.includes('Max-Age=0'));
+
+      // Replaying revoked signed token on instance B MUST fail with 401 (cannot re-hydrate revoked tombstone)
+      const replayAfterLogout = await apiReq(urlB, 'GET', '/api/auth/me', loginData.token);
+      assert.equal(replayAfterLogout.status, 401);
+    } finally {
+      await new Promise<void>((resolve) => srvA.close(() => resolve()));
+      await new Promise<void>((resolve) => srvB.close(() => resolve()));
+      appA.db.close();
+      appB.db.close();
+      fs.rmSync(dirA, { recursive: true, force: true });
+      fs.rmSync(dirB, { recursive: true, force: true });
+      if (prevSecret === undefined) delete process.env.SESSION_SECRET;
+      else process.env.SESSION_SECRET = prevSecret;
+    }
+  });
 });

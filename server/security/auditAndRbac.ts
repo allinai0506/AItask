@@ -28,6 +28,7 @@ import {
   nowTimestamp,
   verifyPasswordHash,
 } from '../db/seedBootstrap';
+import { readConfiguredSecret } from './runtimeConfig';
 
 export type RoleCode = 'EXECUTIVE' | 'DEPT_LEAD' | 'INTEGRATION_ADMIN' | 'MEMBER';
 
@@ -459,8 +460,125 @@ const KNOWN_WEAK_PASSWORDS = new Set([
   'haflow@2026',
 ]);
 
+export const SESSION_COOKIE_NAME = 'haflow_session';
+const SIGNED_TOKEN_PREFIX = 'hf1';
+const PROCESS_FALLBACK_SIGNING_KEY = crypto.randomBytes(32);
+
+interface SignedSessionPayload {
+  v: 1;
+  uid: string;
+  iat: number;
+  exp: number;
+  jti: string;
+}
+
 function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+export function parseCookieHeader(cookieHeader?: string): Record<string, string> {
+  const cookies: Record<string, string> = {};
+  if (!cookieHeader) return cookies;
+  for (const part of cookieHeader.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const rawVal = part.slice(eqIdx + 1).trim();
+    if (!key) continue;
+    try {
+      cookies[key] = decodeURIComponent(rawVal);
+    } catch {
+      cookies[key] = rawVal;
+    }
+  }
+  return cookies;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  const fwdProto = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  return Boolean(req.secure || fwdProto === 'https');
+}
+
+export function setSessionCookie(req: Request, res: Response, token: string, ttlMinutes: number): void {
+  const maxAgeSeconds = Math.max(60, Math.floor(ttlMinutes * 60));
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${maxAgeSeconds}`,
+  ];
+  if (isHttpsRequest(req)) {
+    attrs.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    attrs.push('SameSite=Lax');
+  }
+  res.append('Set-Cookie', attrs.join('; '));
+}
+
+export function clearSessionCookie(req: Request, res: Response): void {
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+    'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
+  ];
+  if (isHttpsRequest(req)) {
+    attrs.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    attrs.push('SameSite=Lax');
+  }
+  res.append('Set-Cookie', attrs.join('; '));
+}
+
+export function extractSessionTokenFromRequest(req: Request): {
+  token: string;
+  source: 'bearer' | 'cookie' | 'none';
+} {
+  const authHeader = req.headers.authorization || '';
+  if (authHeader.startsWith('Bearer ')) {
+    const bearer = authHeader.slice(7).trim();
+    if (bearer) return { token: bearer, source: 'bearer' };
+  }
+  const cookies = parseCookieHeader(req.headers.cookie);
+  const cookieToken = (cookies[SESSION_COOKIE_NAME] || '').trim();
+  if (cookieToken) {
+    return { token: cookieToken, source: 'cookie' };
+  }
+  return { token: '', source: 'none' };
+}
+
+function verifyCookieMutationCsrf(req: Request): { ok: true } | { ok: false; error: string } {
+  const method = (req.method || 'GET').toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+    return { ok: true };
+  }
+  const originHeader = String(req.headers.origin || '').trim();
+  const expectedHost = String(req.headers['x-forwarded-host'] || req.get('host') || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+
+  if (originHeader) {
+    try {
+      const originHost = new URL(originHeader).host.toLowerCase();
+      if (!expectedHost || originHost !== expectedHost) {
+        return { ok: false, error: '跨站请求被拒绝：Origin 与服务主机不匹配' };
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, error: '跨站请求被拒绝：非法 Origin 请求头' };
+    }
+  }
+
+  const xRequestedWith = String(req.headers['x-requested-with'] || '').trim();
+  if (!xRequestedWith) {
+    return { ok: false, error: '跨站请求被拒绝：Cookie 认证写请求需携带同源 Origin 或 X-Requested-With 请求头' };
+  }
+  return { ok: true };
 }
 
 export function isProductionEnv(): boolean {
@@ -482,6 +600,85 @@ export function validateStrongPassword(password: string, minLength = 8): string 
 
 export class SecurityService {
   constructor(private readonly db: HAFlowDatabase) {}
+
+  private resolveSessionSigningKey(): { key: Buffer; persistent: boolean } {
+    const explicitSecret = readConfiguredSecret('SESSION_SECRET');
+    if (explicitSecret) {
+      return {
+        key: crypto.createHmac('sha256', 'haflow-session-v1-secret').update(explicitSecret).digest(),
+        persistent: true,
+      };
+    }
+    const adminPass = readConfiguredSecret('ADMIN_INITIAL_PASSWORD');
+    if (adminPass && adminPass.length >= 12) {
+      return {
+        key: crypto.createHmac('sha256', 'haflow-session-v1-admin-derived').update(adminPass).digest(),
+        persistent: true,
+      };
+    }
+    return {
+      key: PROCESS_FALLBACK_SIGNING_KEY,
+      persistent: false,
+    };
+  }
+
+  private issueSignedSessionToken(userId: string, issuedAtMs: number, expiresAtMs: number): string {
+    const payload: SignedSessionPayload = {
+      v: 1,
+      uid: userId,
+      iat: issuedAtMs,
+      exp: expiresAtMs,
+      jti: crypto.randomBytes(16).toString('hex'),
+    };
+    const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+    const signingInput = `${SIGNED_TOKEN_PREFIX}.${payloadB64}`;
+    const { key } = this.resolveSessionSigningKey();
+    const sigB64 = crypto.createHmac('sha256', key).update(signingInput).digest('base64url');
+    return `${signingInput}.${sigB64}`;
+  }
+
+  private verifySignedSessionToken(token: string, nowMs: number): SignedSessionPayload | null {
+    const parts = token.split('.');
+    if (parts.length !== 3 || parts[0] !== SIGNED_TOKEN_PREFIX) return null;
+    const [, payloadB64, sigB64] = parts;
+    if (!payloadB64 || !sigB64) return null;
+
+    const signingInput = `${SIGNED_TOKEN_PREFIX}.${payloadB64}`;
+    const { key } = this.resolveSessionSigningKey();
+    const expectedSig = crypto.createHmac('sha256', key).update(signingInput).digest();
+    let providedSig: Buffer;
+    try {
+      providedSig = Buffer.from(sigB64, 'base64url');
+    } catch {
+      return null;
+    }
+    if (providedSig.length !== expectedSig.length || !crypto.timingSafeEqual(providedSig, expectedSig)) {
+      return null;
+    }
+
+    try {
+      const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as Partial<SignedSessionPayload>;
+      if (
+        parsed.v !== 1 ||
+        typeof parsed.uid !== 'string' ||
+        !parsed.uid ||
+        typeof parsed.iat !== 'number' ||
+        !Number.isFinite(parsed.iat) ||
+        typeof parsed.exp !== 'number' ||
+        !Number.isFinite(parsed.exp) ||
+        typeof parsed.jti !== 'string' ||
+        !parsed.jti
+      ) {
+        return null;
+      }
+      if (parsed.exp < nowMs || parsed.iat > nowMs + 60_000) {
+        return null;
+      }
+      return parsed as SignedSessionPayload;
+    } catch {
+      return null;
+    }
+  }
 
   public getSessionTtlMinutes(): number {
     const raw = Number(process.env.SESSION_TTL_MINUTES);
@@ -762,10 +959,11 @@ export class SecurityService {
 
     const roles = this.db.getRoles();
     const role = roles.find((r) => r.id === found.roleId) || roles[0];
-    const token = crypto.randomBytes(32).toString('hex');
+    const expiresMs = nowMs + this.getSessionTtlMinutes() * 60 * 1000;
+    const token = this.issueSignedSessionToken(found.id, nowMs, expiresMs);
     const tokenHash = hashToken(token);
     const createdAtIso = new Date(nowMs).toISOString();
-    const expiresAt = new Date(nowMs + this.getSessionTtlMinutes() * 60 * 1000).toISOString();
+    const expiresAt = new Date(expiresMs).toISOString();
 
     this.db.db
       .prepare(
@@ -825,10 +1023,11 @@ export class SecurityService {
     const nowMs = Date.now();
     const roles = this.db.getRoles();
     const role = roles.find((r) => r.id === user.roleId) || roles[0];
-    const token = crypto.randomBytes(32).toString('hex');
+    const expiresMs = nowMs + this.getSessionTtlMinutes() * 60 * 1000;
+    const token = this.issueSignedSessionToken(user.id, nowMs, expiresMs);
     const tokenHash = hashToken(token);
     const createdAtIso = new Date(nowMs).toISOString();
-    const expiresAt = new Date(nowMs + this.getSessionTtlMinutes() * 60 * 1000).toISOString();
+    const expiresAt = new Date(expiresMs).toISOString();
 
     this.db.db
       .prepare(
@@ -866,7 +1065,33 @@ export class SecurityService {
   public logout(token: string, actor?: { id: string; name: string }): boolean {
     if (!token) return false;
     const tokenHash = hashToken(token);
-    const info = this.db.db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+    const revokedAt = new Date().toISOString();
+    const info = this.db.db
+      .prepare('UPDATE sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL')
+      .run(revokedAt, tokenHash);
+    let revoked = Number(info.changes || 0) > 0;
+    if (!revoked) {
+      const signed = this.verifySignedSessionToken(token, Date.now());
+      if (signed) {
+        const userExists = this.db.getUsers().some((u) => u.id === signed.uid);
+        if (userExists) {
+          this.db.db
+            .prepare(
+              `INSERT OR REPLACE INTO sessions (token_hash, user_id, created_at, expires_at, last_active_at, revoked_at)
+               VALUES (?, ?, ?, ?, ?, ?)`
+            )
+            .run(
+              tokenHash,
+              signed.uid,
+              new Date(signed.iat).toISOString(),
+              new Date(signed.exp).toISOString(),
+              revokedAt,
+              revokedAt
+            );
+          revoked = true;
+        }
+      }
+    }
     if (actor) {
       this.recordAudit({
         actorType: 'human',
@@ -880,17 +1105,20 @@ export class SecurityService {
         detail: `${actor.name} 已主动注销服务端会话，原令牌立即失效。`,
       });
     }
-    return Number(info.changes || 0) > 0;
+    return revoked;
   }
 
   public revokeAllSessionsForUser(userId: string, exceptToken?: string) {
+    const revokedAt = new Date().toISOString();
     if (exceptToken) {
       const keepHash = hashToken(exceptToken);
       this.db.db
-        .prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?')
-        .run(userId, keepHash);
+        .prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND token_hash != ? AND revoked_at IS NULL')
+        .run(revokedAt, userId, keepHash);
     } else {
-      this.db.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+      this.db.db
+        .prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL')
+        .run(revokedAt, userId);
     }
   }
 
@@ -990,6 +1218,7 @@ export class SecurityService {
 
   public resolveSession(token: string): AuthContext | null {
     if (!token) return null;
+    const nowMs = Date.now();
     const tokenHash = hashToken(token);
     const sess = this.db.db
       .prepare('SELECT user_id, created_at, expires_at, last_active_at, revoked_at FROM sessions WHERE token_hash = ?')
@@ -1002,32 +1231,65 @@ export class SecurityService {
           revoked_at: string | null;
         }
       | undefined;
-    if (!sess || sess.revoked_at) return null;
 
-    const nowMs = Date.now();
-    const expiresMs = new Date(sess.expires_at).getTime();
-    if (!Number.isFinite(expiresMs) || expiresMs < nowMs) {
-      this.db.db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
-      return null;
-    }
+    let userId: string;
 
-    // Enforce sliding idle timeout
-    const lastActiveStr = sess.last_active_at || sess.created_at;
-    const lastActiveMs = new Date(lastActiveStr).getTime();
-    const idleLimitMs = this.getSessionIdleMinutes() * 60 * 1000;
-    if (Number.isFinite(lastActiveMs) && nowMs - lastActiveMs > idleLimitMs) {
-      this.db.db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
-      return null;
-    }
+    if (sess) {
+      if (sess.revoked_at) return null;
 
-    // Touch last_active_at at most once per 60s
-    if (!Number.isFinite(lastActiveMs) || nowMs - lastActiveMs > 60 * 1000) {
+      const expiresMs = new Date(sess.expires_at).getTime();
+      if (!Number.isFinite(expiresMs) || expiresMs < nowMs) {
+        this.db.db
+          .prepare('UPDATE sessions SET revoked_at = ? WHERE token_hash = ?')
+          .run(new Date(nowMs).toISOString(), tokenHash);
+        return null;
+      }
+
+      // Enforce sliding idle timeout
+      const lastActiveStr = sess.last_active_at || sess.created_at;
+      const lastActiveMs = new Date(lastActiveStr).getTime();
+      const idleLimitMs = this.getSessionIdleMinutes() * 60 * 1000;
+      if (Number.isFinite(lastActiveMs) && nowMs - lastActiveMs > idleLimitMs) {
+        this.db.db
+          .prepare('UPDATE sessions SET revoked_at = ? WHERE token_hash = ?')
+          .run(new Date(nowMs).toISOString(), tokenHash);
+        return null;
+      }
+
+      // Touch last_active_at at most once per 60s
+      if (!Number.isFinite(lastActiveMs) || nowMs - lastActiveMs > 60 * 1000) {
+        this.db.db
+          .prepare('UPDATE sessions SET last_active_at = ? WHERE token_hash = ?')
+          .run(new Date(nowMs).toISOString(), tokenHash);
+      }
+
+      userId = sess.user_id;
+    } else {
+      // Cold-start / ephemeral-disk recovery (e.g. Cloud Run scale-to-zero):
+      // Verify server-signed HMAC token and auto-hydrate into local SQLite sessions table.
+      const signed = this.verifySignedSessionToken(token, nowMs);
+      if (!signed) return null;
+      userId = signed.uid;
+
+      const candidateUser = this.db.getUsers().find((u) => u.id === userId && u.active);
+      if (!candidateUser) return null;
+
+      const nowIso = new Date(nowMs).toISOString();
       this.db.db
-        .prepare('UPDATE sessions SET last_active_at = ? WHERE token_hash = ?')
-        .run(new Date(nowMs).toISOString(), tokenHash);
+        .prepare(
+          `INSERT OR IGNORE INTO sessions (token_hash, user_id, created_at, expires_at, last_active_at, revoked_at)
+           VALUES (?, ?, ?, ?, ?, NULL)`
+        )
+        .run(
+          tokenHash,
+          userId,
+          new Date(signed.iat).toISOString(),
+          new Date(signed.exp).toISOString(),
+          nowIso
+        );
     }
 
-    const user = this.db.getUsers().find((u) => u.id === sess.user_id && u.active);
+    const user = this.db.getUsers().find((u) => u.id === userId && u.active);
     if (!user) return null;
     const role = this.db.getRoles().find((r) => r.id === user.roleId);
     if (!role) return null;
@@ -1508,10 +1770,19 @@ export class SecurityService {
   }
 
   public requireAuth = (req: Request, res: Response, next: NextFunction) => {
-    const authHeader = req.headers.authorization || '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const { token, source } = extractSessionTokenFromRequest(req);
+    if (source === 'cookie') {
+      const csrfCheck = verifyCookieMutationCsrf(req);
+      if (!csrfCheck.ok) {
+        res.status(403).json({ error: csrfCheck.error, code: 'CSRF_FORBIDDEN' });
+        return;
+      }
+    }
     const ctx = this.resolveSession(token);
     if (!ctx) {
+      if (source === 'cookie') {
+        clearSessionCookie(req, res);
+      }
       res.status(401).json({ error: '未登录或服务端会话已失效，请重新登录', code: 'UNAUTHORIZED' });
       return;
     }

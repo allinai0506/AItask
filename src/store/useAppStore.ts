@@ -726,9 +726,52 @@ export const useAppStore = create<AppState>()((set, get) => {
     isBootstrapping: true,
 
     checkAuthStatus: async () => {
+      const checkEpoch = ++sessionEpoch;
       try {
         const status = await apiRequest<AuthRuntimeStatus>('/auth/status');
+        if (checkEpoch !== sessionEpoch) return;
         set({ authStatus: status });
+
+        if (!get().isAuthenticated) {
+          let restoredToken: string | null = null;
+          try {
+            const sessionRes = await apiRequest<
+              | { authenticated: false }
+              | { authenticated: true; token: string; user: User; role: Role; permissions: string[] }
+            >('/auth/session');
+            if (checkEpoch !== sessionEpoch) return;
+            if (sessionRes.authenticated && sessionRes.token && sessionRes.user && sessionRes.role) {
+              restoredToken = sessionRes.token;
+              set({ busyAction: 'auth:login' });
+              setMemoryAuthToken(sessionRes.token);
+              set({
+                currentUserId: sessionRes.user.id,
+                currentRole: sessionRes.role,
+                permissions: sessionRes.permissions,
+              });
+              await get().refreshBootstrap();
+              if (checkEpoch !== sessionEpoch || getMemoryAuthToken() !== sessionRes.token) {
+                return;
+              }
+              set({
+                isAuthenticated: true,
+                authError: null,
+              });
+            }
+          } catch {
+            if (restoredToken && checkEpoch === sessionEpoch && getMemoryAuthToken() === restoredToken) {
+              setMemoryAuthToken(null);
+              set({
+                currentUserId: '',
+                currentRole: null,
+                permissions: [],
+                isAuthenticated: false,
+              });
+            }
+          } finally {
+            clearBusyIfMatches('auth:login');
+          }
+        }
       } catch (err) {
         set({
           authError: `无法连接认证服务：${errText(err)}`,
