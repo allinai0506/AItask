@@ -3,9 +3,12 @@ import {
   ArrowRight,
   Bot,
   Building2,
+  Calendar,
   CheckCircle2,
   Clock,
+  Copy,
   Database,
+  Download,
   Gauge,
   Info,
   Lock,
@@ -26,9 +29,37 @@ import {
   MetricFormulaTransparency,
   WorkItem,
 } from '../../types/domain';
+import {
+  CompletionTrendChart,
+  RootCauseBarChart,
+  TeamLoadBarChart,
+  TrendBucketItem,
+  ValueShareDonutChart,
+} from '../shared/AnalyticsCharts';
 import { PriorityBadge, StatusBadge } from '../shared/StatusLabels';
 
 type DashboardTab = 'personal' | 'department' | 'strategic' | 'diagnostics';
+type DashboardPeriod = 'all' | 'week' | 'month' | 'quarter' | 'custom';
+
+interface PeriodFilterInfo {
+  period: DashboardPeriod;
+  startDate: string | null;
+  endDate: string | null;
+  label: string;
+}
+
+interface ScopeSummaryReport {
+  scope: 'department' | 'enterprise';
+  targetId: string;
+  targetName: string;
+  generatedAt: string;
+  periodLabel: string;
+  summaryText: string;
+  highlights: string[];
+  risksAndBlockers: string[];
+  nextPriorities: string[];
+  llmModel: string;
+}
 
 interface PersonalDashboardData {
   dashboard: 'personal';
@@ -71,6 +102,8 @@ interface PersonalDashboardData {
     effortPoints: number;
     onTimeRate: number | null;
   }>;
+  periodFilter?: PeriodFilterInfo;
+  completionTrend?: TrendBucketItem[];
   formulas: MetricFormulaTransparency[];
 }
 
@@ -118,6 +151,8 @@ interface DepartmentDashboardData {
     priority: string;
     progress: { total: number; completed: number; blocked: number; overdue: number; percent: number };
   }>;
+  periodFilter?: PeriodFilterInfo;
+  completionTrend?: TrendBucketItem[];
   formulas: MetricFormulaTransparency[];
 }
 
@@ -168,6 +203,14 @@ interface StrategicDashboardData {
     deptCount: number;
     progress: { total: number; completed: number; percent: number };
   }>;
+  valueBreakdown?: Array<{
+    category: string;
+    total: number;
+    done: number;
+    sharePercent: number;
+  }>;
+  periodFilter?: PeriodFilterInfo;
+  completionTrend?: TrendBucketItem[];
   formulas: MetricFormulaTransparency[];
 }
 
@@ -195,6 +238,8 @@ interface DiagnosticsDashboardData {
     title: string;
     departmentId: string;
     departmentName: string;
+    weeklyCapacityPoints?: number;
+    activePoints?: number;
     completedCount: number;
     completedPoints: number;
     activeCount: number;
@@ -225,6 +270,8 @@ interface DiagnosticsDashboardData {
     crossDepartment: boolean;
     note: string;
   }>;
+  periodFilter?: PeriodFilterInfo;
+  completionTrend?: TrendBucketItem[];
 }
 
 const SCOPE_LABELS: Record<'enterprise' | 'department' | 'self', string> = {
@@ -336,6 +383,7 @@ export function DashboardView() {
     setDashboardIncludeDemo,
     generatePersonalSummaryWithAI,
     navigate,
+    showToast,
   } = useAppStore();
 
   const canViewDept = permissions.includes('analytics:department');
@@ -343,6 +391,9 @@ export function DashboardView() {
 
   const [tab, setTab] = useState<DashboardTab>('personal');
   const includeDemo = dashboardIncludeDemo;
+  const [period, setPeriod] = useState<DashboardPeriod>('all');
+  const [customStart, setCustomStart] = useState<string>('');
+  const [customEnd, setCustomEnd] = useState<string>('');
   const [selectedDeptId, setSelectedDeptId] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -351,6 +402,9 @@ export function DashboardView() {
   const [deptData, setDeptData] = useState<DepartmentDashboardData | null>(null);
   const [strategicData, setStrategicData] = useState<StrategicDashboardData | null>(null);
   const [diagData, setDiagData] = useState<DiagnosticsDashboardData | null>(null);
+  const [scopeReports, setScopeReports] = useState<Record<string, ScopeSummaryReport>>({});
+  const [scopeReportLoading, setScopeReportLoading] = useState<string | null>(null);
+  const [scopeReportError, setScopeReportError] = useState<string | null>(null);
 
   // If user switches account/role and current tab is no longer authorized, fall back to personal
   useEffect(() => {
@@ -358,26 +412,42 @@ export function DashboardView() {
     if (tab === 'strategic' && !canViewEnterprise) setTab('personal');
   }, [tab, canViewDept, canViewEnterprise]);
 
+  const buildPeriodQs = useCallback(() => {
+    const parts = [`includeDemo=${includeDemo ? 'true' : 'false'}`, `period=${period}`];
+    if (period === 'custom' && customStart && customEnd) {
+      parts.push(`startDate=${encodeURIComponent(customStart)}`);
+      parts.push(`endDate=${encodeURIComponent(customEnd)}`);
+    }
+    return parts.join('&');
+  }, [includeDemo, period, customStart, customEnd]);
+
   const loadActiveDashboard = useCallback(async () => {
+    if (period === 'custom' && (!customStart || !customEnd)) {
+      return;
+    }
+    if (period === 'custom' && customStart > customEnd) {
+      setErrorMsg('自定义周期起始日期不得晚于结束日期');
+      return;
+    }
     setLoading(true);
     setErrorMsg(null);
-    const qsDemo = `includeDemo=${includeDemo ? 'true' : 'false'}`;
+    const qsBase = buildPeriodQs();
     try {
       if (tab === 'personal') {
-        const res = await apiRequest<PersonalDashboardData>(`/dashboards/personal?${qsDemo}`);
+        const res = await apiRequest<PersonalDashboardData>(`/dashboards/personal?${qsBase}`);
         setPersonalData(res);
       } else if (tab === 'department') {
         const deptQs = selectedDeptId ? `&departmentId=${encodeURIComponent(selectedDeptId)}` : '';
-        const res = await apiRequest<DepartmentDashboardData>(`/dashboards/department?${qsDemo}${deptQs}`);
+        const res = await apiRequest<DepartmentDashboardData>(`/dashboards/department?${qsBase}${deptQs}`);
         setDeptData(res);
         if (!selectedDeptId && res.department?.id) {
           setSelectedDeptId(res.department.id);
         }
       } else if (tab === 'strategic') {
-        const res = await apiRequest<StrategicDashboardData>(`/dashboards/strategic?${qsDemo}`);
+        const res = await apiRequest<StrategicDashboardData>(`/dashboards/strategic?${qsBase}`);
         setStrategicData(res);
       } else {
-        const res = await apiRequest<DiagnosticsDashboardData>(`/dashboards/diagnostics?${qsDemo}`);
+        const res = await apiRequest<DiagnosticsDashboardData>(`/dashboards/diagnostics?${qsBase}`);
         setDiagData(res);
       }
     } catch (err) {
@@ -387,7 +457,7 @@ export function DashboardView() {
     } finally {
       setLoading(false);
     }
-  }, [tab, includeDemo, selectedDeptId]);
+  }, [tab, buildPeriodQs, selectedDeptId, period, customStart, customEnd]);
 
   useEffect(() => {
     void loadActiveDashboard();
@@ -395,11 +465,159 @@ export function DashboardView() {
 
   const personalReport = personalSummaries[currentUserId];
 
+  const generateScopeReport = async (scope: 'department' | 'enterprise', departmentId?: string) => {
+    const key = scope === 'enterprise' ? 'enterprise' : `dept:${departmentId || 'own'}`;
+    setScopeReportLoading(key);
+    setScopeReportError(null);
+    try {
+      const report = await apiRequest<ScopeSummaryReport>('/analytics/scope-report', {
+        method: 'POST',
+        body: JSON.stringify({
+          scope,
+          departmentId: scope === 'department' ? departmentId : undefined,
+          includeDemo,
+          period,
+          startDate: period === 'custom' ? customStart : undefined,
+          endDate: period === 'custom' ? customEnd : undefined,
+        }),
+      });
+      setScopeReports((prev) => ({ ...prev, [key]: report }));
+      showToast(`已生成${scope === 'enterprise' ? '企业战略' : '部门运营'} AI 总结报告`, 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'AI 总结生成失败';
+      setScopeReportError(msg);
+      showToast(msg, 'warning');
+    } finally {
+      setScopeReportLoading(null);
+    }
+  };
+
+  const buildWeeklyMarkdown = (targetTab: 'personal' | 'department' | 'strategic'): string => {
+    const today = activeServerDate || new Date().toISOString().slice(0, 10);
+    const periodText = activePeriodFilter?.label || '全部周期';
+    const dataModeLabel = activeProvenance?.containsDemoSeedData
+      ? '演示种子预览样本（非真实经营结果）'
+      : 'SQLite 真实业务统计';
+
+    if (targetTab === 'personal' && personalData) {
+      const lines = [
+        `# 个人工作周报 · ${personalData.user.name}（${personalData.user.title}）`,
+        `- 统计日期：${today} | 周期口径：${periodText} | 数据来源：${dataModeLabel}`,
+        '',
+        '## 一、核心交付指标（实时数据库汇总）',
+        `- 活跃待办：${personalData.kpis.activeCount} 项（负荷 ${personalData.kpis.loadPercent}%，${personalData.kpis.activePoints}/${personalData.user.weeklyCapacityPoints} pt）`,
+        `- 已完成：${personalData.kpis.completedCount} 项 | 逾期风险：${personalData.kpis.overdueCount} 项 | Agent 协同率：${personalData.kpis.agentCollabRate}%`,
+        `- 实测按期交付率：${personalData.kpis.onTimeRate === null ? '暂无已验收样本' : `${personalData.kpis.onTimeRate}%`}`,
+        '',
+        '## 二、近期已完成与当前重点任务',
+        ...(personalData.recentCompleted.length > 0
+          ? personalData.recentCompleted.slice(0, 6).map((w) => `- [已完成] ${w.id} ${w.title}（${w.completedAt || w.dueDate}）`)
+          : ['- 当前周期暂无已完成任务']),
+        ...personalData.activeItems.slice(0, 6).map((w) => `- [${w.status}/${w.priority}] ${w.id} ${w.title}（截止 ${w.dueDate}）`),
+      ];
+      if (personalReport) {
+        lines.push('', '## 三、AI 总结提炼', personalReport.summaryText);
+        if (personalReport.nextPriorities.length > 0) {
+          lines.push('', '### 下阶段建议', ...personalReport.nextPriorities.map((p) => `- ${p}`));
+        }
+      }
+      return lines.join('\n');
+    }
+
+    if (targetTab === 'department' && deptData) {
+      const deptKey = `dept:${deptData.department.id}`;
+      const deptAi = scopeReports[deptKey];
+      const lines = [
+        `# 部门管理周报 · ${deptData.department.name}（${deptData.department.code}）`,
+        `- 统计日期：${today} | 周期口径：${periodText} | 数据来源：${dataModeLabel}`,
+        '',
+        '## 一、部门核心指标',
+        `- 有效任务：${deptData.stats.total} 项 | 已完成：${deptData.stats.completed} 项（完成率 ${deptData.stats.total === 0 ? '暂无样本' : `${deptData.stats.completionRate}%`}）`,
+        `- 活跃延期率：${deptData.stats.overdueRate}% | 阻塞任务：${deptData.stats.blocked} 项 | 部门效能指数：${deptData.stats.efficiencyIndex ?? '暂无样本'}`,
+        '',
+        '## 二、成员负载概览',
+        ...deptData.memberWorkloads.map(
+          (m) => `- ${m.name}（${m.title}）：负荷 ${m.loadPercent}% (${m.activePoints}/${m.weeklyCapacityPoints} pt)，已完成 ${m.completedCount} 项`
+        ),
+        '',
+        '## 三、需关注阻塞/延期事项',
+        ...(deptData.blockedOrOverdueItems.length > 0
+          ? deptData.blockedOrOverdueItems.slice(0, 8).map((w) => `- [${w.status}] ${w.id} ${w.title}（截止 ${w.dueDate}）`)
+          : ['- 本周期无阻塞或延期事项']),
+      ];
+      if (deptAi) {
+        lines.push('', '## 四、AI 部门运营总结', deptAi.summaryText);
+        if (deptAi.nextPriorities.length > 0) {
+          lines.push('', '### 下周管理建议', ...deptAi.nextPriorities.map((p) => `- ${p}`));
+        }
+      }
+      return lines.join('\n');
+    }
+
+    if (targetTab === 'strategic' && strategicData) {
+      const entAi = scopeReports.enterprise;
+      const lines = [
+        `# 企业战略运营周报 · ${strategicData.organization.name}`,
+        `- 统计日期：${today} | 周期口径：${periodText} | 数据来源：${dataModeLabel}`,
+        '',
+        '## 一、企业级核心指标',
+        `- 全企业活跃工作：${strategicData.kpis.activeWorkCount} 项 | 全企业完成率：${strategicData.kpis.completionRate === null ? '暂无样本' : `${strategicData.kpis.completionRate}%`}`,
+        `- 战略目标覆盖率：${strategicData.kpis.strategicCoverageRate === null ? '暂无样本' : `${strategicData.kpis.strategicCoverageRate}%`} | 逾期高风险：${strategicData.kpis.overdueCount} 项 | 战略偏离/受阻：${strategicData.kpis.deviationTaskCount} 项`,
+        '',
+        '## 二、战略目标落地进度',
+        ...strategicData.strategicGoals.map(
+          (g) => `- [${g.quarter}] ${g.title}：${g.progressPercent}%（${g.completedCount}/${g.taskCount} 任务，支撑项目 ${g.projectCount} 个）`
+        ),
+      ];
+      if (entAi) {
+        lines.push('', '## 三、AI 企业战略总结', entAi.summaryText);
+        if (entAi.nextPriorities.length > 0) {
+          lines.push('', '### 高管重点调度建议', ...entAi.nextPriorities.map((p) => `- ${p}`));
+        }
+      }
+      return lines.join('\n');
+    }
+    return '';
+  };
+
+  const handleCopyWeeklyReport = async (targetTab: 'personal' | 'department' | 'strategic') => {
+    const md = buildWeeklyMarkdown(targetTab);
+    if (!md) return;
+    try {
+      await navigator.clipboard.writeText(md);
+      showToast('已复制 Markdown 周报到剪贴板（基于真实数据库指标）', 'success');
+    } catch {
+      showToast('剪贴板写入受限，请改用「导出 .md」下载周报文件', 'warning');
+    }
+  };
+
+  const handleDownloadWeeklyReport = (targetTab: 'personal' | 'department' | 'strategic') => {
+    const md = buildWeeklyMarkdown(targetTab);
+    if (!md) return;
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `haflow-weekly-report-${targetTab}-${activeServerDate || new Date().toISOString().slice(0, 10)}.md`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showToast('已导出 Markdown 结构化周报文件', 'success');
+  };
+
   const activeProvenance = useMemo(() => {
     if (tab === 'personal') return personalData?.dataProvenance || null;
     if (tab === 'department') return deptData?.dataProvenance || null;
     if (tab === 'strategic') return strategicData?.dataProvenance || null;
     return diagData?.dataProvenance || null;
+  }, [tab, personalData, deptData, strategicData, diagData]);
+
+  const activePeriodFilter = useMemo(() => {
+    if (tab === 'personal') return personalData?.periodFilter || null;
+    if (tab === 'department') return deptData?.periodFilter || null;
+    if (tab === 'strategic') return strategicData?.periodFilter || null;
+    return diagData?.periodFilter || null;
   }, [tab, personalData, deptData, strategicData, diagData]);
 
   const activeServerDate =
@@ -431,7 +649,7 @@ export function DashboardView() {
       allowed: canViewEnterprise,
       requiredRoleHint: '仅企业高管可访问',
     },
-    { id: 'diagnostics', label: '组织价值诊断', icon: Gauge, allowed: true },
+    { id: 'diagnostics', label: '瓶颈与组织诊断', icon: Gauge, allowed: true },
   ];
 
   return (
@@ -487,6 +705,63 @@ export function DashboardView() {
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>刷新</span>
           </button>
+        </div>
+      </div>
+
+      {/* Period Filter Bar */}
+      <div className="bg-white border border-slate-200 rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-slate-700">
+            <Calendar className="w-3.5 h-3.5 text-blue-700" />
+            统计周期：
+          </span>
+          <div className="inline-flex flex-wrap bg-slate-100 rounded-md p-0.5 gap-0.5 text-[12px]">
+            {(
+              [
+                { id: 'all', label: '全部周期' },
+                { id: 'week', label: '本周' },
+                { id: 'month', label: '本月' },
+                { id: 'quarter', label: '本季' },
+                { id: 'custom', label: '自定义' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setPeriod(opt.id)}
+                className={`px-2.5 py-1 rounded font-medium transition-colors ${
+                  period === opt.id ? 'bg-white text-blue-700 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          {period === 'custom' && (
+            <div className="flex items-center gap-1.5 text-[12px]">
+              <input
+                type="date"
+                value={customStart}
+                onChange={(e) => setCustomStart(e.target.value)}
+                aria-label="开始日期"
+                className="px-2 py-1 border border-slate-300 rounded bg-white tabular-nums"
+              />
+              <span className="text-slate-400">至</span>
+              <input
+                type="date"
+                value={customEnd}
+                onChange={(e) => setCustomEnd(e.target.value)}
+                aria-label="结束日期"
+                className="px-2 py-1 border border-slate-300 rounded bg-white tabular-nums"
+              />
+              {(!customStart || !customEnd) && (
+                <span className="text-amber-700">请选择起止日期</span>
+              )}
+            </div>
+          )}
+        </div>
+        <div className="text-[12px] text-slate-500 tabular-nums">
+          {activePeriodFilter ? `当前生效口径：${activePeriodFilter.label}` : '按 SQLite 任务起止周期实时聚合'}
         </div>
       </div>
 
@@ -551,6 +826,32 @@ export function DashboardView() {
             ))}
           </div>
 
+          {/* Personal Visualizations: Trend + Value Share */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+            <div className="xl:col-span-7">
+              <CompletionTrendChart
+                data={personalData.completionTrend || []}
+                title="个人任务完成与活跃趋势"
+                subtitle={personalData.periodFilter?.label || '按周分段实时统计'}
+              />
+            </div>
+            <div className="xl:col-span-5">
+              <ValueShareDonutChart
+                title="个人业务价值投入占比"
+                subtitle="按任务所属业务价值类别分布"
+                items={(() => {
+                  const total = personalData.valueLedger.reduce((acc, r) => acc + r.totalCount, 0);
+                  return personalData.valueLedger.map((r) => ({
+                    category: r.category,
+                    total: r.totalCount,
+                    done: r.completedCount,
+                    sharePercent: total > 0 ? Math.round((r.totalCount / total) * 100) : 0,
+                  }));
+                })()}
+              />
+            </div>
+          </div>
+
           <FormulaAuditPanel formulas={personalData.formulas} />
 
           {/* AI Personal Work Summary & Real DB Value Ledger */}
@@ -565,15 +866,33 @@ export function DashboardView() {
                   严格基于当前筛选口径下的 {personalData.kpis.totalScopedCount} 条关联工作事项实时统计与提炼
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={busyAction === 'personal-summary'}
-                onClick={() => void generatePersonalSummaryWithAI(currentUserId, includeDemo)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-md transition-colors whitespace-nowrap"
-              >
-                <Sparkles className="w-4 h-4 shrink-0" />
-                <span>{busyAction === 'personal-summary' ? 'AI 汇总中...' : '生成 AI 个人工作总结'}</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyWeeklyReport('personal')}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-md whitespace-nowrap"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>复制周报</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadWeeklyReport('personal')}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-md whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>导出 .md</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busyAction === 'personal-summary'}
+                  onClick={() => void generatePersonalSummaryWithAI(currentUserId, includeDemo)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-md transition-colors whitespace-nowrap"
+                >
+                  <Sparkles className="w-4 h-4 shrink-0" />
+                  <span>{busyAction === 'personal-summary' ? 'AI 汇总中...' : '生成 AI 个人工作总结'}</span>
+                </button>
+              </div>
             </div>
 
             {personalData.valueLedger.length > 0 && (
@@ -814,6 +1133,108 @@ export function DashboardView() {
             ))}
           </div>
 
+          {/* Department Visualizations: Trend + Team Load Bar Chart */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+            <div className="xl:col-span-6">
+              <CompletionTrendChart
+                data={deptData.completionTrend || []}
+                title={`${deptData.department.name} · 任务完成趋势`}
+                subtitle={deptData.periodFilter?.label || '按时间分段统计'}
+              />
+            </div>
+            <div className="xl:col-span-6">
+              <TeamLoadBarChart
+                members={deptData.memberWorkloads}
+                title="部门成员负荷对比图（点击下钻任务）"
+                onSelectUser={(uid) => navigate('workitems', { filterOwnerId: uid })}
+              />
+            </div>
+          </div>
+
+          {/* Department AI Operational Summary & Markdown Weekly Export */}
+          {(() => {
+            const deptReportKey = `dept:${deptData.department.id}`;
+            const deptReport = scopeReports[deptReportKey];
+            const isLoadingReport = scopeReportLoading === deptReportKey;
+            return (
+              <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-base font-semibold text-slate-900">
+                      部门 AI 运营复盘与周报导出 · {deptData.department.name}
+                    </h3>
+                    <p className="text-[13px] text-slate-600 mt-0.5">
+                      支持一键复制/下载结构化 Markdown 周报，或调用大模型生成部门级执行复盘（未配置 LLM 密钥时严格返回 503，绝不伪造）
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyWeeklyReport('department')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-md"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>复制周报</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadWeeklyReport('department')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-md"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>导出 .md</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isLoadingReport}
+                      onClick={() => void generateScopeReport('department', deptData.department.id)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-md"
+                    >
+                      <Sparkles className="w-4 h-4" />
+                      <span>{isLoadingReport ? 'AI 复盘生成中...' : '生成部门 AI 总结'}</span>
+                    </button>
+                  </div>
+                </div>
+                {scopeReportError && (
+                  <div className="bg-amber-50 border border-amber-200 rounded-md px-3.5 py-2.5 text-[13px] text-amber-900">
+                    {scopeReportError}（仍可使用上方「复制周报 / 导出 .md」导出真实数据库周报）
+                  </div>
+                )}
+                {deptReport && (
+                  <div className="space-y-3 pt-2 border-t border-slate-200/80">
+                    <div className="bg-blue-50/60 rounded-md p-4 text-sm text-slate-800 leading-relaxed">
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5 text-[12px] text-blue-800 tabular-nums">
+                        <span>生成时间：{deptReport.generatedAt} · 口径：{deptReport.periodLabel}</span>
+                        <span>模型：{deptReport.llmModel}</span>
+                      </div>
+                      {deptReport.summaryText}
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-[13px]">
+                      <div className="bg-slate-50/80 rounded-md p-3.5">
+                        <div className="font-semibold text-emerald-800 mb-1.5">核心交付亮点</div>
+                        <ul className="space-y-1 text-slate-700 list-disc pl-4">
+                          {deptReport.highlights.map((h, i) => <li key={i}>{h}</li>)}
+                        </ul>
+                      </div>
+                      <div className="bg-slate-50/80 rounded-md p-3.5">
+                        <div className="font-semibold text-amber-800 mb-1.5">负载与风险瓶颈</div>
+                        <ul className="space-y-1 text-slate-700 list-disc pl-4">
+                          {deptReport.risksAndBlockers.map((h, i) => <li key={i}>{h}</li>)}
+                        </ul>
+                      </div>
+                      <div className="bg-slate-50/80 rounded-md p-3.5">
+                        <div className="font-semibold text-blue-800 mb-1.5">下阶段调度建议</div>
+                        <ul className="space-y-1 text-slate-700 list-disc pl-4">
+                          {deptReport.nextPriorities.map((h, i) => <li key={i}>{h}</li>)}
+                        </ul>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           <FormulaAuditPanel formulas={deptData.formulas} />
 
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
@@ -922,6 +1343,107 @@ export function DashboardView() {
               </div>
             ))}
           </div>
+
+          {/* Strategic Visualizations: Enterprise Trend + Value Share Donut */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+            <div className="xl:col-span-7">
+              <CompletionTrendChart
+                data={strategicData.completionTrend || []}
+                title="全企业任务推进与风险趋势"
+                subtitle={strategicData.periodFilter?.label || '按周期实时汇总'}
+              />
+            </div>
+            <div className="xl:col-span-5">
+              <ValueShareDonutChart
+                items={strategicData.valueBreakdown || []}
+                title="全企业业务价值结构分布"
+                subtitle="按战略价值维度统计占比与完成数"
+              />
+            </div>
+          </div>
+
+          {/* Enterprise AI Strategic Summary & Weekly Export */}
+          {(() => {
+            const entReport = scopeReports.enterprise;
+            const isLoadingEnt = scopeReportLoading === 'enterprise';
+            return (
+              <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-base font-semibold text-slate-900">
+                      企业战略 AI 经营复盘与高管周报导出 · {strategicData.organization.name}
+                    </h3>
+                    <p className="text-[13px] text-slate-600 mt-0.5">
+                      基于全企业真实数据库指标生成结构化周报，支持高管一键触发大模型战略复盘
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyWeeklyReport('strategic')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-md"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>复制周报</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadWeeklyReport('strategic')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-md"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>导出 .md</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isLoadingEnt}
+                      onClick={() => void generateScopeReport('enterprise')}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-md"
+                    >
+                      <Sparkles className="w-4 h-4" />
+                      <span>{isLoadingEnt ? 'AI 复盘生成中...' : '生成企业 AI 战略总结'}</span>
+                    </button>
+                  </div>
+                </div>
+                {scopeReportError && (
+                  <div className="bg-amber-50 border border-amber-200 rounded-md px-3.5 py-2.5 text-[13px] text-amber-900">
+                    {scopeReportError}（仍可使用上方「复制周报 / 导出 .md」导出真实数据库周报）
+                  </div>
+                )}
+                {entReport && (
+                  <div className="space-y-3 pt-2 border-t border-slate-200/80">
+                    <div className="bg-blue-50/60 rounded-md p-4 text-sm text-slate-800 leading-relaxed">
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5 text-[12px] text-blue-800 tabular-nums">
+                        <span>生成时间：{entReport.generatedAt} · 口径：{entReport.periodLabel}</span>
+                        <span>模型：{entReport.llmModel}</span>
+                      </div>
+                      {entReport.summaryText}
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-[13px]">
+                      <div className="bg-slate-50/80 rounded-md p-3.5">
+                        <div className="font-semibold text-emerald-800 mb-1.5">战略落地亮点</div>
+                        <ul className="space-y-1 text-slate-700 list-disc pl-4">
+                          {entReport.highlights.map((h, i) => <li key={i}>{h}</li>)}
+                        </ul>
+                      </div>
+                      <div className="bg-slate-50/80 rounded-md p-3.5">
+                        <div className="font-semibold text-amber-800 mb-1.5">偏离与核心风险</div>
+                        <ul className="space-y-1 text-slate-700 list-disc pl-4">
+                          {entReport.risksAndBlockers.map((h, i) => <li key={i}>{h}</li>)}
+                        </ul>
+                      </div>
+                      <div className="bg-slate-50/80 rounded-md p-3.5">
+                        <div className="font-semibold text-blue-800 mb-1.5">跨部门资源调度建议</div>
+                        <ul className="space-y-1 text-slate-700 list-disc pl-4">
+                          {entReport.nextPriorities.map((h, i) => <li key={i}>{h}</li>)}
+                        </ul>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           <FormulaAuditPanel formulas={strategicData.formulas} />
 
@@ -1042,6 +1564,23 @@ export function DashboardView() {
                 {diagData.summary.agentSuccessRate === null ? '暂无样本' : `${diagData.summary.agentSuccessRate}%`}
               </span>
               <span>活跃风险 {diagData.summary.activeRiskCount}</span>
+            </div>
+          </div>
+
+          {/* Diagnostics Visualizations: Trend + Risk Root Cause Bar */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+            <div className="xl:col-span-7">
+              <CompletionTrendChart
+                data={diagData.completionTrend || []}
+                title="授权范围任务交付与逾期趋势"
+                subtitle={diagData.periodFilter?.label || '按周期实时汇总'}
+              />
+            </div>
+            <div className="xl:col-span-5">
+              <RootCauseBarChart
+                issues={diagData.frequentIssues}
+                title="阻塞与风控根因分布（活跃 / 累计）"
+              />
             </div>
           </div>
 

@@ -37,12 +37,54 @@ export interface AnalyticsAuthContext {
   role: { code: string; name?: string };
 }
 
+export type DashboardPeriod = 'all' | 'week' | 'month' | 'quarter' | 'custom';
+
 export interface DashboardQueryOptions {
   includeDemo?: boolean;
   departmentId?: string;
+  period?: DashboardPeriod;
+  startDate?: string;
+  endDate?: string;
+}
+
+export interface PeriodFilterInfo {
+  period: DashboardPeriod;
+  startDate: string | null;
+  endDate: string | null;
+  label: string;
+}
+
+export interface TrendBucketPoint {
+  label: string;
+  startDate: string;
+  endDate: string;
+  completed: number;
+  active: number;
+  overdue: number;
+}
+
+export interface ScopeSummaryReport {
+  scope: 'department' | 'enterprise';
+  targetId: string;
+  targetName: string;
+  generatedAt: string;
+  periodLabel: string;
+  summaryText: string;
+  highlights: string[];
+  risksAndBlockers: string[];
+  nextPriorities: string[];
+  llmModel: string;
+  dataProvenance: DashboardDataProvenance;
 }
 
 const VALUE_CATEGORIES = ['营收增长', '客户留存', '研发效能', '合规风控', '成本优化'] as const;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function shiftIsoDate(isoDate: string, deltaDays: number): string {
+  const dt = new Date(`${isoDate}T00:00:00Z`);
+  dt.setUTCDate(dt.getUTCDate() + deltaDays);
+  return dt.toISOString().slice(0, 10);
+}
 
 export class AnalyticsService {
   constructor(
@@ -120,6 +162,101 @@ export class AnalyticsService {
     return items.filter((item) => item.dataOrigin !== 'seed_demo');
   }
 
+  private resolvePeriodFilter(options: DashboardQueryOptions | undefined, today: string): PeriodFilterInfo {
+    const rawPeriod = options?.period || 'all';
+    const period: DashboardPeriod =
+      rawPeriod === 'week' || rawPeriod === 'month' || rawPeriod === 'quarter' || rawPeriod === 'custom'
+        ? rawPeriod
+        : 'all';
+
+    if (period === 'week') {
+      const start = shiftIsoDate(today, -6);
+      return { period, startDate: start, endDate: today, label: `本周 (${start} ~ ${today})` };
+    }
+    if (period === 'month') {
+      const start = shiftIsoDate(today, -29);
+      return { period, startDate: start, endDate: today, label: `本月 (${start} ~ ${today})` };
+    }
+    if (period === 'quarter') {
+      const start = shiftIsoDate(today, -89);
+      return { period, startDate: start, endDate: today, label: `本季 (${start} ~ ${today})` };
+    }
+    if (period === 'custom') {
+      const start = (options?.startDate || '').trim();
+      const end = (options?.endDate || '').trim();
+      if (!ISO_DATE_RE.test(start) || !ISO_DATE_RE.test(end)) {
+        throw new Error('自定义时间周期需提供合法的起止日期（YYYY-MM-DD）');
+      }
+      if (start > end) {
+        throw new Error('自定义周期开始日期不得晚于结束日期');
+      }
+      return { period, startDate: start, endDate: end, label: `自定义 (${start} ~ ${end})` };
+    }
+    return { period: 'all', startDate: null, endDate: null, label: '全部周期' };
+  }
+
+  private filterWorkItemsByPeriod(items: WorkItem[], pf: PeriodFilterInfo): WorkItem[] {
+    if (pf.period === 'all' || !pf.startDate || !pf.endDate) return items;
+    return items.filter((w) => {
+      const start = (w.startDate || w.lastUpdatedAt?.slice(0, 10) || w.dueDate || '').slice(0, 10);
+      const end = (w.completedAt?.slice(0, 10) || w.dueDate || start).slice(0, 10);
+      if (!start && !end) return true;
+      const effectiveStart = start || end;
+      const effectiveEnd = end >= effectiveStart ? end : effectiveStart;
+      return effectiveStart <= pf.endDate! && effectiveEnd >= pf.startDate!;
+    });
+  }
+
+  private buildCompletionTrend(items: WorkItem[], today: string, pf: PeriodFilterInfo): TrendBucketPoint[] {
+    const valid = items.filter((w) => w.status !== '已取消');
+    const bucketCount = 6;
+    const windowEnd = pf.endDate || today;
+    const windowStart =
+      pf.startDate || shiftIsoDate(windowEnd, -(bucketCount * 7 - 1));
+    const startMs = new Date(`${windowStart}T00:00:00Z`).getTime();
+    const endMs = new Date(`${windowEnd}T00:00:00Z`).getTime();
+    const totalDays = Math.max(6, Math.round((endMs - startMs) / 86400000) + 1);
+
+    const points: TrendBucketPoint[] = [];
+    for (let i = 0; i < bucketCount; i += 1) {
+      const startOffset = Math.floor((i * totalDays) / bucketCount);
+      const nextOffset = Math.floor(((i + 1) * totalDays) / bucketCount);
+      const endOffset = Math.max(startOffset, nextOffset - 1);
+      const bStart = shiftIsoDate(windowStart, startOffset);
+      const rawEnd = shiftIsoDate(windowStart, endOffset);
+      const bEnd = i === bucketCount - 1 || rawEnd > windowEnd ? windowEnd : rawEnd;
+      if (bStart > windowEnd) break;
+
+      let completed = 0;
+      let active = 0;
+      let overdue = 0;
+      for (const w of valid) {
+        const wStart = (w.startDate || w.lastUpdatedAt?.slice(0, 10) || bStart).slice(0, 10);
+        const wDone = w.completedAt?.slice(0, 10);
+        if (w.status === '已完成') {
+          const doneDate = wDone || w.dueDate || wStart;
+          if (doneDate >= bStart && doneDate <= bEnd) completed += 1;
+        } else {
+          if (wStart <= bEnd && (w.dueDate ? w.dueDate >= bStart : true)) {
+            active += 1;
+          }
+          if (w.dueDate && w.dueDate < bEnd && w.dueDate <= today) {
+            overdue += 1;
+          }
+        }
+      }
+      points.push({
+        label: bStart.slice(5),
+        startDate: bStart,
+        endDate: bEnd,
+        completed,
+        active,
+        overdue,
+      });
+    }
+    return points;
+  }
+
   // ==================== 1. PERSONAL WORKBENCH DASHBOARD ====================
   public getPersonalDashboard(authCtx: AnalyticsAuthContext, options?: DashboardQueryOptions) {
     const today = todayIso();
@@ -134,13 +271,18 @@ export class AnalyticsService {
       .getProjects()
       .filter((p) => p.ownerId === user.id || p.memberIds.includes(user.id));
 
+    const periodFilter = this.resolvePeriodFilter(options, today);
     const { effectiveIncludeDemo, provenance } = this.buildProvenance(
       allMyWorkItems,
       allMyProjects,
       Boolean(options?.includeDemo)
     );
 
-    const myItems = this.filterByOrigin(allMyWorkItems, effectiveIncludeDemo).filter((w) => w.status !== '已取消');
+    const myItems = this.filterWorkItemsByPeriod(
+      this.filterByOrigin(allMyWorkItems, effectiveIncludeDemo).filter((w) => w.status !== '已取消'),
+      periodFilter
+    );
+    const completionTrend = this.buildCompletionTrend(myItems, today, periodFilter);
     const myItemIds = new Set(myItems.map((w) => w.id));
     const myActive = myItems.filter((w) => w.status !== '已完成');
     const myDueToday = myActive.filter((w) => isDueToday(w, today));
@@ -207,6 +349,7 @@ export class AnalyticsService {
       generatedAt: nowTimestamp(),
       serverDate: today,
       dataScope: 'self' as const,
+      periodFilter,
       dataProvenance: provenance,
       user: {
         id: user.id,
@@ -237,6 +380,7 @@ export class AnalyticsService {
       pendingApprovals: myPendingApprovals,
       recentCompleted: myRecentCompleted.slice(0, 8),
       valueLedger,
+      completionTrend,
       formulas,
     };
   }
@@ -260,13 +404,18 @@ export class AnalyticsService {
     const allDeptWorkItems = this.db.getWorkItems().filter((w) => w.departmentId === department.id);
     const allDeptProjects = this.db.getProjects().filter((p) => p.departmentId === department.id);
 
+    const periodFilter = this.resolvePeriodFilter(options, today);
     const { effectiveIncludeDemo, provenance } = this.buildProvenance(
       allDeptWorkItems,
       allDeptProjects,
       Boolean(options?.includeDemo)
     );
 
-    const workItems = this.filterByOrigin(allDeptWorkItems, effectiveIncludeDemo);
+    const workItems = this.filterWorkItemsByPeriod(
+      this.filterByOrigin(allDeptWorkItems, effectiveIncludeDemo),
+      periodFilter
+    );
+    const completionTrend = this.buildCompletionTrend(workItems, today, periodFilter);
     const projects = this.filterByOrigin(allDeptProjects, effectiveIncludeDemo);
     const deptWorkItemIds = new Set(workItems.map((w) => w.id));
     const executions = this.filterByOrigin(this.db.getExecutions(), effectiveIncludeDemo).filter((ex) =>
@@ -343,6 +492,7 @@ export class AnalyticsService {
       generatedAt: nowTimestamp(),
       serverDate: today,
       dataScope: isEnterprise ? ('enterprise' as const) : ('department' as const),
+      periodFilter,
       dataProvenance: provenance,
       department,
       availableDepartments: availableDepartments.map((d) => ({
@@ -355,6 +505,7 @@ export class AnalyticsService {
       memberWorkloads,
       blockedOrOverdueItems,
       projectProgress,
+      completionTrend,
       formulas,
     };
   }
@@ -370,13 +521,18 @@ export class AnalyticsService {
     const allWorkItems = this.db.getWorkItems();
     const allProjects = this.db.getProjects();
 
+    const periodFilter = this.resolvePeriodFilter(options, today);
     const { effectiveIncludeDemo, provenance } = this.buildProvenance(
       allWorkItems,
       allProjects,
       Boolean(options?.includeDemo)
     );
 
-    const workItems = this.filterByOrigin(allWorkItems, effectiveIncludeDemo);
+    const workItems = this.filterWorkItemsByPeriod(
+      this.filterByOrigin(allWorkItems, effectiveIncludeDemo),
+      periodFilter
+    );
+    const completionTrend = this.buildCompletionTrend(workItems, today, periodFilter);
     const projects = this.filterByOrigin(allProjects, effectiveIncludeDemo);
     const workItemIds = new Set(workItems.map((w) => w.id));
     const riskAlerts = this.filterByOrigin(this.db.getRiskAlerts(), effectiveIncludeDemo).filter((r) =>
@@ -491,6 +647,7 @@ export class AnalyticsService {
       generatedAt: nowTimestamp(),
       serverDate: today,
       dataScope: 'enterprise' as const,
+      periodFilter,
       dataProvenance: provenance,
       organization: {
         id: org.id,
@@ -516,6 +673,7 @@ export class AnalyticsService {
       deviationTasks,
       crossDeptCollab,
       valueBreakdown,
+      completionTrend,
       formulas,
     };
   }
@@ -555,15 +713,20 @@ export class AnalyticsService {
             (w) => w.ownerId === userId || (w.assigneeType === 'human' && w.assigneeId === userId)
           );
 
+    const periodFilter = this.resolvePeriodFilter(options, today);
     const { effectiveIncludeDemo, provenance } = this.buildProvenance(
       scopedAllWorkItems,
       scopedAllProjects,
       Boolean(options?.includeDemo)
     );
 
-    // 2. Apply data provenance filter (default: exclude demo seed data!)
+    // 2. Apply data provenance + period filter (default: exclude demo seed data!)
     const projects = this.filterByOrigin(scopedAllProjects, effectiveIncludeDemo);
-    const workItems = this.filterByOrigin(scopedAllWorkItems, effectiveIncludeDemo);
+    const workItems = this.filterWorkItemsByPeriod(
+      this.filterByOrigin(scopedAllWorkItems, effectiveIncludeDemo),
+      periodFilter
+    );
+    const completionTrend = this.buildCompletionTrend(workItems, today, periodFilter);
     const workItemIds = new Set(workItems.map((w) => w.id));
     const projectIds = new Set(projects.map((p) => p.id));
 
@@ -826,6 +989,7 @@ export class AnalyticsService {
       generatedAt: nowTimestamp(),
       serverDate: today,
       dataScope: isEnterprise ? ('enterprise' as const) : isDeptLead ? ('department' as const) : ('self' as const),
+      periodFilter,
       dataProvenance: provenance,
       summary: {
         totalWorkItems: validWorkItems.length,
@@ -848,6 +1012,7 @@ export class AnalyticsService {
       crossDeptCollab,
       blockingBottlenecks,
       valueBreakdown,
+      completionTrend,
     };
   }
 
@@ -921,6 +1086,92 @@ ${
       valueLedger,
       llmModel: llmRes.model,
       dataProvenance: provenance,
+    };
+  }
+
+  public async generateScopeReportWithLLM(
+    authCtx: AnalyticsAuthContext,
+    options: {
+      scope: 'department' | 'enterprise';
+      departmentId?: string;
+      includeDemo?: boolean;
+      period?: DashboardPeriod;
+      startDate?: string;
+      endDate?: string;
+    }
+  ): Promise<ScopeSummaryReport> {
+    if (options.scope === 'enterprise') {
+      const strategic = this.getStrategicDashboard(authCtx, options);
+      const llmRes = await this.llm.generateJson<{
+        summaryText: string;
+        highlights: string[];
+        risksAndBlockers: string[];
+        nextPriorities: string[];
+      }>({
+        systemInstruction:
+          '你是 HAFlow 企业级战略与经营分析助手。请严格依据提供的全企业真实 SQLite 指标、战略目标进度和偏离任务生成高管周期经营总结，禁止臆造未在输入中出现的数据。',
+        userPrompt: `企业：${strategic.organization.name}（${strategic.organization.industry}）
+统计周期：${strategic.periodFilter.label}
+数据口径：${strategic.dataProvenance.disclaimer}
+核心指标：有效任务 ${strategic.kpis.totalValidItems} 项，已完成 ${strategic.kpis.completedCount} 项，完成率 ${strategic.kpis.completionRate ?? '暂无'}%，战略覆盖率 ${strategic.kpis.strategicCoverageRate ?? '暂无'}%，按期验收率 ${strategic.kpis.onTimeAcceptanceRate ?? '暂无'}%，逾期 ${strategic.kpis.overdueCount} 项，战略偏离/受阻 ${strategic.kpis.deviationTaskCount} 项。
+战略目标：
+${strategic.strategicGoals.map((g) => `- ${g.title}（${g.quarter}，指标：${g.targetMetric}）：完成 ${g.completedCount}/${g.taskCount}（${g.progressPercent}%）`).join('\n')}
+偏离与高优受阻任务：
+${strategic.deviationTasks.length === 0 ? '无' : strategic.deviationTasks.slice(0, 8).map((t) => `- ${t.id} [${t.priority}/${t.status}] ${t.title}（${t.departmentName}）：${t.reason}`).join('\n')}`,
+        responseSchema: PERSONAL_SUMMARY_SCHEMA,
+      });
+
+      return {
+        scope: 'enterprise',
+        targetId: strategic.organization.id,
+        targetName: strategic.organization.name,
+        generatedAt: nowTimestamp(),
+        periodLabel: `${strategic.periodFilter.label} · ${
+          strategic.dataProvenance.containsDemoSeedData ? '演示样本预览' : '实时真实业务统计'
+        }`,
+        summaryText: llmRes.data.summaryText,
+        highlights: llmRes.data.highlights || [],
+        risksAndBlockers: llmRes.data.risksAndBlockers || [],
+        nextPriorities: llmRes.data.nextPriorities || [],
+        llmModel: llmRes.model,
+        dataProvenance: strategic.dataProvenance,
+      };
+    }
+
+    const deptDash = this.getDepartmentDashboard(authCtx, options);
+    const llmRes = await this.llm.generateJson<{
+      summaryText: string;
+      highlights: string[];
+      risksAndBlockers: string[];
+      nextPriorities: string[];
+    }>({
+      systemInstruction:
+        '你是 HAFlow 部门经营与交付分析助手。请严格依据提供的部门实时任务统计、成员负载与阻塞延期清单，生成部门管理周期总结与调配建议，严禁捏造事实。',
+      userPrompt: `部门：${deptDash.department.name}（${deptDash.department.code}）
+统计周期：${deptDash.periodFilter.label}
+数据口径：${deptDash.dataProvenance.disclaimer}
+部门统计：有效任务 ${deptDash.stats.total} 项，完成率 ${deptDash.stats.completionRate}%，活跃延期率 ${deptDash.stats.overdueRate}%，阻塞 ${deptDash.stats.blocked} 项，Agent 协同 ${deptDash.stats.agentCount} 项，效能指数 ${deptDash.stats.efficiencyIndex ?? '暂无'}。
+成员负载：
+${deptDash.memberWorkloads.map((m) => `- ${m.name}（${m.title}）：负载 ${m.loadPercent}%（${m.activePoints}/${m.weeklyCapacityPoints} pt），已完成 ${m.completedCount} 项`).join('\n')}
+阻塞与延期任务：
+${deptDash.blockedOrOverdueItems.length === 0 ? '无' : deptDash.blockedOrOverdueItems.slice(0, 8).map((w) => `- ${w.id} [${w.priority}/${w.status}] ${w.title}（截止 ${w.dueDate}）`).join('\n')}`,
+      responseSchema: PERSONAL_SUMMARY_SCHEMA,
+    });
+
+    return {
+      scope: 'department',
+      targetId: deptDash.department.id,
+      targetName: deptDash.department.name,
+      generatedAt: nowTimestamp(),
+      periodLabel: `${deptDash.periodFilter.label} · ${
+        deptDash.dataProvenance.containsDemoSeedData ? '演示样本预览' : '实时真实业务统计'
+      }`,
+      summaryText: llmRes.data.summaryText,
+      highlights: llmRes.data.highlights || [],
+      risksAndBlockers: llmRes.data.risksAndBlockers || [],
+      nextPriorities: llmRes.data.nextPriorities || [],
+      llmModel: llmRes.model,
+      dataProvenance: deptDash.dataProvenance,
     };
   }
 }

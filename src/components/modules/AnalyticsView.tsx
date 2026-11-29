@@ -1,15 +1,26 @@
-import { ArrowRight, Database, Download, Info, Lock, RefreshCw, ShieldAlert } from 'lucide-react';
+import { ArrowRight, Calendar, Database, Download, Info, Lock, RefreshCw, ShieldAlert } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { apiRequest, isSessionUnauthorizedError } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
 import { DashboardDataProvenance, MetricFormulaTransparency } from '../../types/domain';
 import { downloadCsvFile, downloadJsonFile } from '../../utils/exportData';
+import {
+  CompletionTrendChart,
+  RootCauseBarChart,
+  TeamLoadBarChart,
+  TrendBucketItem,
+  ValueShareDonutChart,
+} from '../shared/AnalyticsCharts';
 
 type ScopeTab = 'personal' | 'department' | 'enterprise';
+type AnalyticsPeriod = 'all' | 'week' | 'month' | 'quarter' | 'custom';
 
 interface AnalyticsDiagnosticsPayload {
   dataScope: 'enterprise' | 'department' | 'self';
   dataProvenance: DashboardDataProvenance;
+  periodFilter?: { period: string; startDate: string | null; endDate: string | null; label: string };
+  completionTrend?: TrendBucketItem[];
+  frequentIssues?: Array<{ type: string; total: number; active: number }>;
   summary: {
     totalWorkItems: number;
     completedCount: number;
@@ -70,6 +81,8 @@ interface AnalyticsDiagnosticsPayload {
 
 interface StrategicPayload {
   dataProvenance: DashboardDataProvenance;
+  periodFilter?: { period: string; startDate: string | null; endDate: string | null; label: string };
+  completionTrend?: TrendBucketItem[];
   kpis: {
     totalValidItems: number;
     completedCount: number;
@@ -110,6 +123,9 @@ export function AnalyticsView() {
 
   const [scope, setScope] = useState<ScopeTab>(canViewDept ? 'department' : 'personal');
   const includeDemo = dashboardIncludeDemo;
+  const [period, setPeriod] = useState<AnalyticsPeriod>('all');
+  const [customStart, setCustomStart] = useState<string>('');
+  const [customEnd, setCustomEnd] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [diag, setDiag] = useState<AnalyticsDiagnosticsPayload | null>(null);
   const [strategic, setStrategic] = useState<StrategicPayload | null>(null);
@@ -120,8 +136,18 @@ export function AnalyticsView() {
   }, [scope, canViewDept, canViewEnterprise]);
 
   const loadAnalytics = useCallback(async () => {
+    if (period === 'custom' && (!customStart || !customEnd)) return;
+    if (period === 'custom' && customStart > customEnd) {
+      showToast('自定义周期开始日期不得晚于结束日期', 'warning');
+      return;
+    }
     setLoading(true);
-    const qs = `includeDemo=${includeDemo ? 'true' : 'false'}`;
+    const parts = [`includeDemo=${includeDemo ? 'true' : 'false'}`, `period=${period}`];
+    if (period === 'custom' && customStart && customEnd) {
+      parts.push(`startDate=${encodeURIComponent(customStart)}`);
+      parts.push(`endDate=${encodeURIComponent(customEnd)}`);
+    }
+    const qs = parts.join('&');
     try {
       const diagRes = await apiRequest<AnalyticsDiagnosticsPayload>(`/dashboards/diagnostics?${qs}`);
       setDiag(diagRes);
@@ -138,7 +164,7 @@ export function AnalyticsView() {
     } finally {
       setLoading(false);
     }
-  }, [includeDemo, canViewEnterprise, showToast]);
+  }, [includeDemo, period, customStart, customEnd, canViewEnterprise, showToast]);
 
   useEffect(() => {
     void loadAnalytics();
@@ -280,6 +306,60 @@ export function AnalyticsView() {
         </div>
       </div>
 
+      {/* Period Filter Bar */}
+      <div className="bg-white border border-slate-200 rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-slate-700">
+            <Calendar className="w-3.5 h-3.5 text-blue-700" />
+            统计周期：
+          </span>
+          <div className="inline-flex flex-wrap bg-slate-100 rounded-md p-0.5 gap-0.5 text-[12px]">
+            {(
+              [
+                { id: 'all', label: '全部周期' },
+                { id: 'week', label: '本周' },
+                { id: 'month', label: '本月' },
+                { id: 'quarter', label: '本季' },
+                { id: 'custom', label: '自定义' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setPeriod(opt.id)}
+                className={`px-2.5 py-1 rounded font-medium transition-colors ${
+                  period === opt.id ? 'bg-white text-blue-700 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          {period === 'custom' && (
+            <div className="flex items-center gap-1.5 text-[12px]">
+              <input
+                type="date"
+                value={customStart}
+                onChange={(e) => setCustomStart(e.target.value)}
+                aria-label="开始日期"
+                className="px-2 py-1 border border-slate-300 rounded bg-white tabular-nums"
+              />
+              <span className="text-slate-400">至</span>
+              <input
+                type="date"
+                value={customEnd}
+                onChange={(e) => setCustomEnd(e.target.value)}
+                aria-label="结束日期"
+                className="px-2 py-1 border border-slate-300 rounded bg-white tabular-nums"
+              />
+            </div>
+          )}
+        </div>
+        <div className="text-[12px] text-slate-500 tabular-nums">
+          {(scope === 'enterprise' ? strategic?.periodFilter?.label : diag?.periodFilter?.label) || '全部周期'}
+        </div>
+      </div>
+
       {/* Provenance & Metric Governance Banner */}
       {provenance && (
         <div
@@ -333,6 +413,30 @@ export function AnalyticsView() {
       {/* ==================== PERSONAL ANALYTICS ==================== */}
       {scope === 'personal' && diag && (
         <div className="space-y-6">
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+            <div className="xl:col-span-6">
+              <CompletionTrendChart
+                data={diag.completionTrend || []}
+                title="任务交付与活跃趋势"
+                subtitle={diag.periodFilter?.label}
+              />
+            </div>
+            <div className="xl:col-span-6">
+              <TeamLoadBarChart
+                members={diag.personalRanking.slice(0, 8).map((r) => ({
+                  userId: r.userId,
+                  name: r.userName,
+                  title: r.title,
+                  loadPercent: r.loadPercent,
+                  activePoints: r.activePoints,
+                  weeklyCapacityPoints: r.weeklyCapacityPoints,
+                }))}
+                title="成员负载健康度对比图"
+                onSelectUser={(uid) => navigate('workitems', { filterOwnerId: uid, filterDeptId: null })}
+              />
+            </div>
+          </div>
+
           <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
               <h2 className="text-base font-semibold text-slate-900">成员多维工作特征表（按授权范围严格隔离）</h2>
@@ -390,6 +494,22 @@ export function AnalyticsView() {
       {/* ==================== DEPARTMENT ANALYTICS ==================== */}
       {scope === 'department' && canViewDept && diag && (
         <div className="space-y-6">
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+            <div className="xl:col-span-6">
+              <CompletionTrendChart
+                data={diag.completionTrend || []}
+                title="部门任务完成与逾期趋势"
+                subtitle={diag.periodFilter?.label}
+              />
+            </div>
+            <div className="xl:col-span-6">
+              <RootCauseBarChart
+                issues={diag.frequentIssues || []}
+                title="部门风险与阻塞根因分布"
+              />
+            </div>
+          </div>
+
           <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
               <h2 className="text-base font-semibold text-slate-900">部门交付结果与负载健康度对比（点击下钻部门任务）</h2>
@@ -556,6 +676,22 @@ export function AnalyticsView() {
                 {strategic.kpis.overdueCount}
               </div>
               <div className="text-[13px] text-slate-500 mt-1">需重点协调跨部门资源解阻</div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+            <div className="xl:col-span-7">
+              <CompletionTrendChart
+                data={strategic.completionTrend || []}
+                title="全企业任务推进与风险趋势"
+                subtitle={strategic.periodFilter?.label}
+              />
+            </div>
+            <div className="xl:col-span-5">
+              <ValueShareDonutChart
+                items={strategic.valueBreakdown}
+                title="企业工作事项业务价值占比"
+              />
             </div>
           </div>
 

@@ -3096,22 +3096,45 @@ export function createHAFlowApp(options?: {
       let extractedText = String(req.body?.content || '').trim();
 
       if (typeof req.body?.fileBase64 === 'string' && req.body.fileBase64.trim()) {
-        const parsed = await parseUploadedDocument({
-          fileName: String(req.body?.fileName || 'deliverable.txt'),
-          fileBase64: req.body.fileBase64,
-        });
-        fileName = parsed.fileName;
-        fileSize = parsed.fileSize;
-        extractedText = parsed.text;
+        const rawFileName = String(req.body?.fileName || 'deliverable.txt').replace(/[/\\]/g, '_').trim();
+        const isImageFile = /\.(jpe?g|png|webp)$/i.test(rawFileName);
+        if (isImageFile) {
+          const stripped = req.body.fileBase64.replace(/^data:[^;]+;base64,/i, '').trim();
+          const buf = Buffer.from(stripped, 'base64');
+          if (!buf.length || buf.length > 8 * 1024 * 1024) {
+            res.status(400).json({ error: '现场图片体积无效或超过 8 MB 限制' });
+            return;
+          }
+          const isPng = buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+          const isJpg = buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+          const isWebp = buf.length >= 12 && buf.slice(0, 4).toString('ascii') === 'RIFF' && buf.slice(8, 12).toString('ascii') === 'WEBP';
+          if (!isPng && !isJpg && !isWebp) {
+            res.status(400).json({ error: '图片文件头校验失败：仅支持标准 JPG / PNG / WEBP 现场照片' });
+            return;
+          }
+          fileName = rawFileName;
+          fileSize = buf.length;
+          if (!extractedText) {
+            extractedText = `现场拍照/图片证据：${rawFileName}（${Math.max(1, Math.round(buf.length / 1024))} KB）`;
+          }
+        } else {
+          const parsed = await parseUploadedDocument({
+            fileName: rawFileName,
+            fileBase64: req.body.fileBase64,
+          });
+          fileName = parsed.fileName;
+          fileSize = parsed.fileSize;
+          extractedText = parsed.text;
+        }
       }
 
-      const title = String(req.body?.title || (fileName ? `交付物文档：${fileName}` : '')).trim();
+      const title = String(req.body?.title || (fileName ? `交付物附件：${fileName}` : '')).trim();
       const summary = String(
         req.body?.summary || (extractedText ? extractedText.slice(0, 240) : '')
       ).trim();
 
       if (!title || (!extractedText && !summary)) {
-        res.status(400).json({ error: '请上传交付物文档（.docx/.pdf/.txt/.md）或填写交付物标题与正文内容' });
+        res.status(400).json({ error: '请上传交付物文档（.docx/.pdf/.txt/.md/.jpg/.png）或填写交付物标题与正文内容' });
         return;
       }
 

@@ -838,11 +838,22 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
 
   // ---- 4 Management Dashboards & Analytics (Real SQLite, Transparent Formulas, Strict RBAC & Provenance) ----
   const parseIncludeDemo = (raw: unknown): boolean => raw === 'true' || raw === '1' || raw === true;
+  const parsePeriodOptions = (source: Record<string, unknown>) => {
+    const rawPeriod = typeof source.period === 'string' ? source.period.trim() : 'all';
+    const period =
+      rawPeriod === 'week' || rawPeriod === 'month' || rawPeriod === 'quarter' || rawPeriod === 'custom'
+        ? (rawPeriod as 'week' | 'month' | 'quarter' | 'custom')
+        : ('all' as const);
+    const startDate = typeof source.startDate === 'string' && source.startDate.trim() ? source.startDate.trim() : undefined;
+    const endDate = typeof source.endDate === 'string' && source.endDate.trim() ? source.endDate.trim() : undefined;
+    return { period, startDate, endDate };
+  };
 
   router.get('/dashboards/personal', security.requireAuth, security.requirePermission('analytics:self'), (req, res) => {
     try {
       const includeDemo = parseIncludeDemo(req.query.includeDemo);
-      res.json(analytics.getPersonalDashboard(req.auth!, { includeDemo }));
+      const periodOpts = parsePeriodOptions(req.query as Record<string, unknown>);
+      res.json(analytics.getPersonalDashboard(req.auth!, { includeDemo, ...periodOpts }));
     } catch (err) {
       handleRouteError(err, res);
     }
@@ -855,6 +866,7 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
     (req, res) => {
       try {
         const includeDemo = parseIncludeDemo(req.query.includeDemo);
+        const periodOpts = parsePeriodOptions(req.query as Record<string, unknown>);
         const requestedDeptId =
           typeof req.query.departmentId === 'string' && req.query.departmentId.trim()
             ? req.query.departmentId.trim()
@@ -875,7 +887,13 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
           return;
         }
 
-        res.json(analytics.getDepartmentDashboard(req.auth!, { departmentId: requestedDeptId, includeDemo }));
+        res.json(
+          analytics.getDepartmentDashboard(req.auth!, {
+            departmentId: requestedDeptId,
+            includeDemo,
+            ...periodOpts,
+          })
+        );
       } catch (err) {
         handleRouteError(err, res);
       }
@@ -889,7 +907,8 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
     (req, res) => {
       try {
         const includeDemo = parseIncludeDemo(req.query.includeDemo);
-        res.json(analytics.getStrategicDashboard(req.auth!, { includeDemo }));
+        const periodOpts = parsePeriodOptions(req.query as Record<string, unknown>);
+        res.json(analytics.getStrategicDashboard(req.auth!, { includeDemo, ...periodOpts }));
       } catch (err) {
         handleRouteError(err, res);
       }
@@ -903,7 +922,8 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
     (req, res) => {
       try {
         const includeDemo = parseIncludeDemo(req.query.includeDemo);
-        res.json(analytics.getDiagnosticsSnapshot(req.auth!, { includeDemo }));
+        const periodOpts = parsePeriodOptions(req.query as Record<string, unknown>);
+        res.json(analytics.getDiagnosticsSnapshot(req.auth!, { includeDemo, ...periodOpts }));
       } catch (err) {
         handleRouteError(err, res);
       }
@@ -911,8 +931,13 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
   );
 
   router.get('/analytics/diagnostics', security.requireAuth, security.requirePermission('analytics:self'), (req, res) => {
-    const includeDemo = parseIncludeDemo(req.query.includeDemo);
-    res.json(analytics.getDiagnosticsSnapshot(req.auth!, { includeDemo }));
+    try {
+      const includeDemo = parseIncludeDemo(req.query.includeDemo);
+      const periodOpts = parsePeriodOptions(req.query as Record<string, unknown>);
+      res.json(analytics.getDiagnosticsSnapshot(req.auth!, { includeDemo, ...periodOpts }));
+    } catch (err) {
+      handleRouteError(err, res);
+    }
   });
 
   router.post('/analytics/personal-summary', security.requireAuth, security.requirePermission('analytics:self'), async (req, res) => {
@@ -935,6 +960,53 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
         return;
       }
       const report = await analytics.generatePersonalSummaryWithLLM(targetUserId, { includeDemo });
+      res.json(report);
+    } catch (err) {
+      handleRouteError(err, res);
+    }
+  });
+
+  router.post('/analytics/scope-report', security.requireAuth, async (req, res) => {
+    try {
+      const scope = req.body?.scope === 'enterprise' ? 'enterprise' : 'department';
+      const requiredPerm = scope === 'enterprise' ? 'analytics:enterprise' : 'analytics:department';
+      if (!req.auth!.permissions.includes(requiredPerm)) {
+        security.denyWithAudit(res, req.auth!, {
+          entityType: 'Auth',
+          entityId: `scope-report:${scope}`,
+          action: '越权生成部门/企业 AI 总结被拦截',
+          detail: `${req.auth!.user.name}（${req.auth!.role.name}）缺少权限 ${requiredPerm}，尝试调用 AI 经营总结被拒绝。`,
+          message: scope === 'enterprise' ? '权限不足：仅企业高管可生成企业战略 AI 总结' : '权限不足：需部门负责人或企业高管权限',
+        });
+        return;
+      }
+      const requestedDeptId =
+        typeof req.body?.departmentId === 'string' && req.body.departmentId.trim()
+          ? req.body.departmentId.trim()
+          : undefined;
+      if (
+        scope === 'department' &&
+        requestedDeptId &&
+        req.auth!.role.code !== 'EXECUTIVE' &&
+        requestedDeptId !== req.auth!.user.departmentId
+      ) {
+        security.denyWithAudit(res, req.auth!, {
+          entityType: 'Auth',
+          entityId: requestedDeptId,
+          action: '越权生成跨部门 AI 总结被拦截',
+          detail: `${req.auth!.user.name} 尝试生成其他部门 ${requestedDeptId} 的 AI 经营总结，服务端返回 403。`,
+          message: '数据权限不足：仅可生成所属授权部门的 AI 总结',
+        });
+        return;
+      }
+      const includeDemo = parseIncludeDemo(req.body?.includeDemo);
+      const periodOpts = parsePeriodOptions((req.body || {}) as Record<string, unknown>);
+      const report = await analytics.generateScopeReportWithLLM(req.auth!, {
+        scope,
+        departmentId: requestedDeptId,
+        includeDemo,
+        ...periodOpts,
+      });
       res.json(report);
     } catch (err) {
       handleRouteError(err, res);

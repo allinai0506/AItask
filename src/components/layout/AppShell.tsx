@@ -1,16 +1,23 @@
 import {
   Activity,
   BarChart3,
+  Bell,
   Bot,
   Briefcase,
   Building2,
+  Camera,
+  CheckCircle2,
   CheckSquare,
+  ChevronDown,
+  ChevronUp,
   Compass,
   Inbox,
   KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
+  MessageSquare,
+  Mic,
   Monitor,
   Plug,
   Plus,
@@ -20,13 +27,19 @@ import {
   ScanLine,
   Search,
   Smartphone,
+  Upload,
   X,
+  XCircle,
 } from 'lucide-react';
-import { FormEvent, ReactNode, useEffect, useState } from 'react';
+import { ChangeEvent, FormEvent, ReactNode, useEffect, useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import { NavModule, ViewportMode } from '../../types/domain';
 import { CreateWorkItemModal } from '../shared/CreateWorkItemModal';
 import { GlobalSemanticSearchModal } from '../shared/GlobalSemanticSearchModal';
+import {
+  NotificationAndApprovalDrawer,
+  useNotificationAndApprovalSummary,
+} from '../shared/NotificationAndApprovalDrawer';
 
 const NAV_GROUPS: {
   label: string;
@@ -52,7 +65,7 @@ const NAV_GROUPS: {
   {
     label: '价值与企业治理',
     items: [
-      { id: 'analytics', label: '组织价值诊断', icon: BarChart3 },
+      { id: 'analytics', label: '结果分析与报表导出', icon: BarChart3 },
       { id: 'integrations', label: '连接器与低代码流', icon: Plug },
       { id: 'organization', label: '组织、RBAC 与审计', icon: Building2 },
     ],
@@ -67,7 +80,7 @@ const MODULE_TITLES: Record<NavModule, string> = {
   workitems: '工作事项 Work Items',
   agents: 'Master Agent & Skill 调度中心',
   risks: '自动风控与跟进催办闭环',
-  analytics: '组织价值诊断与结果分析',
+  analytics: '结果分析与报表导出',
   integrations: '企业连接器、映射与低代码编排',
   organization: '组织架构、服务端 RBAC 与审计',
 };
@@ -102,10 +115,25 @@ export function AppShell({ children }: { children: ReactNode }) {
     resetDemoData,
     updateWorkItem,
     submitManualSignal,
+    uploadWorkItemDeliverable,
+    addWorkItemComment,
+    acceptWorkItem,
+    showToast,
     permissions,
   } = useAppStore();
 
+  const notifSummary = useNotificationAndApprovalSummary();
+  const [notifDrawerOpen, setNotifDrawerOpen] = useState(false);
+  const [notifDrawerTab, setNotifDrawerTab] = useState<'approvals' | 'notifications'>('approvals');
+
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [mobileQuickCaptureOpen, setMobileQuickCaptureOpen] = useState(false);
+  const [mobileCaptureTitle, setMobileCaptureTitle] = useState('');
+  const [mobileCaptureNote, setMobileCaptureNote] = useState('');
+  const [mobileCapturePhotoName, setMobileCapturePhotoName] = useState<string | null>(null);
+  const [mobileCapturePhotoPreview, setMobileCapturePhotoPreview] = useState<string | null>(null);
+  const [mobileVoiceListening, setMobileVoiceListening] = useState(false);
+
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
@@ -113,11 +141,102 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [newPwd, setNewPwd] = useState('');
   const [confirmPwd, setConfirmPwd] = useState('');
   const [pwdError, setPwdError] = useState<string | null>(null);
+
   const [pdaNote, setPdaNote] = useState('');
   const [pdaScannerOpen, setPdaScannerOpen] = useState(false);
   const [pdaWedgeInput, setPdaWedgeInput] = useState('');
   const [pdaScannedWorkItemId, setPdaScannedWorkItemId] = useState<string | null>(null);
   const [pdaLastScanLabel, setPdaLastScanLabel] = useState<string | null>(null);
+  const [pdaTab, setPdaTab] = useState<'active' | 'acceptance'>('active');
+  const [pdaExpandedTaskId, setPdaExpandedTaskId] = useState<string | null>(null);
+  const [pdaCommentDrafts, setPdaCommentDrafts] = useState<Record<string, string>>({});
+  const [pdaUploadingTaskId, setPdaUploadingTaskId] = useState<string | null>(null);
+
+  const handlePdaPhotoUpload = async (workItemId: string, e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 8 * 1024 * 1024) {
+      showToast('照片文件超过 8 MB 限制，请压缩后再上传', 'warning');
+      return;
+    }
+    setPdaUploadingTaskId(workItemId);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('读取现场照片失败'));
+        reader.readAsDataURL(file);
+      });
+      await uploadWorkItemDeliverable(workItemId, {
+        title: `PDA 现场拍照证据：${file.name}`,
+        summary: `由 ${currentUser?.name || '现场操作员'} 通过工业 PDA 上传现场照片（${Math.max(1, Math.round(file.size / 1024))} KB）`,
+        fileName: file.name,
+        fileBase64: dataUrl,
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '照片上传失败', 'warning');
+    } finally {
+      setPdaUploadingTaskId(null);
+    }
+  };
+
+  const handleMobileVoiceInput = () => {
+    const w = window as unknown as {
+      SpeechRecognition?: new () => {
+        lang: string;
+        interimResults: boolean;
+        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+      };
+      webkitSpeechRecognition?: new () => {
+        lang: string;
+        interimResults: boolean;
+        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+      };
+    };
+    const Rec = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (!Rec) {
+      showToast('当前浏览器未开启 Web Speech 语音识别接口，请直接键盘或系统语音输入法录入', 'warning');
+      return;
+    }
+    try {
+      const rec = new Rec();
+      rec.lang = 'zh-CN';
+      rec.interimResults = false;
+      setMobileVoiceListening(true);
+      rec.onresult = (ev) => {
+        const text = ev.results?.[0]?.[0]?.transcript || '';
+        if (text) {
+          setMobileCaptureNote((prev) => (prev ? `${prev} ${text}` : text));
+        }
+      };
+      rec.onerror = () => {
+        setMobileVoiceListening(false);
+        showToast('浏览器语音识别未授权或不可用，可直接文字录入', 'warning');
+      };
+      rec.onend = () => setMobileVoiceListening(false);
+      rec.start();
+    } catch {
+      setMobileVoiceListening(false);
+      showToast('语音采集启动失败，请直接输入现场说明', 'warning');
+    }
+  };
+
+  const handleMobilePhotoSelect = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setMobileCapturePhotoName(file.name);
+    const reader = new FileReader();
+    reader.onload = () => setMobileCapturePhotoPreview(String(reader.result || ''));
+    reader.readAsDataURL(file);
+  };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -163,8 +282,13 @@ export function AppShell({ children }: { children: ReactNode }) {
       (w) =>
         w.status !== '已完成' &&
         w.status !== '已取消' &&
+        w.status !== '待验收' &&
         (w.ownerId === currentUserId || (w.assigneeType === 'human' && w.assigneeId === currentUserId))
     );
+    const acceptanceTasks = workItems.filter((w) => w.status === '待验收');
+    const visiblePdaTasks = pdaTab === 'active' ? myFieldTasks : acceptanceTasks;
+    const canApproveWork = permissions.includes('workitem:accept');
+
     const scannedTask =
       pdaScannedWorkItemId
         ? workItems.find((w) => w.id === pdaScannedWorkItemId) || null
@@ -176,6 +300,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       const matchedTask = workItems.find((w) => w.id.toLowerCase() === code.toLowerCase());
       if (matchedTask) {
         setPdaScannedWorkItemId(matchedTask.id);
+        setPdaExpandedTaskId(matchedTask.id);
         setPdaLastScanLabel(`已扫码定位工单 ${matchedTask.id}`);
       } else {
         setPdaScannedWorkItemId(null);
@@ -240,7 +365,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <div className="flex items-center gap-2 text-[12px] text-emerald-300 min-w-0">
               <Radio className="w-3.5 h-3.5 shrink-0 animate-pulse" />
               <span className="truncate">
-                {pdaLastScanLabel || '红外扫码引擎就绪 · 支持硬件扫码键 / 摄像头'}
+                {pdaLastScanLabel || '扫码输入就绪 · 支持键盘扫码枪 / Web 拍照证据'}
               </span>
             </div>
             <button
@@ -277,11 +402,16 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <div className="text-[12px] text-slate-200 tabular-nums">
                   状态：{scannedTask.status} · 优先级 {scannedTask.priority} · 截止 {scannedTask.dueDate}
                 </div>
+                {scannedTask.acceptanceCriteria && (
+                  <div className="text-[12px] text-amber-100 bg-slate-950/60 rounded p-2">
+                    验收标准：{scannedTask.acceptanceCriteria}
+                  </div>
+                )}
                 <div className="grid grid-cols-2 gap-2 pt-1">
                   {scannedTask.status === '待开始' && (
                     <button
                       type="button"
-                      onClick={() => void updateWorkItem(scannedTask.id, { status: '进行中' }, 'PDA 硬件扫码开工')}
+                      onClick={() => void updateWorkItem(scannedTask.id, { status: '进行中' }, 'PDA 扫码开工')}
                       className="py-2.5 text-[13px] font-bold bg-blue-600 hover:bg-blue-500 text-white rounded-md"
                     >
                       扫码开工
@@ -290,15 +420,24 @@ export function AppShell({ children }: { children: ReactNode }) {
                   {scannedTask.status === '进行中' && (
                     <button
                       type="button"
-                      onClick={() => void updateWorkItem(scannedTask.id, { status: '待验收' }, 'PDA 硬件扫码完工提验')}
+                      onClick={() => void updateWorkItem(scannedTask.id, { status: '待验收' }, 'PDA 扫码完工提验')}
                       className="py-2.5 text-[13px] font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded-md"
                     >
                       扫码完工提验
                     </button>
                   )}
+                  {scannedTask.status === '待验收' && canApproveWork && (
+                    <button
+                      type="button"
+                      onClick={() => void acceptWorkItem(scannedTask.id, true, 'PDA 现场核验验收通过')}
+                      className="py-2.5 text-[13px] font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded-md"
+                    >
+                      通过验收
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => void updateWorkItem(scannedTask.id, { status: '阻塞' }, 'PDA 硬件扫码上报阻塞')}
+                    onClick={() => void updateWorkItem(scannedTask.id, { status: '阻塞' }, 'PDA 扫码上报阻塞')}
                     className="py-2.5 text-[13px] font-bold bg-red-600 hover:bg-red-500 text-white rounded-md"
                   >
                     上报阻塞
@@ -338,53 +477,198 @@ export function AppShell({ children }: { children: ReactNode }) {
               </button>
             </div>
 
+            {/* PDA Mode Switcher: Active Field Tasks vs Pending Acceptance */}
+            <div className="grid grid-cols-2 gap-1.5 bg-slate-950 p-1 rounded-lg border border-slate-800 text-[13px] font-bold">
+              <button
+                type="button"
+                onClick={() => setPdaTab('active')}
+                className={`py-2 rounded-md transition-colors tabular-nums ${
+                  pdaTab === 'active' ? 'bg-amber-500 text-slate-950' : 'text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                待执行工单 ({myFieldTasks.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setPdaTab('acceptance')}
+                className={`py-2 rounded-md transition-colors tabular-nums ${
+                  pdaTab === 'acceptance' ? 'bg-emerald-500 text-slate-950' : 'text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                现场待验收 ({acceptanceTasks.length})
+              </button>
+            </div>
+
             <div className="space-y-2.5">
-              <div className="flex items-center justify-between text-[13px] text-slate-300">
-                <span className="font-semibold tabular-nums">我的现场待执行任务（{myFieldTasks.length}）</span>
-                <span className="text-amber-400 font-medium">实时同步中</span>
-              </div>
-              {myFieldTasks.map((wi) => (
-                <div
-                  key={wi.id}
-                  className={`bg-slate-800 rounded-lg p-3.5 space-y-2 border ${
-                    pdaScannedWorkItemId === wi.id ? 'border-amber-400' : 'border-slate-700'
-                  }`}
-                >
-                  <div className="flex items-center justify-between text-[13px] tabular-nums">
-                    <span className="text-amber-300 font-bold">{wi.id} · {wi.priority}</span>
-                    <span className="text-slate-300">截止 {wi.dueDate}</span>
-                  </div>
-                  <div className="text-sm font-semibold text-white leading-snug">{wi.title}</div>
-                  <div className="text-[13px] text-slate-300">当前状态：{wi.status}</div>
-                  <div className="grid grid-cols-2 gap-2 pt-1">
-                    {wi.status === '待开始' && (
-                      <button
-                        type="button"
-                        onClick={() => void updateWorkItem(wi.id, { status: '进行中' }, 'PDA 现场扫码开工')}
-                        className="py-2.5 text-[13px] font-bold bg-blue-600 hover:bg-blue-500 text-white rounded-md"
-                      >
-                        开工执行
-                      </button>
-                    )}
-                    {wi.status === '进行中' && (
-                      <button
-                        type="button"
-                        onClick={() => void updateWorkItem(wi.id, { status: '待验收' }, 'PDA 现场完工提交验收')}
-                        className="py-2.5 text-[13px] font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded-md"
-                      >
-                        完工提验
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => void updateWorkItem(wi.id, { status: '阻塞' }, 'PDA 现场上报阻塞')}
-                      className="py-2.5 text-[13px] font-bold bg-red-600/90 hover:bg-red-500 text-white rounded-md"
-                    >
-                      上报阻塞
-                    </button>
-                  </div>
+              {visiblePdaTasks.length === 0 && (
+                <div className="bg-slate-800/60 border border-slate-700 rounded-lg p-5 text-center text-[13px] text-slate-400">
+                  {pdaTab === 'active' ? '当前无分配给本人的待执行工单' : '当前无待验收工单'}
                 </div>
-              ))}
+              )}
+              {visiblePdaTasks.map((wi) => {
+                const isExpanded = pdaExpandedTaskId === wi.id;
+                const commentVal = pdaCommentDrafts[wi.id] || '';
+                const isUploading = pdaUploadingTaskId === wi.id;
+                return (
+                  <div
+                    key={wi.id}
+                    className={`bg-slate-800 rounded-lg p-3.5 space-y-2.5 border ${
+                      pdaScannedWorkItemId === wi.id ? 'border-amber-400' : 'border-slate-700'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between text-[13px] tabular-nums">
+                      <span className="text-amber-300 font-bold">{wi.id} · {wi.priority}</span>
+                      <span className="text-slate-300">截止 {wi.dueDate}</span>
+                    </div>
+                    <div className="text-sm font-semibold text-white leading-snug">{wi.title}</div>
+                    <div className="flex items-center justify-between text-[12px] text-slate-300">
+                      <span>状态：{wi.status} · 证据 {wi.evidenceIds.length} · 评论 {wi.comments.length}</span>
+                      <button
+                        type="button"
+                        onClick={() => setPdaExpandedTaskId(isExpanded ? null : wi.id)}
+                        className="inline-flex items-center gap-1 text-amber-300 font-semibold"
+                      >
+                        <span>{isExpanded ? '收起详情' : '详情/拍照/评论'}</span>
+                        {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+
+                    {/* Expandable Field Detail: Objective, Acceptance Criteria, Real Photo Upload, Real Comments */}
+                    {isExpanded && (
+                      <div className="bg-slate-950/75 border border-slate-700 rounded-md p-3 space-y-3 text-[12px]">
+                        <div>
+                          <div className="text-slate-400 font-semibold">任务目标</div>
+                          <div className="text-slate-100 mt-0.5 leading-relaxed">{wi.objective || '—'}</div>
+                        </div>
+                        <div>
+                          <div className="text-amber-300 font-semibold">交付验收标准</div>
+                          <div className="text-slate-100 mt-0.5 leading-relaxed">{wi.acceptanceCriteria || '待补充'}</div>
+                        </div>
+
+                        {/* Real Camera / File Photo Evidence Upload */}
+                        <div className="pt-2 border-t border-slate-800 space-y-1.5">
+                          <label className="w-full py-2.5 px-3 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-md text-white font-semibold flex items-center justify-center gap-2 cursor-pointer">
+                            <Camera className="w-4 h-4 text-amber-400" />
+                            <span>{isUploading ? '照片证据上传归档中...' : '拍照 / 选择现场照片上传归档'}</span>
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp"
+                              capture="environment"
+                              disabled={isUploading}
+                              onChange={(e) => void handlePdaPhotoUpload(wi.id, e)}
+                              className="hidden"
+                            />
+                          </label>
+                        </div>
+
+                        {/* Real Field Comment Box */}
+                        <div className="pt-2 border-t border-slate-800 space-y-2">
+                          <div className="text-slate-300 font-semibold inline-flex items-center gap-1">
+                            <MessageSquare className="w-3.5 h-3.5 text-blue-400" />
+                            <span>现场沟通记录 ({wi.comments.length})</span>
+                          </div>
+                          {wi.comments.slice(-2).map((c) => {
+                            const authorLabel =
+                              users.find((u) => u.id === c.authorId)?.name ||
+                              (c.authorType === 'agent' ? `Agent (${c.authorId})` : c.authorId);
+                            return (
+                              <div key={c.id} className="bg-slate-900 border border-slate-800 rounded p-2 text-slate-200">
+                                <div className="text-[11px] text-slate-400 tabular-nums">{authorLabel} · {c.createdAt}</div>
+                                <div className="mt-0.5">{c.content}</div>
+                              </div>
+                            );
+                          })}
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              value={commentVal}
+                              onChange={(e) =>
+                                setPdaCommentDrafts((prev) => ({ ...prev, [wi.id]: e.target.value }))
+                              }
+                              placeholder="录入现场进度或核验备注..."
+                              className="flex-1 px-2.5 py-2 bg-slate-900 border border-slate-600 rounded text-white placeholder:text-slate-400"
+                            />
+                            <button
+                              type="button"
+                              disabled={!commentVal.trim()}
+                              onClick={async () => {
+                                if (!commentVal.trim()) return;
+                                await addWorkItemComment(wi.id, `[PDA现场] ${commentVal.trim()}`);
+                                setPdaCommentDrafts((prev) => ({ ...prev, [wi.id]: '' }));
+                              }}
+                              className="px-3 py-2 font-bold bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white rounded shrink-0"
+                            >
+                              发送
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Large High-Contrast Action Buttons */}
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      {wi.status === '待开始' && (
+                        <button
+                          type="button"
+                          onClick={() => void updateWorkItem(wi.id, { status: '进行中' }, 'PDA 现场开工')}
+                          className="py-2.5 text-[13px] font-bold bg-blue-600 hover:bg-blue-500 text-white rounded-md"
+                        >
+                          开工执行
+                        </button>
+                      )}
+                      {wi.status === '进行中' && (
+                        <button
+                          type="button"
+                          onClick={() => void updateWorkItem(wi.id, { status: '待验收' }, 'PDA 现场完工提交验收')}
+                          className="py-2.5 text-[13px] font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded-md"
+                        >
+                          完工提验
+                        </button>
+                      )}
+                      {wi.status === '待验收' && canApproveWork && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void acceptWorkItem(
+                                wi.id,
+                                true,
+                                commentVal.trim() || 'PDA 现场核验交付标准与照片证据通过'
+                              )
+                            }
+                            className="py-2.5 text-[13px] font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded-md inline-flex items-center justify-center gap-1"
+                          >
+                            <CheckCircle2 className="w-4 h-4" />
+                            <span>通过验收</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void acceptWorkItem(
+                                wi.id,
+                                false,
+                                commentVal.trim() || 'PDA 现场核验未达交付标准，退回整改'
+                              )
+                            }
+                            className="py-2.5 text-[13px] font-bold bg-red-600/90 hover:bg-red-500 text-white rounded-md inline-flex items-center justify-center gap-1"
+                          >
+                            <XCircle className="w-4 h-4" />
+                            <span>退回整改</span>
+                          </button>
+                        </>
+                      )}
+                      {wi.status !== '待验收' && (
+                        <button
+                          type="button"
+                          onClick={() => void updateWorkItem(wi.id, { status: '阻塞' }, 'PDA 现场上报阻塞')}
+                          className="py-2.5 text-[13px] font-bold bg-red-600/90 hover:bg-red-500 text-white rounded-md"
+                        >
+                          上报阻塞
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -694,18 +978,95 @@ export function AppShell({ children }: { children: ReactNode }) {
               })}
             </div>
 
+            {/* Unified Approval & Notification Bell Trigger */}
+            <button
+              type="button"
+              onClick={() => {
+                setNotifDrawerTab(notifSummary.pendingApprovalCount > 0 ? 'approvals' : 'notifications');
+                setNotifDrawerOpen(true);
+              }}
+              aria-label="打开统一审批与消息通知中心"
+              title={`待审批 ${notifSummary.pendingApprovalCount} · 未读消息 ${notifSummary.unreadNotificationCount}`}
+              className="relative inline-flex items-center justify-center p-2 text-slate-600 hover:text-slate-900 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md transition-colors shrink-0"
+            >
+              <Bell className="w-4 h-4" />
+              {notifSummary.totalBadgeCount > 0 && (
+                <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold tabular-nums flex items-center justify-center">
+                  {notifSummary.totalBadgeCount > 99 ? '99+' : notifSummary.totalBadgeCount}
+                </span>
+              )}
+            </button>
+
             <button
               type="button"
               onClick={() => setCreateModalOpen(true)}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4 shrink-0" />
-              <span>新建工作事项</span>
+              <span className={viewportMode === 'mobile' ? 'hidden' : 'inline'}>新建工作事项</span>
             </button>
           </div>
         </header>
 
-        <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">{children}</main>
+        <main className={`flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto ${viewportMode === 'mobile' ? 'pb-24' : ''}`}>
+          {children}
+        </main>
+
+        {/* Mobile Sticky Bottom Navigation Bar */}
+        {viewportMode === 'mobile' && (
+          <nav
+            aria-label="移动端底部快捷导航"
+            className="sticky bottom-0 z-30 bg-white border-t border-slate-200 px-2 py-1.5 grid grid-cols-5 gap-1"
+          >
+            {(
+              [
+                { id: 'dashboard', label: '看板', icon: LayoutDashboard },
+                { id: 'inbox', label: '收件箱', icon: Inbox },
+                { id: 'workitems', label: '任务', icon: CheckSquare },
+              ] as const
+            ).map((item) => {
+              const Icon = item.icon;
+              const active = activeModule === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => navigate(item.id)}
+                  className={`flex flex-col items-center justify-center py-1 rounded-md text-[11px] font-medium ${
+                    active ? 'text-blue-700 bg-blue-50/80' : 'text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 mb-0.5" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => {
+                setNotifDrawerTab('approvals');
+                setNotifDrawerOpen(true);
+              }}
+              className="relative flex flex-col items-center justify-center py-1 rounded-md text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+            >
+              <Bell className="w-4 h-4 mb-0.5" />
+              <span>审批通知</span>
+              {notifSummary.totalBadgeCount > 0 && (
+                <span className="absolute top-0.5 right-3 min-w-[15px] h-[15px] px-1 rounded-full bg-red-600 text-white text-[9px] font-bold flex items-center justify-center">
+                  {notifSummary.totalBadgeCount > 99 ? '99+' : notifSummary.totalBadgeCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileQuickCaptureOpen(true)}
+              className="flex flex-col items-center justify-center py-1 rounded-md text-[11px] font-semibold text-white bg-blue-700 hover:bg-blue-800"
+            >
+              <Camera className="w-4 h-4 mb-0.5" />
+              <span>快捷采集</span>
+            </button>
+          </nav>
+        )}
       </div>
 
       {toastMessage && (
@@ -729,6 +1090,127 @@ export function AppShell({ children }: { children: ReactNode }) {
       />
 
       <GlobalSemanticSearchModal open={searchOpen} onClose={() => setSearchOpen(false)} />
+
+      <NotificationAndApprovalDrawer
+        open={notifDrawerOpen}
+        initialTab={notifDrawerTab}
+        onClose={() => setNotifDrawerOpen(false)}
+      />
+
+      {/* Mobile Quick Voice / Photo Signal Intake Modal */}
+      {mobileQuickCaptureOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/50 flex items-end sm:items-center justify-center p-3"
+          onClick={() => setMobileQuickCaptureOpen(false)}
+        >
+          <div
+            className="w-full max-w-[420px] bg-white rounded-xl border border-slate-200 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3.5 border-b border-slate-200 flex items-center justify-between">
+              <div className="font-semibold text-slate-900 text-sm flex items-center gap-1.5">
+                <Camera className="w-4 h-4 text-blue-700" />
+                <span>移动端快捷语音 / 拍照采集</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileQuickCaptureOpen(false)}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!mobileCaptureNote.trim()) return;
+                const title =
+                  mobileCaptureTitle.trim() || `移动端现场采集：${mobileCaptureNote.trim().slice(0, 22)}`;
+                const photoSuffix = mobileCapturePhotoName ? `\n[附现场照片：${mobileCapturePhotoName}]` : '';
+                await submitManualSignal(title, `${mobileCaptureNote.trim()}${photoSuffix}`, 'P1', '人工提交');
+                setMobileCaptureTitle('');
+                setMobileCaptureNote('');
+                setMobileCapturePhotoName(null);
+                setMobileCapturePhotoPreview(null);
+                setMobileQuickCaptureOpen(false);
+                navigate('inbox');
+              }}
+              className="p-4 space-y-3 text-[13px]"
+            >
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">事项主题（可选）</label>
+                <input
+                  value={mobileCaptureTitle}
+                  onChange={(e) => setMobileCaptureTitle(e.target.value)}
+                  placeholder="例如：客户现场巡检异常记录"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="font-medium text-slate-700">现场说明 / 语音转写内容 *</label>
+                  <button
+                    type="button"
+                    onClick={handleMobileVoiceInput}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[12px] font-medium ${
+                      mobileVoiceListening
+                        ? 'bg-red-100 text-red-700'
+                        : 'bg-blue-50 text-blue-700 hover:bg-blue-100'
+                    }`}
+                  >
+                    <Mic className="w-3.5 h-3.5" />
+                    <span>{mobileVoiceListening ? '正在听写...' : '语音转文字'}</span>
+                  </button>
+                </div>
+                <textarea
+                  rows={3}
+                  required
+                  value={mobileCaptureNote}
+                  onChange={(e) => setMobileCaptureNote(e.target.value)}
+                  placeholder="口述或输入现场发现的问题、责任线索与截止诉求..."
+                  className="w-full px-3 py-2 border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="w-full py-2.5 px-3 border border-dashed border-slate-300 hover:border-blue-400 rounded-md flex items-center justify-center gap-2 text-slate-700 font-medium cursor-pointer bg-slate-50">
+                  <Upload className="w-4 h-4 text-blue-700" />
+                  <span>{mobileCapturePhotoName ? `已选照片：${mobileCapturePhotoName}` : '调用摄像头拍照 / 上传现场图片'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    onChange={handleMobilePhotoSelect}
+                    className="hidden"
+                  />
+                </label>
+                {mobileCapturePhotoPreview && (
+                  <img
+                    src={mobileCapturePhotoPreview}
+                    alt="现场采集照片预览"
+                    className="mt-2 h-28 w-full object-cover rounded-md border border-slate-200"
+                  />
+                )}
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setMobileQuickCaptureOpen(false)}
+                  className="px-3 py-2 text-slate-600 border border-slate-200 rounded-md"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={!mobileCaptureNote.trim()}
+                  className="px-4 py-2 font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 rounded-md"
+                >
+                  提交至统一收件箱
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {passwordModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/40 flex items-center justify-center p-4">
