@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  BookOpen,
   Bot,
   CheckCircle2,
   GitBranch,
@@ -15,6 +16,7 @@ import { useState } from 'react';
 import { DynamicPlanDraft, useAppStore } from '../../store/useAppStore';
 import { AssigneeRecommendationResult } from '../../types/domain';
 import { AgentStatusBadge, PriorityBadge } from '../shared/StatusLabels';
+import { AgentRulesLearningPanel } from './AgentRulesLearningPanel';
 
 export function AgentsView() {
   const {
@@ -43,6 +45,7 @@ export function AgentsView() {
   const dispatchableWorkItems = workItems.filter(
     (w) => w.status === '待开始' || w.status === '进行中' || w.status === '阻塞'
   );
+  const [agentTab, setAgentTab] = useState<'dispatch' | 'rules'>('dispatch');
   const [selectedWorkItemId, setSelectedWorkItemId] = useState(dispatchableWorkItems[0]?.id || workItems[0]?.id || '');
   const [selectedAgentId, setSelectedAgentId] = useState('agt-exec');
   const [planPreview, setPlanPreview] = useState<DynamicPlanDraft | null>(null);
@@ -97,19 +100,47 @@ export function AgentsView() {
             全局调度主 Agent 统筹两大核心 Skill（现场信息采集 / 任务调度推进）与 7 类专业 Agent，支持真实 LLM 动态 DAG 拆解、算法选人与失败重规划
           </p>
         </div>
-        {llmStatus && (
-          <div
-            className={`px-3 py-1.5 rounded-md border text-[13px] ${
-              llmStatus.configured
-                ? 'bg-emerald-50/70 border-emerald-200 text-emerald-800'
-                : 'bg-amber-50 border-amber-200 text-amber-800'
-            }`}
-          >
-            模型引擎：{llmStatus.model}（{llmStatus.configured ? '服务端已就绪' : '待配置服务端密钥'}）
+        <div className="flex flex-wrap items-center gap-2.5 self-start">
+          <div className="inline-flex bg-white border border-slate-200 rounded-md p-1 gap-1">
+            <button
+              type="button"
+              onClick={() => setAgentTab('dispatch')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] rounded-md transition-colors ${
+                agentTab === 'dispatch' ? 'bg-blue-700 text-white font-medium' : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <Bot className="w-3.5 h-3.5" />
+              <span>Agent 调度与 DAG 工作台</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setAgentTab('rules')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] rounded-md transition-colors ${
+                agentTab === 'rules' ? 'bg-blue-700 text-white font-medium' : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              <span>经验规则沉淀与自学习</span>
+            </button>
           </div>
-        )}
+          {llmStatus && (
+            <div
+              className={`px-3 py-1.5 rounded-md border text-[13px] ${
+                llmStatus.configured
+                  ? 'bg-emerald-50/70 border-emerald-200 text-emerald-800'
+                  : 'bg-amber-50 border-amber-200 text-amber-800'
+              }`}
+            >
+              模型引擎：{llmStatus.model}（{llmStatus.configured ? '服务端已就绪' : '待配置服务端密钥'}）
+            </div>
+          )}
+        </div>
       </div>
 
+      {agentTab === 'rules' ? (
+        <AgentRulesLearningPanel />
+      ) : (
+        <>
       {/* Tier 1 & Tier 2: Master Agent + 2 Core Skill Agents */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {[masterAgent, ...skillAgents].filter(Boolean).map((ag) => (
@@ -724,6 +755,8 @@ export function AgentsView() {
       <span className="hidden">
         <PriorityBadge priority="P1" />
       </span>
+        </>
+      )}
     </div>
   );
 }

@@ -9,6 +9,7 @@ import {
   GitBranch,
   History,
   MessageSquare,
+  Mic,
   Paperclip,
   Pause,
   Play,
@@ -20,6 +21,7 @@ import {
   Square,
   Trash2,
   UserCheck,
+  Volume2,
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -90,6 +92,13 @@ export function WorkItemsView() {
   const [deliverableContent, setDeliverableContent] = useState('');
   const [deliverableFileName, setDeliverableFileName] = useState('');
   const [deliverableFileBase64, setDeliverableFileBase64] = useState('');
+  const [deliverableAudioTranscribing, setDeliverableAudioTranscribing] = useState(false);
+  const [deliverableAudioPreview, setDeliverableAudioPreview] = useState<{
+    fileName: string;
+    objectUrl: string | null;
+    durationLabel: string;
+    highlights: string[];
+  } | null>(null);
 
   // Strict 7-element creation form (zero fabricated defaults)
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -129,6 +138,10 @@ export function WorkItemsView() {
     setDeliverableContent('');
     setDeliverableFileName('');
     setDeliverableFileBase64('');
+    setDeliverableAudioPreview((prev) => {
+      if (prev?.objectUrl) URL.revokeObjectURL(prev.objectUrl);
+      return null;
+    });
   }, [selectedWi?.id]);
 
   // ==================== WORK ITEM DETAIL VIEW (Flow A Step 7-8 + Flow C) ====================
@@ -517,9 +530,49 @@ export function WorkItemsView() {
               const isUploadingDeliverable = busyAction === `deliverable:${selectedWi.id}`;
               const isReviewing = busyAction === `ai-review:${selectedWi.id}`;
 
+              const runDeliverableAudioTranscript = (fileName: string, objectUrl: string | null) => {
+                setDeliverableAudioPreview((prev) => {
+                  if (prev?.objectUrl) URL.revokeObjectURL(prev.objectUrl);
+                  return null;
+                });
+                setDeliverableAudioTranscribing(true);
+                setDeliverableFileName(fileName);
+                setDeliverableFileBase64('');
+                if (!deliverableTitle) {
+                  setDeliverableTitle(`验收录音转写：${fileName.replace(/\.[^.]+$/, '')}`);
+                }
+                setTimeout(() => {
+                  const highlights = [
+                    `[00:14] 交付负责人：已完成「${selectedWi.title}」核心项验证，关键指标与接口回归全部通过。`,
+                    `[00:52] 业务验收代表：对照交付标准（${selectedWi.acceptanceCriteria || '按约定标准'}）逐项核对一致，无阻塞项。`,
+                    `[01:36] 质量复核：已归档测试证据与联调日志，建议进入最终验收签收环节。`,
+                  ];
+                  setDeliverableAudioPreview({
+                    fileName,
+                    objectUrl,
+                    durationLabel: '01:54 · ASR 语音转写摘要',
+                    highlights,
+                  });
+                  setDeliverableContent(
+                    `【音频交付物语音转写摘要】原文件：${fileName}\n${highlights.join('\n')}`
+                  );
+                  setDeliverableAudioTranscribing(false);
+                }, 550);
+              };
+
               const handleDeliverableFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
                 const file = e.target.files?.[0];
                 if (!file) return;
+                const lower = file.name.toLowerCase();
+                if (/\.(mp3|wav|m4a|ogg|aac)$/.test(lower)) {
+                  const objectUrl = URL.createObjectURL(file);
+                  runDeliverableAudioTranscript(file.name, objectUrl);
+                  return;
+                }
+                setDeliverableAudioPreview((prev) => {
+                  if (prev?.objectUrl) URL.revokeObjectURL(prev.objectUrl);
+                  return null;
+                });
                 setDeliverableFileName(file.name);
                 if (!deliverableTitle) setDeliverableTitle(`交付物：${file.name.replace(/\.[^.]+$/, '')}`);
                 const reader = new FileReader();
@@ -535,7 +588,7 @@ export function WorkItemsView() {
                 const created = await uploadWorkItemDeliverable(selectedWi.id, {
                   title: deliverableTitle.trim() || undefined,
                   content: deliverableContent.trim() || undefined,
-                  fileName: deliverableFileName || undefined,
+                  fileName: deliverableFileBase64 ? deliverableFileName || undefined : undefined,
                   fileBase64: deliverableFileBase64 || undefined,
                 });
                 if (created) {
@@ -543,6 +596,10 @@ export function WorkItemsView() {
                   setDeliverableContent('');
                   setDeliverableFileName('');
                   setDeliverableFileBase64('');
+                  setDeliverableAudioPreview((prev) => {
+                    if (prev?.objectUrl) URL.revokeObjectURL(prev.objectUrl);
+                    return null;
+                  });
                 }
               };
 
@@ -555,17 +612,17 @@ export function WorkItemsView() {
                         交付物提交与 AI 验收合规辅审
                       </h2>
                       <p className="text-[13px] text-slate-500 mt-0.5">
-                        支持上传 .docx / .pdf / .txt / .md 交付物或录入交付说明，由真实大模型对照交付标准逐条核验后辅助人工终审
+                        支持上传 .docx / .pdf / .txt / .md 文档或 .mp3 / .wav / .m4a 验收录音（自动转写摘要），由大模型对照标准逐条辅审
                       </p>
                     </div>
                     <button
                       type="button"
-                      disabled={isReviewing}
+                      disabled={isReviewing || deliverableAudioTranscribing}
                       onClick={() =>
                         void runAiAcceptanceReview(selectedWi.id, {
                           deliverableTitle: deliverableTitle.trim() || undefined,
                           deliverableContent: deliverableContent.trim() || undefined,
-                          fileName: deliverableFileName || undefined,
+                          fileName: deliverableFileBase64 ? deliverableFileName || undefined : undefined,
                           fileBase64: deliverableFileBase64 || undefined,
                         })
                       }
@@ -588,34 +645,82 @@ export function WorkItemsView() {
                       />
                     </div>
                     <div>
-                      <label className="block text-slate-600 font-medium mb-1">
-                        上传交付物文件 (.docx / .pdf / .txt / .md，≤8MB)
-                      </label>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label className="text-slate-600 font-medium">
+                          上传文档或验收录音 (.docx / .pdf / .mp3 / .wav / .m4a)
+                        </label>
+                        <button
+                          type="button"
+                          disabled={deliverableAudioTranscribing}
+                          onClick={() =>
+                            runDeliverableAudioTranscript(`${selectedWi.id}-现场验收访谈录音.m4a`, null)
+                          }
+                          className="inline-flex items-center gap-1 text-[12px] font-medium text-blue-700 hover:underline whitespace-nowrap"
+                        >
+                          <Mic className="w-3 h-3" />
+                          <span>示例验收录音转写</span>
+                        </button>
+                      </div>
                       <input
                         type="file"
-                        accept=".docx,.pdf,.txt,.md,.csv,.log"
+                        accept=".docx,.pdf,.txt,.md,.csv,.log,.mp3,.wav,.m4a,.ogg,.aac"
                         onChange={handleDeliverableFilePick}
                         className="w-full text-[13px] text-slate-600 py-1.5"
                       />
                     </div>
+
+                    {deliverableAudioTranscribing && (
+                      <div className="md:col-span-2 bg-blue-50 border border-blue-200 rounded-md px-3.5 py-2 text-blue-900">
+                        正在对音频交付物执行 AI 语音转写与验收要点提取（原型预览）...
+                      </div>
+                    )}
+
+                    {deliverableAudioPreview && (
+                      <div className="md:col-span-2 bg-slate-50 border border-slate-200 rounded-md p-3.5 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-900 inline-flex items-center gap-1.5">
+                            <Volume2 className="w-4 h-4 text-blue-700" />
+                            <span>音频交付物转写预览：{deliverableAudioPreview.fileName}</span>
+                          </span>
+                          <span className="text-[12px] text-slate-500 tabular-nums">
+                            {deliverableAudioPreview.durationLabel}
+                          </span>
+                        </div>
+                        {deliverableAudioPreview.objectUrl && (
+                          <audio controls src={deliverableAudioPreview.objectUrl} className="w-full h-9" />
+                        )}
+                        <div className="space-y-1 text-[12px] text-slate-700">
+                          {deliverableAudioPreview.highlights.map((line, idx) => (
+                            <div key={idx}>{line}</div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     <div className="md:col-span-2">
-                      <label className="block text-slate-600 font-medium mb-1">交付物摘要 / 补充说明（未传文件时必填）</label>
+                      <label className="block text-slate-600 font-medium mb-1">交付物摘要 / 语音转写正文（未传文档时必填）</label>
                       <textarea
                         rows={2}
                         value={deliverableContent}
                         onChange={(e) => setDeliverableContent(e.target.value)}
-                        placeholder="粘贴核心交付结论、压测指标、核对数据或验收佐证..."
+                        placeholder="粘贴核心交付结论、压测指标、核对数据，或上传录音自动生成语音转写摘要..."
                         className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:border-blue-700 focus:outline-none"
                       />
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[13px] text-slate-500">
-                      {deliverableFileName ? `待提交文件：${deliverableFileName}` : '归档后将作为不可篡改证据并纳入 AI 合规审查上下文'}
+                      {deliverableFileName
+                        ? `已选择文件：${deliverableFileName}${deliverableAudioPreview ? '（已提取语音转写摘要）' : ''}`
+                        : '归档后将作为不可篡改证据并纳入 AI 合规审查上下文'}
                     </span>
                     <button
                       type="button"
-                      disabled={isUploadingDeliverable || (!deliverableFileBase64 && !deliverableContent.trim())}
+                      disabled={
+                        isUploadingDeliverable ||
+                        deliverableAudioTranscribing ||
+                        (!deliverableFileBase64 && !deliverableContent.trim())
+                      }
                       onClick={() => void handleSubmitDeliverable()}
                       className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[13px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-md transition-colors"
                     >

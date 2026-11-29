@@ -1,6 +1,61 @@
-import { AlertCircle, Eye, EyeOff, KeyRound, Lock, ShieldCheck } from 'lucide-react';
+import {
+  AlertCircle,
+  Building2,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Lock,
+  QrCode,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
 import { FormEvent, useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
+
+type SsoProviderType = 'wecom' | 'dingtalk' | 'feishu' | 'oidc';
+
+const SSO_PROVIDERS: {
+  id: SsoProviderType;
+  label: string;
+  shortLabel: string;
+  protocol: string;
+  endpointHint: string;
+  accentClass: string;
+}[] = [
+  {
+    id: 'wecom',
+    label: '企业微信扫码免登',
+    shortLabel: '企业微信',
+    protocol: 'WeCom OAuth2 / 通讯录同步',
+    endpointHint: 'https://open.work.weixin.qq.com/wwopen/sso/qrConnect',
+    accentClass: 'text-emerald-700 bg-emerald-50 border-emerald-200',
+  },
+  {
+    id: 'dingtalk',
+    label: '钉钉扫码免登',
+    shortLabel: '钉钉',
+    protocol: 'DingTalk OAuth2 / 组织免登',
+    endpointHint: 'https://login.dingtalk.com/oauth2/auth',
+    accentClass: 'text-blue-700 bg-blue-50 border-blue-200',
+  },
+  {
+    id: 'feishu',
+    label: '飞书扫码免登',
+    shortLabel: '飞书',
+    protocol: 'Feishu OIDC / 租户免登',
+    endpointHint: 'https://passport.feishu.cn/suite/passport/oauth/authorize',
+    accentClass: 'text-indigo-700 bg-indigo-50 border-indigo-200',
+  },
+  {
+    id: 'oidc',
+    label: 'OIDC / SAML 2.0 企业统一身份认证',
+    shortLabel: 'OIDC / SAML SSO',
+    protocol: 'OIDC 1.0 + PKCE / SAML 2.0',
+    endpointHint: 'https://sso.xinghai.cn/oidc/v1/authorize',
+    accentClass: 'text-slate-700 bg-slate-100 border-slate-300',
+  },
+];
 
 export function LoginView() {
   const { authStatus, authError, busyAction, loginWithPassword, claimProductionAdmin } = useAppStore();
@@ -14,6 +69,12 @@ export function LoginView() {
   const [claimConfirm, setClaimConfirm] = useState('');
   const [claimError, setClaimError] = useState<string | null>(null);
   const [claimDoneEmail, setClaimDoneEmail] = useState<string | null>(null);
+
+  // Enterprise SSO / IM 免登 prototype modal state
+  const [activeSso, setActiveSso] = useState<SsoProviderType | null>(null);
+  const [ssoDomain, setSsoDomain] = useState('xinghai.cn');
+  const [ssoSelectedEmail, setSsoSelectedEmail] = useState('');
+  const [ssoStep, setSsoStep] = useState<'ready' | 'verifying'>('ready');
 
   const isLoggingIn = busyAction === 'auth:login';
   const isClaiming = busyAction === 'auth:claim-admin';
@@ -46,6 +107,23 @@ export function LoginView() {
     }
   };
 
+  const openSsoModal = (provider: SsoProviderType) => {
+    setActiveSso(provider);
+    setSsoStep('ready');
+    const firstDemo = authStatus?.demoAccounts?.[0]?.email || '';
+    setSsoSelectedEmail(firstDemo);
+  };
+
+  const handlePrototypeSsoLogin = async () => {
+    if (!authStatus?.allowTestAccounts || !ssoSelectedEmail) return;
+    setSsoStep('verifying');
+    await new Promise((r) => setTimeout(r, 450));
+    await loginWithPassword(ssoSelectedEmail, 'Haflow@2026');
+    setSsoStep('ready');
+  };
+
+  const activeSsoMeta = SSO_PROVIDERS.find((p) => p.id === activeSso) || null;
+
   return (
     <div className="min-h-screen bg-[#F7F8FA] flex flex-col justify-center items-center px-4 py-10">
       <div className="w-full max-w-[460px] space-y-6">
@@ -55,7 +133,7 @@ export function LoginView() {
           </div>
           <h1 className="text-2xl font-bold tracking-[-0.025em] text-slate-900">HAFlow 企业级任务调度中枢</h1>
           <p className="text-sm text-slate-600">
-            请使用企业邮箱或员工账号密码完成服务端身份认证
+            请使用企业邮箱密码或企业单点登录（SSO / 免登）完成服务端身份认证
           </p>
         </div>
 
@@ -180,6 +258,38 @@ export function LoginView() {
               </button>
             </form>
 
+            {/* Enterprise SSO & IM 免登 Entries */}
+            <div className="space-y-3 pt-1">
+              <div className="relative flex items-center">
+                <div className="flex-1 border-t border-slate-200" />
+                <span className="px-3 text-[12px] font-medium text-slate-500">企业单点登录（SSO / 免登）</span>
+                <div className="flex-1 border-t border-slate-200" />
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                {SSO_PROVIDERS.slice(0, 3).map((provider) => (
+                  <button
+                    key={provider.id}
+                    type="button"
+                    onClick={() => openSsoModal(provider.id)}
+                    className="py-2 px-2.5 text-[13px] font-medium text-slate-700 bg-slate-50 hover:bg-blue-50/60 hover:text-blue-700 border border-slate-200 hover:border-blue-200 rounded-md transition-colors inline-flex items-center justify-center gap-1.5"
+                  >
+                    <QrCode className="w-3.5 h-3.5 shrink-0" />
+                    <span>{provider.shortLabel}</span>
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => openSsoModal('oidc')}
+                className="w-full py-2 px-3 text-[13px] font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md transition-colors inline-flex items-center justify-center gap-2"
+              >
+                <Building2 className="w-4 h-4 text-blue-700 shrink-0" />
+                <span>使用 OIDC / SAML 2.0 企业统一身份认证登录</span>
+              </button>
+            </div>
+
             <div className="pt-3.5 border-t border-slate-200/80 flex items-center justify-between gap-2 text-[13px] text-slate-500">
               <span>独立随机盐哈希校验 · 失败锁定保护</span>
               <span className="tabular-nums shrink-0">
@@ -223,6 +333,114 @@ export function LoginView() {
           </div>
         )}
       </div>
+
+      {/* Enterprise SSO / IM 免登 Preview Modal */}
+      {activeSso && activeSsoMeta && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/45 flex items-center justify-center p-4"
+          onClick={() => setActiveSso(null)}
+        >
+          <div
+            className="bg-white border border-slate-200 rounded-xl w-full max-w-md shadow-xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-blue-700" />
+                <h2 className="text-base font-semibold text-slate-900">{activeSsoMeta.label}</h2>
+              </div>
+              <button
+                type="button"
+                aria-label="关闭 SSO 弹窗"
+                onClick={() => setActiveSso(null)}
+                className="text-slate-500 hover:text-slate-800 p-1 rounded"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-[13px]">
+              <div className={`rounded-md border px-3 py-2 flex items-center justify-between ${activeSsoMeta.accentClass}`}>
+                <span className="font-medium">{activeSsoMeta.protocol}</span>
+                <span className="text-[12px]">原型流转预览</span>
+              </div>
+
+              {activeSso !== 'oidc' ? (
+                <div className="flex flex-col items-center justify-center py-4 bg-slate-50 border border-slate-200/80 rounded-lg space-y-2.5">
+                  <div className="w-36 h-36 bg-white border border-slate-200 rounded-lg p-3 flex flex-col items-center justify-center gap-2 shadow-xs">
+                    <QrCode className="w-20 h-20 text-slate-800 stroke-[1.5]" />
+                    <span className="text-[11px] font-mono text-slate-500">STATE: HF-2026-SSO</span>
+                  </div>
+                  <div className="text-slate-700 font-medium">
+                    请使用手机端 {activeSsoMeta.shortLabel} 扫描二维码完成免登授权
+                  </div>
+                  <div className="text-[12px] text-slate-500 text-center px-4">
+                    工作台内打开时将自动静默换取 OAuth2 Code 并签发服务端 Bearer Token
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3 bg-slate-50 border border-slate-200/80 rounded-lg p-4">
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">企业域名 / 租户标识</label>
+                    <input
+                      value={ssoDomain}
+                      onChange={(e) => setSsoDomain(e.target.value)}
+                      placeholder="例如：xinghai.cn"
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                    />
+                  </div>
+                  <div className="text-[12px] text-slate-600 space-y-1">
+                    <div>
+                      已发现企业 IdP：<span className="font-mono text-slate-900">{activeSsoMeta.endpointHint}</span>
+                    </div>
+                    <div className="text-emerald-700 flex items-center gap-1">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>已开启 PKCE + 部门与 RBAC 角色声明自动映射</span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* In non-production prototype mode, allow testing seamless login through real backend auth */}
+              {authStatus?.allowTestAccounts && authStatus.demoAccounts && authStatus.demoAccounts.length > 0 ? (
+                <div className="border-t border-slate-200 pt-4 space-y-3">
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">
+                      原型演示：选择模拟授权的企业员工身份（走真实服务端鉴权）
+                    </label>
+                    <select
+                      value={ssoSelectedEmail}
+                      onChange={(e) => setSsoSelectedEmail(e.target.value)}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                    >
+                      {authStatus.demoAccounts.map((acc) => (
+                        <option key={acc.id} value={acc.email}>
+                          {acc.name}（{acc.roleName} · {acc.email}）
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isLoggingIn || ssoStep === 'verifying' || !ssoSelectedEmail}
+                    onClick={() => void handlePrototypeSsoLogin()}
+                    className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-md transition-colors"
+                  >
+                    {ssoStep === 'verifying' || isLoggingIn
+                      ? `正在完成 ${activeSsoMeta.shortLabel} 身份验签并登录...`
+                      : `模拟 ${activeSsoMeta.shortLabel} 授权并免登进入系统`}
+                  </button>
+                </div>
+              ) : (
+                <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-md px-3.5 py-2.5 text-[12px] leading-relaxed">
+                  当前为生产安全模式，尚未在服务端配置真实企业 IdP 凭据。请联系管理员在「组织、RBAC 与审计 → 通讯录同步与 SSO 认证」完成对接。
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
+

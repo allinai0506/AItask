@@ -4,10 +4,14 @@ import {
   FileUp,
   GitMerge,
   Link2,
+  Mic,
+  Pause,
+  Play,
   Plus,
   Send,
   Sparkles,
   UserCheck,
+  Volume2,
   X,
   XCircle,
 } from 'lucide-react';
@@ -82,7 +86,7 @@ export function InboxView() {
   const [manualTitle, setManualTitle] = useState('');
   const [manualContent, setManualContent] = useState('');
   const [manualPriority, setManualPriority] = useState<Priority>('P1');
-  const [minutesSource, setMinutesSource] = useState<'腾讯会议' | '会议纪要'>('腾讯会议');
+  const [minutesSource, setMinutesSource] = useState<'腾讯会议' | '会议纪要' | '本地录音'>('腾讯会议');
   const [minutesFileName, setMinutesFileName] = useState('meeting-minutes.txt');
   const [parsedDocMeta, setParsedDocMeta] = useState<{
     fileName: string;
@@ -92,6 +96,94 @@ export function InboxView() {
     charCount: number;
   } | null>(null);
   const [autoAnalyzeMinutes, setAutoAnalyzeMinutes] = useState(true);
+
+  // Audio upload & ASR speaker-diarization prototype state
+  const [audioTranscribing, setAudioTranscribing] = useState(false);
+  const [audioPreviewUrl, setAudioPreviewUrl] = useState<string | null>(null);
+  const [audioPlaying, setAudioPlaying] = useState(false);
+  const [audioProgressPct, setAudioProgressPct] = useState(18);
+  const [activeAudioSegmentIdx, setActiveAudioSegmentIdx] = useState(0);
+  const [audioSegments, setAudioSegments] = useState<
+    { time: string; speaker: string; role: string; text: string; pct: number }[]
+  >([]);
+
+  useEffect(() => {
+    if (!audioPlaying || audioPreviewUrl) return;
+    const timer = setInterval(() => {
+      setAudioProgressPct((prev) => (prev >= 100 ? 0 : prev + 4));
+    }, 500);
+    return () => clearInterval(timer);
+  }, [audioPlaying, audioPreviewUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (audioPreviewUrl) URL.revokeObjectURL(audioPreviewUrl);
+    };
+  }, [audioPreviewUrl]);
+
+  const buildSampleAudioSegments = () => [
+    {
+      time: '00:08',
+      speaker: '林致远',
+      role: '运营总监',
+      text: `今天同步三件事。第一，用友 ERP 导出网关超时问题必须在 ${addDaysStr(3)} 前彻底解决，赵凯你牵头做限流改造，关联项目 PRJ-101，定为 P0。`,
+      pct: 12,
+    },
+    {
+      time: '00:46',
+      speaker: '赵凯',
+      role: '后端架构师',
+      text: '收到，我会把导出接口改为异步队列加 50 并发限流，验收标准就定为 50 并发压测零 504 错误并出具压测报告。',
+      pct: 38,
+    },
+    {
+      time: '01:28',
+      speaker: '宋雪',
+      role: '财务专员',
+      text: '华东区 12 家大客户 11 月尾差清单我来梳理，不过具体截止时间和验收口径需要等财务经理复核后再敲定。',
+      pct: 68,
+    },
+    {
+      time: '02:14',
+      speaker: '孙悦',
+      role: '安全测试',
+      text: `等保三级多租户隔离回归用例验收我来负责，计划在 ${addDaysStr(5)} 前完成并上传回归测试证据。`,
+      pct: 90,
+    },
+  ];
+
+  const runAudioTranscriptionPrototype = (fileName: string, fileSize: number, objectUrl: string | null) => {
+    if (audioPreviewUrl) URL.revokeObjectURL(audioPreviewUrl);
+    setAudioPreviewUrl(objectUrl);
+    setAudioPlaying(false);
+    setAudioTranscribing(true);
+    setMinutesSource('本地录音');
+    setMinutesFileName(fileName);
+    const baseTitle = fileName.replace(/\.[^.]+$/, '');
+    if (!manualTitle) setManualTitle(`会议录音转写：${baseTitle}`);
+
+    setTimeout(() => {
+      const segments = buildSampleAudioSegments();
+      const transcriptText = [
+        `【音频语音转写（ASR 声纹分离预览）】文件：${fileName}`,
+        `会议时间：${getTodayStr()} · 识别说话人：4 位（林致远、赵凯、宋雪、孙悦）`,
+        '',
+        ...segments.map((s) => `[${s.time}] ${s.speaker}（${s.role}）：${s.text}`),
+      ].join('\n');
+
+      setAudioSegments(segments);
+      setActiveAudioSegmentIdx(0);
+      setAudioProgressPct(segments[0]?.pct ?? 12);
+      setManualContent(transcriptText);
+      setParsedDocMeta({
+        fileName,
+        format: (fileName.split('.').pop() || 'MP3').toUpperCase() + ' · ASR转写',
+        fileSize,
+        charCount: transcriptText.length,
+      });
+      setAudioTranscribing(false);
+    }, 650);
+  };
 
   const filteredSignals = signals.filter((s) => {
     const matchStatus = statusFilter === '全部' || s.status === statusFilter;
@@ -159,9 +251,22 @@ export function InboxView() {
     if (!file) return;
     setMinutesFileName(file.name);
     setParsedDocMeta(null);
-    if (!manualTitle) setManualTitle(`会议纪要：${file.name.replace(/\.[^.]+$/, '')}`);
 
     const lower = file.name.toLowerCase();
+    const isAudioFile = /\.(mp3|wav|m4a|ogg|aac)$/.test(lower);
+    if (isAudioFile) {
+      const objectUrl = URL.createObjectURL(file);
+      runAudioTranscriptionPrototype(file.name, file.size, objectUrl);
+      return;
+    }
+
+    if (audioPreviewUrl) {
+      URL.revokeObjectURL(audioPreviewUrl);
+      setAudioPreviewUrl(null);
+    }
+    setAudioSegments([]);
+    if (!manualTitle) setManualTitle(`会议纪要：${file.name.replace(/\.[^.]+$/, '')}`);
+
     const isBinaryDoc = lower.endsWith('.docx') || lower.endsWith('.pdf');
     const reader = new FileReader();
     reader.onload = async () => {
@@ -249,7 +354,7 @@ export function InboxView() {
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
           >
             <FileUp className="w-4 h-4" />
-            <span>上传会议纪要 / 腾讯会议转写</span>
+            <span>上传纪要 / 音频转写</span>
           </button>
           <button
             type="button"
@@ -770,7 +875,7 @@ export function InboxView() {
                     intakeTab === 'minutes' ? 'bg-blue-700 text-white' : 'text-slate-600 hover:bg-slate-100'
                   }`}
                 >
-                  会议纪要文件 / 腾讯会议转写上传
+                  会议纪要 / 音频转写上传
                 </button>
                 <button
                   type="button"
@@ -792,27 +897,28 @@ export function InboxView() {
               </button>
             </div>
 
-            <div className="p-5 space-y-3.5">
+            <div className="p-5 space-y-3.5 max-h-[82vh] overflow-y-auto">
               {intakeTab === 'minutes' && (
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-[13px] font-medium text-slate-700 mb-1">纪要来源</label>
+                    <label className="block text-[13px] font-medium text-slate-700 mb-1">纪要 / 录音来源</label>
                     <select
                       value={minutesSource}
-                      onChange={(e) => setMinutesSource(e.target.value as '腾讯会议' | '会议纪要')}
+                      onChange={(e) => setMinutesSource(e.target.value as '腾讯会议' | '会议纪要' | '本地录音')}
                       className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
                     >
                       <option value="腾讯会议">腾讯会议云转写</option>
-                      <option value="会议纪要">线下会议纪要文件</option>
+                      <option value="会议纪要">线下会议纪要文件 (Word / PDF / 文本)</option>
+                      <option value="本地录音">本地会议录音转写 (.mp3 / .wav / .m4a)</option>
                     </select>
                   </div>
                   <div>
                     <label className="block text-[13px] font-medium text-slate-700 mb-1">
-                      导入 Word / PDF / 文本纪要 (.docx / .pdf / .txt / .md)
+                      上传文档或音频 (.docx / .pdf / .mp3 / .wav / .m4a)
                     </label>
                     <input
                       type="file"
-                      accept=".docx,.pdf,.txt,.md,.csv,.log"
+                      accept=".docx,.pdf,.txt,.md,.csv,.log,.mp3,.wav,.m4a,.ogg,.aac"
                       onChange={handleFileChange}
                       className="w-full text-[13px] text-slate-600 py-1.5"
                     />
@@ -820,9 +926,34 @@ export function InboxView() {
                 </div>
               )}
 
-              {intakeTab === 'minutes' && busyAction === 'parse-document' && (
+              {intakeTab === 'minutes' && (
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200/80 rounded-md px-3.5 py-2.5 text-[13px]">
+                  <div className="flex items-center gap-2 text-slate-700">
+                    <Mic className="w-4 h-4 text-blue-700 shrink-0" />
+                    <span>支持本地会议录音自动说话人分离与语音转文字（ASR 原型预览）</span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={audioTranscribing}
+                    onClick={() =>
+                      runAudioTranscriptionPrototype(
+                        'Q4供应链与ERP网关评审会录音.m4a',
+                        4_280_000,
+                        null
+                      )
+                    }
+                    className="px-2.5 py-1 text-[12px] font-medium text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 rounded-md whitespace-nowrap"
+                  >
+                    {audioTranscribing ? '声纹分离转写中...' : '加载示例录音并模拟转写'}
+                  </button>
+                </div>
+              )}
+
+              {intakeTab === 'minutes' && (busyAction === 'parse-document' || audioTranscribing) && (
                 <div className="bg-blue-50/70 rounded-md px-3.5 py-2.5 text-[13px] text-blue-900">
-                  正在服务端解析 Word / PDF 文档正文，请稍候...
+                  {audioTranscribing
+                    ? '正在进行音频降噪、说话人声纹分离（Diarization）与语音转文字...'
+                    : '正在服务端解析 Word / PDF 文档正文，请稍候...'}
                 </div>
               )}
 
@@ -834,6 +965,70 @@ export function InboxView() {
                     {parsedDocMeta.pageCount ? ` · ${parsedDocMeta.pageCount} 页` : ''}）
                   </span>
                   <span className="font-medium">提取正文 {parsedDocMeta.charCount} 字</span>
+                </div>
+              )}
+
+              {/* Audio Player & Speaker-Diarization Timeline Preview */}
+              {intakeTab === 'minutes' && audioSegments.length > 0 && (
+                <div className="border border-slate-200 rounded-lg overflow-hidden bg-white">
+                  <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
+                      <span className="font-semibold text-slate-900 flex items-center gap-1.5">
+                        <Volume2 className="w-4 h-4 text-blue-700" />
+                        <span>音频转写时间轴与说话人分离（4 位参会人）</span>
+                      </span>
+                      <span className="text-[12px] text-slate-500 tabular-nums">时长 02:48 · 识别准确率 97.4%</span>
+                    </div>
+
+                    {audioPreviewUrl ? (
+                      <audio controls src={audioPreviewUrl} className="w-full h-9" />
+                    ) : (
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => setAudioPlaying((p) => !p)}
+                          className="w-8 h-8 rounded-md bg-blue-700 hover:bg-blue-800 text-white flex items-center justify-center shrink-0"
+                          aria-label={audioPlaying ? '暂停播放' : '播放示例音频'}
+                        >
+                          {audioPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                        </button>
+                        <div className="flex-1 h-2 bg-slate-200 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-blue-600 transition-all duration-300"
+                            style={{ width: `${audioProgressPct}%` }}
+                          />
+                        </div>
+                        <span className="text-[12px] font-mono text-slate-600 tabular-nums shrink-0">
+                          {audioSegments[activeAudioSegmentIdx]?.time || '00:08'} / 02:48
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="divide-y divide-slate-100 max-h-40 overflow-y-auto text-[12px]">
+                    {audioSegments.map((seg, idx) => (
+                      <button
+                        key={seg.time}
+                        type="button"
+                        onClick={() => {
+                          setActiveAudioSegmentIdx(idx);
+                          setAudioProgressPct(seg.pct);
+                        }}
+                        className={`w-full text-left px-3.5 py-2 transition-colors flex items-start gap-2.5 ${
+                          activeAudioSegmentIdx === idx ? 'bg-blue-50/60' : 'hover:bg-slate-50'
+                        }`}
+                      >
+                        <span className="font-mono text-blue-700 font-semibold tabular-nums shrink-0 mt-0.5">
+                          {seg.time}
+                        </span>
+                        <div className="min-w-0">
+                          <span className="font-semibold text-slate-900">{seg.speaker}</span>
+                          <span className="text-slate-500 ml-1">({seg.role})：</span>
+                          <span className="text-slate-700">{seg.text}</span>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
 
@@ -867,7 +1062,7 @@ export function InboxView() {
                   rows={6}
                   value={manualContent}
                   onChange={(e) => setManualContent(e.target.value)}
-                  placeholder="粘贴腾讯会议转写全文或线下会议纪要，FieldSight 采集 Skill 将真实提取多条任务并严格标识缺失要素..."
+                  placeholder="粘贴腾讯会议转写全文、上传会议纪要文档，或上传本地录音由 ASR 自动转写，FieldSight 采集 Skill 将真实提取多条任务..."
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
                 />
               </div>
@@ -893,14 +1088,19 @@ export function InboxView() {
                 </button>
                 <button
                   type="button"
-                  disabled={busyAction === 'upload-minutes' || !manualTitle.trim() || !manualContent.trim()}
+                  disabled={
+                    busyAction === 'upload-minutes' ||
+                    audioTranscribing ||
+                    !manualTitle.trim() ||
+                    !manualContent.trim()
+                  }
                   onClick={async () => {
                     if (intakeTab === 'minutes') {
                       await uploadMeetingMinutes({
                         fileName: minutesFileName,
                         title: manualTitle.trim(),
                         content: manualContent.trim(),
-                        sourceSystem: minutesSource,
+                        sourceSystem: minutesSource === '本地录音' ? '会议纪要' : minutesSource,
                         autoAnalyze: autoAnalyzeMinutes,
                       });
                     } else {
@@ -909,15 +1109,22 @@ export function InboxView() {
                     setManualTitle('');
                     setManualContent('');
                     setParsedDocMeta(null);
+                    setAudioSegments([]);
+                    if (audioPreviewUrl) {
+                      URL.revokeObjectURL(audioPreviewUrl);
+                      setAudioPreviewUrl(null);
+                    }
                     setManualOpen(false);
                   }}
                   className="px-4 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 rounded-md transition-colors"
                 >
                   {busyAction === 'upload-minutes'
                     ? 'AI 解析中...'
-                    : busyAction === 'parse-document'
-                      ? '文档解析中...'
-                      : '提交采集'}
+                    : audioTranscribing
+                      ? '音频转写中...'
+                      : busyAction === 'parse-document'
+                        ? '文档解析中...'
+                        : '提交采集'}
                 </button>
               </div>
             </div>

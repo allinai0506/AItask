@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Save,
   Send,
+  Server,
   ShieldAlert,
   Trash2,
   XCircle,
@@ -30,6 +31,7 @@ import {
   WorkflowNode,
   WorkflowNodeType,
 } from '../../types/domain';
+import { BridgeAndStoragePanel } from './BridgeAndStoragePanel';
 import { ConnectorOption, WorkflowCanvas } from './WorkflowCanvas';
 
 interface ConnectorDiagnostic {
@@ -52,7 +54,7 @@ interface ConnectorDiagnostic {
   };
 }
 
-type IntegrationTab = 'connectors' | 'workflows' | 'mapping' | 'transactions';
+type IntegrationTab = 'connectors' | 'workflows' | 'mapping' | 'transactions' | 'bridge_storage';
 
 const NODE_TYPE_LABELS: Record<WorkflowNodeType, string> = {
   trigger: '触发器',
@@ -439,6 +441,7 @@ export function IntegrationsView() {
             { id: 'workflows', label: '低代码流程编排', icon: GitBranch },
             { id: 'mapping', label: '字段映射测试台', icon: Layers },
             { id: 'transactions', label: '事务一致性与补偿', icon: Activity },
+            { id: 'bridge_storage', label: 'JDBC/RPA 桥接与存储', icon: Server },
           ].map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -458,6 +461,8 @@ export function IntegrationsView() {
           })}
         </div>
       </div>
+
+      {tab === 'bridge_storage' && <BridgeAndStoragePanel />}
 
       {/* ================= TAB 1: CONNECTORS & OBSERVABILITY ================= */}
       {tab === 'connectors' && (

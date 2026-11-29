@@ -14,8 +14,11 @@ import {
   Monitor,
   Plug,
   Plus,
+  QrCode,
+  Radio,
   RotateCcw,
   ScanLine,
+  Search,
   Smartphone,
   X,
 } from 'lucide-react';
@@ -23,6 +26,7 @@ import { FormEvent, ReactNode, useEffect, useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import { NavModule, ViewportMode } from '../../types/domain';
 import { CreateWorkItemModal } from '../shared/CreateWorkItemModal';
+import { GlobalSemanticSearchModal } from '../shared/GlobalSemanticSearchModal';
 
 const NAV_GROUPS: {
   label: string;
@@ -103,12 +107,28 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [currPwd, setCurrPwd] = useState('');
   const [newPwd, setNewPwd] = useState('');
   const [confirmPwd, setConfirmPwd] = useState('');
   const [pwdError, setPwdError] = useState<string | null>(null);
   const [pdaNote, setPdaNote] = useState('');
+  const [pdaScannerOpen, setPdaScannerOpen] = useState(false);
+  const [pdaWedgeInput, setPdaWedgeInput] = useState('');
+  const [pdaScannedWorkItemId, setPdaScannedWorkItemId] = useState<string | null>(null);
+  const [pdaLastScanLabel, setPdaLastScanLabel] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const pendingInboxCount = signals.filter(
     (s) => s.status === '待 AI 处理' || s.status === '待人工确认'
@@ -145,6 +165,48 @@ export function AppShell({ children }: { children: ReactNode }) {
         w.status !== '已取消' &&
         (w.ownerId === currentUserId || (w.assigneeType === 'human' && w.assigneeId === currentUserId))
     );
+    const scannedTask =
+      pdaScannedWorkItemId
+        ? workItems.find((w) => w.id === pdaScannedWorkItemId) || null
+        : null;
+
+    const handlePdaBarcodeDecode = (rawCode: string, presetNote?: string) => {
+      const code = rawCode.trim();
+      if (!code) return;
+      const matchedTask = workItems.find((w) => w.id.toLowerCase() === code.toLowerCase());
+      if (matchedTask) {
+        setPdaScannedWorkItemId(matchedTask.id);
+        setPdaLastScanLabel(`已扫码定位工单 ${matchedTask.id}`);
+      } else {
+        setPdaScannedWorkItemId(null);
+        setPdaLastScanLabel(`已扫入设备/物料条码 ${code}`);
+        setPdaNote(presetNote || `[扫码 ${code}] 现场巡检发现异常，请及时核查`);
+      }
+      setPdaWedgeInput('');
+      setPdaScannerOpen(false);
+    };
+
+    const presetFieldBarcodes = [
+      ...myFieldTasks.slice(0, 2).map((wi) => ({
+        code: wi.id,
+        badge: '工单二维码',
+        label: `${wi.id} · ${wi.title.slice(0, 14)}`,
+        note: undefined,
+      })),
+      {
+        code: 'EQ-LINE3-PLC-09',
+        badge: '设备资产码',
+        label: 'EQ-LINE3-PLC-09 · 3号产线PLC网关',
+        note: '[扫码 EQ-LINE3-PLC-09] 3号产线PLC采集网关通讯中断，现场需优先排查',
+      },
+      {
+        code: 'MAT-202611-8841',
+        badge: '批次物料码',
+        label: 'MAT-202611-8841 · 华东仓出库批次',
+        note: '[扫码 MAT-202611-8841] 华东仓出库复核发现批次数量差异，已触发异常上报',
+      },
+    ];
+
     return (
       <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center p-3">
         <div className="w-full max-w-[420px] bg-slate-900 border border-slate-700 rounded-xl overflow-hidden flex flex-col min-h-[760px]">
@@ -173,13 +235,94 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
           </header>
 
+          {/* Hardware Infrared Scanner Status & Quick Trigger */}
+          <div className="px-4 py-2.5 bg-slate-900/90 border-b border-slate-800 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[12px] text-emerald-300 min-w-0">
+              <Radio className="w-3.5 h-3.5 shrink-0 animate-pulse" />
+              <span className="truncate">
+                {pdaLastScanLabel || '红外扫码引擎就绪 · 支持硬件扫码键 / 摄像头'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPdaScannerOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-md shrink-0"
+            >
+              <ScanLine className="w-4 h-4" />
+              <span>启动扫码</span>
+            </button>
+          </div>
+
           <div className="p-4 space-y-4 flex-1 overflow-y-auto">
+            {/* Scanned Work Item Quick Action Card */}
+            {scannedTask && (
+              <div className="bg-amber-500/15 border-2 border-amber-400 rounded-lg p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 text-[12px]">
+                  <span className="font-bold text-amber-300 inline-flex items-center gap-1.5">
+                    <QrCode className="w-3.5 h-3.5" />
+                    <span>扫码命中工单 · 快捷执行</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPdaScannedWorkItemId(null)}
+                    className="text-slate-300 hover:text-white"
+                    aria-label="关闭扫码定位卡"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="text-sm font-bold text-white leading-snug">
+                  {scannedTask.id} · {scannedTask.title}
+                </div>
+                <div className="text-[12px] text-slate-200 tabular-nums">
+                  状态：{scannedTask.status} · 优先级 {scannedTask.priority} · 截止 {scannedTask.dueDate}
+                </div>
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  {scannedTask.status === '待开始' && (
+                    <button
+                      type="button"
+                      onClick={() => void updateWorkItem(scannedTask.id, { status: '进行中' }, 'PDA 硬件扫码开工')}
+                      className="py-2.5 text-[13px] font-bold bg-blue-600 hover:bg-blue-500 text-white rounded-md"
+                    >
+                      扫码开工
+                    </button>
+                  )}
+                  {scannedTask.status === '进行中' && (
+                    <button
+                      type="button"
+                      onClick={() => void updateWorkItem(scannedTask.id, { status: '待验收' }, 'PDA 硬件扫码完工提验')}
+                      className="py-2.5 text-[13px] font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded-md"
+                    >
+                      扫码完工提验
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void updateWorkItem(scannedTask.id, { status: '阻塞' }, 'PDA 硬件扫码上报阻塞')}
+                    className="py-2.5 text-[13px] font-bold bg-red-600 hover:bg-red-500 text-white rounded-md"
+                  >
+                    上报阻塞
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="bg-slate-800/80 border border-slate-700 rounded-lg p-3.5 space-y-2.5">
-              <div className="text-[13px] font-semibold text-amber-300">现场异常快速上报（直连统一收件箱）</div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[13px] font-semibold text-amber-300">现场异常快速上报（直连统一收件箱）</div>
+                <button
+                  type="button"
+                  onClick={() => setPdaScannerOpen(true)}
+                  className="text-[12px] font-semibold text-amber-400 hover:text-amber-300 inline-flex items-center gap-1"
+                >
+                  <ScanLine className="w-3.5 h-3.5" />
+                  <span>扫条码填入</span>
+                </button>
+              </div>
               <input
                 value={pdaNote}
                 onChange={(e) => setPdaNote(e.target.value)}
-                placeholder="输入扫码单号、产线异常或现场巡检记录..."
+                placeholder="扫描设备/物料码或输入现场巡检异常记录..."
                 className="w-full px-3 py-3 text-sm bg-slate-950 border border-slate-600 rounded-md text-white placeholder:text-slate-400"
               />
               <button
@@ -201,7 +344,12 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <span className="text-amber-400 font-medium">实时同步中</span>
               </div>
               {myFieldTasks.map((wi) => (
-                <div key={wi.id} className="bg-slate-800 border border-slate-700 rounded-lg p-3.5 space-y-2">
+                <div
+                  key={wi.id}
+                  className={`bg-slate-800 rounded-lg p-3.5 space-y-2 border ${
+                    pdaScannedWorkItemId === wi.id ? 'border-amber-400' : 'border-slate-700'
+                  }`}
+                >
                   <div className="flex items-center justify-between text-[13px] tabular-nums">
                     <span className="text-amber-300 font-bold">{wi.id} · {wi.priority}</span>
                     <span className="text-slate-300">截止 {wi.dueDate}</span>
@@ -240,6 +388,90 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
           </div>
         </div>
+
+        {/* Industrial PDA Hardware / Camera Barcode Scanner Modal */}
+        {pdaScannerOpen && (
+          <div
+            className="fixed inset-0 z-50 bg-slate-950/85 flex items-center justify-center p-4"
+            onClick={() => setPdaScannerOpen(false)}
+          >
+            <div
+              className="w-full max-w-[390px] bg-slate-900 border border-slate-600 rounded-xl overflow-hidden shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-4 py-3 bg-slate-950 border-b border-slate-700 flex items-center justify-between">
+                <div className="flex items-center gap-2 text-amber-400 font-bold text-sm">
+                  <ScanLine className="w-4 h-4" />
+                  <span>PDA 红外扫码 / 摄像头取景框</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPdaScannerOpen(false)}
+                  className="text-slate-400 hover:text-white p-1"
+                  aria-label="关闭扫码框"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-4 space-y-4">
+                {/* Simulated Laser Viewfinder */}
+                <div className="relative h-40 rounded-lg bg-slate-950 border border-slate-700 flex flex-col items-center justify-center overflow-hidden">
+                  <div className="w-48 h-24 border-2 border-amber-400/80 rounded-md relative flex items-center justify-center">
+                    <div className="absolute inset-x-2 top-1/2 -translate-y-1/2 h-0.5 bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.95)] animate-pulse" />
+                    <QrCode className="w-10 h-10 text-slate-600" />
+                  </div>
+                  <span className="text-[11px] text-slate-400 mt-2">
+                    对准工单二维码或按下 PDA 侧边红外扫描键（原型模拟）
+                  </span>
+                </div>
+
+                {/* Hardware Wedge Keyboard Input */}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handlePdaBarcodeDecode(pdaWedgeInput);
+                  }}
+                  className="flex items-center gap-2"
+                >
+                  <input
+                    value={pdaWedgeInput}
+                    onChange={(e) => setPdaWedgeInput(e.target.value)}
+                    placeholder="扫码枪键盘输入或手输条码回车..."
+                    autoFocus
+                    className="flex-1 px-3 py-2 text-sm bg-slate-950 border border-slate-600 rounded-md text-white placeholder:text-slate-400 font-mono"
+                  />
+                  <button
+                    type="submit"
+                    className="px-3 py-2 text-[13px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-md shrink-0"
+                  >
+                    识别
+                  </button>
+                </form>
+
+                {/* Preset One-Tap Barcode Simulation Chips */}
+                <div className="space-y-2">
+                  <div className="text-[12px] font-semibold text-slate-300">点击下方现场示例码一键模拟扫入：</div>
+                  <div className="space-y-1.5">
+                    {presetFieldBarcodes.map((item) => (
+                      <button
+                        key={item.code}
+                        type="button"
+                        onClick={() => handlePdaBarcodeDecode(item.code, item.note)}
+                        className="w-full text-left px-3 py-2.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 hover:border-amber-400/70 rounded-md flex items-center justify-between gap-2 transition-colors"
+                      >
+                        <span className="text-[13px] font-medium text-white truncate">{item.label}</span>
+                        <span className="text-[11px] font-semibold text-amber-300 bg-amber-500/15 px-2 py-0.5 rounded shrink-0">
+                          {item.badge}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
         {toastMessage && (
           <div className="fixed bottom-4 inset-x-4 max-w-[400px] mx-auto bg-amber-400 text-slate-950 px-4 py-3 rounded-lg font-semibold text-[13px] flex items-center justify-between gap-3">
@@ -427,6 +659,20 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            {/* Global AI Semantic Search Trigger */}
+            <button
+              type="button"
+              onClick={() => setSearchOpen(true)}
+              className="inline-flex items-center gap-2 px-2.5 py-1.5 text-[13px] text-slate-600 hover:text-slate-900 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md transition-colors whitespace-nowrap"
+              title="全局 AI 语义检索 (⌘K / Ctrl+K)"
+            >
+              <Search className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+              <span className="hidden md:inline">AI 语义检索...</span>
+              <kbd className="hidden xl:inline-block text-[11px] font-mono text-slate-500 bg-white border border-slate-200 rounded px-1.5 py-0.5">
+                ⌘K
+              </kbd>
+            </button>
+
             {/* PC / Mobile / Industrial PDA Switcher */}
             <div className="hidden sm:flex items-center border border-slate-200 rounded-md overflow-hidden bg-slate-50">
               {VIEWPORT_OPTIONS.map((opt) => {
@@ -481,6 +727,8 @@ export function AppShell({ children }: { children: ReactNode }) {
         defaultProjectId={activeModule === 'projects' ? selectedProjectId : null}
         onClose={() => setCreateModalOpen(false)}
       />
+
+      <GlobalSemanticSearchModal open={searchOpen} onClose={() => setSearchOpen(false)} />
 
       {passwordModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/40 flex items-center justify-center p-4">

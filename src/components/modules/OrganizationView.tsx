@@ -1,8 +1,9 @@
-import { Building2, FileText, Pencil, Plus, ShieldCheck, Trash2, UserPlus, Users, X } from 'lucide-react';
+import { Building2, FileText, Link2, Pencil, Plus, ShieldCheck, Trash2, UserPlus, Users, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { EligibleProjectMember, useAppStore } from '../../store/useAppStore';
 import { ProjectMemberRole, Role, RoleDataScope } from '../../types/domain';
 import { getUserWorkload } from '../../utils/metrics';
+import { DirectorySyncAndSsoPanel } from './DirectorySyncAndSsoPanel';
 
 const AUDIT_CATEGORIES = [
   '全部',
@@ -75,7 +76,7 @@ export function OrganizationView() {
     removeProjectMember,
   } = useAppStore();
 
-  const [tab, setTab] = useState<'org' | 'rbac' | 'audit'>('org');
+  const [tab, setTab] = useState<'org' | 'rbac' | 'directory_sso' | 'audit'>('org');
   const [auditCat, setAuditCat] = useState('全部');
 
   // Custom RBAC role modal state
@@ -207,10 +208,11 @@ export function OrganizationView() {
           </p>
         </div>
 
-        <div className="inline-flex bg-white border border-slate-200 rounded-lg p-1 gap-1 self-start">
+        <div className="inline-flex flex-wrap bg-white border border-slate-200 rounded-lg p-1 gap-1 self-start">
           {[
             { id: 'org', label: '组织与成员能力画像', icon: Building2 },
             { id: 'rbac', label: '角色与项目级权限', icon: ShieldCheck },
+            { id: 'directory_sso', label: '通讯录同步与 SSO 认证', icon: Link2 },
             { id: 'audit', label: '全链路服务端审计日志', icon: FileText },
           ].map((item) => {
             const Icon = item.icon;
@@ -219,7 +221,7 @@ export function OrganizationView() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setTab(item.id as 'org' | 'rbac' | 'audit')}
+                onClick={() => setTab(item.id as 'org' | 'rbac' | 'directory_sso' | 'audit')}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] rounded-md transition-colors ${
                   active ? 'bg-blue-700 text-white font-medium' : 'text-slate-600 hover:bg-slate-100'
                 }`}
@@ -231,6 +233,8 @@ export function OrganizationView() {
           })}
         </div>
       </div>
+
+      {tab === 'directory_sso' && <DirectorySyncAndSsoPanel />}
 
       {tab === 'org' && (
         <div className="space-y-4">
