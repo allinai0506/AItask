@@ -72,10 +72,15 @@ Evidence:
 
 ## 崩溃恢复
 
-**FACT**：服务启动时 `recoverPersistedExecutions` 扫描 `执行中/已暂停/待审批/等待执行器` 四种活跃执行；有 in-flight 步骤的实例把步骤重置回 `待执行`、`recovered_count++`、写 `humanInterventions` 与审计，随后由 DAG 调度自然续跑。
+**FACT**：服务启动时 `recoverPersistedExecutions` 扫描 `执行中/已暂停/待审批/等待执行器` 四种活跃执行；有 in-flight 步骤的实例把步骤重置回 `待执行`、`recovered_count++`、写 `humanInterventions` 与审计。
+
+**FACT（重要运维语义）**：**恢复只把中断步骤重新入队，不会自动推进**。服务端没有任何驱动执行的后台定时器（`server/runtimeEntry.ts` 唯一的定时器是 5 分钟风险巡检）；恢复后的执行会一直停在该状态，直到有人显式调用 `POST /api/executions/:id/advance` 推进，或在前端 WorkItemsView 打开「自动连续推进」开关（`autoRunActive` 默认 `false`，仅当前端可感知时有效）。排障时不要误以为重启后任务会自己走完——长时间无进展的恢复任务属于预期行为，不是故障。
 
 Evidence:
-- `server/agents/executionRuntime.ts#recoverPersistedExecutions`
+- `server/agents/executionRuntime.ts#recoverPersistedExecutions`（仅重置与持久化检查点，无 advance 调用）
+- `server/runtimeEntry.ts`（唯一定时器 `riskTimer` = `riskMonitor.scanAndFollowUp`）
+- `src/components/modules/WorkItemsView.tsx#autoRunActive`（`useState(false)`，自动推进为用户显式开启）
+- `server/app.ts`（`POST /executions/:id/advance` 路由）
 - `db/migrations/008_execution_runtime_persistence.sql`（runtime_state_json / last_heartbeat_at / recovered_count）
 - `tests/agent_execution_runtime.test.ts` 用例 6
 - `server/runtimeEntry.ts`（启动日志打印 recoveredExecutions 计数）
