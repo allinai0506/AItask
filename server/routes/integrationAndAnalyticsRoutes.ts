@@ -1,5 +1,15 @@
 import express, { Router } from 'express';
-import { Evidence, Priority, Project, Source, WorkItem, WorkItemStatus } from '../../src/types/domain';
+import {
+  ConnectorDomainSyncPolicies,
+  ConnectorProtocol,
+  DomainSyncDirection,
+  Evidence,
+  Priority,
+  Project,
+  Source,
+  WorkItem,
+  WorkItemStatus,
+} from '../../src/types/domain';
 import { ExecutionRuntimeAndMasterAgent } from '../agents/executionRuntime';
 import { AutomatedRiskMonitor } from '../agents/riskMonitor';
 import { WorkDiscoveryEngine } from '../agents/workDiscoveryEngine';
@@ -15,6 +25,7 @@ import {
   TransactionConcurrencyError,
   TransactionManager,
 } from '../connectors/mappingAndTransaction';
+import { evaluateOutboundUrlPolicy } from '../connectors/urlPolicy';
 import { HAFlowDatabase, ProductionResetForbiddenError } from '../db/database';
 import { nowTimestamp, todayIso } from '../db/seedBootstrap';
 import { EnterpriseLLMClient, LLMConfigurationError, LLMInvocationError } from '../llm/llmClient';
@@ -205,6 +216,195 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
     }
   });
 
+  const VALID_PROTOCOLS = new Set<ConnectorProtocol>([
+    'REST API',
+    'Web Service (SOAP)',
+    'JDBC',
+    '非侵入式 UI 适配',
+    'Webhook',
+    '文件上传',
+  ]);
+  const VALID_SYNC_DIRECTIONS = new Set<DomainSyncDirection>(['inbound', 'outbound', 'bidirectional']);
+
+  const normalizeDomainSyncPolicies = (
+    input: unknown,
+    fallback: ConnectorDomainSyncPolicies
+  ): ConnectorDomainSyncPolicies => {
+    if (!input || typeof input !== 'object') return fallback;
+    const raw = input as Partial<ConnectorDomainSyncPolicies>;
+    const normalizeOne = (
+      candidate: Partial<ConnectorDomainSyncPolicies['organization']> | undefined,
+      base: ConnectorDomainSyncPolicies['organization']
+    ) => {
+      if (!candidate || typeof candidate !== 'object') return base;
+      const dir =
+        typeof candidate.direction === 'string' && VALID_SYNC_DIRECTIONS.has(candidate.direction as DomainSyncDirection)
+          ? (candidate.direction as DomainSyncDirection)
+          : base.direction;
+      const rawInterval = Number(candidate.intervalMinutes ?? base.intervalMinutes);
+      const intervalMinutes = Number.isFinite(rawInterval)
+        ? Math.max(1, Math.min(1440, Math.round(rawInterval)))
+        : base.intervalMinutes;
+      return {
+        enabled: candidate.enabled !== undefined ? Boolean(candidate.enabled) : base.enabled,
+        direction: dir,
+        intervalMinutes,
+      };
+    };
+    return {
+      organization: normalizeOne(raw.organization, fallback.organization),
+      messaging: normalizeOne(raw.messaging, fallback.messaging),
+      approvals: normalizeOne(raw.approvals, fallback.approvals),
+    };
+  };
+
+  router.post(
+    '/connectors',
+    security.requireAuth,
+    security.requirePermission('connector:manage'),
+    (req, res) => {
+      try {
+        const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+        const vendor = typeof req.body?.vendor === 'string' ? req.body.vendor.trim() : '';
+        const protocol = (typeof req.body?.protocol === 'string' ? req.body.protocol.trim() : 'REST API') as ConnectorProtocol;
+        const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint.trim() : '';
+        const integrationMode =
+          typeof req.body?.integrationMode === 'string' && req.body.integrationMode.trim()
+            ? req.body.integrationMode.trim().slice(0, 120)
+            : '自定义 REST / Webhook 接入';
+        const supportsWriteback = req.body?.supportsWriteback !== false;
+        const rawInterval = Number(req.body?.syncIntervalMinutes ?? 15);
+        const syncIntervalMinutes = Number.isFinite(rawInterval)
+          ? Math.max(1, Math.min(1440, Math.round(rawInterval)))
+          : 15;
+
+        if (!name || name.length > 60) {
+          res.status(400).json({ error: '连接器名称为必填项，且不超过 60 字' });
+          return;
+        }
+        if (!vendor || vendor.length > 80) {
+          res.status(400).json({ error: '厂商或所属系统名称为必填项，且不超过 80 字' });
+          return;
+        }
+        if (!VALID_PROTOCOLS.has(protocol)) {
+          res.status(400).json({ error: '不支持的接入协议类型' });
+          return;
+        }
+        if (!endpoint || endpoint.length > 300) {
+          res.status(400).json({ error: '连接器端点地址 (Endpoint) 为必填项且不超过 300 字符' });
+          return;
+        }
+
+        // Security guard: unconditionally block cloud metadata / invalid URL schemes
+        const urlCheck = evaluateOutboundUrlPolicy(endpoint);
+        if (!urlCheck.allowed && (urlCheck.reason.includes('云元数据') || urlCheck.reason.includes('非法 URL') || urlCheck.reason.includes('不支持的协议'))) {
+          res.status(400).json({ error: urlCheck.reason });
+          return;
+        }
+
+        const existing = db.getSources();
+        if (existing.some((s) => s.name.toLowerCase() === name.toLowerCase())) {
+          res.status(409).json({ error: `已存在同名连接器「${name}」，请使用其他名称` });
+          return;
+        }
+
+        const slug = name
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '')
+          .slice(0, 24);
+        const id = `src-custom-${slug || 'app'}-${Date.now().toString().slice(-4)}`;
+        const code = `custom_${(slug || 'app').replace(/-/g, '_')}_${Date.now().toString().slice(-3)}`;
+
+        const defaultPolicies: ConnectorDomainSyncPolicies = {
+          organization: { enabled: false, direction: 'inbound', intervalMinutes: 60 },
+          messaging: { enabled: true, direction: supportsWriteback ? 'bidirectional' : 'inbound', intervalMinutes: syncIntervalMinutes },
+          approvals: { enabled: false, direction: supportsWriteback ? 'bidirectional' : 'inbound', intervalMinutes: syncIntervalMinutes },
+        };
+        const domainSyncPolicies = normalizeDomainSyncPolicies(req.body?.domainSyncPolicies, defaultPolicies);
+
+        const defaultMappings = Array.isArray(req.body?.fieldMappings) && req.body.fieldMappings.length > 0
+          ? req.body.fieldMappings
+          : [
+              {
+                externalField: 'id',
+                externalType: 'string',
+                internalField: 'externalId',
+                transformRule: '保留外部单号主键用于幂等去重',
+                targetType: 'string' as const,
+                required: true,
+              },
+              {
+                externalField: 'title',
+                externalType: 'string',
+                internalField: 'title',
+                transformRule: '直出任务标题',
+                targetType: 'string' as const,
+                required: true,
+              },
+              {
+                externalField: 'content',
+                externalType: 'string',
+                internalField: 'rawContent',
+                transformRule: '提取业务描述与上下文正文',
+                targetType: 'string' as const,
+                required: false,
+              },
+            ];
+
+        const created: Source = {
+          id,
+          code,
+          name,
+          vendor,
+          protocol,
+          connectionStatus: '待配置外部凭据',
+          externalEnvReady: false,
+          requiredEnvVars: [],
+          integrationMode,
+          endpoint,
+          lastSyncAt: nowTimestamp(),
+          syncSuccessRate: 100,
+          avgLatencyMs: 0,
+          syncedEventCount: 0,
+          failedEventCount: 0,
+          syncIntervalMinutes,
+          supportsWriteback,
+          isCustom: true,
+          domainSyncPolicies,
+          fieldMappings: defaultMappings,
+          recentSyncLogs: [
+            {
+              id: `log-init-${Date.now()}`,
+              timestamp: nowTimestamp(),
+              status: '沙箱验证',
+              eventsFetched: 0,
+              latencyMs: 0,
+              message: `由 ${req.auth!.user.name} 新建自定义连接器，待外部环境配置鉴权凭据后启用实网同步。`,
+            },
+          ],
+        };
+
+        db.upsertSource(created);
+        security.recordAudit({
+          actorType: 'human',
+          actorId: req.auth!.user.id,
+          actorName: req.auth!.user.name,
+          category: '系统集成',
+          entityType: 'Source',
+          entityId: created.id,
+          action: '新增自定义企业连接器',
+          result: '成功',
+          detail: `${req.auth!.user.name} 创建自定义连接器「${created.name}」（${created.vendor} · ${created.protocol}），端点 ${created.endpoint}。`,
+        });
+
+        res.status(201).json(created);
+      } catch (err) {
+        handleRouteError(err, res);
+      }
+    }
+  );
+
   router.patch(
     '/connectors/:id',
     security.requireAuth,
@@ -217,11 +417,42 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
           return;
         }
         const patch = req.body as Partial<Source>;
+        if (patch.protocol !== undefined && !VALID_PROTOCOLS.has(patch.protocol)) {
+          res.status(400).json({ error: '不支持的接入协议类型' });
+          return;
+        }
+        if (patch.endpoint !== undefined) {
+          const ep = String(patch.endpoint).trim();
+          const urlCheck = evaluateOutboundUrlPolicy(ep);
+          if (!urlCheck.allowed && (urlCheck.reason.includes('云元数据') || urlCheck.reason.includes('非法 URL') || urlCheck.reason.includes('不支持的协议'))) {
+            res.status(400).json({ error: urlCheck.reason });
+            return;
+          }
+        }
+
+        const nextInterval =
+          patch.syncIntervalMinutes !== undefined
+            ? Math.max(1, Math.min(1440, Math.round(Number(patch.syncIntervalMinutes) || source.syncIntervalMinutes)))
+            : source.syncIntervalMinutes;
+
+        const basePolicies: ConnectorDomainSyncPolicies = source.domainSyncPolicies || {
+          organization: { enabled: false, direction: 'inbound', intervalMinutes: 60 },
+          messaging: { enabled: true, direction: 'bidirectional', intervalMinutes: nextInterval },
+          approvals: { enabled: false, direction: 'bidirectional', intervalMinutes: nextInterval },
+        };
+
         const updated: Source = {
           ...source,
-          endpoint: patch.endpoint ?? source.endpoint,
+          name: typeof patch.name === 'string' && patch.name.trim() ? patch.name.trim().slice(0, 60) : source.name,
+          vendor: typeof patch.vendor === 'string' && patch.vendor.trim() ? patch.vendor.trim().slice(0, 80) : source.vendor,
+          endpoint: typeof patch.endpoint === 'string' && patch.endpoint.trim() ? patch.endpoint.trim().slice(0, 300) : source.endpoint,
           protocol: patch.protocol ?? source.protocol,
-          syncIntervalMinutes: patch.syncIntervalMinutes ?? source.syncIntervalMinutes,
+          syncIntervalMinutes: nextInterval,
+          supportsWriteback: patch.supportsWriteback !== undefined ? Boolean(patch.supportsWriteback) : source.supportsWriteback,
+          domainSyncPolicies:
+            patch.domainSyncPolicies !== undefined
+              ? normalizeDomainSyncPolicies(patch.domainSyncPolicies, basePolicies)
+              : basePolicies,
           fieldMappings: patch.fieldMappings ?? source.fieldMappings,
           integrationMode: patch.integrationMode ?? source.integrationMode,
         };
@@ -235,9 +466,59 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
           entityId: updated.id,
           action: '更新连接器配置与字段映射',
           result: '成功',
-          detail: `更新了 ${updated.name} 的接入协议 (${updated.protocol}) 与字段映射配置。`,
+          detail: `更新了 ${updated.name} 的接入协议 (${updated.protocol})、分域双向同步策略与字段映射配置。`,
         });
         res.json(updated);
+      } catch (err) {
+        handleRouteError(err, res);
+      }
+    }
+  );
+
+  router.delete(
+    '/connectors/:id',
+    security.requireAuth,
+    security.requirePermission('connector:manage'),
+    (req, res) => {
+      try {
+        const source = db.getSources().find((s) => s.id === req.params.id);
+        if (!source) {
+          res.status(404).json({ error: '未找到连接器' });
+          return;
+        }
+        if (!source.isCustom) {
+          res.status(400).json({ error: '系统预置企业连接器不可删除，如需停用请关闭分域同步开关' });
+          return;
+        }
+        const referencedWf = db
+          .getWorkflows()
+          .find((wf) =>
+            wf.nodes.some(
+              (n) =>
+                String(n.config?.connectorId || '') === source.id ||
+                String(n.config?.targetConnectorId || '') === source.id
+            )
+          );
+        if (referencedWf) {
+          res.status(409).json({
+            error: `该自定义连接器仍被低代码流程「${referencedWf.name}」引用，请先调整流程节点后再删除`,
+          });
+          return;
+        }
+
+        db.deleteSource(source.id);
+        security.recordAudit({
+          actorType: 'human',
+          actorId: req.auth!.user.id,
+          actorName: req.auth!.user.name,
+          category: '系统集成',
+          entityType: 'Source',
+          entityId: source.id,
+          action: '删除自定义企业连接器',
+          result: '成功',
+          detail: `${req.auth!.user.name} 删除了自定义连接器「${source.name}」(${source.id})。`,
+        });
+        res.json({ ok: true, id: source.id });
       } catch (err) {
         handleRouteError(err, res);
       }

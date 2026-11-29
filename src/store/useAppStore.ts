@@ -13,6 +13,8 @@ import {
   AssigneeRecommendationResult,
   AuditEvent,
   AuditIntegrityStatus,
+  ConnectorDomainSyncPolicies,
+  ConnectorProtocol,
   DeliverableReviewReport,
   Department,
   Evidence,
@@ -385,6 +387,67 @@ export interface AppState {
   saveBridgePanelConfig: () => Promise<boolean>;
   updateDirectorySsoPanelState: (patch: Partial<DirectorySsoPanelState>) => void;
   saveDirectorySsoConfig: () => Promise<boolean>;
+  applyDirectorySyncChanges: (payload: {
+    providerId: string;
+    providerName: string;
+    changes: {
+      id: string;
+      changeType: '新增成员' | '部门调动' | '新增部门' | '离职待停用';
+      targetName: string;
+      departmentName: string;
+      detail: string;
+      email?: string;
+      title?: string;
+    }[];
+  }) => Promise<{
+    ok: boolean;
+    createdDepartments: string[];
+    createdUsers: string[];
+    movedUsers: string[];
+    deactivatedUsers: string[];
+    appliedIds: string[];
+  } | null>;
+  createDepartment: (payload: {
+    name: string;
+    code: string;
+    managerId?: string;
+    description?: string;
+    capacityHoursPerWeek?: number;
+  }) => Promise<Department | null>;
+  updateDepartment: (
+    deptId: string,
+    patch: {
+      name?: string;
+      code?: string;
+      managerId?: string;
+      description?: string;
+      capacityHoursPerWeek?: number;
+    }
+  ) => Promise<Department | null>;
+  deleteDepartment: (deptId: string) => Promise<boolean>;
+  createUser: (payload: {
+    name: string;
+    email: string;
+    title: string;
+    departmentId: string;
+    roleId: string;
+    weeklyCapacityPoints?: number;
+    availableHoursPerWeek?: number;
+    skills?: string[];
+    responsibilities?: string[];
+    initialPassword?: string;
+  }) => Promise<User | null>;
+  updateUserOrg: (
+    userId: string,
+    patch: {
+      name?: string;
+      title?: string;
+      departmentId?: string;
+      roleId?: string;
+      active?: boolean;
+    }
+  ) => Promise<User | null>;
+  deleteUser: (userId: string) => Promise<boolean>;
   verifyAuditIntegrity: () => Promise<AuditIntegrityStatus | null>;
   fetchProjectEligibleMembers: (projectId: string) => Promise<EligibleProjectMember[]>;
   addProjectMember: (projectId: string, userId: string, projectRole: ProjectMemberRole) => Promise<boolean>;
@@ -411,7 +474,18 @@ export interface AppState {
 
   // Connectors, Mapping, Workflows
   triggerConnectorSync: (sourceId: string) => Promise<void>;
+  createConnector: (payload: {
+    name: string;
+    vendor: string;
+    protocol: ConnectorProtocol;
+    endpoint: string;
+    integrationMode?: string;
+    syncIntervalMinutes?: number;
+    supportsWriteback?: boolean;
+    domainSyncPolicies?: ConnectorDomainSyncPolicies;
+  }) => Promise<Source | null>;
   updateConnectorConfig: (sourceId: string, patch: Partial<Source>) => Promise<void>;
+  deleteConnector: (sourceId: string) => Promise<boolean>;
   testConnectorMapping: (sourceId: string, payload: Record<string, unknown>, rules?: FieldMapping[]) => Promise<{
     success: boolean;
     mapped: Record<string, unknown>;
@@ -1924,6 +1998,178 @@ export const useAppStore = create<AppState>()((set, get) => {
       });
       await get().refreshBootstrap();
       notifyActionSuccess('通讯录同步与 SSO 非敏感策略已持久化至 SQLite 并记录审计日志', 'success');
+      return true;
+    } catch (err) {
+      notifyActionError(err);
+      return false;
+    } finally {
+      clearBusyIfMatches(actionKey);
+    }
+  },
+
+  applyDirectorySyncChanges: async (payload) => {
+    const actionKey = `directory-sync:apply:${payload.providerId}`;
+    set({ busyAction: actionKey });
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        createdDepartments: string[];
+        createdUsers: string[];
+        movedUsers: string[];
+        deactivatedUsers: string[];
+        appliedIds: string[];
+      }>('/directory-sync/apply', {
+        method: 'POST',
+        body: payload,
+      });
+      await get().refreshBootstrap();
+      notifyActionSuccess(
+        `通讯录增量已真实落库组织架构：新增部门 ${res.createdDepartments.length} 个、新增成员 ${res.createdUsers.length} 人、调动 ${res.movedUsers.length} 人、停用 ${res.deactivatedUsers.length} 人`,
+        'success'
+      );
+      return res;
+    } catch (err) {
+      notifyActionError(err);
+      return null;
+    } finally {
+      clearBusyIfMatches(actionKey);
+    }
+  },
+
+  createConnector: async (payload) => {
+    const actionKey = 'connector:create';
+    set({ busyAction: actionKey });
+    try {
+      const created = await apiRequest<Source>('/connectors', {
+        method: 'POST',
+        body: payload,
+      });
+      await get().refreshBootstrap();
+      notifyActionSuccess(`已新增自定义连接器「${created.name}」并持久化至 SQLite`, 'success');
+      return created;
+    } catch (err) {
+      notifyActionError(err);
+      return null;
+    } finally {
+      clearBusyIfMatches(actionKey);
+    }
+  },
+
+  deleteConnector: async (sourceId) => {
+    const actionKey = `connector:delete:${sourceId}`;
+    set({ busyAction: actionKey });
+    try {
+      await apiRequest(`/connectors/${sourceId}`, { method: 'DELETE' });
+      await get().refreshBootstrap();
+      notifyActionSuccess('自定义连接器已删除并写入审计日志', 'info');
+      return true;
+    } catch (err) {
+      notifyActionError(err);
+      return false;
+    } finally {
+      clearBusyIfMatches(actionKey);
+    }
+  },
+
+  createDepartment: async (payload) => {
+    const actionKey = 'dept:create';
+    set({ busyAction: actionKey });
+    try {
+      const res = await apiRequest<{ department: Department }>('/departments', {
+        method: 'POST',
+        body: payload,
+      });
+      await get().refreshBootstrap();
+      notifyActionSuccess(`已新增部门「${res.department.name}」(${res.department.code})`, 'success');
+      return res.department;
+    } catch (err) {
+      notifyActionError(err);
+      return null;
+    } finally {
+      clearBusyIfMatches(actionKey);
+    }
+  },
+
+  updateDepartment: async (deptId, patch) => {
+    const actionKey = `dept:update:${deptId}`;
+    set({ busyAction: actionKey });
+    try {
+      const res = await apiRequest<{ department: Department }>(`/departments/${deptId}`, {
+        method: 'PATCH',
+        body: patch,
+      });
+      await get().refreshBootstrap();
+      notifyActionSuccess(`已更新部门「${res.department.name}」配置`, 'success');
+      return res.department;
+    } catch (err) {
+      notifyActionError(err);
+      return null;
+    } finally {
+      clearBusyIfMatches(actionKey);
+    }
+  },
+
+  deleteDepartment: async (deptId) => {
+    const actionKey = `dept:delete:${deptId}`;
+    set({ busyAction: actionKey });
+    try {
+      await apiRequest(`/departments/${deptId}`, { method: 'DELETE' });
+      await get().refreshBootstrap();
+      notifyActionSuccess('已删除空部门并写入审计日志', 'info');
+      return true;
+    } catch (err) {
+      notifyActionError(err);
+      return false;
+    } finally {
+      clearBusyIfMatches(actionKey);
+    }
+  },
+
+  createUser: async (payload) => {
+    const actionKey = 'user:create';
+    set({ busyAction: actionKey });
+    try {
+      const res = await apiRequest<{ user: User }>('/users', {
+        method: 'POST',
+        body: payload,
+      });
+      await get().refreshBootstrap();
+      notifyActionSuccess(`已新增成员「${res.user.name}」(${res.user.email})`, 'success');
+      return res.user;
+    } catch (err) {
+      notifyActionError(err);
+      return null;
+    } finally {
+      clearBusyIfMatches(actionKey);
+    }
+  },
+
+  updateUserOrg: async (userId, patch) => {
+    const actionKey = `user:org:${userId}`;
+    set({ busyAction: actionKey });
+    try {
+      const res = await apiRequest<{ user: User }>(`/users/${userId}`, {
+        method: 'PATCH',
+        body: patch,
+      });
+      await get().refreshBootstrap();
+      notifyActionSuccess(`已更新成员「${res.user.name}」组织与账号状态`, 'success');
+      return res.user;
+    } catch (err) {
+      notifyActionError(err);
+      return null;
+    } finally {
+      clearBusyIfMatches(actionKey);
+    }
+  },
+
+  deleteUser: async (userId) => {
+    const actionKey = `user:delete:${userId}`;
+    set({ busyAction: actionKey });
+    try {
+      await apiRequest(`/users/${userId}`, { method: 'DELETE' });
+      await get().refreshBootstrap();
+      notifyActionSuccess('已删除组织成员并写入审计日志', 'info');
       return true;
     } catch (err) {
       notifyActionError(err);

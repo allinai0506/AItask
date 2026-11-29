@@ -37,7 +37,7 @@ interface SyncLogItem {
   timestamp: string;
   trigger: string;
   summary: string;
-  status: '预览完成' | '已同步（原型）';
+  status: '预览完成' | '已同步（原型）' | '已落库同步';
 }
 
 const PROVIDER_METAS: ProviderMeta[] = [
@@ -141,6 +141,7 @@ export function DirectorySyncAndSsoPanel() {
     directorySsoPanelState,
     updateDirectorySsoPanelState,
     saveDirectorySsoConfig,
+    applyDirectorySyncChanges,
     navigate,
     showToast,
   } = useAppStore();
@@ -220,22 +221,57 @@ export function DirectorySyncAndSsoPanel() {
     }, 750);
   };
 
-  const handleApplyDiffPreview = () => {
+  const handleApplyDiffPreview = async () => {
+    if (!canManageOrg) {
+      showToast('仅具备 org:manage 权限的管理员可将通讯录增量落库到组织架构', 'warning');
+      return;
+    }
+    const payloadChanges = activeDiffs.map((d) => {
+      if (d.changeType === '新增部门') {
+        const cleanDept = d.targetName.replace(/\s*\([^)]+\)\s*$/, '').trim();
+        return {
+          id: d.id,
+          changeType: d.changeType,
+          targetName: cleanDept,
+          departmentName: cleanDept,
+          detail: d.detail,
+        };
+      }
+      const [rawName, rawTitle] = d.targetName.split('·').map((s) => s.trim());
+      const deptMatch = d.detail.match(/归属：([^\s·]+)/);
+      const transferMatch = d.detail.match(/→\s*([^\s（(]+)/);
+      const emailMatch = d.detail.match(/([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/);
+      return {
+        id: d.id,
+        changeType: d.changeType,
+        targetName: rawName || d.targetName,
+        title: rawTitle || undefined,
+        email: emailMatch?.[1] || undefined,
+        departmentName: transferMatch?.[1] || deptMatch?.[1] || departments[0]?.name || '协同运营部',
+        detail: d.detail,
+      };
+    });
+
+    const result = await applyDirectorySyncChanges({
+      providerId: selectedProviderId,
+      providerName: activeMeta.name,
+      changes: payloadChanges,
+    });
+    if (!result) return;
+
     const nowStr = new Date().toISOString().replace('T', ' ').slice(0, 19);
-    const nextApplied = Array.from(new Set([...state.appliedDiffIds, ...activeDiffs.map((d) => d.id)]));
-    updateDirectorySsoPanelState({ appliedDiffIds: nextApplied });
+    updateDirectorySsoPanelState({ appliedDiffIds: result.appliedIds });
     setSyncLogs((prev) => [
       {
         id: `log-${Date.now()}`,
         providerName: activeMeta.name,
         timestamp: nowStr,
-        trigger: '确认应用通讯录增量',
-        summary: `已标记应用 ${activeDiffs.length} 条增量预览并同步主状态（生产环境需接入真实企业通讯录 API）`,
-        status: '已同步（原型）',
+        trigger: '确认应用通讯录增量至组织架构',
+        summary: `已真实写入 SQLite 组织库：新增部门 ${result.createdDepartments.length} 个、新增成员 ${result.createdUsers.length} 人、调动 ${result.movedUsers.length} 人、停用 ${result.deactivatedUsers.length} 人`,
+        status: '已落库同步',
       },
       ...prev,
     ]);
-    showToast(`已完成 ${activeMeta.name} 变更预览应用并保留在全局主状态`, 'success');
   };
 
   const handleTestSso = () => {
@@ -502,11 +538,15 @@ export function DirectorySyncAndSsoPanel() {
               </span>
               <button
                 type="button"
-                onClick={handleApplyDiffPreview}
-                disabled={allDiffsApplied}
+                onClick={() => void handleApplyDiffPreview()}
+                disabled={allDiffsApplied || !canManageOrg || busyAction === `directory-sync:apply:${selectedProviderId}`}
                 className="px-3 py-1 text-[12px] font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 rounded-md transition-colors"
               >
-                {allDiffsApplied ? '已演练应用全部增量' : '确认应用增量预览'}
+                {busyAction === `directory-sync:apply:${selectedProviderId}`
+                  ? '正在写入组织架构...'
+                  : allDiffsApplied
+                    ? '已落库应用全部增量'
+                    : '确认应用增量至组织架构'}
               </button>
             </div>
             <div className="overflow-x-auto">

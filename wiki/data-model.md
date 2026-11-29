@@ -18,7 +18,7 @@ Evidence:
 
 ## 表分类导览（不复制全字段，字段见 SQL 与 `src/types/domain.ts`）
 
-**FACT**（11 个迁移的演进脉络）：
+**FACT**（13 个迁移的演进脉络）：
 - **001 核心组织与业务**：`schema_migrations`、`organizations`、`departments`、`roles`、`users`、`sessions`、`agents`、`sources`、`projects`、`signals`、`work_items`、`task_dependencies`、`executions`、`evidence`、`approvals`、`discoveries`、`risk_alerts`、`metric_definitions`、`audit_logs`
 - **002 集成与事务**：`workflows`、`workflow_runs`、`idempotency_keys`、`transaction_journal`
 - **003** 工作流显式连线（`edges_json`）与审批挂起恢复字段（`pending_node_id` 等）
@@ -30,9 +30,11 @@ Evidence:
 - **009** 事务一致性：租约（`lease_expires_at`）、退避累计（`backoff_ms_total`）、补偿核验字段、`idempotency_keys.status/locked_at`
 - **010** 数据来源标记：7 张业务表加 `data_origin`，并回填已知种子 ID 为 `seed_demo`
 - **011** 自定义 RBAC（`role_policies.data_scope`）、跨部门项目成员（`project_members`）、证据元数据（`evidence_meta`）
+- **012** 经验规则与扩展面板配置持久化：`agent_distilled_rules`、`extension_configs`
+- **013** 连接器分业务域同步策略与自定义连接器：`sources.domain_sync_json`、`sources.is_custom`
 
 Evidence:
-- `db/migrations/001~011*.sql`
+- `db/migrations/001~013*.sql`
 - `docs/ARCHITECTURE.md` §2 迁移表
 
 ## 需要知道的结构性事实

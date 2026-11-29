@@ -47,3 +47,7 @@ PR #1 审核发现的 2 处失实表述，逐条对照代码验证后修正：
 - analytics-dashboards.md：删除 personal-summary「失败降级路径」的不实 claim——`generatePersonalSummaryWithLLM` 直 await 无 catch，错误经 handleRouteError 原样返回；显式标注其与执行摘要降级模式的差异，防止消费方据不存在路径设计。
 
 两处均先验证属实再修改（runtimeEntry 定时器、WorkItemsView autoRunActive 默认值、analyticsService 无 catch、路由转发）。执行摘要的降级表述（agent-execution.md:21）经核实正确，保留。
+
+## [2026-11-29] update | P1 闭环补齐（迁移 012/013、自定义连接器与分域同步、组织 CRUD 与通讯录落库、规则联动）
+
+同步 data-model.md 与 connectors-integrations.md：补充迁移 `012_extension_and_agent_rules.sql` 与 `013_connector_domain_sync.sql`、自定义连接器注册/删除及 `organization/messaging/approvals` 分域同步策略（`sources.domain_sync_json` / `sources.is_custom`），并记录由 `tests/p1_gaps_closure.test.ts` 验证的新增能力。

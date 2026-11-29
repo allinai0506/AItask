@@ -7,6 +7,7 @@ import {
   FlaskConical,
   GitBranch,
   Layers,
+  Link2,
   PauseCircle,
   Play,
   Plug,
@@ -24,8 +25,10 @@ import { useEffect, useMemo, useState } from 'react';
 import { apiRequest } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
 import {
+  ConnectorDomainSyncPolicies,
   ConnectorProtocol,
   ConsistencyCheckReport,
+  DomainSyncDirection,
   FieldMapping,
   TransactionRecord,
   WORKFLOW_NODE_TYPES,
@@ -96,8 +99,11 @@ export function IntegrationsView() {
     workflowRuns,
     transactions,
     permissions,
+    busyAction,
     triggerConnectorSync,
+    createConnector,
     updateConnectorConfig,
+    deleteConnector,
     testConnectorMapping,
     ingestConnectorWebhook,
     saveWorkflow,
@@ -133,8 +139,62 @@ export function IntegrationsView() {
   const [sandboxRuns, setSandboxRuns] = useState<SandboxWorkflowRun[]>([]);
   const [selectedTraceRunId, setSelectedTraceRunId] = useState<string | null>(null);
 
+  // Custom connector creation state
+  const [createConnectorOpen, setCreateConnectorOpen] = useState(false);
+  const [newConnName, setNewConnName] = useState('');
+  const [newConnVendor, setNewConnVendor] = useState('');
+  const [newConnProtocol, setNewConnProtocol] = useState<ConnectorProtocol>('REST API');
+  const [newConnEndpoint, setNewConnEndpoint] = useState('https://api.enterprise.example.com/v1/tasks');
+  const [newConnWriteback, setNewConnWriteback] = useState(true);
+  const [newConnInterval, setNewConnInterval] = useState(15);
+
+  // Visual mapping line view state
+  const [mappingViewMode, setMappingViewMode] = useState<'table' | 'visual'>('table');
+  const [selectedExtFieldForLink, setSelectedExtFieldForLink] = useState<string | null>(null);
+
   const canManageWorkflow = permissions.includes('workflow:manage');
   const canManageConnector = permissions.includes('connector:manage');
+
+  const handleCreateCustomConnector = async () => {
+    if (!newConnName.trim() || !newConnVendor.trim() || !newConnEndpoint.trim()) {
+      showToast('请完整填写自定义连接器名称、所属厂商/系统及端点地址', 'warning');
+      return;
+    }
+    const created = await createConnector({
+      name: newConnName.trim(),
+      vendor: newConnVendor.trim(),
+      protocol: newConnProtocol,
+      endpoint: newConnEndpoint.trim(),
+      supportsWriteback: newConnWriteback,
+      syncIntervalMinutes: newConnInterval,
+    });
+    if (created) {
+      setSelectedSourceId(created.id);
+      setCreateConnectorOpen(false);
+      setNewConnName('');
+      setNewConnVendor('');
+    }
+  };
+
+  const handleUpdateDomainSync = async (
+    domainKey: keyof ConnectorDomainSyncPolicies,
+    patch: Partial<ConnectorDomainSyncPolicies[keyof ConnectorDomainSyncPolicies]>
+  ) => {
+    if (!selectedSource || !canManageConnector) return;
+    const base: ConnectorDomainSyncPolicies = selectedSource.domainSyncPolicies || {
+      organization: { enabled: false, direction: 'inbound', intervalMinutes: 60 },
+      messaging: { enabled: true, direction: 'bidirectional', intervalMinutes: selectedSource.syncIntervalMinutes || 15 },
+      approvals: { enabled: false, direction: 'bidirectional', intervalMinutes: selectedSource.syncIntervalMinutes || 15 },
+    };
+    const nextPolicies: ConnectorDomainSyncPolicies = {
+      ...base,
+      [domainKey]: {
+        ...base[domainKey],
+        ...patch,
+      },
+    };
+    await updateConnectorConfig(selectedSource.id, { domainSyncPolicies: nextPolicies });
+  };
 
   // Always load least-privilege enterprise system directory when full connector list is restricted by RBAC
   useEffect(() => {
@@ -822,12 +882,95 @@ export function IntegrationsView() {
       {tab === 'connectors' && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
           <div className="xl:col-span-5 bg-white border border-slate-200 rounded-lg overflow-hidden">
-            <div className="px-4 py-2.5 bg-slate-50/70 border-b border-slate-200 text-[13px] font-semibold text-slate-700 tabular-nums">
-              主流业务系统连接器 ({sources.length})
+            <div className="px-4 py-2.5 bg-slate-50/70 border-b border-slate-200 flex items-center justify-between gap-2">
+              <span className="text-[13px] font-semibold text-slate-700 tabular-nums">
+                企业业务系统连接器 ({sources.length})
+              </span>
+              {canManageConnector && (
+                <button
+                  type="button"
+                  onClick={() => setCreateConnectorOpen((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{createConnectorOpen ? '收起新建' : '新增自定义连接器'}</span>
+                </button>
+              )}
             </div>
+
+            {createConnectorOpen && canManageConnector && (
+              <div className="p-4 bg-blue-50/40 border-b border-slate-200 space-y-2.5 text-[13px]">
+                <div className="font-semibold text-slate-900">注册自定义企业系统连接器（持久化至 SQLite）</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    value={newConnName}
+                    onChange={(e) => setNewConnName(e.target.value)}
+                    placeholder="连接器名称（如：CRM 商机中心 / MES 产线）"
+                    className="px-2.5 py-1.5 border border-slate-300 rounded-md bg-white"
+                  />
+                  <input
+                    value={newConnVendor}
+                    onChange={(e) => setNewConnVendor(e.target.value)}
+                    placeholder="厂商/系统（如：Salesforce / 自研 MES）"
+                    className="px-2.5 py-1.5 border border-slate-300 rounded-md bg-white"
+                  />
+                  <select
+                    value={newConnProtocol}
+                    onChange={(e) => setNewConnProtocol(e.target.value as ConnectorProtocol)}
+                    className="px-2.5 py-1.5 border border-slate-300 rounded-md bg-white"
+                  >
+                    {PROTOCOLS.map((p) => (
+                      <option key={p} value={p}>{p}</option>
+                    ))}
+                  </select>
+                  <input
+                    type="number"
+                    min={1}
+                    max={1440}
+                    value={newConnInterval}
+                    onChange={(e) => setNewConnInterval(Number(e.target.value) || 15)}
+                    placeholder="默认同步周期（分钟）"
+                    className="px-2.5 py-1.5 border border-slate-300 rounded-md bg-white tabular-nums"
+                  />
+                </div>
+                <input
+                  value={newConnEndpoint}
+                  onChange={(e) => setNewConnEndpoint(e.target.value)}
+                  placeholder="服务端点 URL（如 https://api.corp.com/v1/hook）"
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md bg-white font-mono text-[12px]"
+                />
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <label className="inline-flex items-center gap-1.5 text-[12px] text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={newConnWriteback}
+                      onChange={(e) => setNewConnWriteback(e.target.checked)}
+                    />
+                    <span>支持状态反向回写</span>
+                  </label>
+                  <button
+                    type="button"
+                    disabled={busyAction === 'connector:create'}
+                    onClick={() => void handleCreateCustomConnector()}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 text-[12px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 rounded-md"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{busyAction === 'connector:create' ? '创建中...' : '确认创建连接器'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="divide-y divide-slate-100">
               {sources.map((src) => {
                 const active = selectedSource?.id === src.id;
+                const enabledDomains = src.domainSyncPolicies
+                  ? [
+                      src.domainSyncPolicies.organization.enabled ? '组织' : null,
+                      src.domainSyncPolicies.messaging.enabled ? '待办' : null,
+                      src.domainSyncPolicies.approvals.enabled ? '审批' : null,
+                    ].filter(Boolean)
+                  : [];
                 return (
                   <button
                     key={src.id}
@@ -837,10 +980,17 @@ export function IntegrationsView() {
                       active ? 'bg-blue-50/70' : 'hover:bg-slate-50'
                     }`}
                   >
-                    <div className="flex items-center justify-between text-sm mb-1">
-                      <span className="font-semibold text-slate-900">{src.name}</span>
+                    <div className="flex items-center justify-between text-sm mb-1 gap-2">
+                      <span className="font-semibold text-slate-900 truncate">
+                        {src.name}
+                        {src.isCustom && (
+                          <span className="ml-1.5 text-[11px] font-medium text-blue-700 bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded">
+                            自定义
+                          </span>
+                        )}
+                      </span>
                       <span
-                        className={`text-[13px] font-semibold ${
+                        className={`text-[13px] font-semibold shrink-0 ${
                           src.connectionStatus === '已连接'
                             ? 'text-emerald-700'
                             : src.connectionStatus === '同步异常'
@@ -851,9 +1001,11 @@ export function IntegrationsView() {
                         {src.connectionStatus}
                       </span>
                     </div>
-                    <div className="text-[13px] text-slate-500 flex items-center justify-between">
-                      <span>{src.protocol || 'REST API'} · {src.vendor}</span>
-                      <span className="tabular-nums">{src.syncSuccessRate}% / {src.avgLatencyMs ?? 120}ms</span>
+                    <div className="text-[12px] text-slate-500 flex items-center justify-between gap-2">
+                      <span className="truncate">{src.protocol || 'REST API'} · {src.vendor}</span>
+                      <span className="tabular-nums shrink-0">
+                        {enabledDomains.length > 0 ? `同步域：${enabledDomains.join('/')}` : '全暂停'} · {src.syncSuccessRate}%
+                      </span>
                     </div>
                   </button>
                 );
@@ -867,17 +1019,35 @@ export function IntegrationsView() {
                 <div>
                   <h2 className="text-base font-semibold text-slate-900">
                     {selectedSource.name} · {selectedSource.vendor}
+                    {selectedSource.isCustom && (
+                      <span className="ml-2 text-[12px] font-medium text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded">
+                        自定义连接器
+                      </span>
+                    )}
                   </h2>
                   <p className="text-[13px] text-slate-500 mt-0.5">{selectedSource.integrationMode}</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void triggerConnectorSync(selectedSource.id)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>校验协议与状态回写</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  {selectedSource.isCustom && canManageConnector && (
+                    <button
+                      type="button"
+                      disabled={busyAction === `connector:delete:${selectedSource.id}`}
+                      onClick={() => void deleteConnector(selectedSource.id)}
+                      className="inline-flex items-center gap-1 px-3 py-2 text-[13px] font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-md transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>删除自定义连接器</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void triggerConnectorSync(selectedSource.id)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>校验协议与状态回写</span>
+                  </button>
+                </div>
               </div>
 
               {/* Honest External Environment Dependency Banner */}
@@ -964,6 +1134,92 @@ export function IntegrationsView() {
                   <div className="px-3 py-2 rounded-md bg-slate-50/90 font-mono text-[13px] text-slate-700 truncate">
                     POST /api/webhooks/{selectedSource.code || selectedSource.id}
                   </div>
+                </div>
+              </div>
+
+              {/* Per-Domain Bi-Directional Sync & Frequency Controls */}
+              <div className="border border-slate-200 rounded-lg p-4 space-y-3 bg-slate-50/40">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900">分业务域双向同步与调度频率配置</h3>
+                    <p className="text-[12px] text-slate-500">
+                      按「组织架构 / 消息待办 / 审批流」独立启停双向同步方向与轮询周期，实时持久化至 SQLite
+                    </p>
+                  </div>
+                  <span className="text-[12px] text-slate-500 font-mono">
+                    端点：{selectedSource.endpoint}
+                  </span>
+                </div>
+                <div className="divide-y divide-slate-200/80 bg-white border border-slate-200 rounded-md">
+                  {(
+                    [
+                      { key: 'organization', label: '组织架构同步', desc: '部门树、成员档案、离职停用状态' },
+                      { key: 'messaging', label: '消息待办同步', desc: '群待办信号采集、催办提醒、任务状态回写' },
+                      { key: 'approvals', label: '审批流双向同步', desc: 'OA/ERP 审批单拉取与验收结果回写' },
+                    ] as const
+                  ).map((domain) => {
+                    const policy = selectedSource.domainSyncPolicies?.[domain.key] || {
+                      enabled: domain.key === 'messaging',
+                      direction: 'bidirectional' as DomainSyncDirection,
+                      intervalMinutes: selectedSource.syncIntervalMinutes || 15,
+                    };
+                    return (
+                      <div
+                        key={domain.key}
+                        className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-[13px]"
+                      >
+                        <div className="min-w-[180px]">
+                          <label className="inline-flex items-center gap-2 font-semibold text-slate-900 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              disabled={!canManageConnector}
+                              checked={policy.enabled}
+                              onChange={(e) =>
+                                void handleUpdateDomainSync(domain.key, { enabled: e.target.checked })
+                              }
+                            />
+                            <span>{domain.label}</span>
+                          </label>
+                          <div className="text-[12px] text-slate-500 pl-5">{domain.desc}</div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <select
+                            aria-label={`${domain.label}同步方向`}
+                            disabled={!canManageConnector || !policy.enabled}
+                            value={policy.direction}
+                            onChange={(e) =>
+                              void handleUpdateDomainSync(domain.key, {
+                                direction: e.target.value as DomainSyncDirection,
+                              })
+                            }
+                            className="px-2.5 py-1.5 text-[12px] border border-slate-300 rounded-md bg-white disabled:bg-slate-100 disabled:text-slate-400"
+                          >
+                            <option value="bidirectional">双向同步 (入站 + 回写)</option>
+                            <option value="inbound">仅入站拉取</option>
+                            <option value="outbound">仅出站回写</option>
+                          </select>
+                          <select
+                            aria-label={`${domain.label}同步频率`}
+                            disabled={!canManageConnector || !policy.enabled}
+                            value={policy.intervalMinutes}
+                            onChange={(e) =>
+                              void handleUpdateDomainSync(domain.key, {
+                                intervalMinutes: Number(e.target.value),
+                              })
+                            }
+                            className="px-2.5 py-1.5 text-[12px] border border-slate-300 rounded-md bg-white tabular-nums disabled:bg-slate-100 disabled:text-slate-400"
+                          >
+                            <option value={5}>每 5 分钟</option>
+                            <option value={15}>每 15 分钟</option>
+                            <option value={30}>每 30 分钟</option>
+                            <option value={60}>每 1 小时</option>
+                            <option value={120}>每 2 小时</option>
+                            <option value={1440}>每日一次</option>
+                          </select>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -1793,6 +2049,26 @@ export function IntegrationsView() {
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex bg-slate-100 rounded-md p-0.5 text-[12px]">
+                <button
+                  type="button"
+                  onClick={() => setMappingViewMode('table')}
+                  className={`px-2.5 py-1.5 rounded transition-colors ${
+                    mappingViewMode === 'table' ? 'bg-white text-blue-700 font-semibold shadow-2xs' : 'text-slate-600'
+                  }`}
+                >
+                  表单精编视图
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMappingViewMode('visual')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded transition-colors ${
+                    mappingViewMode === 'visual' ? 'bg-white text-blue-700 font-semibold shadow-2xs' : 'text-slate-600'
+                  }`}
+                >
+                  <Link2 className="w-3.5 h-3.5" /> 连线绑定视图
+                </button>
+              </div>
               <select
                 value={selectedSource.id}
                 onChange={(e) => setSelectedSourceId(e.target.value)}
@@ -1836,6 +2112,160 @@ export function IntegrationsView() {
           {!canManageConnector && (
             <div className="bg-amber-50 border border-amber-200 rounded-md px-3.5 py-2 text-[12px] text-amber-900">
               当前角色无 <code>connector:manage</code> 权限，您仍可在下方增删改映射草稿并点击「执行映射校验」实时试算，但持久化落库需由集成管理员或企业高管保存。
+            </div>
+          )}
+
+          {mappingViewMode === 'visual' && (
+            <div className="border border-slate-200 rounded-lg p-4 bg-slate-50/60 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-slate-600">
+                <span>
+                  操作方式：先点击左侧「外部源字段」，再点击右侧「HAFlow 标准内部字段」即可快速连线绑定（同步更新下方映射表）。
+                </span>
+                {selectedExtFieldForLink && (
+                  <span className="font-semibold text-blue-700">
+                    已选中源字段：{selectedExtFieldForLink} → 请点击右侧目标字段建立连线
+                  </span>
+                )}
+              </div>
+              {(() => {
+                const standardInternalFields = [
+                  'externalId',
+                  'title',
+                  'rawContent',
+                  'priority',
+                  'dueDate',
+                  'ownerName',
+                  'projectCode',
+                  'status',
+                ];
+                const externalFields = Array.from(
+                  new Set([
+                    ...mappingDrafts.map((m) => m.externalField).filter(Boolean),
+                    'data.id',
+                    'data.title',
+                    'data.content',
+                    'data.priority',
+                    'data.dueDate',
+                  ])
+                );
+                const internalFields = Array.from(
+                  new Set([...standardInternalFields, ...mappingDrafts.map((m) => m.internalField).filter(Boolean)])
+                );
+                const rowHeight = 40;
+                const svgHeight = Math.max(externalFields.length, internalFields.length) * rowHeight + 16;
+                return (
+                  <div className="grid grid-cols-12 gap-2 items-start">
+                    <div className="col-span-4 space-y-1.5">
+                      <div className="text-[12px] font-semibold text-slate-500 px-1">外部源系统字段</div>
+                      {externalFields.map((ef) => {
+                        const isPicked = selectedExtFieldForLink === ef;
+                        const isLinked = mappingDrafts.some((m) => m.externalField === ef);
+                        return (
+                          <button
+                            key={ef}
+                            type="button"
+                            onClick={() => setSelectedExtFieldForLink(isPicked ? null : ef)}
+                            className={`w-full text-left px-3 py-1.5 h-8.5 rounded border font-mono text-[12px] flex items-center justify-between transition-colors ${
+                              isPicked
+                                ? 'bg-blue-700 text-white border-blue-700 font-semibold'
+                                : isLinked
+                                  ? 'bg-white border-blue-300 text-slate-900 hover:bg-blue-50'
+                                  : 'bg-white border-slate-200 text-slate-600 hover:border-slate-400'
+                            }`}
+                          >
+                            <span className="truncate">{ef}</span>
+                            <span className={`w-2 h-2 rounded-full ${isLinked ? 'bg-emerald-500' : 'bg-slate-300'}`} />
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="col-span-4 pt-6">
+                      <svg
+                        viewBox={`0 0 220 ${svgHeight}`}
+                        className="w-full"
+                        style={{ height: `${svgHeight}px` }}
+                        aria-label="字段映射连线图"
+                      >
+                        {mappingDrafts.map((m, i) => {
+                          const sIdx = externalFields.indexOf(m.externalField);
+                          const tIdx = internalFields.indexOf(m.internalField);
+                          if (sIdx < 0 || tIdx < 0) return null;
+                          const y1 = sIdx * rowHeight + 17;
+                          const y2 = tIdx * rowHeight + 17;
+                          return (
+                            <g key={`${m.externalField}-${m.internalField}-${i}`}>
+                              <path
+                                d={`M 4 ${y1} C 85 ${y1}, 135 ${y2}, 216 ${y2}`}
+                                fill="none"
+                                stroke="#1D4ED8"
+                                strokeWidth={2}
+                                strokeOpacity={0.75}
+                              />
+                              <circle cx={4} cy={y1} r={3.5} fill="#1D4ED8" />
+                              <circle cx={216} cy={y2} r={3.5} fill="#059669" />
+                            </g>
+                          );
+                        })}
+                      </svg>
+                    </div>
+
+                    <div className="col-span-4 space-y-1.5">
+                      <div className="text-[12px] font-semibold text-slate-500 px-1">HAFlow 标准内部字段</div>
+                      {internalFields.map((inf) => {
+                        const existingIdx = mappingDrafts.findIndex((m) => m.internalField === inf);
+                        const isLinked = existingIdx >= 0;
+                        return (
+                          <button
+                            key={inf}
+                            type="button"
+                            onClick={() => {
+                              if (!selectedExtFieldForLink) {
+                                showToast('请先点击左侧的外部源字段，再点击此处建立连线', 'info');
+                                return;
+                              }
+                              const idxByExt = mappingDrafts.findIndex(
+                                (m) => m.externalField === selectedExtFieldForLink
+                              );
+                              if (idxByExt >= 0) {
+                                handleUpdateMappingRow(idxByExt, { internalField: inf });
+                              } else {
+                                setMappingDrafts((prev) => [
+                                  ...prev,
+                                  {
+                                    externalField: selectedExtFieldForLink,
+                                    externalType: 'string',
+                                    internalField: inf,
+                                    transformRule: '可视化连线直出映射',
+                                    targetType: inf === 'dueDate' ? 'date' : 'string',
+                                    required: inf === 'title' || inf === 'externalId',
+                                    onError: 'skip',
+                                  },
+                                ]);
+                                setMappingDirty(true);
+                              }
+                              showToast(`已连线绑定：${selectedExtFieldForLink} → ${inf}`, 'success');
+                              setSelectedExtFieldForLink(null);
+                            }}
+                            className={`w-full text-left px-3 py-1.5 h-8.5 rounded border font-mono text-[12px] flex items-center justify-between transition-colors ${
+                              selectedExtFieldForLink
+                                ? 'bg-blue-50/70 border-blue-400 text-blue-900 hover:bg-blue-100'
+                                : isLinked
+                                  ? 'bg-emerald-50/50 border-emerald-300 text-emerald-900'
+                                  : 'bg-white border-slate-200 text-slate-600'
+                            }`}
+                          >
+                            <span className="truncate">{inf}</span>
+                            <span className="text-[11px] text-slate-500 truncate max-w-[90px]">
+                              {isLinked ? `← ${mappingDrafts[existingIdx].externalField}` : '未绑定'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
 

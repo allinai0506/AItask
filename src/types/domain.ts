@@ -29,7 +29,8 @@ export type SourceSystem =
   | '会议纪要'
   | 'GitHub'
   | '腾讯会议'
-  | '人工提交';
+  | '人工提交'
+  | (string & {});
 
 export type ConnectorProtocol =
   | 'REST API'
@@ -174,10 +175,24 @@ export interface FieldMapping {
   onError?: 'fail' | 'default' | 'skip';
 }
 
+export type DomainSyncDirection = 'inbound' | 'outbound' | 'bidirectional';
+
+export interface DomainSyncPolicy {
+  enabled: boolean;
+  direction: DomainSyncDirection;
+  intervalMinutes: number;
+}
+
+export interface ConnectorDomainSyncPolicies {
+  organization: DomainSyncPolicy;
+  messaging: DomainSyncPolicy;
+  approvals: DomainSyncPolicy;
+}
+
 export interface Source {
   id: string;
   code?: string;
-  name: SourceSystem;
+  name: SourceSystem | (string & {});
   vendor: string;
   protocol?: ConnectorProtocol;
   connectionStatus: '已连接' | '同步异常' | '待配置' | '待配置外部凭据';
@@ -192,6 +207,8 @@ export interface Source {
   failedEventCount: number;
   syncIntervalMinutes: number;
   supportsWriteback?: boolean;
+  isCustom?: boolean;
+  domainSyncPolicies?: ConnectorDomainSyncPolicies;
   fieldMappings: FieldMapping[];
   recentSyncLogs: {
     id: string;

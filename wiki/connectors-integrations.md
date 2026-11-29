@@ -7,16 +7,18 @@ updated: 2026-11-29
 
 # 企业连接器、低代码工作流与跨系统事务一致性
 
-## 8 厂商连接器（FACT）
+## 8 厂商连接器与自定义连接器（FACT）
 
-适配器注册表：`server/connectors/adapters/vendorAdapters.ts`（统一接口 `EnterpriseConnectorAdapter`，见 `adapters/types.ts`）。钉钉 / 飞书 / 企业微信 / SAP(SOAP·OData) / 用友(REST) / 金蝶 / 泛微 OA / 腾讯会议。每家出站操作只有两类：`status_writeback` 与 `reminder_message`，差异只在报文格式（钉钉 markdown、飞书 interactive 卡片、SAP SOAP XML 信封 `Z_HAFLOW_STATUS_SYNC` 等）。
+适配器注册表：`server/connectors/adapters/vendorAdapters.ts`（统一接口 `EnterpriseConnectorAdapter`，见 `adapters/types.ts`）。内置钉钉 / 飞书 / 企业微信 / SAP(SOAP·OData) / 用友(REST) / 金蝶 / 泛微 OA / 腾讯会议 8 类厂商适配器，同时支持管理员通过 `POST /api/connectors` 注册自定义连接器（`sources.is_custom=1`，经 `evaluateOutboundUrlPolicy` 校验 endpoint）并通过 `DELETE /api/connectors/:id` 删除未被引用的自定义连接器（内置连接器不可删除）。所有连接器均支持按 `organization` / `messaging` / `approvals` 三个业务域独立配置启停、同步方向（`inbound` / `outbound` / `bidirectional`）与频率（`sources.domain_sync_json`）。每家出站操作仍分两类：`status_writeback` 与 `reminder_message`，差异在报文格式。
 
 **协议诚实边界（重要）**：金蝶的 `JDBC`、泛微的 `非侵入式 UI 适配` 只是**协议标签**，实际出站都是认证 HTTP/JSON（`X-KDApi-*` / `X-Weaver-*` 头）。金蝶种子 endpoint 是 `jdbc:` 串，但派发遇 `jdbc` 目标直接返回 `external_env_required`（提示配 REST 端点或外部 JDBC 代理）——JDBC 仅用于只读视图轮询的口径描述，回写必须走 HTTP 网关。与 `AGENTS.md` 真坑 7 一致。
 
 Evidence:
 - `server/connectors/adapters/vendorAdapters.ts`（各 Adapter 类 + `buildOutboundRequest`）
 - `server/connectors/connectorAndWorkflowEngine.ts#dispatchOutbound`
-- `server/db/seedBootstrap.ts#buildEnterpriseSources`（金蝶 jdbc endpoint）
+- `server/routes/integrationAndAnalyticsRoutes.ts`（`POST /api/connectors`、`PATCH /api/connectors/:id`、`DELETE /api/connectors/:id`）
+- `db/migrations/013_connector_domain_sync.sql`
+- `tests/p1_gaps_closure.test.ts`
 
 ## 出站三态与 SSRF（FACT）
 

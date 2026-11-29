@@ -11,6 +11,7 @@ import {
   Play,
   Plus,
   Send,
+  ShieldCheck,
   Sparkles,
   UserCheck,
   Users,
@@ -18,9 +19,10 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import { AssigneeRecommendationResult, Priority, SevenElementsDraft, Signal, SignalStatus } from '../../types/domain';
+import { isRuleRelevantToScope, matchActiveAgentRules } from '../../utils/agentRulesMatcher';
 import { extractDraftsByLocalRules } from '../../utils/dagPlanBuilder';
 import { addDaysStr, getTodayStr } from '../../utils/metrics';
 import { PriorityBadge, SignalStatusBadge, SourceBadge } from '../shared/StatusLabels';
@@ -42,6 +44,7 @@ export function InboxView() {
     projects,
     users,
     agents,
+    agentDistilledRules,
     selectedSignalId,
     busyAction,
     llmStatus,
@@ -393,6 +396,38 @@ export function InboxView() {
   const liveMissing = checkDraftMissing(draft);
   const dateConflict = Boolean(draft.startDate && draft.dueDate && draft.startDate > draft.dueDate);
   const canConvert = liveMissing.length === 0 && !dateConflict && Boolean(draft.title.trim());
+
+  const activeInboxRuleCount = useMemo(
+    () =>
+      agentDistilledRules.filter((r) => r.status === '已发布生效' && isRuleRelevantToScope(r, 'inbox')).length,
+    [agentDistilledRules]
+  );
+
+  const matchedInboxRules = useMemo(() => {
+    if (!selectedSignal) return [];
+    const combinedText = [
+      selectedSignal.title,
+      selectedSignal.rawContent,
+      draft.title,
+      draft.objective,
+      draft.acceptanceCriteria,
+    ].join('\n');
+    return matchActiveAgentRules(agentDistilledRules, {
+      scope: 'inbox',
+      text: combinedText,
+      priority: draft.priority,
+      missingDueDate: !draft.dueDate,
+    });
+  }, [agentDistilledRules, selectedSignal, draft.title, draft.objective, draft.acceptanceCriteria, draft.priority, draft.dueDate]);
+
+  const handleApplyRuleToCriteria = (ruleId: string, snippet: string) => {
+    if (draft.acceptanceCriteria.includes(ruleId)) return;
+    const nextCriteria = draft.acceptanceCriteria.trim()
+      ? `${draft.acceptanceCriteria.trim()}\n${snippet}`
+      : snippet;
+    updateCurrentDraft({ ...draft, acceptanceCriteria: nextCriteria });
+    showToast(`已将生效规则 ${ruleId} 约束写入当前草案交付标准`, 'success');
+  };
 
   const currentDraftKey = selectedSignal ? getDraftKey(selectedSignal.id, activeDraftIndex) : '';
   const currentDraftConvertedId = currentDraftKey ? convertedDraftWorkItems[currentDraftKey] : undefined;
@@ -795,6 +830,73 @@ export function InboxView() {
                       <span>严格七要素（目标、责任人、开始时间、截止时间、优先级、交付标准、关联项目）全部核验通过，可转为正式任务。</span>
                     </div>
                   )}
+
+                  {/* Published Agent Distilled Rules Live Guardrail */}
+                  <div className="border border-slate-200 rounded-md bg-slate-50/70 p-3 space-y-2 text-[13px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 font-semibold text-slate-800">
+                        <ShieldCheck className="w-4 h-4 text-blue-700 shrink-0" />
+                        <span>
+                          已生效企业采集/验收规则护栏（当前生效 {activeInboxRuleCount} 条 · 命中本条{' '}
+                          {matchedInboxRules.length} 条）
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => navigate('agents')}
+                        className="text-[12px] font-medium text-blue-700 hover:underline"
+                      >
+                        前往规则沉淀库管理 →
+                      </button>
+                    </div>
+                    {matchedInboxRules.length > 0 ? (
+                      <div className="space-y-2">
+                        {matchedInboxRules.map((m) => {
+                          const alreadyApplied = draft.acceptanceCriteria.includes(m.rule.id);
+                          return (
+                            <div
+                              key={m.rule.id}
+                              className="bg-white border border-blue-200/80 rounded-md px-3 py-2 flex flex-wrap items-start justify-between gap-2"
+                            >
+                              <div className="space-y-0.5 flex-1 min-w-[220px]">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-mono text-[12px] font-semibold text-blue-800">
+                                    {m.rule.id}
+                                  </span>
+                                  <span className="font-semibold text-slate-900">{m.rule.title}</span>
+                                  <span className="text-[11px] bg-blue-50 text-blue-700 px-1.5 py-0.5 rounded">
+                                    命中：{m.matchedKeywords.join(' / ')}
+                                  </span>
+                                  {m.requiresPendingGuard && (
+                                    <span className="text-[11px] bg-amber-50 text-amber-800 border border-amber-200 px-1.5 py-0.5 rounded font-medium">
+                                      缺截止日强制待确认
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[12px] text-slate-600">约束动作：{m.rule.action}</div>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={alreadyApplied}
+                                onClick={() => handleApplyRuleToCriteria(m.rule.id, m.recommendedCriteriaSnippet)}
+                                className={`px-2.5 py-1 text-[12px] font-medium rounded transition-colors shrink-0 ${
+                                  alreadyApplied
+                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 cursor-default'
+                                    : 'bg-blue-700 hover:bg-blue-800 text-white'
+                                }`}
+                              >
+                                {alreadyApplied ? '已写入交付标准' : '一键写入交付标准'}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="text-[12px] text-slate-500">
+                        当前信号及草案未触发已发布规则的专项关键词；在「Agent 调度中心 → 经验规则沉淀」启用或停用规则后此处立即同步生效。
+                      </div>
+                    )}
+                  </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
                     <div className="md:col-span-2">

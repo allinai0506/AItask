@@ -8,6 +8,7 @@ import {
   Approval,
   AuditEvent,
   AuditIntegrityStatus,
+  ConnectorDomainSyncPolicies,
   DeliverableReviewReport,
   Department,
   Evidence,
@@ -540,6 +541,36 @@ export class HAFlowDatabase {
     }));
   }
 
+  public upsertDepartment(d: Department): Department {
+    this.db
+      .prepare(
+        `INSERT INTO departments (id, organization_id, name, code, manager_id, description, capacity_hours_per_week)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           organization_id = excluded.organization_id,
+           name = excluded.name,
+           code = excluded.code,
+           manager_id = excluded.manager_id,
+           description = excluded.description,
+           capacity_hours_per_week = excluded.capacity_hours_per_week`
+      )
+      .run(
+        d.id,
+        d.organizationId,
+        d.name,
+        d.code,
+        d.managerId,
+        d.description,
+        d.capacityHoursPerWeek
+      );
+    return this.getDepartments().find((item) => item.id === d.id)!;
+  }
+
+  public deleteDepartment(deptId: string): boolean {
+    const info = this.db.prepare('DELETE FROM departments WHERE id = ?').run(deptId);
+    return Number(info.changes || 0) > 0;
+  }
+
   public getRoles(): Role[] {
     const BUILTIN_DEFAULTS: Record<string, { dataScope: RoleDataScope; dataScopeLabel: string }> = {
       EXECUTIVE: { dataScope: 'enterprise', dataScopeLabel: '全企业授权范围' },
@@ -686,6 +717,89 @@ export class HAFlowDatabase {
         userId
       );
     return this.getUsers().find((u) => u.id === userId) || null;
+  }
+
+  public createUser(params: {
+    id: string;
+    name: string;
+    email: string;
+    passwordHash: string;
+    title: string;
+    departmentId: string;
+    roleId: string;
+    initials: string;
+    avatarColor: string;
+    weeklyCapacityPoints: number;
+    availableHoursPerWeek: number;
+    skills: string[];
+    responsibilities: string[];
+    active?: boolean;
+    mustChangePassword?: boolean;
+  }): User {
+    this.db
+      .prepare(
+        `INSERT INTO users (id, name, email, password_hash, title, department_id, role_id, initials, avatar_color,
+          weekly_capacity_points, available_hours_per_week, skills_json, responsibilities_json,
+          historical_on_time_rate, historical_completed_count, active, is_demo_account, must_change_password)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        params.id,
+        params.name,
+        params.email.toLowerCase(),
+        params.passwordHash,
+        params.title,
+        params.departmentId,
+        params.roleId,
+        params.initials,
+        params.avatarColor,
+        params.weeklyCapacityPoints,
+        params.availableHoursPerWeek,
+        JSON.stringify(params.skills),
+        JSON.stringify(params.responsibilities),
+        95,
+        0,
+        params.active === false ? 0 : 1,
+        0,
+        params.mustChangePassword ? 1 : 0
+      );
+    return this.getUsers().find((u) => u.id === params.id)!;
+  }
+
+  public updateUserOrg(
+    userId: string,
+    patch: {
+      name?: string;
+      title?: string;
+      departmentId?: string;
+      roleId?: string;
+      active?: boolean;
+    }
+  ): User | null {
+    const existing = this.getUsers().find((u) => u.id === userId);
+    if (!existing) return null;
+    const nextName = patch.name !== undefined ? patch.name : existing.name;
+    const nextTitle = patch.title !== undefined ? patch.title : existing.title;
+    const nextDept = patch.departmentId !== undefined ? patch.departmentId : existing.departmentId;
+    const nextRole = patch.roleId !== undefined ? patch.roleId : existing.roleId;
+    const nextActive = patch.active !== undefined ? patch.active : existing.active;
+    const nextInitials = nextName.trim().slice(0, 1) || existing.initials;
+
+    this.db
+      .prepare(
+        `UPDATE users
+         SET name = ?, initials = ?, title = ?, department_id = ?, role_id = ?, active = ?
+         WHERE id = ?`
+      )
+      .run(nextName, nextInitials, nextTitle, nextDept, nextRole, nextActive ? 1 : 0, userId);
+    return this.getUsers().find((u) => u.id === userId) || null;
+  }
+
+  public deleteUser(userId: string): boolean {
+    this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+    this.db.prepare('DELETE FROM project_members WHERE user_id = ?').run(userId);
+    const info = this.db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+    return Number(info.changes || 0) > 0;
   }
 
   public getAgentDistilledRules(): AgentDistilledRule[] {
@@ -955,14 +1069,51 @@ export class HAFlowDatabase {
     );
   }
 
+  private buildDefaultDomainSyncPolicies(
+    code: string,
+    intervalMinutes: number,
+    supportsWriteback: boolean
+  ): ConnectorDomainSyncPolicies {
+    const c = code.toLowerCase();
+    const isIm = c.includes('dingtalk') || c.includes('feishu') || c.includes('wecom');
+    const isOa = c.includes('weaver') || c.includes('oa');
+    const safeInterval = Math.max(5, Math.min(1440, intervalMinutes || 15));
+    return {
+      organization: {
+        enabled: isIm || isOa,
+        direction: 'inbound',
+        intervalMinutes: isIm ? 60 : 120,
+      },
+      messaging: {
+        enabled: true,
+        direction: supportsWriteback ? 'bidirectional' : 'inbound',
+        intervalMinutes: safeInterval,
+      },
+      approvals: {
+        enabled: isIm || isOa || c.includes('sap') || c.includes('yonyou') || c.includes('kingdee'),
+        direction: supportsWriteback ? 'bidirectional' : 'inbound',
+        intervalMinutes: Math.max(5, safeInterval),
+      },
+    };
+  }
+
   public getSources(): Source[] {
     return (this.db.prepare('SELECT * FROM sources ORDER BY id').all() as Record<string, unknown>[]).map((r) => {
       const reqEnv = parseJson<string[]>(r.required_env_vars_json, []);
       const envReady = reqEnv.length > 0 && reqEnv.every((k) => Boolean(process.env[k]));
+      const supportsWriteback = Boolean(r.supports_writeback);
+      const syncInterval = Number(r.sync_interval_minutes);
+      const defaultPolicies = this.buildDefaultDomainSyncPolicies(String(r.code || r.id), syncInterval, supportsWriteback);
+      const parsedPolicies = parseJson<Partial<ConnectorDomainSyncPolicies>>(r.domain_sync_json, {});
+      const domainSyncPolicies: ConnectorDomainSyncPolicies = {
+        organization: { ...defaultPolicies.organization, ...(parsedPolicies.organization || {}) },
+        messaging: { ...defaultPolicies.messaging, ...(parsedPolicies.messaging || {}) },
+        approvals: { ...defaultPolicies.approvals, ...(parsedPolicies.approvals || {}) },
+      };
       return {
         id: String(r.id),
         code: String(r.code),
-        name: r.name as Source['name'],
+        name: String(r.name) as Source['name'],
         vendor: String(r.vendor),
         protocol: r.protocol as Source['protocol'],
         connectionStatus: r.connection_status as Source['connectionStatus'],
@@ -975,12 +1126,19 @@ export class HAFlowDatabase {
         avgLatencyMs: Number(r.avg_latency_ms),
         syncedEventCount: Number(r.synced_event_count),
         failedEventCount: Number(r.failed_event_count),
-        syncIntervalMinutes: Number(r.sync_interval_minutes),
-        supportsWriteback: Boolean(r.supports_writeback),
+        syncIntervalMinutes: syncInterval,
+        supportsWriteback,
+        isCustom: Boolean(r.is_custom),
+        domainSyncPolicies,
         fieldMappings: parseJson(r.field_mappings_json, []),
         recentSyncLogs: parseJson(r.recent_sync_logs_json, []),
       };
     });
+  }
+
+  public deleteSource(sourceId: string): boolean {
+    const info = this.db.prepare('DELETE FROM sources WHERE id = ?').run(sourceId);
+    return Number(info.changes || 0) > 0;
   }
 
   public getProjects(): Project[] {
@@ -1610,8 +1768,8 @@ export class HAFlowDatabase {
         `INSERT OR REPLACE INTO sources
         (id, code, name, vendor, protocol, connection_status, required_env_vars_json, integration_mode, endpoint,
          last_sync_at, sync_success_rate, avg_latency_ms, synced_event_count, failed_event_count, sync_interval_minutes,
-         supports_writeback, field_mappings_json, recent_sync_logs_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         supports_writeback, field_mappings_json, recent_sync_logs_json, domain_sync_json, is_custom)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         s.id,
@@ -1631,7 +1789,9 @@ export class HAFlowDatabase {
         s.syncIntervalMinutes,
         s.supportsWriteback === false ? 0 : 1,
         JSON.stringify(s.fieldMappings),
-        JSON.stringify(s.recentSyncLogs)
+        JSON.stringify(s.recentSyncLogs),
+        JSON.stringify(s.domainSyncPolicies ?? {}),
+        s.isCustom ? 1 : 0
       );
   }
 

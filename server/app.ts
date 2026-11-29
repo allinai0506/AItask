@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   AgentDistilledRule,
+  Department,
   Evidence,
   ExtensionConfigKey,
   Priority,
@@ -20,7 +21,7 @@ import { AnalyticsService } from './analytics/analyticsService';
 import { ConnectorManager, WorkflowEngine } from './connectors/connectorAndWorkflowEngine';
 import { TransactionManager } from './connectors/mappingAndTransaction';
 import { HAFlowDatabase } from './db/database';
-import { nowTimestamp, todayIso } from './db/seedBootstrap';
+import { hashPasswordWithSalt, nowTimestamp, todayIso } from './db/seedBootstrap';
 import { defaultLLMClient, EnterpriseLLMClient } from './llm/llmClient';
 import { createIntegrationAndAnalyticsRouter, handleRouteError } from './routes/integrationAndAnalyticsRoutes';
 import {
@@ -720,6 +721,587 @@ export function createHAFlowApp(options?: {
       });
 
       res.json({ user: updatedUser });
+    } catch (err) {
+      handleRouteError(err, res);
+    }
+  });
+
+  // ---- Organization Department CRUD (org:manage) ----
+  api.post('/departments', security.requireAuth, security.requirePermission('org:manage'), (req, res) => {
+    try {
+      const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+      const code = typeof req.body?.code === 'string' ? req.body.code.trim().toUpperCase() : '';
+      const managerId = typeof req.body?.managerId === 'string' ? req.body.managerId.trim() : '';
+      const description = typeof req.body?.description === 'string' ? req.body.description.trim().slice(0, 300) : '';
+      const capacityHoursPerWeek = Number(req.body?.capacityHoursPerWeek ?? 160);
+
+      if (!name || name.length > 60) {
+        res.status(400).json({ error: '部门名称为必填项，且不超过 60 字' });
+        return;
+      }
+      if (!code || !/^[A-Z0-9_-]{2,24}$/.test(code)) {
+        res.status(400).json({ error: '部门编码须为 2~24 位大写字母、数字或连字符' });
+        return;
+      }
+      if (!Number.isFinite(capacityHoursPerWeek) || capacityHoursPerWeek < 10 || capacityHoursPerWeek > 5000) {
+        res.status(400).json({ error: '部门周容量工时须在 10 ~ 5000 小时之间' });
+        return;
+      }
+
+      const existing = db.getDepartments();
+      if (existing.some((d) => d.code.toUpperCase() === code || d.name === name)) {
+        res.status(409).json({ error: `部门名称「${name}」或编码「${code}」已存在` });
+        return;
+      }
+
+      const users = db.getUsers();
+      if (managerId && !users.some((u) => u.id === managerId)) {
+        res.status(400).json({ error: '指定的部门负责人不存在' });
+        return;
+      }
+
+      const org = db.getOrganization();
+      const dept: Department = {
+        id: `dept-${code.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now().toString().slice(-3)}`,
+        organizationId: org.id,
+        name,
+        code,
+        managerId: managerId || req.auth!.user.id,
+        description: description || `${name}业务协同与任务交付团队`,
+        capacityHoursPerWeek: Math.round(capacityHoursPerWeek),
+      };
+      const saved = db.upsertDepartment(dept);
+      security.recordAudit({
+        actorType: 'human',
+        actorId: req.auth!.user.id,
+        actorName: req.auth!.user.name,
+        category: '权限变更',
+        entityType: 'System',
+        entityId: saved.id,
+        action: '新增组织部门',
+        result: '成功',
+        detail: `${req.auth!.user.name} 新增部门「${saved.name}」(${saved.code})，周容量 ${saved.capacityHoursPerWeek}h。`,
+      });
+      res.status(201).json({ department: saved });
+    } catch (err) {
+      handleRouteError(err, res);
+    }
+  });
+
+  api.patch('/departments/:id', security.requireAuth, security.requirePermission('org:manage'), (req, res) => {
+    try {
+      const target = db.getDepartments().find((d) => d.id === req.params.id);
+      if (!target) {
+        res.status(404).json({ error: '未找到指定部门' });
+        return;
+      }
+      const nextName = req.body?.name !== undefined ? String(req.body.name).trim() : target.name;
+      const nextCode = req.body?.code !== undefined ? String(req.body.code).trim().toUpperCase() : target.code;
+      const nextManagerId = req.body?.managerId !== undefined ? String(req.body.managerId).trim() : target.managerId;
+      const nextDesc =
+        req.body?.description !== undefined ? String(req.body.description).trim().slice(0, 300) : target.description;
+      const nextCap =
+        req.body?.capacityHoursPerWeek !== undefined
+          ? Number(req.body.capacityHoursPerWeek)
+          : target.capacityHoursPerWeek;
+
+      if (!nextName || nextName.length > 60) {
+        res.status(400).json({ error: '部门名称不能为空且不超过 60 字' });
+        return;
+      }
+      if (!nextCode || !/^[A-Z0-9_-]{2,24}$/.test(nextCode)) {
+        res.status(400).json({ error: '部门编码须为 2~24 位大写字母、数字或连字符' });
+        return;
+      }
+      if (!Number.isFinite(nextCap) || nextCap < 10 || nextCap > 5000) {
+        res.status(400).json({ error: '部门周容量工时须在 10 ~ 5000 小时之间' });
+        return;
+      }
+      const dup = db
+        .getDepartments()
+        .find((d) => d.id !== target.id && (d.code.toUpperCase() === nextCode || d.name === nextName));
+      if (dup) {
+        res.status(409).json({ error: `部门名称或编码与「${dup.name}」冲突` });
+        return;
+      }
+      if (nextManagerId && !db.getUsers().some((u) => u.id === nextManagerId)) {
+        res.status(400).json({ error: '指定的部门负责人不存在' });
+        return;
+      }
+
+      const saved = db.upsertDepartment({
+        ...target,
+        name: nextName,
+        code: nextCode,
+        managerId: nextManagerId,
+        description: nextDesc,
+        capacityHoursPerWeek: Math.round(nextCap),
+      });
+      security.recordAudit({
+        actorType: 'human',
+        actorId: req.auth!.user.id,
+        actorName: req.auth!.user.name,
+        category: '权限变更',
+        entityType: 'System',
+        entityId: saved.id,
+        action: '编辑组织部门信息',
+        result: '成功',
+        detail: `${req.auth!.user.name} 更新部门「${saved.name}」(${saved.code})，周容量 ${saved.capacityHoursPerWeek}h。`,
+      });
+      res.json({ department: saved });
+    } catch (err) {
+      handleRouteError(err, res);
+    }
+  });
+
+  api.delete('/departments/:id', security.requireAuth, security.requirePermission('org:manage'), (req, res) => {
+    try {
+      const target = db.getDepartments().find((d) => d.id === req.params.id);
+      if (!target) {
+        res.status(404).json({ error: '未找到指定部门' });
+        return;
+      }
+      const boundUsers = db.getUsers().filter((u) => u.departmentId === target.id);
+      if (boundUsers.length > 0) {
+        res.status(409).json({
+          error: `部门「${target.name}」下仍有 ${boundUsers.length} 名成员，请先调动或移除成员后再删除部门`,
+        });
+        return;
+      }
+      const boundProjects = db.getProjects().filter((p) => p.departmentId === target.id);
+      if (boundProjects.length > 0) {
+        res.status(409).json({
+          error: `部门「${target.name}」仍关联 ${boundProjects.length} 个项目，禁止直接删除`,
+        });
+        return;
+      }
+      const boundItems = db.getWorkItems().filter((w) => w.departmentId === target.id);
+      if (boundItems.length > 0) {
+        res.status(409).json({
+          error: `部门「${target.name}」仍关联 ${boundItems.length} 条工作事项，禁止直接删除`,
+        });
+        return;
+      }
+
+      db.deleteDepartment(target.id);
+      security.recordAudit({
+        actorType: 'human',
+        actorId: req.auth!.user.id,
+        actorName: req.auth!.user.name,
+        category: '权限变更',
+        entityType: 'System',
+        entityId: target.id,
+        action: '删除组织部门',
+        result: '成功',
+        detail: `${req.auth!.user.name} 删除了空部门「${target.name}」(${target.code})。`,
+      });
+      res.json({ ok: true, id: target.id });
+    } catch (err) {
+      handleRouteError(err, res);
+    }
+  });
+
+  // ---- Organization Member CRUD (org:manage) ----
+  const AVATAR_PALETTE = ['#1D4ED8', '#0F766E', '#7C3AED', '#B45309', '#BE123C', '#0369A1', '#4338CA'];
+
+  api.post('/users', security.requireAuth, security.requirePermission('org:manage'), (req, res) => {
+    try {
+      const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+      const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+      const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+      const departmentId = typeof req.body?.departmentId === 'string' ? req.body.departmentId.trim() : '';
+      const roleId = typeof req.body?.roleId === 'string' && req.body.roleId.trim() ? req.body.roleId.trim() : 'role-ic';
+      const weeklyCapacityPoints = Number(req.body?.weeklyCapacityPoints ?? 14);
+      const availableHoursPerWeek = Number(req.body?.availableHoursPerWeek ?? 36);
+      const skills = Array.isArray(req.body?.skills)
+        ? req.body.skills.map((s: unknown) => String(s).trim()).filter(Boolean).slice(0, 20)
+        : [];
+      const responsibilities = Array.isArray(req.body?.responsibilities)
+        ? req.body.responsibilities.map((s: unknown) => String(s).trim()).filter(Boolean).slice(0, 12)
+        : [];
+      const rawPassword = typeof req.body?.initialPassword === 'string' ? req.body.initialPassword : '';
+
+      if (!name || name.length > 40) {
+        res.status(400).json({ error: '成员姓名为必填项且不超过 40 字' });
+        return;
+      }
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        res.status(400).json({ error: '请输入合法的企业邮箱地址' });
+        return;
+      }
+      if (!title || title.length > 60) {
+        res.status(400).json({ error: '岗位头衔为必填项且不超过 60 字' });
+        return;
+      }
+      if (!db.getDepartments().some((d) => d.id === departmentId)) {
+        res.status(400).json({ error: '所选所属部门不存在' });
+        return;
+      }
+      if (!db.getRoles().some((r) => r.id === roleId)) {
+        res.status(400).json({ error: '所选 RBAC 角色不存在' });
+        return;
+      }
+      if (db.getUsers().some((u) => u.email.toLowerCase() === email)) {
+        res.status(409).json({ error: `邮箱 ${email} 已被其他成员使用` });
+        return;
+      }
+      if (!Number.isFinite(weeklyCapacityPoints) || weeklyCapacityPoints < 1 || weeklyCapacityPoints > 60) {
+        res.status(400).json({ error: '周容量点数须在 1 ~ 60 之间' });
+        return;
+      }
+      if (!Number.isFinite(availableHoursPerWeek) || availableHoursPerWeek < 1 || availableHoursPerWeek > 80) {
+        res.status(400).json({ error: '每周可用工时须在 1 ~ 80 之间' });
+        return;
+      }
+
+      const defaultPwd = rawPassword.trim() || process.env.DEMO_USER_PASSWORD || 'Haflow@2026';
+      if (defaultPwd.length < 8) {
+        res.status(400).json({ error: '初始密码长度至少为 8 位' });
+        return;
+      }
+
+      const id = `usr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const created = db.createUser({
+        id,
+        name,
+        email,
+        passwordHash: hashPasswordWithSalt(defaultPwd),
+        title,
+        departmentId,
+        roleId,
+        initials: name.slice(0, 1),
+        avatarColor: AVATAR_PALETTE[db.getUsers().length % AVATAR_PALETTE.length],
+        weeklyCapacityPoints: Math.round(weeklyCapacityPoints),
+        availableHoursPerWeek: Math.round(availableHoursPerWeek * 10) / 10,
+        skills,
+        responsibilities,
+        active: true,
+        mustChangePassword: true,
+      });
+
+      security.recordAudit({
+        actorType: 'human',
+        actorId: req.auth!.user.id,
+        actorName: req.auth!.user.name,
+        category: '权限变更',
+        entityType: 'Auth',
+        entityId: created.id,
+        action: '新增组织成员',
+        result: '成功',
+        detail: `${req.auth!.user.name} 新增成员 ${created.name}（${created.email}，部门 ${created.departmentId}，角色 ${created.roleId}）。`,
+      });
+      res.status(201).json({ user: created });
+    } catch (err) {
+      handleRouteError(err, res);
+    }
+  });
+
+  api.patch('/users/:id', security.requireAuth, security.requirePermission('org:manage'), (req, res) => {
+    try {
+      const target = db.getUsers().find((u) => u.id === req.params.id);
+      if (!target) {
+        res.status(404).json({ error: '未找到目标成员' });
+        return;
+      }
+
+      const nextName = req.body?.name !== undefined ? String(req.body.name).trim() : target.name;
+      const nextTitle = req.body?.title !== undefined ? String(req.body.title).trim() : target.title;
+      const nextDept = req.body?.departmentId !== undefined ? String(req.body.departmentId).trim() : target.departmentId;
+      const nextRoleId = req.body?.roleId !== undefined ? String(req.body.roleId).trim() : target.roleId;
+      const nextActive = req.body?.active !== undefined ? Boolean(req.body.active) : target.active;
+
+      if (!nextName || nextName.length > 40) {
+        res.status(400).json({ error: '成员姓名不能为空且不超过 40 字' });
+        return;
+      }
+      if (!nextTitle || nextTitle.length > 60) {
+        res.status(400).json({ error: '岗位头衔不能为空且不超过 60 字' });
+        return;
+      }
+      if (!db.getDepartments().some((d) => d.id === nextDept)) {
+        res.status(400).json({ error: '所选所属部门不存在' });
+        return;
+      }
+      const nextRoleObj = db.getRoles().find((r) => r.id === nextRoleId);
+      if (!nextRoleObj) {
+        res.status(400).json({ error: '所选 RBAC 角色不存在' });
+        return;
+      }
+
+      const allRoles = db.getRoles();
+      const targetRoleObj = allRoles.find((r) => r.id === target.roleId);
+      const isCurrentlyExec = targetRoleObj?.code === 'EXECUTIVE';
+      const willRemainActiveExec = nextRoleObj.code === 'EXECUTIVE' && nextActive;
+      if (isCurrentlyExec && !willRemainActiveExec) {
+        const otherActiveExecs = db
+          .getUsers()
+          .filter((u) => u.id !== target.id && u.active && allRoles.find((r) => r.id === u.roleId)?.code === 'EXECUTIVE');
+        if (otherActiveExecs.length === 0) {
+          res.status(400).json({ error: '系统至少须保留一名启用的企业高管/管理员，禁止停用或降权最后一名管理员' });
+          return;
+        }
+      }
+      if (target.id === req.auth!.user.id && !nextActive) {
+        res.status(400).json({ error: '不能停用当前正在登录的管理员账号' });
+        return;
+      }
+
+      const updated = db.updateUserOrg(target.id, {
+        name: nextName,
+        title: nextTitle,
+        departmentId: nextDept,
+        roleId: nextRoleId,
+        active: nextActive,
+      });
+      if (!updated) {
+        res.status(404).json({ error: '未找到目标成员' });
+        return;
+      }
+      if (!nextActive) {
+        security.revokeAllSessionsForUser(target.id);
+      }
+
+      security.recordAudit({
+        actorType: 'human',
+        actorId: req.auth!.user.id,
+        actorName: req.auth!.user.name,
+        category: '权限变更',
+        entityType: 'Auth',
+        entityId: updated.id,
+        action: '变更成员组织归属/角色/状态',
+        result: '成功',
+        detail: `${req.auth!.user.name} 更新成员 ${updated.name}：部门=${updated.departmentId}，角色=${nextRoleObj.name}，状态=${updated.active ? '启用' : '已停用'}。`,
+      });
+      res.json({ user: updated });
+    } catch (err) {
+      handleRouteError(err, res);
+    }
+  });
+
+  api.delete('/users/:id', security.requireAuth, security.requirePermission('org:manage'), (req, res) => {
+    try {
+      const target = db.getUsers().find((u) => u.id === req.params.id);
+      if (!target) {
+        res.status(404).json({ error: '未找到目标成员' });
+        return;
+      }
+      if (target.id === req.auth!.user.id) {
+        res.status(400).json({ error: '禁止删除当前登录账号' });
+        return;
+      }
+      const allRoles = db.getRoles();
+      if (allRoles.find((r) => r.id === target.roleId)?.code === 'EXECUTIVE') {
+        const otherActiveExecs = db
+          .getUsers()
+          .filter((u) => u.id !== target.id && u.active && allRoles.find((r) => r.id === u.roleId)?.code === 'EXECUTIVE');
+        if (otherActiveExecs.length === 0) {
+          res.status(400).json({ error: '禁止删除最后一名活跃企业管理员' });
+          return;
+        }
+      }
+
+      const hasWorkItems = db
+        .getWorkItems()
+        .some((w) => w.ownerId === target.id || (w.assigneeType === 'human' && w.assigneeId === target.id));
+      const hasProjects = db.getProjects().some((p) => p.ownerId === target.id);
+      if (hasWorkItems || hasProjects) {
+        res.status(409).json({
+          error: `成员「${target.name}」仍关联历史或进行中的任务/项目，为保障审计与责任追溯不可硬删除，请使用「停用账号」`,
+        });
+        return;
+      }
+
+      db.deleteUser(target.id);
+      security.recordAudit({
+        actorType: 'human',
+        actorId: req.auth!.user.id,
+        actorName: req.auth!.user.name,
+        category: '权限变更',
+        entityType: 'Auth',
+        entityId: target.id,
+        action: '删除组织成员',
+        result: '成功',
+        detail: `${req.auth!.user.name} 删除了无关联业务记录的成员「${target.name}」(${target.email})。`,
+      });
+      res.json({ ok: true, id: target.id });
+    } catch (err) {
+      handleRouteError(err, res);
+    }
+  });
+
+  // ---- Real Directory Incremental Sync Application (updates SQLite departments & users) ----
+  api.post('/directory-sync/apply', security.requireAuth, security.requirePermission('org:manage'), (req, res) => {
+    try {
+      const providerId = typeof req.body?.providerId === 'string' ? req.body.providerId.trim() : 'custom';
+      const providerName = typeof req.body?.providerName === 'string' ? req.body.providerName.trim() : '企业通讯录';
+      const rawChanges = Array.isArray(req.body?.changes) ? req.body.changes : [];
+      if (rawChanges.length === 0 || rawChanges.length > 50) {
+        res.status(400).json({ error: '请提供 1 ~ 50 条待应用的通讯录增量变更' });
+        return;
+      }
+
+      const org = db.getOrganization();
+      const allRoles = db.getRoles();
+      const memberRole = allRoles.find((r) => r.code === 'MEMBER') || allRoles[0];
+      const defaultPwd = process.env.DEMO_USER_PASSWORD || 'Haflow@2026';
+
+      const createdDepartments: string[] = [];
+      const createdUsers: string[] = [];
+      const movedUsers: string[] = [];
+      const deactivatedUsers: string[] = [];
+      const appliedIds: string[] = [];
+
+      const ensureDepartmentByName = (deptName: string, codeHint?: string): Department => {
+        const cleanName = deptName.trim() || '协同运营部';
+        const existing = db.getDepartments().find((d) => d.name === cleanName || d.id === cleanName);
+        if (existing) return existing;
+        const normalizedCode = (codeHint || cleanName)
+          .replace(/[^a-zA-Z0-9]/g, '')
+          .toUpperCase()
+          .slice(0, 10) || `SYNC${Date.now().toString().slice(-4)}`;
+        const uniqueCode = db.getDepartments().some((d) => d.code === normalizedCode)
+          ? `${normalizedCode.slice(0, 8)}${Date.now().toString().slice(-2)}`
+          : normalizedCode;
+        const created = db.upsertDepartment({
+          id: `dept-sync-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+          organizationId: org.id,
+          name: cleanName,
+          code: uniqueCode,
+          managerId: req.auth!.user.id,
+          description: `由 ${providerName} 通讯录增量同步自动创建`,
+          capacityHoursPerWeek: 120,
+        });
+        createdDepartments.push(created.name);
+        return created;
+      };
+
+      for (const item of rawChanges) {
+        const diffId = String(item?.id || '').trim();
+        const changeType = String(item?.changeType || '').trim();
+        const targetName = String(item?.targetName || '').trim();
+        const departmentName = String(item?.departmentName || '').trim();
+        const detail = String(item?.detail || '').trim();
+        if (!targetName) continue;
+
+        if (changeType === '新增部门') {
+          ensureDepartmentByName(targetName);
+          if (diffId) appliedIds.push(diffId);
+          continue;
+        }
+
+        if (changeType === '新增成员') {
+          const dept = ensureDepartmentByName(departmentName);
+          const cleanName = targetName.split(/[（(]/)[0].trim();
+          const emailMatch = detail.match(/([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/);
+          const email = (
+            typeof item?.email === 'string' && item.email.trim()
+              ? item.email.trim()
+              : emailMatch?.[1] || `${diffId.toLowerCase().replace(/[^a-z0-9]/g, '') || Date.now()}@xinghai.cn`
+          ).toLowerCase();
+          const title =
+            typeof item?.title === 'string' && item.title.trim()
+              ? item.title.trim()
+              : targetName.match(/[（(]([^）)]+)[）)]/)?.[1] || '协同专员';
+          const existingUser = db
+            .getUsers()
+            .find((u) => u.email.toLowerCase() === email || u.name === cleanName);
+          if (!existingUser) {
+            const u = db.createUser({
+              id: `usr-sync-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+              name: cleanName,
+              email,
+              passwordHash: hashPasswordWithSalt(defaultPwd),
+              title,
+              departmentId: dept.id,
+              roleId: memberRole.id,
+              initials: cleanName.slice(0, 1),
+              avatarColor: AVATAR_PALETTE[db.getUsers().length % AVATAR_PALETTE.length],
+              weeklyCapacityPoints: 14,
+              availableHoursPerWeek: 36,
+              skills: ['跨系统协同'],
+              responsibilities: [`来自 ${providerName} 增量同步入职`],
+              active: true,
+              mustChangePassword: true,
+            });
+            createdUsers.push(u.name);
+          } else {
+            db.updateUserOrg(existingUser.id, { departmentId: dept.id, title, active: true });
+          }
+          if (diffId) appliedIds.push(diffId);
+          continue;
+        }
+
+        if (changeType === '部门调动') {
+          const cleanName = targetName.split(/[（(]/)[0].trim();
+          const targetDeptName = departmentName.includes('→')
+            ? departmentName.split('→').pop()!.trim()
+            : departmentName;
+          const dept = ensureDepartmentByName(targetDeptName);
+          const existingUser = db.getUsers().find((u) => u.name === cleanName || u.id === targetName);
+          if (existingUser) {
+            db.updateUserOrg(existingUser.id, { departmentId: dept.id });
+            movedUsers.push(`${existingUser.name}→${dept.name}`);
+          }
+          if (diffId) appliedIds.push(diffId);
+          continue;
+        }
+
+        if (changeType === '离职待停用') {
+          const cleanName = targetName.split(/[（(]/)[0].trim();
+          const existingUser = db.getUsers().find((u) => u.name === cleanName || u.id === targetName);
+          if (existingUser && existingUser.id !== req.auth!.user.id) {
+            const isExec = allRoles.find((r) => r.id === existingUser.roleId)?.code === 'EXECUTIVE';
+            const otherExecs = db
+              .getUsers()
+              .filter((u) => u.id !== existingUser.id && u.active && allRoles.find((r) => r.id === u.roleId)?.code === 'EXECUTIVE');
+            if (!isExec || otherExecs.length > 0) {
+              db.updateUserOrg(existingUser.id, { active: false });
+              security.revokeAllSessionsForUser(existingUser.id);
+              deactivatedUsers.push(existingUser.name);
+            }
+          }
+          if (diffId) appliedIds.push(diffId);
+        }
+      }
+
+      // Persist applied diff IDs in directory_sso extension config
+      const prevExt = (db.getExtensionConfig('directory_sso')?.config || {}) as Record<string, unknown>;
+      const prevApplied = Array.isArray(prevExt.appliedDiffIds)
+        ? prevExt.appliedDiffIds.map((x) => String(x))
+        : [];
+      const mergedApplied = Array.from(new Set([...prevApplied, ...appliedIds]));
+      db.upsertExtensionConfig(
+        'directory_sso',
+        {
+          ...prevExt,
+          appliedDiffIds: mergedApplied,
+          lastAppliedProvider: providerId,
+          lastAppliedAt: nowTimestamp(),
+        },
+        req.auth!.user.id
+      );
+
+      security.recordAudit({
+        actorType: 'human',
+        actorId: req.auth!.user.id,
+        actorName: req.auth!.user.name,
+        category: '权限变更',
+        entityType: 'System',
+        entityId: `directory_sync:${providerId}`,
+        action: '通讯录增量同步落库组织架构',
+        result: '成功',
+        detail: `${req.auth!.user.name} 应用了 ${providerName} 通讯录增量：新增部门 ${createdDepartments.length} 个、新增成员 ${createdUsers.length} 人、调动 ${movedUsers.length} 人、停用 ${deactivatedUsers.length} 人。`,
+      });
+
+      res.json({
+        ok: true,
+        providerId,
+        createdDepartments,
+        createdUsers,
+        movedUsers,
+        deactivatedUsers,
+        appliedIds: mergedApplied,
+      });
     } catch (err) {
       handleRouteError(err, res);
     }

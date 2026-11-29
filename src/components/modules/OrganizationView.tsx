@@ -74,6 +74,12 @@ export function OrganizationView() {
     assignUserRole,
     updateStrategicGoals,
     updateUserProfile,
+    createDepartment,
+    updateDepartment,
+    deleteDepartment,
+    createUser,
+    updateUserOrg,
+    deleteUser,
     verifyAuditIntegrity,
     showToast,
     fetchProjectEligibleMembers,
@@ -119,6 +125,103 @@ export function OrganizationView() {
   const [profileRespText, setProfileRespText] = useState('');
   const [profileWeeklyPoints, setProfileWeeklyPoints] = useState(10);
   const [profileAvailableHours, setProfileAvailableHours] = useState(36);
+
+  // Department CRUD form state
+  const [deptFormOpen, setDeptFormOpen] = useState(false);
+  const [editingDeptId, setEditingDeptId] = useState<string | null>(null);
+  const [deptName, setDeptName] = useState('');
+  const [deptCode, setDeptCode] = useState('');
+  const [deptManagerId, setDeptManagerId] = useState('');
+  const [deptDesc, setDeptDesc] = useState('');
+  const [deptCapacity, setDeptCapacity] = useState(160);
+
+  // New Member inline form state
+  const [newUserOpen, setNewUserOpen] = useState(false);
+  const [newUserName, setNewUserName] = useState('');
+  const [newUserEmail, setNewUserEmail] = useState('');
+  const [newUserTitle, setNewUserTitle] = useState('');
+  const [newUserDeptId, setNewUserDeptId] = useState(departments[0]?.id || '');
+  const [newUserRoleId, setNewUserRoleId] = useState(roles.find((r) => r.code === 'MEMBER')?.id || roles[0]?.id || 'role-member');
+  const [newUserSkills, setNewUserSkills] = useState('');
+  const [newUserHours, setNewUserHours] = useState(36);
+  const [newUserPassword, setNewUserPassword] = useState('');
+
+  const openCreateDeptForm = () => {
+    setEditingDeptId(null);
+    setDeptName('');
+    setDeptCode('');
+    setDeptManagerId(currentUserId || users[0]?.id || '');
+    setDeptDesc('');
+    setDeptCapacity(160);
+    setDeptFormOpen(true);
+  };
+
+  const openEditDeptForm = (d: (typeof departments)[number]) => {
+    setEditingDeptId(d.id);
+    setDeptName(d.name);
+    setDeptCode(d.code);
+    setDeptManagerId(d.managerId || '');
+    setDeptDesc(d.description || '');
+    setDeptCapacity(d.capacityHoursPerWeek || 160);
+    setDeptFormOpen(true);
+  };
+
+  const handleSubmitDept = async () => {
+    if (!deptName.trim() || !deptCode.trim()) {
+      showToast('请填写部门名称与部门编码（如 AI_OPS）', 'warning');
+      return;
+    }
+    if (editingDeptId) {
+      const updated = await updateDepartment(editingDeptId, {
+        name: deptName.trim(),
+        code: deptCode.trim().toUpperCase(),
+        managerId: deptManagerId || undefined,
+        description: deptDesc.trim(),
+        capacityHoursPerWeek: deptCapacity,
+      });
+      if (updated) {
+        setDeptFormOpen(false);
+        setEditingDeptId(null);
+      }
+    } else {
+      const created = await createDepartment({
+        name: deptName.trim(),
+        code: deptCode.trim().toUpperCase(),
+        managerId: deptManagerId || undefined,
+        description: deptDesc.trim(),
+        capacityHoursPerWeek: deptCapacity,
+      });
+      if (created) {
+        setDeptFormOpen(false);
+      }
+    }
+  };
+
+  const handleSubmitNewUser = async () => {
+    if (!newUserName.trim() || !newUserEmail.trim() || !newUserTitle.trim()) {
+      showToast('请完整填写成员姓名、企业邮箱与岗位头衔', 'warning');
+      return;
+    }
+    const created = await createUser({
+      name: newUserName.trim(),
+      email: newUserEmail.trim(),
+      title: newUserTitle.trim(),
+      departmentId: newUserDeptId || departments[0]?.id || '',
+      roleId: newUserRoleId || 'role-member',
+      availableHoursPerWeek: newUserHours,
+      weeklyCapacityPoints: Math.max(4, Math.round(newUserHours / 3)),
+      skills: newUserSkills.split(/[,，、\s]+/).map((s) => s.trim()).filter(Boolean),
+      initialPassword: newUserPassword.trim() || undefined,
+    });
+    if (created) {
+      setNewUserOpen(false);
+      setNewUserName('');
+      setNewUserEmail('');
+      setNewUserTitle('');
+      setNewUserSkills('');
+      setNewUserPassword('');
+    }
+  };
 
   const canEditUserProfile = (target: User) => {
     if (canManageOrg || currentRole?.dataScope === 'enterprise' || currentRole?.code === 'EXECUTIVE') return true;
@@ -515,36 +618,213 @@ export function OrganizationView() {
                     <span className="tabular-nums text-slate-500">{d.code}</span>
                   </div>
                   <p className="text-slate-600">{d.description}</p>
-                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-slate-500">
+                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-slate-500 gap-2">
                     <span>负责人：{mgr?.name || d.managerId}</span>
-                    <span className="tabular-nums">{members.length} 人 · {d.capacityHoursPerWeek}h/周</span>
+                    <div className="flex items-center gap-2">
+                      <span className="tabular-nums">{members.length} 人 · {d.capacityHoursPerWeek}h/周</span>
+                      {canManageOrg && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openEditDeptForm(d)}
+                            title="编辑部门"
+                            className="p-1 text-slate-500 hover:text-blue-700"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void deleteDepartment(d.id)}
+                            title="删除空部门"
+                            className="p-1 text-slate-500 hover:text-red-600"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
                 </div>
               );
             })}
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-lg p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-              <h2 className="text-base font-semibold text-slate-900 flex items-center gap-1.5 tabular-nums">
-                <Users className="w-4 h-4 text-blue-700" />
-                <span>成员技能图谱与角色分配 ({users.length})</span>
-              </h2>
-              {canManageOrg && (
-                <span className="text-[13px] text-slate-500">管理员可直接调整成员的 RBAC 角色（服务端实时生效并记审计）</span>
+          {canManageOrg && (
+            <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-sm font-semibold text-slate-900">
+                  组织部门维护（共 {departments.length} 个部门，变更实时写入 SQLite）
+                </div>
+                <button
+                  type="button"
+                  onClick={() => (deptFormOpen ? setDeptFormOpen(false) : openCreateDeptForm())}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{deptFormOpen ? '收起部门表单' : '新增部门'}</span>
+                </button>
+              </div>
+              {deptFormOpen && (
+                <div className="grid grid-cols-1 md:grid-cols-6 gap-2.5 pt-2 border-t border-slate-100 text-[13px]">
+                  <input
+                    value={deptName}
+                    onChange={(e) => setDeptName(e.target.value)}
+                    placeholder="部门名称 *"
+                    className="md:col-span-2 px-2.5 py-1.5 border border-slate-300 rounded-md bg-white"
+                  />
+                  <input
+                    value={deptCode}
+                    onChange={(e) => setDeptCode(e.target.value.toUpperCase())}
+                    placeholder="编码 (如 AI_LAB) *"
+                    className="px-2.5 py-1.5 border border-slate-300 rounded-md bg-white font-mono"
+                  />
+                  <select
+                    value={deptManagerId}
+                    onChange={(e) => setDeptManagerId(e.target.value)}
+                    className="px-2.5 py-1.5 border border-slate-300 rounded-md bg-white"
+                  >
+                    <option value="">-- 部门负责人 --</option>
+                    {users.map((u) => (
+                      <option key={u.id} value={u.id}>{u.name}</option>
+                    ))}
+                  </select>
+                  <input
+                    type="number"
+                    min={10}
+                    max={5000}
+                    value={deptCapacity}
+                    onChange={(e) => setDeptCapacity(Number(e.target.value) || 160)}
+                    placeholder="周容量(h)"
+                    className="px-2.5 py-1.5 border border-slate-300 rounded-md bg-white tabular-nums"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleSubmitDept()}
+                    className="inline-flex items-center justify-center gap-1 px-3 py-1.5 font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{editingDeptId ? '保存修改' : '确认创建'}</span>
+                  </button>
+                  <input
+                    value={deptDesc}
+                    onChange={(e) => setDeptDesc(e.target.value)}
+                    placeholder="部门职责描述（选填）"
+                    className="md:col-span-6 px-2.5 py-1.5 border border-slate-300 rounded-md bg-white"
+                  />
+                </div>
               )}
             </div>
+          )}
+
+          <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-semibold text-slate-900 flex items-center gap-1.5 tabular-nums">
+                <Users className="w-4 h-4 text-blue-700" />
+                <span>成员技能图谱与组织归属维护 ({users.length})</span>
+              </h2>
+              {canManageOrg && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!newUserDeptId && departments[0]?.id) setNewUserDeptId(departments[0].id);
+                    setNewUserOpen((v) => !v);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>{newUserOpen ? '收起新增成员' : '新增组织成员'}</span>
+                </button>
+              )}
+            </div>
+
+            {newUserOpen && canManageOrg && (
+              <div className="bg-blue-50/40 border border-blue-200 rounded-lg p-4 space-y-2.5 text-[13px]">
+                <div className="font-semibold text-slate-900">新增企业成员并自动生成安全哈希凭据</div>
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5">
+                  <input
+                    value={newUserName}
+                    onChange={(e) => setNewUserName(e.target.value)}
+                    placeholder="姓名 *"
+                    className="px-2.5 py-1.5 border border-slate-300 rounded-md bg-white"
+                  />
+                  <input
+                    value={newUserEmail}
+                    onChange={(e) => setNewUserEmail(e.target.value)}
+                    placeholder="企业邮箱 (如 li.x@xinghai.cn) *"
+                    className="px-2.5 py-1.5 border border-slate-300 rounded-md bg-white"
+                  />
+                  <input
+                    value={newUserTitle}
+                    onChange={(e) => setNewUserTitle(e.target.value)}
+                    placeholder="岗位头衔 *"
+                    className="px-2.5 py-1.5 border border-slate-300 rounded-md bg-white"
+                  />
+                  <select
+                    value={newUserDeptId || departments[0]?.id || ''}
+                    onChange={(e) => setNewUserDeptId(e.target.value)}
+                    className="px-2.5 py-1.5 border border-slate-300 rounded-md bg-white"
+                  >
+                    {departments.map((d) => (
+                      <option key={d.id} value={d.id}>{d.name}</option>
+                    ))}
+                  </select>
+                  <select
+                    value={newUserRoleId}
+                    onChange={(e) => setNewUserRoleId(e.target.value)}
+                    className="px-2.5 py-1.5 border border-slate-300 rounded-md bg-white"
+                  >
+                    {roles.map((r) => (
+                      <option key={r.id} value={r.id}>{r.name} ({r.code})</option>
+                    ))}
+                  </select>
+                  <input
+                    value={newUserSkills}
+                    onChange={(e) => setNewUserSkills(e.target.value)}
+                    placeholder="技能标签（顿号/逗号分隔）"
+                    className="px-2.5 py-1.5 border border-slate-300 rounded-md bg-white"
+                  />
+                  <input
+                    type="number"
+                    min={1}
+                    max={80}
+                    value={newUserHours}
+                    onChange={(e) => setNewUserHours(Number(e.target.value) || 36)}
+                    placeholder="周可用工时(h)"
+                    className="px-2.5 py-1.5 border border-slate-300 rounded-md bg-white tabular-nums"
+                  />
+                  <input
+                    type="password"
+                    value={newUserPassword}
+                    onChange={(e) => setNewUserPassword(e.target.value)}
+                    placeholder="初始密码（留空采用默认≥8位）"
+                    className="px-2.5 py-1.5 border border-slate-300 rounded-md bg-white"
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={busyAction === 'user:create'}
+                    onClick={() => void handleSubmitNewUser()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 rounded-md"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{busyAction === 'user:create' ? '创建中...' : '保存新成员'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="overflow-x-auto">
               <table className="w-full text-[13px] text-left">
                 <thead className="text-slate-600 border-b border-slate-200">
                   <tr>
                     <th className="py-2.5">成员 / 岗位</th>
-                    <th className="py-2.5">部门 / 角色</th>
+                    <th className="py-2.5">所属部门 / 角色</th>
                     <th className="py-2.5">专业技能标签</th>
                     <th className="py-2.5 text-right">周容量 / 工时</th>
                     <th className="py-2.5 text-right">按期率</th>
                     <th className="py-2.5 text-right">当前负载</th>
-                    <th className="py-2.5 text-right">能力维护</th>
+                    <th className="py-2.5 text-right">组织与能力维护</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -557,30 +837,52 @@ export function OrganizationView() {
                       <tr
                         key={u.id}
                         onClick={() => navigate('workitems', { filterOwnerId: u.id })}
-                        className="hover:bg-slate-50 cursor-pointer"
+                        className={`hover:bg-slate-50 cursor-pointer ${!u.active ? 'opacity-60 bg-slate-50/70' : ''}`}
                       >
                         <td className="py-2.5">
-                          <div className="font-semibold text-slate-900">{u.name}</div>
-                          <div className="text-[13px] text-slate-500">{u.title}</div>
+                          <div className="font-semibold text-slate-900 flex items-center gap-1.5">
+                            <span>{u.name}</span>
+                            {!u.active && (
+                              <span className="text-[11px] font-medium text-red-700 bg-red-50 border border-red-200 px-1.5 py-0.5 rounded">
+                                已停用
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[12px] text-slate-500">{u.title} · {u.email}</div>
                         </td>
                         <td className="py-2.5" onClick={(e) => e.stopPropagation()}>
-                          <div className="text-slate-800">{dept?.name}</div>
                           {canManageOrg ? (
-                            <select
-                              aria-label={`修改 ${u.name} 的角色`}
-                              value={u.roleId}
-                              disabled={busyAction === `rbac:assign-user:${u.id}`}
-                              onChange={(e) => void assignUserRole(u.id, e.target.value)}
-                              className="mt-1 text-[13px] text-blue-700 font-medium bg-white border border-slate-300 rounded-md px-2 py-1 focus:border-blue-700 focus:outline-none"
-                            >
-                              {roles.map((r) => (
-                                <option key={r.id} value={r.id}>
-                                  {r.name} ({r.code})
-                                </option>
-                              ))}
-                            </select>
+                            <div className="flex flex-col gap-1">
+                              <select
+                                aria-label={`调整 ${u.name} 所属部门`}
+                                value={u.departmentId}
+                                disabled={busyAction === `user:org:${u.id}`}
+                                onChange={(e) => void updateUserOrg(u.id, { departmentId: e.target.value })}
+                                className="text-[12px] text-slate-800 bg-white border border-slate-300 rounded px-2 py-1"
+                              >
+                                {departments.map((d) => (
+                                  <option key={d.id} value={d.id}>{d.name}</option>
+                                ))}
+                              </select>
+                              <select
+                                aria-label={`修改 ${u.name} 的角色`}
+                                value={u.roleId}
+                                disabled={busyAction === `rbac:assign-user:${u.id}`}
+                                onChange={(e) => void assignUserRole(u.id, e.target.value)}
+                                className="text-[12px] text-blue-700 font-medium bg-white border border-slate-300 rounded px-2 py-1"
+                              >
+                                {roles.map((r) => (
+                                  <option key={r.id} value={r.id}>
+                                    {r.name} ({r.code})
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
                           ) : (
-                            <div className="text-[13px] text-blue-700 font-medium">{role?.name}</div>
+                            <>
+                              <div className="text-slate-800">{dept?.name}</div>
+                              <div className="text-[13px] text-blue-700 font-medium">{role?.name}</div>
+                            </>
                           )}
                         </td>
                         <td className="py-2.5 text-slate-600 max-w-sm">
@@ -598,17 +900,44 @@ export function OrganizationView() {
                           </span>
                         </td>
                         <td className="py-2.5 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                          {editable ? (
-                            <button
-                              type="button"
-                              onClick={() => openEditProfileModal(u)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded transition-colors"
-                            >
-                              <Pencil className="w-3 h-3" /> 技能/工时
-                            </button>
-                          ) : (
-                            <span className="text-[12px] text-slate-400">只读</span>
-                          )}
+                          <div className="inline-flex items-center gap-1.5">
+                            {editable ? (
+                              <button
+                                type="button"
+                                onClick={() => openEditProfileModal(u)}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[12px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded transition-colors"
+                              >
+                                <Pencil className="w-3 h-3" /> 技能/工时
+                              </button>
+                            ) : (
+                              <span className="text-[12px] text-slate-400">只读</span>
+                            )}
+                            {canManageOrg && u.id !== currentUserId && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={busyAction === `user:org:${u.id}`}
+                                  onClick={() => void updateUserOrg(u.id, { active: !u.active })}
+                                  className={`px-2 py-1 text-[12px] font-medium rounded border transition-colors ${
+                                    u.active
+                                      ? 'text-amber-700 bg-amber-50 border-amber-200 hover:bg-amber-100'
+                                      : 'text-emerald-700 bg-emerald-50 border-emerald-200 hover:bg-emerald-100'
+                                  }`}
+                                >
+                                  {u.active ? '停用' : '启用'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busyAction === `user:delete:${u.id}`}
+                                  onClick={() => void deleteUser(u.id)}
+                                  title="删除无关联业务的成员"
+                                  className="p-1 text-slate-400 hover:text-red-600"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );

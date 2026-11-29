@@ -9,15 +9,21 @@ import {
   Plus,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Trash2,
   UserCheck,
   Users,
   Wrench,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { DynamicPlanDraft, useAppStore } from '../../store/useAppStore';
 import { AssigneeRecommendationResult } from '../../types/domain';
+import {
+  applyActiveRulesToDagPlan,
+  isRuleRelevantToScope,
+  matchActiveAgentRules,
+} from '../../utils/agentRulesMatcher';
 import {
   buildStandardManualDagPlan,
   createManualDagNode,
@@ -30,6 +36,7 @@ import { AgentRulesLearningPanel } from './AgentRulesLearningPanel';
 export function AgentsView() {
   const {
     agents,
+    agentDistilledRules,
     workItems,
     executions,
     users,
@@ -50,6 +57,7 @@ export function AgentsView() {
     retryExecution,
     humanTakeoverExecution,
     navigate,
+    showToast,
   } = useAppStore();
   const canApproveHighRisk = permissions.includes('agent:execute_high_risk');
 
@@ -79,15 +87,55 @@ export function AgentsView() {
   const activeExec = executions.find((e) => e.id === selectedExecId) || executions[0];
   const selectedWorkItem = workItems.find((w) => w.id === selectedWorkItemId);
 
+  const activeSchedulerRuleCount = useMemo(
+    () =>
+      agentDistilledRules.filter((r) => r.status === '已发布生效' && isRuleRelevantToScope(r, 'scheduler')).length,
+    [agentDistilledRules]
+  );
+
+  const matchedSchedulerRules = useMemo(() => {
+    if (!selectedWorkItem) return [];
+    const combinedText = [
+      selectedWorkItem.title,
+      selectedWorkItem.objective,
+      selectedWorkItem.acceptanceCriteria,
+      selectedWorkItem.sourceSystem,
+    ].join('\n');
+    return matchActiveAgentRules(agentDistilledRules, {
+      scope: 'scheduler',
+      text: combinedText,
+      priority: selectedWorkItem.priority,
+      status: selectedWorkItem.status,
+    });
+  }, [agentDistilledRules, selectedWorkItem]);
+
   const handleGeneratePlan = async () => {
     if (!selectedWorkItemId) return;
     const plan = await generateDynamicPlanForWorkItem(selectedWorkItemId);
-    if (plan) setPlanPreview(plan);
+    if (plan) {
+      const { plan: guardedPlan, appliedRuleIds } = applyActiveRulesToDagPlan(plan, matchedSchedulerRules);
+      setPlanPreview(guardedPlan);
+      if (appliedRuleIds.length > 0) {
+        showToast(`已自动向 AI DAG 计划挂载生效护栏规则：${appliedRuleIds.join('、')}`, 'info');
+      }
+    }
   };
 
   const handleBuildManualDag = () => {
     if (!selectedWorkItem) return;
-    setPlanPreview(buildStandardManualDagPlan(selectedWorkItem, selectedAgentId));
+    const basePlan = buildStandardManualDagPlan(selectedWorkItem, selectedAgentId);
+    const { plan: guardedPlan, appliedRuleIds } = applyActiveRulesToDagPlan(basePlan, matchedSchedulerRules);
+    setPlanPreview(guardedPlan);
+    if (appliedRuleIds.length > 0) {
+      showToast(`已基于命中规则 ${appliedRuleIds.join('、')} 为白名单 DAG 自动注入高风险审批护栏`, 'info');
+    }
+  };
+
+  const handleApplyRulesToCurrentPlan = () => {
+    if (!planPreview || matchedSchedulerRules.length === 0) return;
+    const { plan: guardedPlan, appliedRuleIds } = applyActiveRulesToDagPlan(planPreview, matchedSchedulerRules);
+    setPlanPreview(guardedPlan);
+    showToast(`已将 ${appliedRuleIds.join('、')} 规则约束应用至当前 DAG 草案`, 'success');
   };
 
   const handleMatchAssignee = async () => {
@@ -319,6 +367,65 @@ export function AgentsView() {
               <span>{busyAction?.startsWith('plan:') ? 'AI 拆解中...' : 'AI 动态 DAG 拆解'}</span>
             </button>
           </div>
+        </div>
+
+        {/* Active Distilled Scheduler Guardrail Rules Banner */}
+        <div className="border border-slate-200 rounded-md bg-slate-50/80 p-3 space-y-2 text-[13px]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-semibold text-slate-800">
+              <ShieldCheck className="w-4 h-4 text-blue-700 shrink-0" />
+              <span>
+                已生效调度护栏规则（生效 {activeSchedulerRuleCount} 条 · 命中当前任务{' '}
+                {matchedSchedulerRules.length} 条）
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              {planPreview && matchedSchedulerRules.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleApplyRulesToCurrentPlan}
+                  className="px-2.5 py-1 text-[12px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded"
+                >
+                  重算并应用护栏至当前草案
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setAgentTab('rules')}
+                className="text-[12px] font-medium text-blue-700 hover:underline"
+              >
+                管理/启停规则库 →
+              </button>
+            </div>
+          </div>
+          {matchedSchedulerRules.length > 0 ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+              {matchedSchedulerRules.map((m) => (
+                <div
+                  key={m.rule.id}
+                  className="bg-white border border-blue-200/80 rounded-md px-3 py-2 space-y-1"
+                >
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono text-[12px] font-semibold text-blue-800">{m.rule.id}</span>
+                    <span className="font-semibold text-slate-900">{m.rule.title}</span>
+                    <span className="text-[11px] bg-blue-50 text-blue-700 px-1.5 py-0.5 rounded">
+                      命中：{m.matchedKeywords.join(' / ')}
+                    </span>
+                    {m.requiresApprovalGuard && (
+                      <span className="text-[11px] bg-amber-50 text-amber-800 border border-amber-200 px-1.5 py-0.5 rounded font-medium">
+                        自动插卡高风险审批
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[12px] text-slate-600">{m.rule.action}</div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="text-[12px] text-slate-500">
+              当前任务未命中已发布的调度专项拦截规则；若需对当前业务场景加严审批或选人约束，可在「经验规则沉淀与自学习」页审核发布对应规则。
+            </div>
+          )}
         </div>
 
         {/* Smart Assignee Match Panel */}
