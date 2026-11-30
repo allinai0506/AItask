@@ -45,11 +45,16 @@ export async function startHAFlowServer() {
   // 3. Automated background risk monitor cycle every 5 minutes (unreferenced for clean shutdown)
   const riskTimer = setInterval(() => {
     if (shuttingDown) return;
-    try {
-      riskMonitor.scanAndFollowUp({ autoRemind: true });
-    } catch (err) {
-      console.error('[HAFlow][RiskMonitor] 后台风险巡检异常（已隔离，不影响主服务）:', err);
-    }
+    void riskMonitor
+      .scanAndFollowUp({ autoRemind: true })
+      .then(() => {
+        if (!shuttingDown) {
+          db.checkpointWal();
+        }
+      })
+      .catch((err) => {
+        console.error('[HAFlow][RiskMonitor] 后台风险巡检异常（已隔离，不影响主服务）:', err);
+      });
   }, 5 * 60 * 1000);
   riskTimer.unref();
 

@@ -858,6 +858,7 @@ export function deployEnterpriseDemoPack(
     for (const disc of bundle.discoveries) db.upsertDiscovery(disc);
 
     db.db.exec('COMMIT');
+    db.checkpointWal();
 
     return {
       ok: true,

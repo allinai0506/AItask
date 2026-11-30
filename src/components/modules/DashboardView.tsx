@@ -22,6 +22,20 @@ import {
   Users,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Area,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  ComposedChart,
+  Line,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import { apiRequest, isSessionUnauthorizedError } from '../../services/apiClient';
 import { DemoPackId, useAppStore } from '../../store/useAppStore';
 import {
@@ -29,6 +43,7 @@ import {
   DashboardDataProvenance,
   Department,
   MetricFormulaTransparency,
+  Project,
   WorkItem,
 } from '../../types/domain';
 import {
@@ -403,12 +418,1146 @@ function FormulaAuditPanel({ formulas }: { formulas: MetricFormulaTransparency[]
   );
 }
 
+interface SolarGenerationPoint {
+  month: string;
+  expectedMwh: number;
+  actualOrForecastMwh: number;
+  prPercent: number;
+}
+
+interface SolarMilestoneItem {
+  id: string;
+  stage: string;
+  plannedPct: number;
+  actualPct: number;
+  statusLabel: '已完成' | '推进中' | '待验收' | '阻塞预警' | '计划中';
+  dueNote: string;
+  linkedWorkItemId?: string;
+}
+
+interface SolarProjectInsightConfig {
+  shortTitle: string;
+  capacityLabel: string;
+  annualOutputLabel: string;
+  targetMetricLabel: string;
+  targetPr: number;
+  generationChartTitle: string;
+  generationChartSubtitle: string;
+  milestoneChartTitle: string;
+  milestoneChartSubtitle: string;
+  insightSummary: string;
+  generationSeries: SolarGenerationPoint[];
+  milestones: SolarMilestoneItem[];
+}
+
+const SOLAR_PROJECT_INSIGHTS: Record<string, SolarProjectInsightConfig> = {
+  'PRJ-PACK-01': {
+    shortTitle: '宁夏 100MW 集中式并网',
+    capacityLabel: '100 MW 集中式',
+    annualOutputLabel: '16,820 万 kWh / 年',
+    targetMetricLabel: '目标 PR 84.0%',
+    targetPr: 84.0,
+    generationChartTitle: '宁夏 100MW 预期月度发电量与 PR 能效曲线',
+    generationChartSubtitle: '结合西北辐照资源与 110kV 升压站并网窗口，跟踪预期发电量（万 kWh）与系统综合 PR（%）',
+    milestoneChartTitle: '并网工程关键里程碑进度（联动实时任务状态）',
+    milestoneChartSubtitle: '计划进度 vs 当前进度，实时映射 SQLite 任务闭环状态',
+    insightSummary:
+      '110kV 升压站倒送电与 480 点 SCADA 联调已提前 1 天闭环；当前关键路径聚焦 AGC/AVC 涉网试验备案，全容量并网后首年预计贡献绿电 1.68 亿 kWh。',
+    generationSeries: [
+      { month: '1月', expectedMwh: 960, actualOrForecastMwh: 985, prPercent: 85.1 },
+      { month: '2月', expectedMwh: 1080, actualOrForecastMwh: 1105, prPercent: 84.8 },
+      { month: '3月', expectedMwh: 1420, actualOrForecastMwh: 1455, prPercent: 84.6 },
+      { month: '4月', expectedMwh: 1640, actualOrForecastMwh: 1660, prPercent: 84.3 },
+      { month: '5月', expectedMwh: 1860, actualOrForecastMwh: 1890, prPercent: 83.9 },
+      { month: '6月', expectedMwh: 1920, actualOrForecastMwh: 1935, prPercent: 83.4 },
+      { month: '7月', expectedMwh: 1890, actualOrForecastMwh: 1910, prPercent: 83.2 },
+      { month: '8月', expectedMwh: 1740, actualOrForecastMwh: 1765, prPercent: 83.6 },
+      { month: '9月', expectedMwh: 1460, actualOrForecastMwh: 1480, prPercent: 84.2 },
+      { month: '10月', expectedMwh: 1210, actualOrForecastMwh: 1235, prPercent: 84.7 },
+      { month: '11月', expectedMwh: 920, actualOrForecastMwh: 940, prPercent: 85.0 },
+      { month: '12月', expectedMwh: 820, actualOrForecastMwh: 840, prPercent: 85.3 },
+    ],
+    milestones: [
+      { id: 'ms-nx-1', stage: '土地与接入批复', plannedPct: 100, actualPct: 100, statusLabel: '已完成', dueNote: '已获国网批复' },
+      { id: 'ms-nx-2', stage: 'N型组件与支架安装', plannedPct: 100, actualPct: 100, statusLabel: '已完成', dueNote: '100MW 全部吊装完毕' },
+      {
+        id: 'ms-nx-3',
+        stage: '升压站倒送电&SCADA',
+        plannedPct: 100,
+        actualPct: 100,
+        statusLabel: '已完成',
+        dueNote: '联动任务 WI-PACK-01',
+        linkedWorkItemId: 'WI-PACK-01',
+      },
+      { id: 'ms-nx-4', stage: 'AGC/AVC涉网备案', plannedPct: 85, actualPct: 72, statusLabel: '推进中', dueNote: '调度测试排期中' },
+      { id: 'ms-nx-5', stage: '全容量并网移交', plannedPct: 50, actualPct: 40, statusLabel: '计划中', dueNote: '预计本月底投运' },
+    ],
+  },
+  'PRJ-PACK-02': {
+    shortTitle: 'N 型组件采购与 EPC 对账',
+    capacityLabel: '42 MW N 型集采',
+    annualOutputLabel: '5,040 万 kWh 等效装机',
+    targetMetricLabel: '对账自动化 78.5%',
+    targetPr: 83.0,
+    generationChartTitle: 'N 型 TOPCon 集采装机等效发电与 PR 增益趋势',
+    generationChartSubtitle: '对比 N 型 580W+ 双面组件与常规组件月度等效发电（万 kWh）及实测系统 PR（%）',
+    milestoneChartTitle: '组件集采与 EPC 业财对账里程碑（联动实时任务状态）',
+    milestoneChartSubtitle: '覆盖 SAP 集采订单、EL 隐裂抽检、用友 EPC 核销与无追索融资提款',
+    insightSummary:
+      '42MW N 型组件价差与 6 家 EPC 承包商 11 月结算差异（¥186.4 万）已平账待总裁终审；SAP-用友自动对账闭环上线后预计缩短核销周期 45%。',
+    generationSeries: [
+      { month: '1月', expectedMwh: 295, actualOrForecastMwh: 308, prPercent: 83.5 },
+      { month: '2月', expectedMwh: 330, actualOrForecastMwh: 344, prPercent: 83.4 },
+      { month: '3月', expectedMwh: 430, actualOrForecastMwh: 448, prPercent: 83.8 },
+      { month: '4月', expectedMwh: 490, actualOrForecastMwh: 512, prPercent: 83.6 },
+      { month: '5月', expectedMwh: 550, actualOrForecastMwh: 576, prPercent: 83.2 },
+      { month: '6月', expectedMwh: 540, actualOrForecastMwh: 562, prPercent: 82.9 },
+      { month: '7月', expectedMwh: 565, actualOrForecastMwh: 590, prPercent: 82.8 },
+      { month: '8月', expectedMwh: 535, actualOrForecastMwh: 558, prPercent: 83.1 },
+      { month: '9月', expectedMwh: 445, actualOrForecastMwh: 465, prPercent: 83.5 },
+      { month: '10月', expectedMwh: 375, actualOrForecastMwh: 392, prPercent: 83.7 },
+      { month: '11月', expectedMwh: 290, actualOrForecastMwh: 304, prPercent: 83.9 },
+      { month: '12月', expectedMwh: 260, actualOrForecastMwh: 274, prPercent: 84.0 },
+    ],
+    milestones: [
+      { id: 'ms-epc-1', stage: 'N型组件框架集采', plannedPct: 100, actualPct: 100, statusLabel: '已完成', dueNote: '580W+ 锁价协议生效' },
+      { id: 'ms-epc-2', stage: '批次到货与EL抽检', plannedPct: 100, actualPct: 92, statusLabel: '推进中', dueNote: '末批 EL 隐裂复检中' },
+      {
+        id: 'ms-epc-3',
+        stage: 'SAP-用友自动对账',
+        plannedPct: 80,
+        actualPct: 68,
+        statusLabel: '推进中',
+        dueNote: '联动任务 WI-PACK-02',
+        linkedWorkItemId: 'WI-PACK-02',
+      },
+      {
+        id: 'ms-epc-4',
+        stage: '6家EPC结算终审',
+        plannedPct: 95,
+        actualPct: 90,
+        statusLabel: '待验收',
+        dueNote: '联动任务 WI-PACK-03',
+        linkedWorkItemId: 'WI-PACK-03',
+      },
+      { id: 'ms-epc-5', stage: '无追索融资提款', plannedPct: 55, actualPct: 45, statusLabel: '计划中', dueNote: '待终审报告签发' },
+    ],
+  },
+  'PRJ-PACK-03': {
+    shortTitle: '华东工商业屋顶集群运维',
+    capacityLabel: '800 MW+ 屋顶集群',
+    annualOutputLabel: '82,400 万 kWh / 年',
+    targetMetricLabel: '集群红线 PR ≥ 82.5%',
+    targetPr: 82.5,
+    generationChartTitle: '华东工商业屋顶集群预期 vs 实测发电量与 PR 趋势',
+    generationChartSubtitle: '苏浙沪皖 800MW+ 在运彩钢瓦 / TPO 屋顶集群月度发电表现（万 kWh）与综合 PR（%）',
+    milestoneChartTitle: '集群运维与 PR 能效保卫里程碑（联动实时任务状态）',
+    milestoneChartSubtitle: '实时暴露 3 号屋顶组串阻塞点与年度 PPA 电费回款闭环进度',
+    insightSummary:
+      '华东 800MW+ 集群全年 PR 均值 82.9%（达标）；当前 3 号彩钢瓦屋顶 4 路组串 PR 下跌 9.4% 且 PDA 弱网回传阻塞（WI-PACK-04），已触发 P0 级升级督办。',
+    generationSeries: [
+      { month: '1月', expectedMwh: 4650, actualOrForecastMwh: 4720, prPercent: 83.6 },
+      { month: '2月', expectedMwh: 5180, actualOrForecastMwh: 5240, prPercent: 83.4 },
+      { month: '3月', expectedMwh: 6820, actualOrForecastMwh: 6910, prPercent: 83.2 },
+      { month: '4月', expectedMwh: 7850, actualOrForecastMwh: 7940, prPercent: 83.0 },
+      { month: '5月', expectedMwh: 8620, actualOrForecastMwh: 8740, prPercent: 82.8 },
+      { month: '6月', expectedMwh: 7480, actualOrForecastMwh: 7310, prPercent: 81.9 },
+      { month: '7月', expectedMwh: 9240, actualOrForecastMwh: 9380, prPercent: 82.7 },
+      { month: '8月', expectedMwh: 8960, actualOrForecastMwh: 9090, prPercent: 82.9 },
+      { month: '9月', expectedMwh: 7320, actualOrForecastMwh: 7410, prPercent: 83.1 },
+      { month: '10月', expectedMwh: 6180, actualOrForecastMwh: 6250, prPercent: 83.3 },
+      { month: '11月', expectedMwh: 5120, actualOrForecastMwh: 4940, prPercent: 81.8 },
+      { month: '12月', expectedMwh: 4980, actualOrForecastMwh: 5060, prPercent: 83.4 },
+    ],
+    milestones: [
+      { id: 'ms-ec-1', stage: '800MW SCADA全接入', plannedPct: 100, actualPct: 100, statusLabel: '已完成', dueNote: '苏浙沪皖电站全覆盖' },
+      {
+        id: 'ms-ec-2',
+        stage: 'Q4 PR与人效基线发布',
+        plannedPct: 100,
+        actualPct: 100,
+        statusLabel: '已完成',
+        dueNote: '联动任务 WI-PACK-05',
+        linkedWorkItemId: 'WI-PACK-05',
+      },
+      {
+        id: 'ms-ec-3',
+        stage: '3号屋顶组串&PDA消缺',
+        plannedPct: 95,
+        actualPct: 42,
+        statusLabel: '阻塞预警',
+        dueNote: '联动任务 WI-PACK-04',
+        linkedWorkItemId: 'WI-PACK-04',
+      },
+      { id: 'ms-ec-4', stage: '彩钢瓦防水夹具排查', plannedPct: 70, actualPct: 55, statusLabel: '推进中', dueNote: '已由 AI 发现聚簇风险' },
+      { id: 'ms-ec-5', stage: 'PPA电费回款≥98%', plannedPct: 90, actualPct: 88, statusLabel: '推进中', dueNote: '月结对账零误差' },
+    ],
+  },
+};
+
+function mapWorkItemStatusToMilestone(
+  status: WorkItem['status'],
+  fallbackPct: number,
+  fallbackStatus: SolarMilestoneItem['statusLabel']
+): { actualPct: number; statusLabel: SolarMilestoneItem['statusLabel'] } {
+  switch (status) {
+    case '已完成':
+      return { actualPct: 100, statusLabel: '已完成' };
+    case '待验收':
+      return { actualPct: 90, statusLabel: '待验收' };
+    case '进行中':
+      return { actualPct: Math.max(60, Math.min(82, fallbackPct)), statusLabel: '推进中' };
+    case '阻塞':
+      return { actualPct: Math.min(45, fallbackPct), statusLabel: '阻塞预警' };
+    case '待开始':
+    case '待确认':
+      return { actualPct: 20, statusLabel: '计划中' };
+    default:
+      return { actualPct: fallbackPct, statusLabel: fallbackStatus };
+  }
+}
+
+function milestoneBarColor(statusLabel: SolarMilestoneItem['statusLabel']): string {
+  switch (statusLabel) {
+    case '已完成':
+      return '#059669';
+    case '待验收':
+      return '#D97706';
+    case '阻塞预警':
+      return '#DC2626';
+    case '推进中':
+      return '#1D4ED8';
+    default:
+      return '#64748B';
+  }
+}
+
+type SolarLifecycleStage = '已投产' | '在建' | '规划中';
+
+interface SolarGanttSeedItem {
+  id: string;
+  projectId?: string;
+  code: string;
+  label: string;
+  fullName: string;
+  stage: SolarLifecycleStage;
+  capacityMw: number;
+  startMonth: number; // 0 = Jan 1, 11 = Dec 1
+  endMonth: number; // 1..12
+  baseProgressPct: number;
+  keyMilestone: string;
+  nextGateDate: string;
+  region: string;
+}
+
+interface SolarGanttChartRow extends SolarGanttSeedItem {
+  actualPct: number;
+  offsetMonths: number;
+  completedMonths: number;
+  remainingMonths: number;
+  scheduleLabel: string;
+  liveTaskNote: string;
+}
+
+const SOLAR_STAGE_META: Record<
+  SolarLifecycleStage,
+  { solid: string; track: string; textClass: string; desc: string }
+> = {
+  已投产: {
+    solid: '#059669',
+    track: '#A7F3D0',
+    textClass: 'text-emerald-700',
+    desc: '并网发电与 PR 能效稳态运维',
+  },
+  在建: {
+    solid: '#2563EB',
+    track: '#BFDBFE',
+    textClass: 'text-blue-700',
+    desc: 'EPC 吊装、倒送电与涉网验收',
+  },
+  规划中: {
+    solid: '#D97706',
+    track: '#FDE68A',
+    textClass: 'text-amber-700',
+    desc: '屋顶荷载复核、立项与接入批复',
+  },
+};
+
+const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
+  {
+    id: 'gantt-op-1',
+    projectId: 'PRJ-PACK-03',
+    code: 'PRJ-PV-EC',
+    label: '华东屋顶集群运维 (800MW)',
+    fullName: '华东工商业分布式屋顶集群运维（苏浙沪皖）',
+    stage: '已投产',
+    capacityMw: 800,
+    startMonth: 0,
+    endMonth: 12,
+    baseProgressPct: 86,
+    keyMilestone: 'SCADA 全接入与 PR ≥ 82.5% 保卫闭环',
+    nextGateDate: '持续在运 · Q4 消缺闭环',
+    region: '苏浙沪皖',
+  },
+  {
+    id: 'gantt-op-2',
+    code: 'PRJ-PV-SZ01',
+    label: '苏州工业园一期 (18.5MW)',
+    fullName: '苏州工业园高端制造屋顶一期光伏电站',
+    stage: '已投产',
+    capacityMw: 18.5,
+    startMonth: 0,
+    endMonth: 7,
+    baseProgressPct: 100,
+    keyMilestone: '全容量并网与首年 PPA 电费自动结算',
+    nextGateDate: '已于 7 月全容量投产',
+    region: '江苏苏州',
+  },
+  {
+    id: 'gantt-build-1',
+    projectId: 'PRJ-PACK-01',
+    code: 'PRJ-PV-NX100',
+    label: '宁夏 100MW 集中式并网',
+    fullName: '宁夏 100MW 集中式光伏电站并网工程',
+    stage: '在建',
+    capacityMw: 100,
+    startMonth: 2,
+    endMonth: 11.5,
+    baseProgressPct: 82,
+    keyMilestone: '110kV 倒送电完成 → AGC/AVC 涉网试验备案',
+    nextGateDate: '12 月全容量并网移交',
+    region: '宁夏中卫',
+  },
+  {
+    id: 'gantt-build-2',
+    projectId: 'PRJ-PACK-02',
+    code: 'PRJ-PV-EPC42',
+    label: 'N型组件集采与EPC (42MW)',
+    fullName: '42MW N 型 TOPCon 组件集采与 EPC 业财对账专项',
+    stage: '在建',
+    capacityMw: 42,
+    startMonth: 3,
+    endMonth: 11.8,
+    baseProgressPct: 79,
+    keyMilestone: 'EL 隐裂抽检 → SAP-用友自动核销与结算终审',
+    nextGateDate: '12 月无追索融资提款',
+    region: '华东多园区',
+  },
+  {
+    id: 'gantt-build-3',
+    code: 'PRJ-PV-NB26',
+    label: '宁波石化BIPV屋顶 (26MW)',
+    fullName: '宁波石化园区彩钢瓦 BIPV 工商业分布式电站',
+    stage: '在建',
+    capacityMw: 26,
+    startMonth: 5,
+    endMonth: 12,
+    baseProgressPct: 62,
+    keyMilestone: '屋顶夹具加固与组串逆变器并网调试',
+    nextGateDate: '12 月底机械完工验收',
+    region: '浙江宁波',
+  },
+  {
+    id: 'gantt-plan-1',
+    code: 'PRJ-PV-CS35',
+    label: '长三角光储充示范园 (35MW)',
+    fullName: '长三角零碳园区光储充一体化分布式项目',
+    stage: '规划中',
+    capacityMw: 35,
+    startMonth: 8.5,
+    endMonth: 12,
+    baseProgressPct: 28,
+    keyMilestone: '屋顶结构荷载复核与电网接入系统评审',
+    nextGateDate: 'Q1 施工图会审与招标',
+    region: '江苏无锡',
+  },
+  {
+    id: 'gantt-plan-2',
+    code: 'PRJ-PV-GBA60',
+    label: '粤港澳屋顶集群 (60MW)',
+    fullName: '粤港澳大湾区制造业屋顶光伏开发储备包',
+    stage: '规划中',
+    capacityMw: 60,
+    startMonth: 9.5,
+    endMonth: 12,
+    baseProgressPct: 16,
+    keyMilestone: 'EMC 屋顶能源管理协议签约与投委会立项',
+    nextGateDate: 'Q1 完成前期合规备案',
+    region: '广东佛山/东莞',
+  },
+];
+
+function formatMonthTick(val: number): string {
+  const m = Math.round(val);
+  if (m >= 12) return '12月底';
+  return `${m + 1}月`;
+}
+
+function formatScheduleWindow(startMonth: number, endMonth: number): string {
+  const startM = Math.floor(startMonth) + 1;
+  const endM = Math.min(12, Math.ceil(endMonth));
+  return `${startM}月 — ${endM}月`;
+}
+
+function SolarGanttTooltip({
+  active,
+  payload,
+}: {
+  active?: boolean;
+  payload?: Array<{ payload?: SolarGanttChartRow }>;
+}) {
+  if (!active || !payload || payload.length === 0) return null;
+  const row = payload[0]?.payload;
+  if (!row) return null;
+  const stageStyle = SOLAR_STAGE_META[row.stage];
+
+  return (
+    <div className="bg-white border border-slate-200 rounded-md px-3.5 py-2.5 shadow-sm text-[12px] max-w-[300px] space-y-1.5">
+      <div className="font-semibold text-slate-900 leading-snug">{row.fullName}</div>
+      <div className="flex items-center gap-2 text-slate-600 tabular-nums">
+        <span className={`font-semibold ${stageStyle.textClass}`}>{row.stage}</span>
+        <span aria-hidden="true">·</span>
+        <span>{row.capacityMw} MW</span>
+        <span aria-hidden="true">·</span>
+        <span>{row.region}</span>
+      </div>
+      <div className="pt-1 border-t border-slate-100 space-y-1 text-slate-700">
+        <div>
+          <span className="text-slate-500">计划周期：</span>
+          <span className="tabular-nums font-medium">{row.scheduleLabel}</span>
+        </div>
+        <div>
+          <span className="text-slate-500">关键节点：</span>
+          <span>{row.keyMilestone}</span>
+        </div>
+        <div>
+          <span className="text-slate-500">进度完成：</span>
+          <span className={`tabular-nums font-semibold ${stageStyle.textClass}`}>{row.actualPct}%</span>
+          <span className="text-slate-500 ml-1.5">（{row.nextGateDate}）</span>
+        </div>
+        {row.liveTaskNote && (
+          <div className="text-[11px] text-slate-500 pt-0.5">{row.liveTaskNote}</div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function SolarPvPortfolioGanttPanel({
+  projects,
+  workItems,
+  onOpenProject,
+}: {
+  projects: Project[];
+  workItems: WorkItem[];
+  onOpenProject: (projectId: string) => void;
+}) {
+  const [stageFilter, setStageFilter] = useState<'all' | SolarLifecycleStage>('all');
+
+  const ganttRows = useMemo<SolarGanttChartRow[]>(() => {
+    const projectMap = new Map(projects.map((p) => [p.id, p]));
+    return SOLAR_GANTT_PORTFOLIO.map((seed) => {
+      const liveProject = seed.projectId ? projectMap.get(seed.projectId) : undefined;
+      const linkedTasks = seed.projectId ? workItems.filter((w) => w.projectId === seed.projectId) : [];
+
+      let actualPct = seed.baseProgressPct;
+      let liveTaskNote = '';
+
+      if (linkedTasks.length > 0) {
+        const doneCount = linkedTasks.filter((t) => t.status === '已完成').length;
+        const reviewCount = linkedTasks.filter((t) => t.status === '待验收').length;
+        const activeCount = linkedTasks.filter((t) => t.status === '进行中').length;
+        const blockedCount = linkedTasks.filter((t) => t.status === '阻塞').length;
+        const taskScore = Math.round(
+          ((doneCount * 100 + reviewCount * 88 + activeCount * 62 + blockedCount * 35) /
+            linkedTasks.length)
+        );
+        // Blend baseline portfolio schedule completion with live SQLite task progress
+        actualPct = Math.max(10, Math.min(100, Math.round(seed.baseProgressPct * 0.55 + taskScore * 0.45)));
+        liveTaskNote = `联动实时任务：${doneCount}/${linkedTasks.length} 已完成${
+          blockedCount > 0 ? ` · ${blockedCount} 项阻塞预警` : ''
+        }`;
+      }
+
+      const span = Math.max(0.5, seed.endMonth - seed.startMonth);
+      const completedMonths = Number(((span * actualPct) / 100).toFixed(2));
+      const remainingMonths = Number(Math.max(0, span - completedMonths).toFixed(2));
+
+      return {
+        ...seed,
+        code: liveProject?.code || seed.code,
+        actualPct,
+        offsetMonths: seed.startMonth,
+        completedMonths,
+        remainingMonths,
+        scheduleLabel: formatScheduleWindow(seed.startMonth, seed.endMonth),
+        liveTaskNote,
+      };
+    });
+  }, [projects, workItems]);
+
+  const stageSummaries = useMemo(() => {
+    const stages: SolarLifecycleStage[] = ['已投产', '在建', '规划中'];
+    return stages.map((stage) => {
+      const items = ganttRows.filter((r) => r.stage === stage);
+      const totalMw = items.reduce((acc, item) => acc + item.capacityMw, 0);
+      const avgPct =
+        items.length > 0 ? Math.round(items.reduce((acc, item) => acc + item.actualPct, 0) / items.length) : 0;
+      return {
+        stage,
+        count: items.length,
+        totalMw,
+        avgPct,
+        meta: SOLAR_STAGE_META[stage],
+      };
+    });
+  }, [ganttRows]);
+
+  const filteredRows = useMemo(
+    () => (stageFilter === 'all' ? ganttRows : ganttRows.filter((r) => r.stage === stageFilter)),
+    [ganttRows, stageFilter]
+  );
+
+  const chartHeight = Math.max(220, filteredRows.length * 46 + 44);
+  const currentMonthCutoff = 10.65; // Late November milestone reference line
+
+  return (
+    <section
+      aria-label="工商业光伏项目关键节点甘特图监控面板"
+      className="bg-white border border-slate-200 rounded-lg p-5 space-y-4"
+    >
+      {/* Header Row */}
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 pb-4 border-b border-slate-200">
+        <div className="space-y-1 min-w-0">
+          <div className="flex items-center gap-2 text-base font-semibold text-slate-900">
+            <Calendar className="w-4 h-4 text-blue-700 shrink-0" />
+            <span className="truncate">光伏资产项目关键节点甘特图 · 已投产 / 在建 / 规划中进度对比</span>
+          </div>
+          <div className="text-[13px] text-slate-500 flex flex-wrap items-center gap-2 tabular-nums">
+            <span>全组合监测 {ganttRows.length} 个工商业及集中式光伏项目</span>
+            <span aria-hidden="true">·</span>
+            <span>
+              总装机规模 {ganttRows.reduce((acc, r) => acc + r.capacityMw, 0).toLocaleString()} MW
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>实色段为当前已完成进度，浅色段为待交付计划窗口</span>
+          </div>
+        </div>
+
+        {/* Interactive Lifecycle Stage Filter Tabs */}
+        <div className="inline-flex items-center bg-slate-100 p-1 rounded-md text-[12px] shrink-0 self-start xl:self-auto">
+          {(
+            [
+              { id: 'all', label: `全部阶段 (${ganttRows.length})` },
+              { id: '已投产', label: `已投产 (${stageSummaries[0].count})` },
+              { id: '在建', label: `在建 (${stageSummaries[1].count})` },
+              { id: '规划中', label: `规划中 (${stageSummaries[2].count})` },
+            ] as const
+          ).map((tabOpt) => (
+            <button
+              key={tabOpt.id}
+              type="button"
+              onClick={() => setStageFilter(tabOpt.id)}
+              className={`px-2.5 py-1.5 rounded font-medium transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                stageFilter === tabOpt.id
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {tabOpt.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Hairline-divided 3-Stage Comparison Strip (no nested cards, no color-only signals) */}
+      <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-slate-200 border border-slate-200 rounded-md bg-slate-50/60">
+        {stageSummaries.map((s) => (
+          <button
+            key={s.stage}
+            type="button"
+            onClick={() => setStageFilter((prev) => (prev === s.stage ? 'all' : s.stage))}
+            className={`px-4 py-3 text-left transition-colors hover:bg-slate-100/70 ${
+              stageFilter === s.stage ? 'bg-white' : ''
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 text-[12px]">
+              <span className={`font-semibold ${s.meta.textClass}`}>{s.stage}项目</span>
+              <span className="text-slate-500 tabular-nums">{s.count} 个项目 · {s.totalMw.toLocaleString()} MW</span>
+            </div>
+            <div className="mt-1 flex items-baseline justify-between gap-2">
+              <span className="text-lg font-bold text-slate-900 tabular-nums">平均进度 {s.avgPct}%</span>
+              <span className="text-[12px] text-slate-500 truncate">{s.meta.desc}</span>
+            </div>
+          </button>
+        ))}
+      </div>
+
+      {/* Legend Row (clean text + subtle bar swatch, zero pills) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-slate-600">
+        <div className="flex flex-wrap items-center gap-4">
+          {(['已投产', '在建', '规划中'] as const).map((st) => (
+            <span key={st} className="inline-flex items-center gap-1.5 whitespace-nowrap">
+              <span
+                aria-hidden="true"
+                className="inline-block w-3 h-2 rounded-[2px]"
+                style={{ backgroundColor: SOLAR_STAGE_META[st].solid }}
+              />
+              <span className={`font-medium ${SOLAR_STAGE_META[st].textClass}`}>{st}</span>
+              <span className="text-slate-400">（已完成 / 计划）</span>
+            </span>
+          ))}
+        </div>
+        <div className="text-slate-500 tabular-nums">
+          虚线标尺：当前进度基准线（11 月下旬）
+        </div>
+      </div>
+
+      {/* Recharts Stacked Horizontal BarChart Gantt Visualization */}
+      <div className="w-full min-w-0" style={{ height: `${chartHeight}px` }}>
+        <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+          <BarChart
+            data={filteredRows}
+            layout="vertical"
+            margin={{ top: 18, right: 28, left: 8, bottom: 8 }}
+            barCategoryGap="26%"
+          >
+            <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" horizontal={false} />
+            <XAxis
+              type="number"
+              domain={[0, 12]}
+              ticks={[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]}
+              tickFormatter={formatMonthTick}
+              tick={{ fontSize: 11, fill: '#64748B' }}
+              axisLine={{ stroke: '#CBD5E1' }}
+              tickLine={false}
+            />
+            <YAxis
+              type="category"
+              dataKey="label"
+              width={186}
+              tick={{ fontSize: 12, fill: '#1E293B' }}
+              axisLine={false}
+              tickLine={false}
+            />
+            <Tooltip
+              cursor={{ fill: '#F8FAFC' }}
+              content={<SolarGanttTooltip />}
+            />
+            <ReferenceLine
+              x={currentMonthCutoff}
+              stroke="#DC2626"
+              strokeDasharray="4 4"
+              strokeWidth={1.5}
+              label={{
+                value: '当前基准 (11月)',
+                position: 'top',
+                fill: '#B91C1C',
+                fontSize: 11,
+                fontWeight: 600,
+              }}
+            />
+            {/* Transparent offset bar to position each project at its start month */}
+            <Bar
+              dataKey="offsetMonths"
+              stackId="gantt"
+              fill="transparent"
+              isAnimationActive={false}
+            />
+            {/* Completed progress segment */}
+            <Bar
+              dataKey="completedMonths"
+              stackId="gantt"
+              barSize={18}
+              radius={[3, 0, 0, 3]}
+            >
+              {filteredRows.map((row) => (
+                <Cell key={`${row.id}-done`} fill={SOLAR_STAGE_META[row.stage].solid} />
+              ))}
+            </Bar>
+            {/* Remaining scheduled window segment */}
+            <Bar
+              dataKey="remainingMonths"
+              stackId="gantt"
+              barSize={18}
+              radius={[0, 3, 3, 0]}
+            >
+              {filteredRows.map((row) => (
+                <Cell key={`${row.id}-rem`} fill={SOLAR_STAGE_META[row.stage].track} />
+              ))}
+            </Bar>
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+
+      {/* Compact Milestone Comparison Ledger (hairline rows, zero card sandwiches) */}
+      <div className="pt-3 border-t border-slate-200 overflow-x-auto">
+        <table className="w-full text-left border-collapse text-[12px]">
+          <thead>
+            <tr className="text-slate-500 border-b border-slate-200">
+              <th className="py-2 pr-3 font-medium">项目名称</th>
+              <th className="py-2 px-3 font-medium whitespace-nowrap">建设阶段</th>
+              <th className="py-2 px-3 font-medium whitespace-nowrap text-right">装机规模</th>
+              <th className="py-2 px-3 font-medium">当前关键节点</th>
+              <th className="py-2 px-3 font-medium whitespace-nowrap">排期窗口</th>
+              <th className="py-2 pl-3 font-medium whitespace-nowrap text-right">实际进度</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {filteredRows.map((row) => (
+              <tr key={row.id} className="hover:bg-slate-50/80 transition-colors">
+                <td className="py-2 pr-3 font-medium text-slate-900 whitespace-nowrap">
+                  {row.projectId ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenProject(row.projectId!)}
+                      className="text-blue-700 hover:underline inline-flex items-center gap-1 font-medium"
+                    >
+                      <span>{row.label}</span>
+                      <ArrowRight className="w-3 h-3 shrink-0" />
+                    </button>
+                  ) : (
+                    <span>{row.label}</span>
+                  )}
+                </td>
+                <td className={`py-2 px-3 font-semibold whitespace-nowrap ${SOLAR_STAGE_META[row.stage].textClass}`}>
+                  {row.stage}
+                </td>
+                <td className="py-2 px-3 text-right tabular-nums text-slate-700 whitespace-nowrap">
+                  {row.capacityMw.toLocaleString()} MW
+                </td>
+                <td className="py-2 px-3 text-slate-700">
+                  <span>{row.keyMilestone}</span>
+                  {row.liveTaskNote && (
+                    <span className="ml-2 text-slate-400 tabular-nums">· {row.liveTaskNote}</span>
+                  )}
+                </td>
+                <td className="py-2 px-3 text-slate-600 tabular-nums whitespace-nowrap">{row.scheduleLabel}</td>
+                <td className={`py-2 pl-3 text-right font-semibold tabular-nums whitespace-nowrap ${SOLAR_STAGE_META[row.stage].textClass}`}>
+                  {row.actualPct}%
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+function SolarPvInsightsPanel({
+  projects,
+  workItems,
+  onOpenProject,
+  onOpenWorkItem,
+}: {
+  projects: Project[];
+  workItems: WorkItem[];
+  onOpenProject: (projectId: string) => void;
+  onOpenWorkItem: (workItemId: string) => void;
+}) {
+  const solarProjects = useMemo(() => {
+    const matched = projects.filter(
+      (p) => Boolean(SOLAR_PROJECT_INSIGHTS[p.id]) || p.code?.startsWith('PRJ-PV-')
+    );
+    return matched.length > 0 ? matched : projects.slice(0, 3);
+  }, [projects]);
+
+  const [selectedProjectId, setSelectedProjectId] = useState<string>(() => solarProjects[0]?.id || 'PRJ-PACK-01');
+  const [chartView, setChartView] = useState<'both' | 'generation' | 'milestones'>('both');
+
+  useEffect(() => {
+    if (solarProjects.length > 0 && !solarProjects.some((p) => p.id === selectedProjectId)) {
+      setSelectedProjectId(solarProjects[0].id);
+    }
+  }, [solarProjects, selectedProjectId]);
+
+  const activeProject = solarProjects.find((p) => p.id === selectedProjectId) || solarProjects[0];
+  const config =
+    (activeProject && SOLAR_PROJECT_INSIGHTS[activeProject.id]) || SOLAR_PROJECT_INSIGHTS['PRJ-PACK-01'];
+
+  const workItemById = useMemo(() => {
+    const map = new Map<string, WorkItem>();
+    for (const w of workItems) map.set(w.id, w);
+    return map;
+  }, [workItems]);
+
+  const projectTasks = useMemo(
+    () => (activeProject ? workItems.filter((w) => w.projectId === activeProject.id) : []),
+    [workItems, activeProject]
+  );
+
+  const completedProjectTaskCount = projectTasks.filter((t) => t.status === '已完成').length;
+  const blockedProjectTaskCount = projectTasks.filter((t) => t.status === '阻塞').length;
+
+  const liveMilestones = useMemo(() => {
+    return config.milestones.map((ms) => {
+      if (!ms.linkedWorkItemId) return ms;
+      const liveTask = workItemById.get(ms.linkedWorkItemId);
+      if (!liveTask) return ms;
+      const mapped = mapWorkItemStatusToMilestone(liveTask.status, ms.actualPct, ms.statusLabel);
+      return {
+        ...ms,
+        actualPct: mapped.actualPct,
+        statusLabel: mapped.statusLabel,
+        dueNote: `${liveTask.id} · 实时状态：${liveTask.status}`,
+      };
+    });
+  }, [config.milestones, workItemById]);
+
+  const avgMilestoneProgress = useMemo(() => {
+    if (liveMilestones.length === 0) return 0;
+    const sum = liveMilestones.reduce((acc, item) => acc + item.actualPct, 0);
+    return Math.round(sum / liveMilestones.length);
+  }, [liveMilestones]);
+
+  if (!activeProject) return null;
+
+  return (
+    <section
+      aria-label="工商业光伏资产业务洞察联动面板"
+      className="bg-white border border-slate-200 rounded-lg p-5 space-y-5"
+    >
+      {/* Header Row: Title + Project Switcher + View Mode Switcher */}
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 pb-4 border-b border-slate-200">
+        <div className="space-y-1 min-w-0">
+          <div className="flex items-center gap-2 text-base font-semibold text-slate-900">
+            <Sun className="w-4 h-4 text-amber-600 shrink-0" />
+            <span className="truncate">光伏业务洞察联动面板 · 发电量趋势与项目里程碑</span>
+          </div>
+          <div className="text-[13px] text-slate-500 flex flex-wrap items-center gap-2">
+            <span>{activeProject.code}</span>
+            <span aria-hidden="true">·</span>
+            <span>{config.capacityLabel}</span>
+            <span aria-hidden="true">·</span>
+            <span className="tabular-nums">实时关联任务 {completedProjectTaskCount}/{projectTasks.length} 已完成</span>
+            {blockedProjectTaskCount > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-red-700 font-medium tabular-nums">
+                  {blockedProjectTaskCount} 项阻塞待督办
+                </span>
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {/* Interactive Chart Focus Segmented Control */}
+          <div className="inline-flex items-center bg-slate-100 p-1 rounded-md text-[12px]">
+            {(
+              [
+                { id: 'both', label: '双图联动' },
+                { id: 'generation', label: '发电量趋势' },
+                { id: 'milestones', label: '进度里程碑' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setChartView(opt.id)}
+                className={`px-2.5 py-1 rounded font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  chartView === opt.id
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onOpenProject(activeProject.id)}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[12px] font-medium text-slate-700 whitespace-nowrap shrink-0 transition-colors"
+          >
+            <span>进入项目详情</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Interactive Solar Project Selector Tabs */}
+      <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100/90 rounded-lg">
+        {solarProjects.map((prj) => {
+          const itemCfg = SOLAR_PROJECT_INSIGHTS[prj.id];
+          const isSelected = prj.id === activeProject.id;
+          return (
+            <button
+              key={prj.id}
+              type="button"
+              onClick={() => setSelectedProjectId(prj.id)}
+              className={`px-3.5 py-2 rounded-md text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                isSelected
+                  ? 'bg-white text-slate-900 shadow-xs font-semibold'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {itemCfg ? itemCfg.shortTitle : prj.name}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Single Flat KPI Strip separated by subtle dividers (no nested cards) */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 border border-slate-200 rounded-md bg-slate-50/60">
+        <div className="px-4 py-3 space-y-0.5">
+          <div className="text-[12px] text-slate-500">装机 / 资产管理规模</div>
+          <div className="text-lg font-bold text-slate-900 tabular-nums">{config.capacityLabel}</div>
+        </div>
+        <div className="px-4 py-3 space-y-0.5">
+          <div className="text-[12px] text-slate-500">预期年度发电规模</div>
+          <div className="text-lg font-bold text-amber-700 tabular-nums">{config.annualOutputLabel}</div>
+        </div>
+        <div className="px-4 py-3 space-y-0.5">
+          <div className="text-[12px] text-slate-500">能效 / 业财核心红线</div>
+          <div className="text-lg font-bold text-blue-700 tabular-nums">{config.targetMetricLabel}</div>
+        </div>
+        <div className="px-4 py-3 space-y-0.5">
+          <div className="text-[12px] text-slate-500">项目综合里程碑进度</div>
+          <div className="text-lg font-bold text-emerald-700 tabular-nums">
+            {avgMilestoneProgress}%
+            <span className="ml-2 text-[12px] font-medium text-slate-500">
+              （{activeProject.status}）
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Recharts Visualizations */}
+      <div
+        className={`grid grid-cols-1 gap-6 ${
+          chartView === 'both' ? 'xl:grid-cols-2' : ''
+        }`}
+      >
+        {/* Chart 1: Expected vs Actual/Forecast Generation & PR Trend */}
+        {(chartView === 'both' || chartView === 'generation') && (
+          <div className="space-y-3 min-w-0">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">{config.generationChartTitle}</h3>
+                <p className="text-[12px] text-slate-500 mt-0.5">{config.generationChartSubtitle}</p>
+              </div>
+              <div className="flex items-center gap-3 text-[12px] text-slate-600 whitespace-nowrap">
+                <span>预期发电（万 kWh）</span>
+                <span aria-hidden="true">·</span>
+                <span className="text-emerald-700 font-medium">实测/预测（万 kWh）</span>
+                <span aria-hidden="true">·</span>
+                <span className="text-blue-700 font-medium">PR（%）</span>
+              </div>
+            </div>
+
+            <div className="w-full h-[270px] min-w-0">
+              <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+                <ComposedChart
+                  data={config.generationSeries}
+                  margin={{ top: 10, right: 12, left: 0, bottom: 4 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                  <XAxis
+                    dataKey="month"
+                    tick={{ fontSize: 12, fill: '#64748B' }}
+                    axisLine={{ stroke: '#CBD5E1' }}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    yAxisId="left"
+                    tick={{ fontSize: 11, fill: '#64748B' }}
+                    axisLine={false}
+                    tickLine={false}
+                    width={46}
+                  />
+                  <YAxis
+                    yAxisId="right"
+                    orientation="right"
+                    domain={[78, 88]}
+                    tick={{ fontSize: 11, fill: '#1D4ED8' }}
+                    axisLine={false}
+                    tickLine={false}
+                    width={40}
+                    tickFormatter={(v: number) => `${v}%`}
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#FFFFFF',
+                      borderColor: '#E2E8F0',
+                      borderRadius: '6px',
+                      fontSize: '12px',
+                    }}
+                    formatter={(value: unknown, name: unknown) => {
+                      const num = Number(value ?? 0);
+                      const label = String(name ?? '');
+                      if (label === 'prPercent') return [`${num.toFixed(1)}%`, '综合 PR 能效'];
+                      if (label === 'expectedMwh') return [`${num.toLocaleString()} 万 kWh`, '预期发电量'];
+                      return [`${num.toLocaleString()} 万 kWh`, '实测 / 目标等效发电量'];
+                    }}
+                  />
+                  <ReferenceLine
+                    yAxisId="right"
+                    y={config.targetPr}
+                    stroke="#D97706"
+                    strokeDasharray="4 4"
+                    label={{
+                      value: `红线 ${config.targetPr}%`,
+                      position: 'insideTopRight',
+                      fill: '#B45309',
+                      fontSize: 11,
+                    }}
+                  />
+                  <Area
+                    yAxisId="left"
+                    type="monotone"
+                    dataKey="actualOrForecastMwh"
+                    fill="#10B981"
+                    fillOpacity={0.12}
+                    stroke="#059669"
+                    strokeWidth={2}
+                  />
+                  <Bar
+                    yAxisId="left"
+                    dataKey="expectedMwh"
+                    fill="#F59E0B"
+                    fillOpacity={0.82}
+                    radius={[3, 3, 0, 0]}
+                    barSize={16}
+                  />
+                  <Line
+                    yAxisId="right"
+                    type="monotone"
+                    dataKey="prPercent"
+                    stroke="#1D4ED8"
+                    strokeWidth={2.2}
+                    dot={{ r: 3, fill: '#1D4ED8', strokeWidth: 0 }}
+                    activeDot={{ r: 5 }}
+                  />
+                </ComposedChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+        )}
+
+        {/* Chart 2: Project Milestone Progress BarChart (live-bound to SQLite WorkItems) */}
+        {(chartView === 'both' || chartView === 'milestones') && (
+          <div className="space-y-3 min-w-0">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">{config.milestoneChartTitle}</h3>
+                <p className="text-[12px] text-slate-500 mt-0.5">{config.milestoneChartSubtitle}</p>
+              </div>
+              <div className="flex items-center gap-2.5 text-[12px] text-slate-600 whitespace-nowrap">
+                <span className="text-emerald-700 font-medium">已完成</span>
+                <span aria-hidden="true">·</span>
+                <span className="text-blue-700 font-medium">推进中</span>
+                <span aria-hidden="true">·</span>
+                <span className="text-amber-700 font-medium">待验收</span>
+                <span aria-hidden="true">·</span>
+                <span className="text-red-700 font-medium">阻塞预警</span>
+              </div>
+            </div>
+
+            <div className="w-full h-[270px] min-w-0">
+              <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+                <BarChart
+                  data={liveMilestones}
+                  layout="vertical"
+                  margin={{ top: 6, right: 20, left: 6, bottom: 6 }}
+                  barGap={4}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" horizontal={false} />
+                  <XAxis
+                    type="number"
+                    domain={[0, 100]}
+                    tick={{ fontSize: 11, fill: '#64748B' }}
+                    axisLine={{ stroke: '#CBD5E1' }}
+                    tickLine={false}
+                    tickFormatter={(v: number) => `${v}%`}
+                  />
+                  <YAxis
+                    type="category"
+                    dataKey="stage"
+                    width={126}
+                    tick={{ fontSize: 12, fill: '#334155' }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#FFFFFF',
+                      borderColor: '#E2E8F0',
+                      borderRadius: '6px',
+                      fontSize: '12px',
+                    }}
+                    formatter={(value: unknown, name: unknown) => {
+                      const pct = Number(value ?? 0);
+                      return [
+                        `${pct}%`,
+                        String(name) === 'plannedPct' ? '计划节点进度' : '当前实际进度',
+                      ];
+                    }}
+                  />
+                  <Bar
+                    dataKey="plannedPct"
+                    fill="#E2E8F0"
+                    radius={[0, 3, 3, 0]}
+                    barSize={10}
+                  />
+                  <Bar dataKey="actualPct" radius={[0, 3, 3, 0]} barSize={14}>
+                    {liveMilestones.map((entry) => (
+                      <Cell key={entry.id} fill={milestoneBarColor(entry.statusLabel)} />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Bottom Insight Summary & Live Clickable Milestone Links */}
+      <div className="pt-3.5 border-t border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-[13px]">
+        <p className="text-slate-700 leading-relaxed">{config.insightSummary}</p>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {liveMilestones
+            .filter((ms) => Boolean(ms.linkedWorkItemId))
+            .map((ms) => (
+              <button
+                key={ms.id}
+                type="button"
+                onClick={() => ms.linkedWorkItemId && onOpenWorkItem(ms.linkedWorkItemId)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[12px] font-medium text-slate-800 whitespace-nowrap transition-colors"
+              >
+                <span className="tabular-nums">{ms.linkedWorkItemId}</span>
+                <span aria-hidden="true" className="text-slate-400">·</span>
+                <span
+                  className={
+                    ms.statusLabel === '阻塞预警'
+                      ? 'text-red-700'
+                      : ms.statusLabel === '已完成'
+                        ? 'text-emerald-700'
+                        : ms.statusLabel === '待验收'
+                          ? 'text-amber-700'
+                          : 'text-blue-700'
+                  }
+                >
+                  {ms.statusLabel}
+                </span>
+                <ArrowRight className="w-3 h-3 text-slate-500" />
+              </button>
+            ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export function DashboardView() {
   const {
     currentUserId,
     currentRole,
     permissions,
     authStatus,
+    organization,
     personalSummaries,
     busyAction,
     workItems,
@@ -422,6 +1571,13 @@ export function DashboardView() {
     navigate,
     showToast,
   } = useAppStore();
+
+  const isSolarPvActive = useMemo(() => {
+    if (lastDemoPackDeploy?.packId === 'solar_pv_ci') return true;
+    if (lastDemoPackDeploy?.packId === 'enterprise_general') return false;
+    if (organization?.name?.includes('光伏')) return true;
+    return projects.some((p) => p.code?.startsWith('PRJ-PV-'));
+  }, [lastDemoPackDeploy?.packId, organization?.name, projects]);
 
   const canViewDept = permissions.includes('analytics:department');
   const canViewEnterprise = permissions.includes('analytics:enterprise');
@@ -888,6 +2044,23 @@ export function DashboardView() {
               核验战略目标与技能画像
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Linked Solar PV Portfolio Gantt & Business Insights (auto-rendered when Solar PV demo pack is active) */}
+      {isSolarPvActive && (
+        <div className="space-y-5">
+          <SolarPvPortfolioGanttPanel
+            projects={projects}
+            workItems={workItems}
+            onOpenProject={(projectId) => navigate('projects', { projectId })}
+          />
+          <SolarPvInsightsPanel
+            projects={projects}
+            workItems={workItems}
+            onOpenProject={(projectId) => navigate('projects', { projectId })}
+            onOpenWorkItem={(workItemId) => navigate('workitems', { workItemId })}
+          />
         </div>
       )}
 

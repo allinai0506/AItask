@@ -232,8 +232,39 @@ function parseJson<T>(raw: unknown, fallback: T): T {
   }
 }
 
+function isSqliteCorruptionError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { code?: unknown; errcode?: unknown; message?: unknown; errstr?: unknown };
+  const msg = `${String(e.message ?? '')} ${String(e.errstr ?? '')}`.toLowerCase();
+  if (
+    msg.includes('database disk image is malformed') ||
+    msg.includes('file is not a database') ||
+    msg.includes('malformed')
+  ) {
+    return true;
+  }
+  return e.code === 'ERR_SQLITE_ERROR' && (e.errcode === 11 || e.errcode === 26);
+}
+
+function quarantineCorruptedSqliteFiles(dbPath: string): string | null {
+  const dir = path.dirname(dbPath);
+  const baseName = path.basename(dbPath);
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const quarantineDir = path.join(dir, `corrupted-auto-${stamp}`);
+  fs.mkdirSync(quarantineDir, { recursive: true });
+  let movedAny = false;
+  for (const suffix of ['', '-wal', '-shm']) {
+    const src = `${dbPath}${suffix}`;
+    if (fs.existsSync(src)) {
+      fs.renameSync(src, path.join(quarantineDir, `${baseName}${suffix}`));
+      movedAny = true;
+    }
+  }
+  return movedAny ? quarantineDir : null;
+}
+
 export class HAFlowDatabase {
-  public readonly db: DatabaseSync;
+  public db!: DatabaseSync;
   public readonly dbPath: string;
   private closed = false;
 
@@ -242,12 +273,49 @@ export class HAFlowDatabase {
     if (this.dbPath !== ':memory:') {
       fs.mkdirSync(path.dirname(this.dbPath), { recursive: true });
     }
+    this.initializeDatabaseWithRecovery();
+  }
+
+  private openAndBootstrapDatabase() {
     this.db = new DatabaseSync(this.dbPath);
     this.db.exec(
-      'PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY;'
+      'PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = FULL; PRAGMA wal_autocheckpoint = 100; PRAGMA temp_store = MEMORY;'
     );
+    if (this.dbPath !== ':memory:') {
+      const checkRow = this.db.prepare('PRAGMA quick_check(1)').get() as { quick_check?: string } | undefined;
+      if (checkRow?.quick_check !== 'ok') {
+        const err = new Error(`database disk image is malformed (quick_check: ${checkRow?.quick_check ?? 'unknown'})`) as Error & {
+          code?: string;
+          errcode?: number;
+        };
+        err.code = 'ERR_SQLITE_ERROR';
+        err.errcode = 11;
+        throw err;
+      }
+    }
     this.runMigrations();
     this.ensureSeeded();
+  }
+
+  private initializeDatabaseWithRecovery() {
+    try {
+      this.openAndBootstrapDatabase();
+    } catch (err) {
+      if (this.dbPath === ':memory:' || isProductionRuntime() || !isSqliteCorruptionError(err)) {
+        throw err;
+      }
+      try {
+        this.db?.close();
+      } catch {
+        // ignore secondary close error on corrupted handle
+      }
+      const quarantineDir = quarantineCorruptedSqliteFiles(this.dbPath);
+      console.error(
+        `[HAFlow][DB][AutoRecovery] 检测到开发库 SQLite 损坏（${err instanceof Error ? err.message : String(err)}），` +
+          `已将原文件备份隔离至 ${quarantineDir ?? '(none)'} 并自动重建健康数据库。`
+      );
+      this.openAndBootstrapDatabase();
+    }
   }
 
   public isClosed(): boolean {
@@ -409,6 +477,7 @@ export class HAFlowDatabase {
       throw err;
     }
     this.seedDatabase({ preserveExistingAudit: true });
+    this.checkpointWal();
     return { preservedAuditCount };
   }
 
