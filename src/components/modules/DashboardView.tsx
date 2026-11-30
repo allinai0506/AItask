@@ -634,6 +634,18 @@ function milestoneBarColor(statusLabel: SolarMilestoneItem['statusLabel']): stri
 
 type SolarLifecycleStage = '已投产' | '在建' | '规划中';
 
+interface SolarGanttMilestoneNode {
+  id: string;
+  title: string;
+  window: string;
+  owner: string;
+  plannedPct: number;
+  actualPct: number;
+  status: SolarMilestoneItem['statusLabel'];
+  deliverable: string;
+  linkedWorkItemId?: string;
+}
+
 interface SolarGanttSeedItem {
   id: string;
   projectId?: string;
@@ -642,12 +654,18 @@ interface SolarGanttSeedItem {
   fullName: string;
   stage: SolarLifecycleStage;
   capacityMw: number;
+  annualOutputLabel: string;
+  investmentLabel: string;
+  gridVoltage: string;
+  ownerName: string;
   startMonth: number; // 0 = Jan 1, 11 = Dec 1
   endMonth: number; // 1..12
   baseProgressPct: number;
   keyMilestone: string;
   nextGateDate: string;
+  riskNote: string;
   region: string;
+  milestones: SolarGanttMilestoneNode[];
 }
 
 interface SolarGanttChartRow extends SolarGanttSeedItem {
@@ -657,6 +675,7 @@ interface SolarGanttChartRow extends SolarGanttSeedItem {
   remainingMonths: number;
   scheduleLabel: string;
   liveTaskNote: string;
+  liveMilestones: SolarGanttMilestoneNode[];
 }
 
 const SOLAR_STAGE_META: Record<
@@ -692,12 +711,61 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
     fullName: '华东工商业分布式屋顶集群运维（苏浙沪皖）',
     stage: '已投产',
     capacityMw: 800,
+    annualOutputLabel: '8.24 亿 kWh / 年',
+    investmentLabel: '在运资产 ¥29.6 亿',
+    gridVoltage: '10kV / 35kV 自发自用',
+    ownerName: '陈墨',
     startMonth: 0,
     endMonth: 12,
     baseProgressPct: 86,
     keyMilestone: 'SCADA 全接入与 PR ≥ 82.5% 保卫闭环',
     nextGateDate: '持续在运 · Q4 消缺闭环',
+    riskNote: '3 号彩钢瓦屋顶 4 路组串 PR 下跌 9.4% 且 PDA 弱网回传受阻，已升级 P0 督办。',
     region: '苏浙沪皖',
+    milestones: [
+      {
+        id: 'gm-ec-1',
+        title: '800MW SCADA 全量点表接入',
+        window: '1月 — 3月',
+        owner: '陈墨',
+        plannedPct: 100,
+        actualPct: 100,
+        status: '已完成',
+        deliverable: '苏浙沪皖 168 座屋顶逆变器实时遥测全接入',
+      },
+      {
+        id: 'gm-ec-2',
+        title: 'Q4 集群 PR 能效与人效基线发布',
+        window: '7月 — 10月',
+        owner: '何思敏',
+        plannedPct: 100,
+        actualPct: 100,
+        status: '已完成',
+        deliverable: '季度 PR 82.9% 达标复盘与运维工单 SLA 基线',
+        linkedWorkItemId: 'WI-PACK-05',
+      },
+      {
+        id: 'gm-ec-3',
+        title: '3 号屋顶组串衰减与 PDA 弱网消缺',
+        window: '10月 — 11月',
+        owner: '陈墨',
+        plannedPct: 95,
+        actualPct: 42,
+        status: '阻塞预警',
+        deliverable: '4 路组串热斑排查与离线巡检队列补传验证',
+        linkedWorkItemId: 'WI-PACK-04',
+      },
+      {
+        id: 'gm-ec-4',
+        title: '年度 PPA 电费抄表核销与回款 ≥98%',
+        window: '11月 — 12月',
+        owner: '沈明哲',
+        plannedPct: 90,
+        actualPct: 88,
+        status: '推进中',
+        deliverable: '月结峰谷平分时电费自动核销与零误差对账',
+      },
+    ],
   },
   {
     id: 'gantt-op-2',
@@ -706,12 +774,59 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
     fullName: '苏州工业园高端制造屋顶一期光伏电站',
     stage: '已投产',
     capacityMw: 18.5,
+    annualOutputLabel: '1,960 万 kWh / 年',
+    investmentLabel: '已决算 ¥6,480 万',
+    gridVoltage: '10kV 园区专变并网',
+    ownerName: '林致远',
     startMonth: 0,
     endMonth: 7,
     baseProgressPct: 100,
     keyMilestone: '全容量并网与首年 PPA 电费自动结算',
     nextGateDate: '已于 7 月全容量投产',
+    riskNote: '投产 4 个月综合 PR 达 84.4%，高于可行性测算 1.4 个百分点，运行稳健。',
     region: '江苏苏州',
+    milestones: [
+      {
+        id: 'gm-sz-1',
+        title: '屋顶荷载加固与支架安装完工',
+        window: '1月 — 3月',
+        owner: '林致远',
+        plannedPct: 100,
+        actualPct: 100,
+        status: '已完成',
+        deliverable: '12 万㎡ 彩钢瓦无穿透夹具验收合格报告',
+      },
+      {
+        id: 'gm-sz-2',
+        title: 'N 型双面组件吊装与直流汇流测试',
+        window: '3月 — 5月',
+        owner: '陈墨',
+        plannedPct: 100,
+        actualPct: 100,
+        status: '已完成',
+        deliverable: '组串绝缘与 IV 曲线全检零隐裂签收',
+      },
+      {
+        id: 'gm-sz-3',
+        title: '10kV 并网柜倒送电与质监验收',
+        window: '5月 — 6月',
+        owner: '林致远',
+        plannedPct: 100,
+        actualPct: 100,
+        status: '已完成',
+        deliverable: '国网苏州供电公司并网验收意见书',
+      },
+      {
+        id: 'gm-sz-4',
+        title: '首期 PPA 电费结算与资产移交',
+        window: '6月 — 7月',
+        owner: '沈明哲',
+        plannedPct: 100,
+        actualPct: 100,
+        status: '已完成',
+        deliverable: '首月 198 万 kWh 绿电消纳回款入账',
+      },
+    ],
   },
   {
     id: 'gantt-build-1',
@@ -721,12 +836,60 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
     fullName: '宁夏 100MW 集中式光伏电站并网工程',
     stage: '在建',
     capacityMw: 100,
+    annualOutputLabel: '1.68 亿 kWh / 年',
+    investmentLabel: '概算 ¥3.42 亿',
+    gridVoltage: '110kV 升压站接入',
+    ownerName: '林致远',
     startMonth: 2,
     endMonth: 11.5,
     baseProgressPct: 82,
     keyMilestone: '110kV 倒送电完成 → AGC/AVC 涉网试验备案',
     nextGateDate: '12 月全容量并网移交',
+    riskNote: '110kV 升压站倒送电已提前 1 天闭环，关键路径聚焦 AGC/AVC 调度测试窗口。',
     region: '宁夏中卫',
+    milestones: [
+      {
+        id: 'gm-nx-1',
+        title: '土地合规审批与 110kV 接入批复',
+        window: '3月 — 5月',
+        owner: '沈明哲',
+        plannedPct: 100,
+        actualPct: 100,
+        status: '已完成',
+        deliverable: '国网宁夏电力接入系统评审正式批复',
+      },
+      {
+        id: 'gm-nx-2',
+        title: '100MW N 型组件与跟踪支架安装',
+        window: '5月 — 9月',
+        owner: '林致远',
+        plannedPct: 100,
+        actualPct: 100,
+        status: '已完成',
+        deliverable: '32 个方阵机械完工与 EL 抽检归档',
+      },
+      {
+        id: 'gm-nx-3',
+        title: '110kV 升压站倒送电与 480 点 SCADA 联调',
+        window: '9月 — 11月',
+        owner: '陈墨',
+        plannedPct: 100,
+        actualPct: 100,
+        status: '已完成',
+        deliverable: '倒送电一次成功与调度主站四遥对点确认',
+        linkedWorkItemId: 'WI-PACK-01',
+      },
+      {
+        id: 'gm-nx-4',
+        title: 'AGC/AVC 涉网试验备案与全容量并网',
+        window: '11月 — 12月',
+        owner: '林致远',
+        plannedPct: 85,
+        actualPct: 72,
+        status: '推进中',
+        deliverable: '西北能监局并网试验报告与 240 小时试运行',
+      },
+    ],
   },
   {
     id: 'gantt-build-2',
@@ -736,12 +899,61 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
     fullName: '42MW N 型 TOPCon 组件集采与 EPC 业财对账专项',
     stage: '在建',
     capacityMw: 42,
+    annualOutputLabel: '5,040 万 kWh / 年',
+    investmentLabel: '合同总额 ¥1.38 亿',
+    gridVoltage: '10kV / 35kV 分布式集群',
+    ownerName: '何思敏',
     startMonth: 3,
     endMonth: 11.8,
     baseProgressPct: 79,
     keyMilestone: 'EL 隐裂抽检 → SAP-用友自动核销与结算终审',
     nextGateDate: '12 月无追索融资提款',
+    riskNote: '6 家 EPC 承包商 ¥186.4 万结算价差已平账待终审，需防止跨年融资提款延误。',
     region: '华东多园区',
+    milestones: [
+      {
+        id: 'gm-epc-1',
+        title: 'N 型 580W+ 组件年度框架集采锁价',
+        window: '4月 — 6月',
+        owner: '沈明哲',
+        plannedPct: 100,
+        actualPct: 100,
+        status: '已完成',
+        deliverable: '42MW 组件框架协议签署与锁价基准落地',
+      },
+      {
+        id: 'gm-epc-2',
+        title: '批次到货质检与 EL 隐裂抽检',
+        window: '6月 — 9月',
+        owner: '林致远',
+        plannedPct: 100,
+        actualPct: 92,
+        status: '推进中',
+        deliverable: '前 5 批合格入库，末批 4MW 抽检复核中',
+      },
+      {
+        id: 'gm-epc-3',
+        title: 'SAP 集采订单与用友 EPC 自动对账闭环',
+        window: '9月 — 11月',
+        owner: '陈墨',
+        plannedPct: 80,
+        actualPct: 68,
+        status: '推进中',
+        deliverable: '跨系统业财自动勾稽规则上线与凭证核销',
+        linkedWorkItemId: 'WI-PACK-02',
+      },
+      {
+        id: 'gm-epc-4',
+        title: '6 家 EPC 承包商结算终审与融资提款',
+        window: '11月 — 12月',
+        owner: '何思敏',
+        plannedPct: 95,
+        actualPct: 90,
+        status: '待验收',
+        deliverable: '¥186.4 万差异平账报告提交总裁终审放款',
+        linkedWorkItemId: 'WI-PACK-03',
+      },
+    ],
   },
   {
     id: 'gantt-build-3',
@@ -750,12 +962,59 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
     fullName: '宁波石化园区彩钢瓦 BIPV 工商业分布式电站',
     stage: '在建',
     capacityMw: 26,
+    annualOutputLabel: '2,730 万 kWh / 年',
+    investmentLabel: '概算 ¥9,360 万',
+    gridVoltage: '35kV 园区变电站并网',
+    ownerName: '林致远',
     startMonth: 5,
     endMonth: 12,
     baseProgressPct: 62,
     keyMilestone: '屋顶夹具加固与组串逆变器并网调试',
     nextGateDate: '12 月底机械完工验收',
+    riskNote: '临海防腐蚀 BIPV 防水压块刚完成抽检，需确保台风季前全部紧固验收。',
     region: '浙江宁波',
+    milestones: [
+      {
+        id: 'gm-nb-1',
+        title: '化工园区防爆与防腐专项设计评审',
+        window: '6月 — 7月',
+        owner: '林致远',
+        plannedPct: 100,
+        actualPct: 100,
+        status: '已完成',
+        deliverable: 'C5 级防腐支架与防爆电气安全审查批复',
+      },
+      {
+        id: 'gm-nb-2',
+        title: 'BIPV 一体化防水屋面铺设',
+        window: '8月 — 10月',
+        owner: '林致远',
+        plannedPct: 90,
+        actualPct: 78,
+        status: '推进中',
+        deliverable: 'A/B 区 18MW 铺设完成，C 区防水压条施工中',
+      },
+      {
+        id: 'gm-nb-3',
+        title: '组串逆变器安装与 35kV 开关柜调试',
+        window: '10月 — 12月',
+        owner: '陈墨',
+        plannedPct: 60,
+        actualPct: 48,
+        status: '推进中',
+        deliverable: '首批 48 台逆变器就位与保护定值整定',
+      },
+      {
+        id: 'gm-nb-4',
+        title: '机械完工验收与并网试运行',
+        window: '12月',
+        owner: '林致远',
+        plannedPct: 25,
+        actualPct: 20,
+        status: '计划中',
+        deliverable: '三方竣工资料归档与质监并网申请',
+      },
+    ],
   },
   {
     id: 'gantt-plan-1',
@@ -764,12 +1023,59 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
     fullName: '长三角零碳园区光储充一体化分布式项目',
     stage: '规划中',
     capacityMw: 35,
+    annualOutputLabel: '3,780 万 kWh / 年',
+    investmentLabel: '拟投资 ¥1.45 亿（含储能）',
+    gridVoltage: '10kV 光储充微网',
+    ownerName: '何思敏',
     startMonth: 8.5,
     endMonth: 12,
     baseProgressPct: 28,
     keyMilestone: '屋顶结构荷载复核与电网接入系统评审',
     nextGateDate: 'Q1 施工图会审与招标',
+    riskNote: '配套 10MW/20MWh 储能消防间距正与园区安监沟通，预计下月确定终版方案。',
     region: '江苏无锡',
+    milestones: [
+      {
+        id: 'gm-cs-1',
+        title: '园区屋顶踏勘与荷载第三方复核',
+        window: '9月 — 10月',
+        owner: '林致远',
+        plannedPct: 100,
+        actualPct: 80,
+        status: '推进中',
+        deliverable: '6 栋厂房结构荷载计算书（4 栋已出报告）',
+      },
+      {
+        id: 'gm-cs-2',
+        title: '光储充微网接入方案与 EMS 测算',
+        window: '10月 — 11月',
+        owner: '陈墨',
+        plannedPct: 50,
+        actualPct: 30,
+        status: '推进中',
+        deliverable: '峰谷套利 IRR 测算模型与电网接入预审稿',
+      },
+      {
+        id: 'gm-cs-3',
+        title: '投资决策委员会立项审批',
+        window: '11月 — 12月',
+        owner: '沈明哲',
+        plannedPct: 20,
+        actualPct: 10,
+        status: '计划中',
+        deliverable: '投委会可研评审与全投资 IRR ≥ 8.8% 签批',
+      },
+      {
+        id: 'gm-cs-4',
+        title: 'EPC 与储能系统联合招标启动',
+        window: '12月 — 次年Q1',
+        owner: '何思敏',
+        plannedPct: 0,
+        actualPct: 0,
+        status: '计划中',
+        deliverable: '技术规范书定稿与合格供应商短名单',
+      },
+    ],
   },
   {
     id: 'gantt-plan-2',
@@ -778,12 +1084,59 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
     fullName: '粤港澳大湾区制造业屋顶光伏开发储备包',
     stage: '规划中',
     capacityMw: 60,
+    annualOutputLabel: '6,540 万 kWh / 年',
+    investmentLabel: '拟投资 ¥2.16 亿',
+    gridVoltage: '10kV 多点分布式接入',
+    ownerName: '沈明哲',
     startMonth: 9.5,
     endMonth: 12,
     baseProgressPct: 16,
     keyMilestone: 'EMC 屋顶能源管理协议签约与投委会立项',
     nextGateDate: 'Q1 完成前期合规备案',
+    riskNote: '佛山与东莞 8 家核心用电大户正在比对电价折扣条款，目标 12 月锁定首批 35MW。',
     region: '广东佛山/东莞',
+    milestones: [
+      {
+        id: 'gm-gba-1',
+        title: '大湾区高耗能制造业客户屋顶初筛',
+        window: '10月',
+        owner: '沈明哲',
+        plannedPct: 100,
+        actualPct: 65,
+        status: '推进中',
+        deliverable: '14 家意向工厂用电负荷曲线与屋顶产权初核',
+      },
+      {
+        id: 'gm-gba-2',
+        title: 'EMC 能源管理协议与电价折扣谈判',
+        window: '11月 — 12月',
+        owner: '沈明哲',
+        plannedPct: 40,
+        actualPct: 15,
+        status: '推进中',
+        deliverable: '85 折电价与 25 年屋顶使用权框架协议草案',
+      },
+      {
+        id: 'gm-gba-3',
+        title: '发改委分布式项目备案与并网初审',
+        window: '12月 — 次年Q1',
+        owner: '何思敏',
+        plannedPct: 10,
+        actualPct: 0,
+        status: '计划中',
+        deliverable: '首批 35MW 能源备案证与南网接入意向函',
+      },
+      {
+        id: 'gm-gba-4',
+        title: '项目公司设立与绿债融资方案对接',
+        window: '次年Q1',
+        owner: '沈明哲',
+        plannedPct: 0,
+        actualPct: 0,
+        status: '计划中',
+        deliverable: 'SPV 公司工商注册与银行项目贷款授信',
+      },
+    ],
   },
 ];
 
@@ -799,6 +1152,21 @@ function formatScheduleWindow(startMonth: number, endMonth: number): string {
   return `${startM}月 — ${endM}月`;
 }
 
+function milestoneStatusTextClass(status: SolarMilestoneItem['statusLabel']): string {
+  switch (status) {
+    case '已完成':
+      return 'text-emerald-700';
+    case '待验收':
+      return 'text-amber-700';
+    case '阻塞预警':
+      return 'text-red-700';
+    case '推进中':
+      return 'text-blue-700';
+    default:
+      return 'text-slate-500';
+  }
+}
+
 function SolarGanttTooltip({
   active,
   payload,
@@ -810,22 +1178,43 @@ function SolarGanttTooltip({
   const row = payload[0]?.payload;
   if (!row) return null;
   const stageStyle = SOLAR_STAGE_META[row.stage];
+  const doneMs = row.liveMilestones.filter((m) => m.status === '已完成').length;
 
   return (
-    <div className="bg-white border border-slate-200 rounded-md px-3.5 py-2.5 shadow-sm text-[12px] max-w-[300px] space-y-1.5">
-      <div className="font-semibold text-slate-900 leading-snug">{row.fullName}</div>
-      <div className="flex items-center gap-2 text-slate-600 tabular-nums">
+    <div className="bg-white border border-slate-300 rounded-md px-3.5 py-2.5 shadow-md text-[12px] max-w-[320px] space-y-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-semibold text-slate-900 leading-snug">{row.fullName}</span>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5 text-slate-600 tabular-nums">
         <span className={`font-semibold ${stageStyle.textClass}`}>{row.stage}</span>
+        <span aria-hidden="true">·</span>
+        <span>{row.code}</span>
         <span aria-hidden="true">·</span>
         <span>{row.capacityMw} MW</span>
         <span aria-hidden="true">·</span>
         <span>{row.region}</span>
       </div>
-      <div className="pt-1 border-t border-slate-100 space-y-1 text-slate-700">
+      <div className="pt-1.5 border-t border-slate-100 grid grid-cols-2 gap-x-3 gap-y-1 text-slate-700">
         <div>
-          <span className="text-slate-500">计划周期：</span>
+          <span className="text-slate-500">责任人：</span>
+          <span className="font-medium">{row.ownerName}</span>
+        </div>
+        <div>
+          <span className="text-slate-500">年发电：</span>
+          <span className="tabular-nums font-medium">{row.annualOutputLabel}</span>
+        </div>
+        <div>
+          <span className="text-slate-500">排期：</span>
           <span className="tabular-nums font-medium">{row.scheduleLabel}</span>
         </div>
+        <div>
+          <span className="text-slate-500">里程碑：</span>
+          <span className="tabular-nums font-medium">
+            {doneMs}/{row.liveMilestones.length} 已闭环
+          </span>
+        </div>
+      </div>
+      <div className="pt-1 border-t border-slate-100 space-y-1 text-slate-700">
         <div>
           <span className="text-slate-500">关键节点：</span>
           <span>{row.keyMilestone}</span>
@@ -836,7 +1225,7 @@ function SolarGanttTooltip({
           <span className="text-slate-500 ml-1.5">（{row.nextGateDate}）</span>
         </div>
         {row.liveTaskNote && (
-          <div className="text-[11px] text-slate-500 pt-0.5">{row.liveTaskNote}</div>
+          <div className="text-[11px] text-slate-500">{row.liveTaskNote}</div>
         )}
       </div>
     </div>
@@ -847,18 +1236,37 @@ function SolarPvPortfolioGanttPanel({
   projects,
   workItems,
   onOpenProject,
+  onOpenWorkItem,
 }: {
   projects: Project[];
   workItems: WorkItem[];
   onOpenProject: (projectId: string) => void;
+  onOpenWorkItem: (workItemId: string) => void;
 }) {
   const [stageFilter, setStageFilter] = useState<'all' | SolarLifecycleStage>('all');
+  const [hoveredRowId, setHoveredRowId] = useState<string | null>(null);
+  const [pinnedRowId, setPinnedRowId] = useState<string>(SOLAR_GANTT_PORTFOLIO[0].id);
 
   const ganttRows = useMemo<SolarGanttChartRow[]>(() => {
     const projectMap = new Map(projects.map((p) => [p.id, p]));
+    const workItemMap = new Map(workItems.map((w) => [w.id, w]));
+
     return SOLAR_GANTT_PORTFOLIO.map((seed) => {
       const liveProject = seed.projectId ? projectMap.get(seed.projectId) : undefined;
       const linkedTasks = seed.projectId ? workItems.filter((w) => w.projectId === seed.projectId) : [];
+
+      const liveMilestones: SolarGanttMilestoneNode[] = seed.milestones.map((ms) => {
+        if (!ms.linkedWorkItemId) return ms;
+        const liveTask = workItemMap.get(ms.linkedWorkItemId);
+        if (!liveTask) return ms;
+        const mapped = mapWorkItemStatusToMilestone(liveTask.status, ms.actualPct, ms.status);
+        return {
+          ...ms,
+          actualPct: mapped.actualPct,
+          status: mapped.statusLabel,
+          deliverable: `${ms.deliverable}（实时任务状态：${liveTask.status}）`,
+        };
+      });
 
       let actualPct = seed.baseProgressPct;
       let liveTaskNote = '';
@@ -869,10 +1277,9 @@ function SolarPvPortfolioGanttPanel({
         const activeCount = linkedTasks.filter((t) => t.status === '进行中').length;
         const blockedCount = linkedTasks.filter((t) => t.status === '阻塞').length;
         const taskScore = Math.round(
-          ((doneCount * 100 + reviewCount * 88 + activeCount * 62 + blockedCount * 35) /
-            linkedTasks.length)
+          (doneCount * 100 + reviewCount * 88 + activeCount * 62 + blockedCount * 35) /
+            linkedTasks.length
         );
-        // Blend baseline portfolio schedule completion with live SQLite task progress
         actualPct = Math.max(10, Math.min(100, Math.round(seed.baseProgressPct * 0.55 + taskScore * 0.45)));
         liveTaskNote = `联动实时任务：${doneCount}/${linkedTasks.length} 已完成${
           blockedCount > 0 ? ` · ${blockedCount} 项阻塞预警` : ''
@@ -892,6 +1299,7 @@ function SolarPvPortfolioGanttPanel({
         remainingMonths,
         scheduleLabel: formatScheduleWindow(seed.startMonth, seed.endMonth),
         liveTaskNote,
+        liveMilestones,
       };
     });
   }, [projects, workItems]);
@@ -918,8 +1326,51 @@ function SolarPvPortfolioGanttPanel({
     [ganttRows, stageFilter]
   );
 
-  const chartHeight = Math.max(220, filteredRows.length * 46 + 44);
+  useEffect(() => {
+    if (filteredRows.length > 0 && !filteredRows.some((r) => r.id === pinnedRowId)) {
+      setPinnedRowId(filteredRows[0].id);
+    }
+  }, [filteredRows, pinnedRowId]);
+
+  const activeRowId = hoveredRowId ?? pinnedRowId;
+  const activeDetailRow = useMemo(
+    () => filteredRows.find((r) => r.id === activeRowId) || filteredRows[0] || ganttRows[0],
+    [filteredRows, activeRowId, ganttRows]
+  );
+
+  const isHoverPreviewing = hoveredRowId !== null;
+  const chartHeight = Math.max(260, filteredRows.length * 48 + 44);
   const currentMonthCutoff = 10.65; // Late November milestone reference line
+
+  const handleChartMouseMove = useCallback(
+    (state: { activeTooltipIndex?: number | string | null; activeLabel?: string | number }) => {
+      if (state && typeof state.activeLabel === 'string') {
+        const matched = filteredRows.find((r) => r.label === state.activeLabel);
+        if (matched) {
+          setHoveredRowId(matched.id);
+          return;
+        }
+      }
+      if (state && state.activeTooltipIndex !== undefined && state.activeTooltipIndex !== null) {
+        const idx = Number(state.activeTooltipIndex);
+        if (Number.isInteger(idx) && idx >= 0 && idx < filteredRows.length) {
+          setHoveredRowId(filteredRows[idx].id);
+        }
+      }
+    },
+    [filteredRows]
+  );
+
+  const handleBarSelect = useCallback((rowId?: string) => {
+    if (rowId) {
+      setPinnedRowId(rowId);
+    }
+  }, []);
+
+  const activeStageMeta = activeDetailRow ? SOLAR_STAGE_META[activeDetailRow.stage] : SOLAR_STAGE_META['在建'];
+  const completedMilestoneCount = activeDetailRow
+    ? activeDetailRow.liveMilestones.filter((m) => m.status === '已完成').length
+    : 0;
 
   return (
     <section
@@ -940,7 +1391,7 @@ function SolarPvPortfolioGanttPanel({
               总装机规模 {ganttRows.reduce((acc, r) => acc + r.capacityMw, 0).toLocaleString()} MW
             </span>
             <span aria-hidden="true">·</span>
-            <span>实色段为当前已完成进度，浅色段为待交付计划窗口</span>
+            <span>悬停节点实时高亮并在右侧联动查看具体里程碑，点击可锁定节点</span>
           </div>
         </div>
 
@@ -983,7 +1434,9 @@ function SolarPvPortfolioGanttPanel({
           >
             <div className="flex items-center justify-between gap-2 text-[12px]">
               <span className={`font-semibold ${s.meta.textClass}`}>{s.stage}项目</span>
-              <span className="text-slate-500 tabular-nums">{s.count} 个项目 · {s.totalMw.toLocaleString()} MW</span>
+              <span className="text-slate-500 tabular-nums">
+                {s.count} 个项目 · {s.totalMw.toLocaleString()} MW
+              </span>
             </div>
             <div className="mt-1 flex items-baseline justify-between gap-2">
               <span className="text-lg font-bold text-slate-900 tabular-nums">平均进度 {s.avgPct}%</span>
@@ -993,104 +1446,293 @@ function SolarPvPortfolioGanttPanel({
         ))}
       </div>
 
-      {/* Legend Row (clean text + subtle bar swatch, zero pills) */}
-      <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-slate-600">
-        <div className="flex flex-wrap items-center gap-4">
-          {(['已投产', '在建', '规划中'] as const).map((st) => (
-            <span key={st} className="inline-flex items-center gap-1.5 whitespace-nowrap">
-              <span
-                aria-hidden="true"
-                className="inline-block w-3 h-2 rounded-[2px]"
-                style={{ backgroundColor: SOLAR_STAGE_META[st].solid }}
-              />
-              <span className={`font-medium ${SOLAR_STAGE_META[st].textClass}`}>{st}</span>
-              <span className="text-slate-400">（已完成 / 计划）</span>
-            </span>
-          ))}
-        </div>
-        <div className="text-slate-500 tabular-nums">
-          虚线标尺：当前进度基准线（11 月下旬）
-        </div>
-      </div>
+      {/* Main Split: Left Recharts Gantt Chart (8 cols) + Right Linked Milestone Detail Sidebar (4 cols) */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
+        {/* Left 8 Columns: Interactive Recharts Gantt */}
+        <div className="xl:col-span-8 flex flex-col space-y-3 min-w-0">
+          {/* Legend Row (clean text + subtle bar swatch, zero pills) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-slate-600">
+            <div className="flex flex-wrap items-center gap-4">
+              {(['已投产', '在建', '规划中'] as const).map((st) => (
+                <span key={st} className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block w-3 h-2 rounded-[2px]"
+                    style={{ backgroundColor: SOLAR_STAGE_META[st].solid }}
+                  />
+                  <span className={`font-medium ${SOLAR_STAGE_META[st].textClass}`}>{st}</span>
+                  <span className="text-slate-400">（已完成 / 计划）</span>
+                </span>
+              ))}
+            </div>
+            <div className="text-slate-500 tabular-nums">虚线标尺：当前基准（11 月下旬）</div>
+          </div>
 
-      {/* Recharts Stacked Horizontal BarChart Gantt Visualization */}
-      <div className="w-full min-w-0" style={{ height: `${chartHeight}px` }}>
-        <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-          <BarChart
-            data={filteredRows}
-            layout="vertical"
-            margin={{ top: 18, right: 28, left: 8, bottom: 8 }}
-            barCategoryGap="26%"
+          <div
+            className="w-full min-w-0 flex-1"
+            style={{ minHeight: `${chartHeight}px` }}
+            onMouseLeave={() => setHoveredRowId(null)}
           >
-            <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" horizontal={false} />
-            <XAxis
-              type="number"
-              domain={[0, 12]}
-              ticks={[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]}
-              tickFormatter={formatMonthTick}
-              tick={{ fontSize: 11, fill: '#64748B' }}
-              axisLine={{ stroke: '#CBD5E1' }}
-              tickLine={false}
-            />
-            <YAxis
-              type="category"
-              dataKey="label"
-              width={186}
-              tick={{ fontSize: 12, fill: '#1E293B' }}
-              axisLine={false}
-              tickLine={false}
-            />
-            <Tooltip
-              cursor={{ fill: '#F8FAFC' }}
-              content={<SolarGanttTooltip />}
-            />
-            <ReferenceLine
-              x={currentMonthCutoff}
-              stroke="#DC2626"
-              strokeDasharray="4 4"
-              strokeWidth={1.5}
-              label={{
-                value: '当前基准 (11月)',
-                position: 'top',
-                fill: '#B91C1C',
-                fontSize: 11,
-                fontWeight: 600,
-              }}
-            />
-            {/* Transparent offset bar to position each project at its start month */}
-            <Bar
-              dataKey="offsetMonths"
-              stackId="gantt"
-              fill="transparent"
-              isAnimationActive={false}
-            />
-            {/* Completed progress segment */}
-            <Bar
-              dataKey="completedMonths"
-              stackId="gantt"
-              barSize={18}
-              radius={[3, 0, 0, 3]}
-            >
-              {filteredRows.map((row) => (
-                <Cell key={`${row.id}-done`} fill={SOLAR_STAGE_META[row.stage].solid} />
-              ))}
-            </Bar>
-            {/* Remaining scheduled window segment */}
-            <Bar
-              dataKey="remainingMonths"
-              stackId="gantt"
-              barSize={18}
-              radius={[0, 3, 3, 0]}
-            >
-              {filteredRows.map((row) => (
-                <Cell key={`${row.id}-rem`} fill={SOLAR_STAGE_META[row.stage].track} />
-              ))}
-            </Bar>
-          </BarChart>
-        </ResponsiveContainer>
+            <ResponsiveContainer width="100%" height={chartHeight} minWidth={0}>
+              <BarChart
+                data={filteredRows}
+                layout="vertical"
+                margin={{ top: 20, right: 24, left: 6, bottom: 8 }}
+                barCategoryGap="26%"
+                onMouseMove={handleChartMouseMove}
+                onMouseLeave={() => setHoveredRowId(null)}
+                onClick={(state) => {
+                  if (state && typeof state.activeLabel === 'string') {
+                    const matched = filteredRows.find((r) => r.label === state.activeLabel);
+                    if (matched) handleBarSelect(matched.id);
+                  }
+                }}
+              >
+                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" horizontal={false} />
+                <XAxis
+                  type="number"
+                  domain={[0, 12]}
+                  ticks={[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]}
+                  tickFormatter={formatMonthTick}
+                  tick={{ fontSize: 11, fill: '#64748B' }}
+                  axisLine={{ stroke: '#CBD5E1' }}
+                  tickLine={false}
+                />
+                <YAxis
+                  type="category"
+                  dataKey="label"
+                  width={186}
+                  tick={{ fontSize: 12, fill: '#1E293B' }}
+                  axisLine={false}
+                  tickLine={false}
+                />
+                <Tooltip
+                  cursor={{ fill: '#EFF6FF', fillOpacity: 0.72 }}
+                  content={<SolarGanttTooltip />}
+                />
+                <ReferenceLine
+                  x={currentMonthCutoff}
+                  stroke="#DC2626"
+                  strokeDasharray="4 4"
+                  strokeWidth={1.5}
+                  label={{
+                    value: '当前基准 (11月)',
+                    position: 'top',
+                    fill: '#B91C1C',
+                    fontSize: 11,
+                    fontWeight: 600,
+                  }}
+                />
+                {/* Transparent offset bar to position each project at its start month */}
+                <Bar
+                  dataKey="offsetMonths"
+                  stackId="gantt"
+                  fill="transparent"
+                  isAnimationActive={false}
+                />
+                {/* Completed progress segment with hover highlight & non-hovered dimming */}
+                <Bar
+                  dataKey="completedMonths"
+                  stackId="gantt"
+                  barSize={20}
+                  radius={[3, 0, 0, 3]}
+                  style={{ cursor: 'pointer' }}
+                  onMouseEnter={(data) => {
+                    const rowId = (data as { id?: string; payload?: { id?: string } })?.payload?.id ??
+                      (data as { id?: string })?.id;
+                    if (rowId) setHoveredRowId(rowId);
+                  }}
+                  onClick={(data) => {
+                    const rowId = (data as { id?: string; payload?: { id?: string } })?.payload?.id ??
+                      (data as { id?: string })?.id;
+                    handleBarSelect(rowId);
+                  }}
+                >
+                  {filteredRows.map((row) => {
+                    const isFocused = activeDetailRow?.id === row.id;
+                    const dimmed = isHoverPreviewing && !isFocused;
+                    return (
+                      <Cell
+                        key={`${row.id}-done`}
+                        fill={SOLAR_STAGE_META[row.stage].solid}
+                        fillOpacity={dimmed ? 0.35 : 1}
+                        stroke={isFocused ? '#0F172A' : 'none'}
+                        strokeWidth={isFocused ? 1.5 : 0}
+                      />
+                    );
+                  })}
+                </Bar>
+                {/* Remaining scheduled window segment */}
+                <Bar
+                  dataKey="remainingMonths"
+                  stackId="gantt"
+                  barSize={20}
+                  radius={[0, 3, 3, 0]}
+                  style={{ cursor: 'pointer' }}
+                  onMouseEnter={(data) => {
+                    const rowId = (data as { id?: string; payload?: { id?: string } })?.payload?.id ??
+                      (data as { id?: string })?.id;
+                    if (rowId) setHoveredRowId(rowId);
+                  }}
+                  onClick={(data) => {
+                    const rowId = (data as { id?: string; payload?: { id?: string } })?.payload?.id ??
+                      (data as { id?: string })?.id;
+                    handleBarSelect(rowId);
+                  }}
+                >
+                  {filteredRows.map((row) => {
+                    const isFocused = activeDetailRow?.id === row.id;
+                    const dimmed = isHoverPreviewing && !isFocused;
+                    return (
+                      <Cell
+                        key={`${row.id}-rem`}
+                        fill={SOLAR_STAGE_META[row.stage].track}
+                        fillOpacity={dimmed ? 0.32 : 0.95}
+                        stroke={isFocused ? SOLAR_STAGE_META[row.stage].solid : 'none'}
+                        strokeWidth={isFocused ? 1.2 : 0}
+                      />
+                    );
+                  })}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
+        {/* Right 4 Columns: Linked Milestone Detail Sidebar (hairline divider, no nested card box) */}
+        {activeDetailRow && (
+          <aside
+            aria-label="项目关键里程碑联动侧边栏"
+            className="xl:col-span-4 xl:border-l xl:border-slate-200 xl:pl-5 pt-4 xl:pt-0 border-t xl:border-t-0 flex flex-col justify-between space-y-4 min-w-0"
+          >
+            <div className="space-y-3.5">
+              {/* Kicker & Project Title */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2 text-[12px] text-slate-500">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className={isHoverPreviewing ? 'text-blue-700 font-medium' : 'text-slate-600 font-medium'}>
+                      {isHoverPreviewing ? '悬停高亮联动' : '当前聚焦项目'}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums truncate">{activeDetailRow.code}</span>
+                  </div>
+                  <span className={`font-semibold whitespace-nowrap ${activeStageMeta.textClass}`}>
+                    {activeDetailRow.stage} · {activeDetailRow.actualPct}%
+                  </span>
+                </div>
+
+                <div className="flex items-start justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-slate-900 leading-snug">
+                    {activeDetailRow.fullName}
+                  </h3>
+                  {activeDetailRow.projectId && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenProject(activeDetailRow.projectId!)}
+                      className="inline-flex items-center gap-1 text-[12px] font-medium text-blue-700 hover:underline whitespace-nowrap shrink-0 mt-0.5"
+                    >
+                      <span>项目详情</span>
+                      <ArrowRight className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Highlighted Node Attributes Spec Strip (flat 2x2 grid separated by hairlines) */}
+              <div className="grid grid-cols-2 border-y border-slate-200 divide-x divide-slate-200 text-[12px] bg-slate-50/50">
+                <div className="px-3 py-2 space-y-1">
+                  <div className="text-slate-500">装机与年发电</div>
+                  <div className="font-semibold text-slate-900 tabular-nums">
+                    {activeDetailRow.capacityMw.toLocaleString()} MW · {activeDetailRow.annualOutputLabel}
+                  </div>
+                  <div className="text-slate-500 tabular-nums">{activeDetailRow.investmentLabel}</div>
+                </div>
+                <div className="px-3 py-2 space-y-1">
+                  <div className="text-slate-500">接入与责任人</div>
+                  <div className="font-semibold text-slate-900">
+                    {activeDetailRow.ownerName} · {activeDetailRow.region}
+                  </div>
+                  <div className="text-slate-500 truncate" title={activeDetailRow.gridVoltage}>
+                    {activeDetailRow.gridVoltage}
+                  </div>
+                </div>
+              </div>
+
+              {/* Linked Concrete Milestone Node List */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-[12px]">
+                  <span className="font-semibold text-slate-800">具体里程碑节点列表</span>
+                  <span className="text-slate-500 tabular-nums">
+                    已闭环 {completedMilestoneCount}/{activeDetailRow.liveMilestones.length} · {activeDetailRow.scheduleLabel}
+                  </span>
+                </div>
+
+                <ol className="divide-y divide-slate-100">
+                  {activeDetailRow.liveMilestones.map((ms, idx) => (
+                    <li key={ms.id} className="py-2.5 first:pt-1 last:pb-1 space-y-1.5">
+                      <div className="flex items-start justify-between gap-2 text-[12px]">
+                        <div className="min-w-0">
+                          <span className="text-slate-400 tabular-nums mr-1.5">
+                            {String(idx + 1).padStart(2, '0')}.
+                          </span>
+                          <span className="font-medium text-slate-900">{ms.title}</span>
+                        </div>
+                        <span
+                          className={`font-semibold whitespace-nowrap shrink-0 tabular-nums ${milestoneStatusTextClass(
+                            ms.status
+                          )}`}
+                        >
+                          {ms.status} · {ms.actualPct}%
+                        </span>
+                      </div>
+
+                      <div className="w-full h-1 bg-slate-100 rounded-full overflow-hidden">
+                        <div
+                          className="h-full rounded-full transition-all duration-150"
+                          style={{
+                            width: `${Math.max(4, Math.min(100, ms.actualPct))}%`,
+                            backgroundColor: milestoneBarColor(ms.status),
+                          }}
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-slate-500">
+                        <span className="tabular-nums">
+                          {ms.window} · 负责：{ms.owner}
+                        </span>
+                        {ms.linkedWorkItemId && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenWorkItem(ms.linkedWorkItemId!)}
+                            className="inline-flex items-center gap-0.5 text-blue-700 hover:underline font-medium whitespace-nowrap tabular-nums"
+                          >
+                            <span>{ms.linkedWorkItemId}</span>
+                            <ArrowRight className="w-2.5 h-2.5" />
+                          </button>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-600 leading-relaxed">{ms.deliverable}</p>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            </div>
+
+            {/* Bottom Risk & Next Gate Callout (clean hairline top border, no thick left bar) */}
+            <div className="pt-2.5 border-t border-slate-200 text-[12px] space-y-1">
+              <div className="flex items-center justify-between gap-2 text-slate-600">
+                <span className="font-medium text-slate-800">下一关口：{activeDetailRow.nextGateDate}</span>
+                {activeDetailRow.liveTaskNote && (
+                  <span className="text-[11px] text-slate-500 tabular-nums">{activeDetailRow.liveTaskNote}</span>
+                )}
+              </div>
+              <p className="text-slate-600 leading-relaxed">{activeDetailRow.riskNote}</p>
+            </div>
+          </aside>
+        )}
       </div>
 
-      {/* Compact Milestone Comparison Ledger (hairline rows, zero card sandwiches) */}
+      {/* Compact Milestone Comparison Ledger (hover/click synced with Gantt & Sidebar) */}
       <div className="pt-3 border-t border-slate-200 overflow-x-auto">
         <table className="w-full text-left border-collapse text-[12px]">
           <thead>
@@ -1104,40 +1746,57 @@ function SolarPvPortfolioGanttPanel({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {filteredRows.map((row) => (
-              <tr key={row.id} className="hover:bg-slate-50/80 transition-colors">
-                <td className="py-2 pr-3 font-medium text-slate-900 whitespace-nowrap">
-                  {row.projectId ? (
-                    <button
-                      type="button"
-                      onClick={() => onOpenProject(row.projectId!)}
-                      className="text-blue-700 hover:underline inline-flex items-center gap-1 font-medium"
-                    >
+            {filteredRows.map((row) => {
+              const isRowHighlighted = activeDetailRow?.id === row.id;
+              return (
+                <tr
+                  key={row.id}
+                  onMouseEnter={() => setHoveredRowId(row.id)}
+                  onMouseLeave={() => setHoveredRowId(null)}
+                  onClick={() => setPinnedRowId(row.id)}
+                  className={`cursor-pointer transition-colors ${
+                    isRowHighlighted ? 'bg-blue-50/70' : 'hover:bg-slate-50/80'
+                  }`}
+                >
+                  <td className="py-2 pr-3 font-medium text-slate-900 whitespace-nowrap">
+                    {row.projectId ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setPinnedRowId(row.id);
+                          onOpenProject(row.projectId!);
+                        }}
+                        className="text-blue-700 hover:underline inline-flex items-center gap-1 font-medium"
+                      >
+                        <span>{row.label}</span>
+                        <ArrowRight className="w-3 h-3 shrink-0" />
+                      </button>
+                    ) : (
                       <span>{row.label}</span>
-                      <ArrowRight className="w-3 h-3 shrink-0" />
-                    </button>
-                  ) : (
-                    <span>{row.label}</span>
-                  )}
-                </td>
-                <td className={`py-2 px-3 font-semibold whitespace-nowrap ${SOLAR_STAGE_META[row.stage].textClass}`}>
-                  {row.stage}
-                </td>
-                <td className="py-2 px-3 text-right tabular-nums text-slate-700 whitespace-nowrap">
-                  {row.capacityMw.toLocaleString()} MW
-                </td>
-                <td className="py-2 px-3 text-slate-700">
-                  <span>{row.keyMilestone}</span>
-                  {row.liveTaskNote && (
-                    <span className="ml-2 text-slate-400 tabular-nums">· {row.liveTaskNote}</span>
-                  )}
-                </td>
-                <td className="py-2 px-3 text-slate-600 tabular-nums whitespace-nowrap">{row.scheduleLabel}</td>
-                <td className={`py-2 pl-3 text-right font-semibold tabular-nums whitespace-nowrap ${SOLAR_STAGE_META[row.stage].textClass}`}>
-                  {row.actualPct}%
-                </td>
-              </tr>
-            ))}
+                    )}
+                  </td>
+                  <td className={`py-2 px-3 font-semibold whitespace-nowrap ${SOLAR_STAGE_META[row.stage].textClass}`}>
+                    {row.stage}
+                  </td>
+                  <td className="py-2 px-3 text-right tabular-nums text-slate-700 whitespace-nowrap">
+                    {row.capacityMw.toLocaleString()} MW
+                  </td>
+                  <td className="py-2 px-3 text-slate-700">
+                    <span>{row.keyMilestone}</span>
+                    {row.liveTaskNote && (
+                      <span className="ml-2 text-slate-400 tabular-nums">· {row.liveTaskNote}</span>
+                    )}
+                  </td>
+                  <td className="py-2 px-3 text-slate-600 tabular-nums whitespace-nowrap">{row.scheduleLabel}</td>
+                  <td
+                    className={`py-2 pl-3 text-right font-semibold tabular-nums whitespace-nowrap ${SOLAR_STAGE_META[row.stage].textClass}`}
+                  >
+                    {row.actualPct}%
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -2054,6 +2713,7 @@ export function DashboardView() {
             projects={projects}
             workItems={workItems}
             onOpenProject={(projectId) => navigate('projects', { projectId })}
+            onOpenWorkItem={(workItemId) => navigate('workitems', { workItemId })}
           />
           <SolarPvInsightsPanel
             projects={projects}
