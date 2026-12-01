@@ -256,10 +256,8 @@ export function WorkItemsView() {
               <ArrowLeft className="w-3.5 h-3.5" />
               返回任务列表
             </button>
-            <span className="tabular-nums text-[13px] text-slate-600 font-semibold">{selectedWi.id}</span>
-            <span className="text-slate-300">·</span>
-            <span className="tabular-nums text-[13px] text-slate-500">
-              来源 {selectedWi.sourceSystem} ({selectedWi.sourceExternalId})
+            <span className="text-[13px] text-slate-500">
+              来源：{selectedWi.sourceSystem}
             </span>
           </div>
 
@@ -268,10 +266,10 @@ export function WorkItemsView() {
               type="button"
               onClick={handleOpenManualDagBuilder}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap transition-colors"
-              title="无需大模型密钥：基于内置 SQLite 安全工具白名单直接编排并真实执行 DAG"
+              title="无需大模型密钥，直接编排并执行受控业务步骤"
             >
               <Wrench className="w-3.5 h-3.5 text-blue-700" />
-              手动 / 白名单 DAG 编排
+              手动编排执行步骤
             </button>
             <button
               type="button"
@@ -280,7 +278,7 @@ export function WorkItemsView() {
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-blue-300 rounded-md whitespace-nowrap transition-colors"
             >
               <Bot className="w-4 h-4" />
-              {busyAction === `plan:${selectedWi.id}` ? 'FlowPilot AI 动态拆解中...' : 'AI 动态拆解并启动执行'}
+              {busyAction === `plan:${selectedWi.id}` ? '智能拆解步骤中...' : '智能拆解并启动执行'}
             </button>
             <button
               type="button"
@@ -351,7 +349,7 @@ export function WorkItemsView() {
                 </div>
                 <div>
                   <div className="flex items-center justify-between mb-1">
-                    <span className="text-[13px] text-slate-500 font-medium">交付验收标准（Acceptance Criteria）</span>
+                    <span className="text-[13px] text-slate-500 font-medium">交付验收标准</span>
                     {criteriaDirty && (
                       <button
                         type="button"
@@ -409,7 +407,7 @@ export function WorkItemsView() {
                     </select>
                   </div>
                   <div className="text-[13px] text-slate-600 flex items-end pb-2 tabular-nums">
-                    动态 DAG 节点数：<strong className="mx-1 text-slate-900">{plannedPreview.planNodes.length}</strong> 步
+                    执行步骤数：<strong className="mx-1 text-slate-900">{plannedPreview.planNodes.length}</strong> 步
                     {plannedPreview.modelUsed && <span className="tabular-nums text-blue-700 ml-2">({plannedPreview.modelUsed})</span>}
                   </div>
                 </div>
@@ -432,7 +430,7 @@ export function WorkItemsView() {
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <div className="text-[13px] font-semibold text-slate-800">
-                      可编辑 DAG 执行步骤（支持串行 / 并行 / 条件分支与白名单工具绑定）
+                      可编辑执行步骤（支持串行 / 并行 / 条件分支）
                     </div>
                     <button
                       type="button"
@@ -447,7 +445,7 @@ export function WorkItemsView() {
                     mode="plan"
                     planNodes={plannedPreview.planNodes}
                     compact
-                    title="拆解计划 DAG 拓扑预览"
+                    title="执行步骤预览"
                   />
                   <div className="divide-y divide-slate-200/70 bg-slate-50/70 rounded-md">
                     {plannedPreview.planNodes.map((st, idx) => (
@@ -712,7 +710,7 @@ export function WorkItemsView() {
                   mode="execution"
                   steps={latestExec.steps}
                   compact
-                  title="任务执行 DAG 拓扑轨迹"
+                  title="任务执行流程轨迹"
                 />
 
                 {/* Execution Steps Log */}
@@ -1218,11 +1216,11 @@ export function WorkItemsView() {
                     <div key={ev.id} className="py-2.5 text-[13px] space-y-1">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold text-slate-900">{ev.title}</span>
-                        <span className="tabular-nums text-[13px] text-slate-500 shrink-0">{ev.id} · {ev.type}</span>
+                        <span className="text-[13px] text-slate-500 shrink-0">{ev.type}</span>
                       </div>
                       <div className="text-slate-600">{ev.summary}</div>
                       <div className="tabular-nums text-[13px] text-slate-500">
-                        来源 {ev.sourceSystem} ({ev.sourceExternalId}) · 创建人 {ev.createdBy} · {ev.createdAt}
+                        来源：{ev.sourceSystem} · 创建人 {ev.createdBy} · {ev.createdAt}
                       </div>
                     </div>
                   ))}
@@ -1329,7 +1327,7 @@ export function WorkItemsView() {
                   <option value="">未关联项目</option>
                   {projects.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.code} · {p.name}
+                      {p.name}
                     </option>
                   ))}
                 </select>
@@ -1419,9 +1417,9 @@ export function WorkItemsView() {
                   <button
                     type="button"
                     onClick={() => navigate('inbox', { signalId: selectedWi.sourceSignalId })}
-                    className="text-blue-700 font-medium hover:underline block pt-0.5 tabular-nums"
+                    className="text-blue-700 font-medium hover:underline block pt-0.5"
                   >
-                    溯源至原始收件箱信号 {selectedWi.sourceSignalId} →
+                    查看原始会议/消息来源 →
                   </button>
                 )}
               </div>
@@ -1434,44 +1432,50 @@ export function WorkItemsView() {
                 任务依赖关系
               </h2>
               <div className="space-y-2">
-                {blockedBy.map((d) => (
-                  <div key={d.id} className="p-2.5 bg-red-50/70 rounded-md flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => navigate('workitems', { workItemId: d.fromWorkItemId })}
-                      className="text-left text-slate-800 hover:text-blue-700 truncate"
-                    >
-                      前置依赖：<span className="tabular-nums font-semibold">{d.fromWorkItemId}</span>
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="移除前置依赖"
-                      onClick={() => removeDependency(d.id)}
-                      className="text-slate-500 hover:text-red-600 p-0.5"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ))}
-                {blocking.map((d) => (
-                  <div key={d.id} className="p-2.5 bg-slate-50/90 rounded-md flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => navigate('workitems', { workItemId: d.toWorkItemId })}
-                      className="text-left text-slate-800 hover:text-blue-700 truncate"
-                    >
-                      影响后续：<span className="tabular-nums font-semibold">{d.toWorkItemId}</span>
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="移除后续依赖"
-                      onClick={() => removeDependency(d.id)}
-                      className="text-slate-500 hover:text-red-600 p-0.5"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ))}
+                {blockedBy.map((d) => {
+                  const fromTask = workItems.find((w) => w.id === d.fromWorkItemId);
+                  return (
+                    <div key={d.id} className="p-2.5 bg-red-50/70 rounded-md flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => navigate('workitems', { workItemId: d.fromWorkItemId })}
+                        className="text-left text-slate-800 hover:text-blue-700 truncate"
+                      >
+                        前置依赖：<span className="font-semibold">{fromTask?.title || '关联任务'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="移除前置依赖"
+                        onClick={() => removeDependency(d.id)}
+                        className="text-slate-500 hover:text-red-600 p-0.5"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+                {blocking.map((d) => {
+                  const toTask = workItems.find((w) => w.id === d.toWorkItemId);
+                  return (
+                    <div key={d.id} className="p-2.5 bg-slate-50/90 rounded-md flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => navigate('workitems', { workItemId: d.toWorkItemId })}
+                        className="text-left text-slate-800 hover:text-blue-700 truncate"
+                      >
+                        影响后续：<span className="font-semibold">{toTask?.title || '关联任务'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="移除后续依赖"
+                        onClick={() => removeDependency(d.id)}
+                        className="text-slate-500 hover:text-red-600 p-0.5"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
               <div className="flex gap-1.5 pt-1">
                 <select
@@ -1484,7 +1488,7 @@ export function WorkItemsView() {
                     .filter((w) => w.id !== selectedWi.id)
                     .map((w) => (
                       <option key={w.id} value={w.id}>
-                        {w.id} · {w.title.slice(0, 18)}
+                        {w.title.slice(0, 24)}
                       </option>
                     ))}
                 </select>
@@ -1686,7 +1690,7 @@ export function WorkItemsView() {
                 <option value="">-- 请选择关联项目（不自动默认） --</option>
                 {projects.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.code} · {p.name}
+                    {p.name}
                   </option>
                 ))}
               </select>
@@ -1779,7 +1783,9 @@ export function WorkItemsView() {
               <strong className="mx-1">成员={users.find((u) => u.id === workItemFilterOwnerId)?.name}</strong>
             )}
             {workItemFilterProjectId && (
-              <strong className="mx-1">项目={workItemFilterProjectId}</strong>
+              <strong className="mx-1">
+                项目={projects.find((p) => p.id === workItemFilterProjectId)?.name || '已选项目'}
+              </strong>
             )}
           </div>
           <button
@@ -1812,13 +1818,13 @@ export function WorkItemsView() {
       </div>
 
       {/* High-Density WorkItems Table */}
-      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden cv-auto">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-[13px] font-medium text-slate-600">
-                <th className="py-3 px-4">编号与工作事项</th>
-                <th className="py-3 px-3">来源与业务 ID</th>
+                <th className="py-3 px-4">工作事项</th>
+                <th className="py-3 px-3">来源渠道</th>
                 <th className="py-3 px-3">所属项目</th>
                 <th className="py-3 px-3">执行者</th>
                 <th className="py-3 px-3">状态</th>
@@ -1843,17 +1849,16 @@ export function WorkItemsView() {
                     >
                       <td className="py-3 px-4 max-w-md">
                         <div className="flex items-center gap-2 mb-0.5">
-                          <span className="tabular-nums text-slate-500 font-medium">{wi.id}</span>
                           <PriorityText priority={wi.priority} />
                           <span className="font-semibold text-sm text-slate-900 truncate">{wi.title}</span>
                         </div>
                         <div className="text-[13px] text-slate-500 truncate">{wi.objective}</div>
                       </td>
-                      <td className="py-3 px-3 tabular-nums text-[13px] text-slate-600 whitespace-nowrap">
-                        {wi.sourceSystem} · {wi.sourceExternalId}
+                      <td className="py-3 px-3 text-[13px] text-slate-600 whitespace-nowrap">
+                        {wi.sourceSystem}
                       </td>
-                      <td className="py-3 px-3 text-slate-700 whitespace-nowrap tabular-nums">
-                        {prj ? <span>{prj.code}</span> : <span className="text-slate-500">未关联</span>}
+                      <td className="py-3 px-3 text-slate-700 whitespace-nowrap">
+                        {prj ? <span className="truncate max-w-[180px] inline-block align-bottom">{prj.name}</span> : <span className="text-slate-500">未关联</span>}
                       </td>
                       <td className="py-3 px-3">
                         <AssigneeDisplay assigneeType={wi.assigneeType} assigneeId={wi.assigneeId} users={users} agents={agents} />

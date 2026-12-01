@@ -30,7 +30,7 @@ interface CorrectionSample {
 const BASELINE_SAMPLES: CorrectionSample[] = [
   {
     id: 'CORR-201',
-    targetSkill: 'FieldSight 现场采集 Skill',
+    targetSkill: '消息与纪要采集解析',
     recordedAt: '2026-11-27 16:40',
     reviewer: '林致远（企业高管）',
     aiOriginal: '将含“尾差清单梳理”的会议纪要按默认 3 天后补齐截止日期并直接建单。',
@@ -42,7 +42,7 @@ const BASELINE_SAMPLES: CorrectionSample[] = [
   },
   {
     id: 'CORR-202',
-    targetSkill: '任务调度推进 Skill · 选人匹配',
+    targetSkill: '任务分派与选人匹配',
     recordedAt: '2026-11-26 11:15',
     reviewer: '周明远（部门负责人）',
     aiOriginal: 'ERP 网关 504 超时改造优先推荐了通用前端工程师（当前负载最低）。',

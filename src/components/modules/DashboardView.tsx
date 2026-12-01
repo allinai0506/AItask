@@ -488,7 +488,7 @@ const SOLAR_PROJECT_INSIGHTS: Record<string, SolarProjectInsightConfig> = {
         plannedPct: 100,
         actualPct: 100,
         statusLabel: '已完成',
-        dueNote: '联动任务 WI-PACK-01',
+        dueNote: '已关联并网调试任务',
         linkedWorkItemId: 'WI-PACK-01',
       },
       { id: 'ms-nx-4', stage: 'AGC/AVC涉网备案', plannedPct: 85, actualPct: 72, statusLabel: '推进中', dueNote: '调度测试排期中' },
@@ -530,7 +530,7 @@ const SOLAR_PROJECT_INSIGHTS: Record<string, SolarProjectInsightConfig> = {
         plannedPct: 80,
         actualPct: 68,
         statusLabel: '推进中',
-        dueNote: '联动任务 WI-PACK-02',
+        dueNote: '已关联业财对账任务',
         linkedWorkItemId: 'WI-PACK-02',
       },
       {
@@ -539,7 +539,7 @@ const SOLAR_PROJECT_INSIGHTS: Record<string, SolarProjectInsightConfig> = {
         plannedPct: 95,
         actualPct: 90,
         statusLabel: '待验收',
-        dueNote: '联动任务 WI-PACK-03',
+        dueNote: '已关联结算终审任务',
         linkedWorkItemId: 'WI-PACK-03',
       },
       { id: 'ms-epc-5', stage: '无追索融资提款', plannedPct: 55, actualPct: 45, statusLabel: '计划中', dueNote: '待终审报告签发' },
@@ -556,7 +556,7 @@ const SOLAR_PROJECT_INSIGHTS: Record<string, SolarProjectInsightConfig> = {
     milestoneChartTitle: '集群运维与 PR 能效保卫里程碑（联动实时任务状态）',
     milestoneChartSubtitle: '实时暴露 3 号屋顶组串阻塞点与年度 PPA 电费回款闭环进度',
     insightSummary:
-      '华东 800MW+ 集群全年 PR 均值 82.9%（达标）；当前 3 号彩钢瓦屋顶 4 路组串 PR 下跌 9.4% 且 PDA 弱网回传阻塞（WI-PACK-04），已触发 P0 级升级督办。',
+      '华东 800MW+ 集群全年 PR 均值 82.9%（达标）；当前 3 号彩钢瓦屋顶 4 路组串 PR 下跌 9.4% 且现场回传受阻，已触发 P0 级升级督办。',
     generationSeries: [
       { month: '1月', expectedMwh: 4650, actualOrForecastMwh: 4720, prPercent: 83.6 },
       { month: '2月', expectedMwh: 5180, actualOrForecastMwh: 5240, prPercent: 83.4 },
@@ -579,7 +579,7 @@ const SOLAR_PROJECT_INSIGHTS: Record<string, SolarProjectInsightConfig> = {
         plannedPct: 100,
         actualPct: 100,
         statusLabel: '已完成',
-        dueNote: '联动任务 WI-PACK-05',
+        dueNote: '已关联季度基线任务',
         linkedWorkItemId: 'WI-PACK-05',
       },
       {
@@ -588,7 +588,7 @@ const SOLAR_PROJECT_INSIGHTS: Record<string, SolarProjectInsightConfig> = {
         plannedPct: 95,
         actualPct: 42,
         statusLabel: '阻塞预警',
-        dueNote: '联动任务 WI-PACK-04',
+        dueNote: '已关联现场消缺任务',
         linkedWorkItemId: 'WI-PACK-04',
       },
       { id: 'ms-ec-4', stage: '彩钢瓦防水夹具排查', plannedPct: 70, actualPct: 55, statusLabel: '推进中', dueNote: '已由 AI 发现聚簇风险' },
@@ -1961,7 +1961,7 @@ function SolarPvPortfolioGanttPanel({
       </div>
 
       {/* Compact Milestone Comparison Ledger (hover/click synced with Gantt & Sidebar) */}
-      <div className="pt-3 border-t border-slate-200 overflow-x-auto">
+      <div className="pt-3 border-t border-slate-200 overflow-x-auto cv-auto">
         <table className="w-full text-left border-collapse text-[13px]">
           <thead>
             <tr className="text-slate-500 border-b border-slate-200">
@@ -3122,7 +3122,7 @@ export function DashboardView() {
             </div>
 
             {personalData.valueLedger.length > 0 && (
-              <div className="overflow-x-auto">
+              <div className="overflow-x-auto cv-auto">
                 <table className="w-full text-[13px] text-left border-t border-slate-200">
                   <thead className="text-slate-600 border-b border-slate-200 bg-slate-50/70">
                     <tr>
@@ -3818,7 +3818,7 @@ export function DashboardView() {
               <h3 className="text-base font-semibold text-slate-900 mb-3">
                 个人价值贡献排行（{SCOPE_LABELS[diagData.dataScope]} · 点击下钻成员任务）
               </h3>
-              <div className="overflow-x-auto">
+              <div className="overflow-x-auto cv-auto">
                 <table className="w-full text-[13px] text-left">
                   <thead className="text-slate-600 border-b border-slate-200 bg-slate-50/70">
                     <tr>

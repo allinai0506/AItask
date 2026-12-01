@@ -199,8 +199,8 @@ export function NotificationAndApprovalDrawer({
       cards.push({
         id: key,
         kind: 'work_acceptance',
-        badge: '任务终审验收',
-        title: `${wi.id} · ${wi.title}`,
+        badge: '成果交付验收',
+        title: wi.title,
         subtitle: `交付标准：${(wi.acceptanceCriteria || '待核验').slice(0, 60)}`,
         createdAt: wi.dueDate,
         canDirectDecide: canApproveWork,
@@ -235,12 +235,13 @@ export function NotificationAndApprovalDrawer({
         if (st.status !== '待审批') continue;
         const key = `agent_step:${ex.id}:${st.id}`;
         seen.add(key);
+        const parentWi = workItems.find((w) => w.id === ex.workItemId);
         cards.push({
           id: key,
           kind: 'agent_step',
-          badge: 'Agent 高风险审批',
-          title: `${ex.workItemId} · ${st.title}`,
-          subtitle: `批次 ${ex.id} · 绑定工具：${st.toolName || '高风险外部工具'}`,
+          badge: '自动执行放行',
+          title: parentWi ? `${parentWi.title} — ${st.title}` : st.title,
+          subtitle: '涉及关键外部系统写操作，需确认风险可控后批准放行',
           createdAt: st.timestamp,
           canDirectDecide: canApproveHighRisk,
           onApprove: async () => {
@@ -278,9 +279,9 @@ export function NotificationAndApprovalDrawer({
       cards.push({
         id: key,
         kind: 'workflow_approval',
-        badge: '低代码流程审批',
-        title: `${wf?.name || run.workflowName || run.workflowId} (${run.id})`,
-        subtitle: `挂起节点：${run.pendingNodeId || '审批节点'} · 幂等键：${run.idempotencyKey}`,
+        badge: '跨系统流程审批',
+        title: wf?.name || run.workflowName || '跨系统审批流程',
+        subtitle: '流程已抵达人工审批节点，批准后将自动继续流转',
         createdAt: run.startedAt,
         canDirectDecide: canManageWorkflow,
         onApprove: async () => {
@@ -316,9 +317,9 @@ export function NotificationAndApprovalDrawer({
       cards.push({
         id: key,
         kind: 'discovery',
-        badge: 'AI 发现立项审批',
-        title: `${d.id} · ${d.title}`,
-        subtitle: `${d.problemSummary.slice(0, 68)}（需人工核验七要素后立项）`,
+        badge: '新增项目立项评估',
+        title: d.title,
+        subtitle: `${d.problemSummary.slice(0, 68)}（需确认七要素后正式立项）`,
         createdAt: d.createdAt,
         canDirectDecide: false,
         onOpenTarget: () => {
@@ -345,14 +346,14 @@ export function NotificationAndApprovalDrawer({
                 : 'work_acceptance',
         badge:
           ap.targetType === 'discovery'
-            ? 'AI 发现审批'
+            ? '项目立项评估'
             : ap.targetType === 'workflow_approval'
-              ? '工作流审批'
+              ? '流程审批'
               : ap.targetType === 'agent_plan'
-                ? 'Agent 审批'
-                : '验收审批',
+                ? '自动执行放行'
+                : '交付验收审批',
         title: ap.title,
-        subtitle: `审批编号 ${ap.id} · 关联对象 ${ap.targetId}`,
+        subtitle: '等待管理层核验并确认',
         createdAt: ap.createdAt,
         canDirectDecide: false,
         onOpenTarget: () => {
@@ -393,12 +394,13 @@ export function NotificationAndApprovalDrawer({
     const items: UnifiedNotificationItem[] = [];
     for (const r of riskAlerts) {
       if (r.status === '已缓解') continue;
+      const relatedTask = workItems.find((w) => w.id === r.workItemId);
       items.push({
         id: `risk:${r.id}`,
         category: 'risk',
         severity: r.severity,
-        title: `[风控预警] ${r.title}`,
-        detail: `${r.reason}（关联任务 ${r.workItemId} · 当前状态 ${r.status}）`,
+        title: `[风险预警] ${r.title}`,
+        detail: `${r.reason}${relatedTask ? `（关联任务：${relatedTask.title}）` : ''} · ${r.status}`,
         timestamp: r.detectedAt,
         onNavigate: () => {
           markRead(`risk:${r.id}`);
@@ -413,7 +415,7 @@ export function NotificationAndApprovalDrawer({
         id: `overdue:${wi.id}`,
         category: 'overdue',
         severity: wi.priority === 'P0' || wi.priority === 'P1' ? '高' : '中',
-        title: `[任务逾期] ${wi.id} · ${wi.title}`,
+        title: `[任务超期] ${wi.title}`,
         detail: `截止日 ${wi.dueDate} 已超期 · 当前状态 ${wi.status}（${wi.priority}）`,
         timestamp: wi.dueDate,
         onNavigate: () => {
@@ -429,8 +431,8 @@ export function NotificationAndApprovalDrawer({
         id: `sig:${s.id}`,
         category: 'inbox',
         severity: '中',
-        title: `[收件箱待确认] ${s.title}`,
-        detail: `来源：${s.sourceSystem} (${s.sourceExternalId}) · 需核验七要素转单`,
+        title: `[待拍板来源] ${s.title}`,
+        detail: `来源渠道：${s.sourceSystem} · 待核验七要素并下发任务`,
         timestamp: s.receivedAt,
         onNavigate: () => {
           markRead(`sig:${s.id}`);

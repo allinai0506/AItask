@@ -44,17 +44,18 @@ import {
   NotificationAndApprovalDrawer,
   useNotificationAndApprovalSummary,
 } from '../shared/NotificationAndApprovalDrawer';
+import { TopLayerToast } from '../shared/TopLayerToast';
 
 const NAV_GROUPS: {
   label: string;
   items: { id: NavModule; label: string; icon: typeof LayoutDashboard }[];
 }[] = [
   {
-    label: '工作与信号入口',
+    label: '工作与消息入口',
     items: [
-      { id: 'dashboard', label: '四大管理看板', icon: LayoutDashboard },
-      { id: 'inbox', label: '统一收件箱 & 采集', icon: Inbox },
-      { id: 'discovery', label: 'AI 工作发现', icon: Compass },
+      { id: 'dashboard', label: '经营管理看板', icon: LayoutDashboard },
+      { id: 'inbox', label: '会议与消息待办', icon: Inbox },
+      { id: 'discovery', label: '智能洞察立项', icon: Compass },
     ],
   },
   {
@@ -62,16 +63,16 @@ const NAV_GROUPS: {
     items: [
       { id: 'projects', label: '项目管理', icon: Briefcase },
       { id: 'workitems', label: '任务管理', icon: CheckSquare },
-      { id: 'agents', label: 'Agent 与 Skill 调度', icon: Bot },
-      { id: 'risks', label: '自动风控与催办', icon: Activity },
+      { id: 'agents', label: '智能执行与规则', icon: Bot },
+      { id: 'risks', label: '风险预警与催办', icon: Activity },
     ],
   },
   {
-    label: '价值与企业治理',
+    label: '报表与系统治理',
     items: [
-      { id: 'analytics', label: '结果分析与报表导出', icon: BarChart3 },
-      { id: 'integrations', label: '连接器与低代码流', icon: Plug },
-      { id: 'organization', label: '组织、RBAC 与审计', icon: Building2 },
+      { id: 'analytics', label: '经营复盘与报表', icon: BarChart3 },
+      { id: 'integrations', label: '系统集成与流程', icon: Plug },
+      { id: 'organization', label: '组织权限与审计', icon: Building2 },
     ],
   },
 ];
@@ -100,9 +101,16 @@ const EXECUTIVE_NAV_ITEMS: {
   {
     id: 'workitems',
     label: '项目与任务追踪',
-    desc: '按项目 / 责任人一键督办',
+    desc: '按项目 / 责任人盯进度',
     icon: CheckSquare,
     matches: ['workitems', 'projects'],
+  },
+  {
+    id: 'analytics',
+    label: '经营复盘周报',
+    desc: '进展复盘 · 报表导出',
+    icon: BarChart3,
+    matches: ['analytics'],
   },
 ];
 
@@ -111,25 +119,25 @@ const EXECUTIVE_MODULE_TITLES: Record<NavModule, string> = {
   inbox: '会议与消息待办中心',
   workitems: '项目与任务追踪',
   projects: '项目与任务追踪 · 项目视图',
-  discovery: '专业后台 · AI 工作发现',
-  agents: '专业后台 · Agent 与 Skill 调度',
-  risks: '专业后台 · 自动风控与催办',
-  analytics: '专业后台 · 结果分析与报表导出',
-  integrations: '专业后台 · 连接器与低代码流',
-  organization: '专业后台 · 组织、权限与审计',
+  analytics: '经营复盘周报',
+  discovery: '系统后台 · 智能洞察立项',
+  agents: '系统后台 · 智能执行与规则',
+  risks: '系统后台 · 风险预警与催办',
+  integrations: '系统后台 · 系统集成与流程',
+  organization: '系统后台 · 组织权限与审计',
 };
 
 const MODULE_TITLES: Record<NavModule, string> = {
-  dashboard: '四大管理看板 Dashboard',
-  inbox: '统一收件箱 & 现场信息采集',
-  discovery: 'AI 工作发现中心',
+  dashboard: '经营管理看板',
+  inbox: '会议与消息待办中心',
+  discovery: '智能洞察立项',
   projects: '企业项目管理',
-  workitems: '工作事项 Work Items',
-  agents: 'Master Agent & Skill 调度中心',
-  risks: '自动风控与跟进催办闭环',
-  analytics: '结果分析与报表导出',
-  integrations: '企业连接器、映射与低代码编排',
-  organization: '组织架构、服务端 RBAC 与审计',
+  workitems: '任务管理',
+  agents: '智能执行与规则调度',
+  risks: '风险预警与督办闭环',
+  analytics: '经营复盘与报表导出',
+  integrations: '系统集成与流程编排',
+  organization: '组织权限与合规审计',
 };
 
 const VIEWPORT_OPTIONS: { id: ViewportMode; label: string; icon: typeof Monitor }[] = [
@@ -150,6 +158,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     discoveries,
     riskAlerts,
     workItems,
+    projects,
     users,
     currentUserId,
     currentRole,
@@ -330,8 +339,14 @@ export function AppShell({ children }: { children: ReactNode }) {
   const breadcrumbTrail = () => {
     const titleMap = workspaceMode === 'executive' ? EXECUTIVE_MODULE_TITLES : MODULE_TITLES;
     const parts = [titleMap[activeModule]];
-    if (activeModule === 'workitems' && selectedWorkItemId) parts.push(selectedWorkItemId);
-    if (activeModule === 'projects' && selectedProjectId) parts.push(selectedProjectId);
+    if (activeModule === 'workitems' && selectedWorkItemId) {
+      const wi = workItems.find((w) => w.id === selectedWorkItemId);
+      parts.push(wi ? wi.title : '任务详情');
+    }
+    if (activeModule === 'projects' && selectedProjectId) {
+      const prj = projects.find((p) => p.id === selectedProjectId);
+      parts.push(prj ? prj.name : '项目详情');
+    }
     return parts;
   };
 
@@ -817,21 +832,13 @@ export function AppShell({ children }: { children: ReactNode }) {
         </NativeDialog>
 
         {toastMessage && (
-          <div
-            role={toastMessage.tone === 'warning' ? 'alert' : 'status'}
-            aria-live={toastMessage.tone === 'warning' ? 'assertive' : 'polite'}
-            aria-atomic="true"
-            onMouseEnter={() => setToastPaused(true)}
-            onMouseLeave={() => setToastPaused(false)}
-            onFocus={() => setToastPaused(true)}
-            onBlur={() => setToastPaused(false)}
-            className="fixed bottom-4 inset-x-4 max-w-[400px] mx-auto bg-amber-400 text-slate-950 px-4 py-3 rounded-lg font-semibold text-[13px] flex items-center justify-between gap-3"
-          >
-            <span>{toastMessage.text}</span>
-            <button type="button" onClick={clearToast} aria-label="关闭提示">
-              <X className="w-4 h-4" />
-            </button>
-          </div>
+          <TopLayerToast
+            text={toastMessage.text}
+            tone={toastMessage.tone}
+            variant="pda"
+            onClose={clearToast}
+            onPauseChange={setToastPaused}
+          />
         )}
       </div>
     );
@@ -859,12 +866,9 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
         {workspaceMode === 'executive' ? (
-          <div className="space-y-4">
+          <div className="flex flex-col h-full justify-between">
             <div>
-              <div className="px-2.5 mb-2 text-[13px] font-medium text-slate-500 flex items-center justify-between">
-                <span>领导核心视图</span>
-                <span className="text-[13px] text-slate-400 tabular-nums">3 项入口</span>
-              </div>
+              <div className="px-2.5 mb-2 text-[13px] font-medium text-slate-500">核心工作区</div>
               <div className="space-y-1">
                 {EXECUTIVE_NAV_ITEMS.map((item) => {
                   const Icon = item.icon;
@@ -909,22 +913,17 @@ export function AppShell({ children }: { children: ReactNode }) {
               </div>
             </div>
 
-            <div className="pt-3 border-t border-slate-200">
+            <div className="pt-3 border-t border-slate-100 mt-4">
               <button
                 type="button"
                 onClick={() => {
                   setWorkspaceMode('full');
                   setMobileNavOpen(false);
                 }}
-                className="w-full flex items-start gap-2.5 px-2.5 py-2.5 rounded-md text-left text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors"
+                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-md text-left text-[13px] text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors"
               >
-                <SlidersHorizontal className="w-4 h-4 shrink-0 mt-0.5 text-slate-500" />
-                <span className="min-w-0">
-                  <span className="block text-sm font-medium text-slate-800">切换至专业管理后台</span>
-                  <span className="block text-[13px] text-slate-500 mt-0.5 leading-snug">
-                    展开连接器、Agent 与审计（7 项）
-                  </span>
-                </span>
+                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                <span>系统管理与配置后台</span>
               </button>
             </div>
           </div>
@@ -935,15 +934,13 @@ export function AppShell({ children }: { children: ReactNode }) {
                 type="button"
                 onClick={() => {
                   setWorkspaceMode('executive');
+                  navigate('dashboard');
                   setMobileNavOpen(false);
                 }}
-                className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-md text-[13px] font-medium text-blue-700 bg-blue-50/70 hover:bg-blue-100/70 transition-colors"
+                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-md text-[13px] font-medium text-blue-700 bg-blue-50/70 hover:bg-blue-100/70 transition-colors"
               >
-                <span className="flex items-center gap-2 truncate">
-                  <LayoutDashboard className="w-4 h-4 shrink-0" />
-                  <span className="truncate">返回领导极简视图</span>
-                </span>
-                <span className="text-[13px] text-blue-700 shrink-0 tabular-nums">3 入口</span>
+                <LayoutDashboard className="w-4 h-4 shrink-0" />
+                <span className="truncate">返回今日工作台</span>
               </button>
             </div>
             {NAV_GROUPS.map((group) => (
@@ -1024,7 +1021,10 @@ export function AppShell({ children }: { children: ReactNode }) {
             <span>改密</span>
           </button>
 
-          {permissions.includes('org:manage') && authStatus?.allowTestAccounts && authStatus?.demoResetAllowed !== false && (
+          {workspaceMode === 'full' &&
+            permissions.includes('org:manage') &&
+            authStatus?.allowTestAccounts &&
+            authStatus?.demoResetAllowed !== false && (
             <>
               <div className="relative">
                 <button
@@ -1188,47 +1188,32 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
-            {/* One-Click Workspace Mode Switcher: Executive Minimal vs Full Professional Backend */}
-            <div
-              role="group"
-              aria-label="视图模式切换"
-              className="inline-flex items-center border border-slate-200 rounded-md overflow-hidden bg-slate-50 shrink-0"
-            >
+            {/* Clean Return Button when in System Admin Mode */}
+            {workspaceMode === 'full' && (
               <button
                 type="button"
-                onClick={() => setWorkspaceMode('executive')}
-                className={`px-3 py-1.5 text-[13px] font-medium whitespace-nowrap transition-colors ${
-                  workspaceMode === 'executive'
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                }`}
+                onClick={() => {
+                  setWorkspaceMode('executive');
+                  navigate('dashboard');
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md whitespace-nowrap transition-colors shrink-0"
               >
-                领导极简
+                <LayoutDashboard className="w-3.5 h-3.5 shrink-0" />
+                <span>返回今日工作台</span>
               </button>
-              <button
-                type="button"
-                onClick={() => setWorkspaceMode('full')}
-                className={`px-3 py-1.5 text-[13px] font-medium whitespace-nowrap transition-colors ${
-                  workspaceMode === 'full'
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                }`}
-              >
-                专业后台
-              </button>
-            </div>
+            )}
 
-            {/* Global AI Semantic Search Trigger */}
+            {/* Global Search Trigger */}
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
               aria-haspopup="dialog"
               aria-expanded={searchOpen}
               className="inline-flex items-center gap-2 px-2.5 py-1.5 text-[13px] text-slate-600 hover:text-slate-900 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md transition-colors whitespace-nowrap"
-              title="全局 AI 语义检索 (⌘K / Ctrl+K)"
+              title="全局搜索 (⌘K / Ctrl+K)"
             >
               <Search className="w-3.5 h-3.5 text-blue-700 shrink-0" />
-              <span className="hidden md:inline">{workspaceMode === 'executive' ? '搜索项目/待办' : 'AI 语义检索'}</span>
+              <span className="hidden md:inline">搜索项目 / 待办</span>
               <kbd className="hidden xl:inline-block text-[13px] tabular-nums text-slate-500">
                 ⌘K
               </kbd>
@@ -1329,10 +1314,10 @@ export function AppShell({ children }: { children: ReactNode }) {
 
           {/* Contextual Banner when deep-linked into an advanced backend view while in Executive Mode */}
           {workspaceMode === 'executive' &&
-            !['dashboard', 'inbox', 'workitems', 'projects'].includes(activeModule) && (
+            !['dashboard', 'inbox', 'workitems', 'projects', 'analytics'].includes(activeModule) && (
               <div className="mb-4 px-4 py-2.5 bg-white border border-slate-200 rounded-md flex flex-wrap items-center justify-between gap-2 text-[13px]">
                 <span className="text-slate-600">
-                  当前正查看专业后台页面：<strong className="text-slate-900">{MODULE_TITLES[activeModule]}</strong>
+                  当前正查看系统后台页面：<strong className="text-slate-900">{MODULE_TITLES[activeModule]}</strong>
                 </span>
                 <div className="flex items-center gap-3 shrink-0">
                   <button
@@ -1340,7 +1325,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                     onClick={() => navigate('dashboard')}
                     className="font-medium text-blue-700 hover:underline whitespace-nowrap"
                   >
-                    返回进度总览
+                    返回今日工作台
                   </button>
                   <button
                     type="button"
@@ -1411,26 +1396,13 @@ export function AppShell({ children }: { children: ReactNode }) {
       </div>
 
       {toastMessage && (
-        <div
-          role={toastMessage.tone === 'warning' ? 'alert' : 'status'}
-          aria-live={toastMessage.tone === 'warning' ? 'assertive' : 'polite'}
-          aria-atomic="true"
-          onMouseEnter={() => setToastPaused(true)}
-          onMouseLeave={() => setToastPaused(false)}
-          onFocus={() => setToastPaused(true)}
-          onBlur={() => setToastPaused(false)}
-          className="fixed bottom-5 right-5 z-50 max-w-md bg-slate-900 text-white px-4 py-3 rounded-lg shadow-lg border border-slate-700 flex items-center justify-between gap-4"
-        >
-          <span className="text-[13px] leading-relaxed">{toastMessage.text}</span>
-          <button
-            type="button"
-            onClick={clearToast}
-            className="text-slate-300 hover:text-white shrink-0"
-            aria-label="关闭提示"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+        <TopLayerToast
+          text={toastMessage.text}
+          tone={toastMessage.tone}
+          variant="desktop"
+          onClose={clearToast}
+          onPauseChange={setToastPaused}
+        />
       )}
 
       <CreateWorkItemModal

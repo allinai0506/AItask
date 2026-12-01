@@ -733,7 +733,7 @@ export function AnalyticsView() {
                             onClick={() => navigate('projects', { projectId: p.id })}
                             className="tabular-nums text-[13px] font-medium text-blue-700 hover:underline"
                           >
-                            {p.code} ({p.percent}%)
+                            {p.name || p.code} ({p.percent}%)
                           </button>
                         ))
                       )}
@@ -750,7 +750,7 @@ export function AnalyticsView() {
       <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-200 flex items-center gap-1.5">
           <Info className="w-4 h-4 text-blue-700" />
-          <h2 className="text-base font-semibold text-slate-900">当前视图指标计算口径字典（Metric Definitions）</h2>
+          <h2 className="text-base font-semibold text-slate-900">指标计算口径说明</h2>
         </div>
         <div className="divide-y divide-slate-100">
           {scopedMetrics.map((m) => (

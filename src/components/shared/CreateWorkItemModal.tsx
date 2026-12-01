@@ -126,15 +126,15 @@ export function CreateWorkItemModal({
       onClose={onClose}
       variant="center"
       closedBy="closerequest"
-      ariaLabel="新建工作事项（严格七要素校验）"
+      ariaLabel="新建待办任务"
       className="max-w-2xl"
     >
       <div className="bg-white border border-slate-200 rounded-lg w-full shadow-xl overflow-hidden">
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">新建工作事项（严格七要素校验）</h2>
+            <h2 className="text-base font-semibold text-slate-900">新建待办任务</h2>
             <p className="text-[13px] text-slate-500 mt-0.5">
-              严禁静默填充默认值：七要素齐全后可建正式任务，信息暂缺时可暂存为「待确认」
+              七要素齐全后可直接下发执行；信息暂缺时可先暂存为「待确认」
             </p>
           </div>
           <button
@@ -147,7 +147,7 @@ export function CreateWorkItemModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-4 max-h-[82vh] overflow-y-auto">
+        <form onSubmit={handleSubmit} className="p-5 space-y-4 max-h-[82dvh] overflow-y-auto">
           {missingElements.length > 0 || dateInvalid ? (
             <div
               role="status"
@@ -291,7 +291,7 @@ export function CreateWorkItemModal({
                 <option value="">-- 请选择关联项目（正式任务必填）--</option>
                 {projects.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.code} · {p.name}
+                    {p.name}
                   </option>
                 ))}
               </select>
@@ -358,7 +358,7 @@ export function CreateWorkItemModal({
                   }}
                   className={`flex-1 py-2 text-[13px] font-medium transition-colors ${assigneeType === 'agent' ? 'bg-blue-700 text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}
                 >
-                  Agent
+                  智能助手
                 </button>
               </div>
             </div>

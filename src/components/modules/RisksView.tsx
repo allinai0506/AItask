@@ -134,9 +134,11 @@ export function RisksView() {
                     </span>
                   </div>
                   <div className="text-sm font-semibold text-slate-900 line-clamp-1">{r.title}</div>
-                  <div className="flex items-center justify-between mt-1.5 text-[13px] text-slate-500 tabular-nums">
-                    <span>{r.workItemId}</span>
-                    <span>{r.detectedAt}</span>
+                  <div className="flex items-center justify-between gap-2 mt-1.5 text-[13px] text-slate-500">
+                    <span className="truncate">
+                      {workItems.find((w) => w.id === r.workItemId)?.title || '关联任务'}
+                    </span>
+                    <span className="tabular-nums shrink-0">{r.detectedAt}</span>
                   </div>
                 </button>
               );
@@ -149,7 +151,6 @@ export function RisksView() {
             <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
               <div className="space-y-1">
                 <div className="flex items-center gap-2 text-[13px]">
-                  <span className="tabular-nums text-slate-500">{selected.id}</span>
                   <SeverityBadge severity={selected.severity} />
                   <span className="font-semibold text-slate-700">{selected.riskType}</span>
                 </div>
@@ -161,17 +162,14 @@ export function RisksView() {
                   onClick={() => navigate('workitems', { workItemId: linkedWi.id })}
                   className="text-[13px] font-medium text-blue-700 hover:underline"
                 >
-                  查看关联任务 {linkedWi.id} →
+                  查看关联任务 →
                 </button>
               )}
             </div>
 
             {linkedWi && (
               <div className="bg-slate-50/90 rounded-md p-3 flex flex-wrap items-center justify-between gap-2 text-[13px]">
-                <div>
-                  <span className="tabular-nums text-slate-500 mr-2">{linkedWi.id}</span>
-                  <span className="font-semibold text-slate-900">{linkedWi.title}</span>
-                </div>
+                <span className="font-semibold text-slate-900">{linkedWi.title}</span>
                 <StatusBadge status={linkedWi.status} />
               </div>
             )}

@@ -398,9 +398,9 @@ export function OrganizationView() {
     <div className="space-y-4">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900 tracking-[-0.025em]">组织架构、服务端 RBAC 与全链路审计</h1>
+          <h1 className="text-2xl font-bold text-slate-900 tracking-[-0.025em]">组织架构、权限角色与合规审计</h1>
           <p className="text-[13px] text-slate-500 mt-1 tabular-nums">
-            {organization.name} ({organization.code}) · 当前服务端认证角色：{currentRole?.name || '成员'}（已授权限 {permissions.length} 项）
+            {organization.name} · 当前认证角色：{currentRole?.name || '成员'}（已授权限 {permissions.length} 项）
           </p>
         </div>
 
@@ -1061,10 +1061,10 @@ export function OrganizationView() {
               <div>
                 <h2 className="text-base font-semibold text-slate-900 flex items-center gap-1.5">
                   <UserPlus className="w-4 h-4 text-blue-700" />
-                  <span>项目级跨部门权限授权（Project-Level ACL）</span>
+                  <span>项目级跨部门权限授权</span>
                 </h2>
                 <p className="text-[13px] text-slate-500 mt-0.5">
-                  在保持部门级严格隔离的前提下，按项目授予跨部门协作成员只读（Viewer）、编辑（Editor）或管理验收（Admin）权限
+                  在保持部门级数据隔离的前提下，按项目授予跨部门协作成员只读、编辑或管理验收权限
                 </p>
               </div>
               {projects.length > 0 && (
@@ -1076,7 +1076,7 @@ export function OrganizationView() {
                 >
                   {projects.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.code} · {p.name}
+                      {p.name}
                     </option>
                   ))}
                 </select>
@@ -1404,13 +1404,13 @@ export function OrganizationView() {
         onClose={() => setRoleModalOpen(false)}
         variant="center"
         closedBy="closerequest"
-        ariaLabel={editingRole ? `编辑角色权限：${editingRole.name}` : '新建自定义 RBAC 角色'}
+        ariaLabel={editingRole ? `编辑角色权限：${editingRole.name}` : '新建自定义角色'}
         className="max-w-2xl"
       >
         <div className="bg-white border border-slate-200 rounded-lg w-full shadow-xl overflow-hidden max-h-[90dvh] flex flex-col">
             <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200">
               <h2 className="text-base font-semibold text-slate-900">
-                {editingRole ? `编辑角色权限：${editingRole.name}` : '新建自定义 RBAC 角色'}
+                {editingRole ? `编辑角色权限：${editingRole.name}` : '新建自定义角色'}
               </h2>
               <button
                 type="button"

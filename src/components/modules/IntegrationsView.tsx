@@ -2271,7 +2271,7 @@ export function IntegrationsView() {
             </div>
           )}
 
-          <div className="overflow-x-auto rounded-md border border-slate-200">
+          <div className="overflow-x-auto rounded-md border border-slate-200 cv-auto">
             <table className="w-full text-[13px] text-left">
               <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
                 <tr>
@@ -2559,7 +2559,7 @@ export function IntegrationsView() {
               暂无跨系统事务流水；请在「低代码流程编排」或「字段映射测试台」触发运行后观察实时事务记录。
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto cv-auto">
               <table className="w-full text-[13px] text-left">
                 <thead className="text-slate-600 border-b border-slate-200">
                   <tr>

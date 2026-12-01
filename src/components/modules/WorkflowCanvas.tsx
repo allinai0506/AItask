@@ -254,7 +254,7 @@ export function WorkflowCanvas({
   useEffect(() => {
     if (!isFullscreen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIsFullscreen(false);
+      if (!e.isComposing && e.key === 'Escape') setIsFullscreen(false);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -766,7 +766,7 @@ export function WorkflowCanvas({
       {/* Main Workspace: Expansive Canvas + Collapsible Right Inspector */}
       <div
         className={`flex flex-col lg:flex-row min-h-0 ${
-          isFullscreen ? 'flex-1' : 'min-h-[580px] h-[66vh] max-h-[800px]'
+          isFullscreen ? 'flex-1' : 'min-h-[580px] h-[66dvh] max-h-[800px]'
         }`}
       >
         {/* Interactive Drag-and-Drop SVG + Node Canvas */}

@@ -16,7 +16,7 @@ interface NativeDialogProps {
 
 const VARIANT_CLASSES: Record<NativeDialogVariant, string> = {
   center: 'm-auto w-[calc(100vw-2rem)]',
-  top: 'mx-auto mt-[8vh] mb-auto w-[calc(100vw-2rem)]',
+  top: 'mx-auto mt-[8dvh] mb-auto w-[calc(100vw-2rem)]',
   'bottom-sheet': 'mx-auto mt-auto mb-3 sm:my-auto w-[calc(100vw-1.5rem)]',
   'drawer-right': 'ml-auto mr-0 my-0 h-dvh w-full',
   'drawer-left': 'mr-auto ml-0 my-0 h-dvh',

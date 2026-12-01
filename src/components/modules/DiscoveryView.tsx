@@ -187,9 +187,7 @@ export function DiscoveryView() {
                 }`}
               >
                 <div className="flex items-center justify-between gap-2 text-[13px] text-slate-500">
-                  <span className="tabular-nums">
-                    {d.id} · {d.category}
-                  </span>
+                  <span>{d.category}</span>
                   <PriorityText priority={d.priority} />
                 </div>
                 <div className="text-sm font-semibold text-slate-900 leading-snug">{d.title}</div>
@@ -231,9 +229,7 @@ export function DiscoveryView() {
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] text-slate-500">
                   <div className="flex items-center gap-2">
                     <Compass className="w-4 h-4 text-blue-700" />
-                    <span className="tabular-nums text-slate-800 font-semibold">{activeDisc.id}</span>
-                    <span>·</span>
-                    <span>{activeDisc.category}</span>
+                    <span className="text-slate-800 font-semibold">{activeDisc.category}</span>
                     <span>·</span>
                     <PriorityText priority={activeDisc.priority} />
                   </div>
@@ -354,9 +350,8 @@ export function DiscoveryView() {
                           }`}
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] text-slate-500">
-                            <span className="tabular-nums">
-                              [{kindLabel}] {node.id} · {node.sourceSystem}
-                              {node.sourceExternalId ? ` (${node.sourceExternalId})` : ''}
+                            <span>
+                              [{kindLabel}] {node.sourceSystem}
                             </span>
                             <span className="tabular-nums">
                               {node.status ? `${node.status}` : ''}
@@ -373,7 +368,7 @@ export function DiscoveryView() {
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
                   <div className="space-y-1.5">
-                    <div className="text-[13px] font-medium text-slate-500 tabular-nums">关联收件箱信号 ({activeDisc.relatedSignalIds.length})</div>
+                    <div className="text-[13px] font-medium text-slate-500 tabular-nums">关联会议与消息 ({activeDisc.relatedSignalIds.length})</div>
                     <div className="divide-y divide-slate-200/70 bg-slate-50/70 rounded-md overflow-hidden">
                       {activeDisc.relatedSignalIds.map((sid) => {
                         const sig = signals.find((s) => s.id === sid);
@@ -384,10 +379,10 @@ export function DiscoveryView() {
                             onClick={() => navigate('inbox', { signalId: sid })}
                             className="w-full text-left p-2.5 hover:bg-slate-100/80 text-[13px] transition-colors"
                           >
-                            <div className="tabular-nums text-[13px] text-slate-500">
-                              {sig?.sourceSystem} · {sig?.sourceExternalId || sid}
+                            <div className="text-[13px] text-slate-500">
+                              {sig?.sourceSystem || '来源消息'}
                             </div>
-                            <div className="font-medium text-slate-800 truncate">{sig?.title || sid}</div>
+                            <div className="font-medium text-slate-800 truncate">{sig?.title || '关联消息'}</div>
                           </button>
                         );
                       })}
@@ -405,10 +400,10 @@ export function DiscoveryView() {
                             onClick={() => navigate('workitems', { workItemId: wid })}
                             className="w-full text-left p-2.5 hover:bg-slate-100/80 text-[13px] transition-colors"
                           >
-                            <div className="tabular-nums text-[13px] text-slate-500">
-                              {wid} · {wi?.status}
+                            <div className="text-[13px] text-slate-500">
+                              {wi?.status || '跟进中'}
                             </div>
-                            <div className="font-medium text-slate-800 truncate">{wi?.title || wid}</div>
+                            <div className="font-medium text-slate-800 truncate">{wi?.title || '关联任务'}</div>
                           </button>
                         );
                       })}
@@ -431,8 +426,8 @@ export function DiscoveryView() {
                             key={dep.id}
                             className="p-2.5 text-[13px] flex flex-wrap items-center justify-between gap-2"
                           >
-                            <span className="tabular-nums text-slate-800 font-medium">
-                              {dep.fromWorkItemId}（{fromWi?.status || '未知'}） → [{dep.type}] → {dep.toWorkItemId}（
+                            <span className="text-slate-800 font-medium">
+                              {fromWi?.title || '前置任务'}（{fromWi?.status || '未知'}） → {dep.type === 'blocks' ? '阻塞' : '关联'} → {toWi?.title || '后续任务'}（
                               {toWi?.status || '未知'}）
                             </span>
                             {dep.note && <span className="text-[13px] text-slate-600">{dep.note}</span>}
@@ -570,7 +565,7 @@ export function DiscoveryView() {
                         onClick={() => navigate('projects', { projectId: activeDisc.createdProjectId })}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md whitespace-nowrap transition-colors"
                       >
-                        查看已创建的项目 {activeDisc.createdProjectId}
+                        查看已创建的项目
                         <ArrowRight className="w-3.5 h-3.5" />
                       </button>
                     )}
@@ -584,8 +579,7 @@ export function DiscoveryView() {
                         }
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md whitespace-nowrap transition-colors"
                       >
-                        查看{activeDisc.createdWorkItemId ? '已创建' : '已关联'}的任务{' '}
-                        {activeDisc.createdWorkItemId || activeDisc.linkedWorkItemId}
+                        查看{activeDisc.createdWorkItemId ? '已创建' : '已关联'}的任务
                         <ArrowRight className="w-3.5 h-3.5" />
                       </button>
                     )}
@@ -678,7 +672,7 @@ export function DiscoveryView() {
                               <option value="">-- 请人工选择归属项目 --</option>
                               {projects.map((p) => (
                                 <option key={p.id} value={p.id}>
-                                  {p.id} · {p.name}
+                                  {p.name}
                                 </option>
                               ))}
                             </select>
@@ -756,7 +750,7 @@ export function DiscoveryView() {
                       >
                         {workItems.map((w) => (
                           <option key={w.id} value={w.id}>
-                            {w.id} · {w.title}
+                            {w.title}
                           </option>
                         ))}
                       </select>

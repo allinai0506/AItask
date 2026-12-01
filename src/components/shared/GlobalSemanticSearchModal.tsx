@@ -30,12 +30,12 @@ const SUGGESTED_QUERIES = [
 
 const ENTITY_TABS: { id: EntityFilter; label: string }[] = [
   { id: 'all', label: '全部结果' },
-  { id: 'workitem', label: '工作事项' },
-  { id: 'signal', label: '收件箱信号' },
+  { id: 'workitem', label: '任务事项' },
+  { id: 'signal', label: '会议与消息' },
   { id: 'evidence', label: '交付证据' },
-  { id: 'discovery', label: 'AI 发现' },
+  { id: 'discovery', label: '智能洞察' },
   { id: 'project', label: '项目' },
-  { id: 'risk', label: '风险告警' },
+  { id: 'risk', label: '风险预警' },
 ];
 
 export function GlobalSemanticSearchModal({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -195,7 +195,7 @@ export function GlobalSemanticSearchModal({ open, onClose }: { open: boolean; on
                 mode === 'semantic' ? 'bg-blue-50 text-blue-700' : 'text-slate-600 hover:bg-slate-50'
               }`}
             >
-              AI 语义混合
+              智能语义
             </button>
             <button
               type="button"
@@ -296,17 +296,17 @@ export function GlobalSemanticSearchModal({ open, onClose }: { open: boolean; on
           )}
         </div>
 
-        {/* Footer Architecture Provenance */}
+        {/* Footer Scope Note */}
         <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[13px] text-slate-500 tabular-nums">
           <div className="flex items-center gap-1.5">
             <Database className="w-3.5 h-3.5 text-slate-500" />
             <span>
-              服务端 SQLite 实时索引：共 {response?.totalIndexedCount ?? 0} 条授权实体（任务 / 信号 / 证据正文 / 发现 / 项目 / 风险）
+              可检索范围：共 {response?.totalIndexedCount ?? 0} 条业务记录（任务 / 会议消息 / 交付材料 / 项目 / 预警）
             </span>
           </div>
           <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
             <ShieldCheck className="w-3.5 h-3.5" />
-            <span>RBAC 隔离域：{response?.dataScope || '按服务端角色实时校验'}</span>
+            <span>已按当前权限范围实时隔离</span>
           </span>
         </div>
       </div>

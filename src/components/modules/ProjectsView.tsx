@@ -214,7 +214,6 @@ export function ProjectsView() {
               <ArrowLeft className="w-3.5 h-3.5" />
               返回项目列表
             </button>
-            <span className="tabular-nums text-[13px] text-slate-500">{selectedProject.code}</span>
             <PriorityText priority={selectedProject.priority} />
           </div>
 
@@ -251,8 +250,8 @@ export function ProjectsView() {
         {editingProjectId === selectedProject.id && (
           <form onSubmit={handleSaveProjectEdit} className="bg-white border border-blue-200 rounded-lg p-5 space-y-4 text-[13px]">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-              <span className="text-base font-semibold text-slate-900">编辑项目详情（{selectedProject.code}）</span>
-              <span className="text-[13px] text-slate-500">修改将持久化至 SQLite 并写入审计日志</span>
+              <span className="text-base font-semibold text-slate-900">编辑项目详情</span>
+              <span className="text-[13px] text-slate-500">修改将实时保存并记录变更日志</span>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
               <div className="md:col-span-2">
@@ -385,7 +384,7 @@ export function ProjectsView() {
             <span>战略目标：{goal?.title || '未关联'}</span>
             {selectedProject.originDiscoveryId && (
               <span className="text-blue-700 font-medium">
-                来源：AI 工作发现 {selectedProject.originDiscoveryId} 自动立项
+                来源：智能洞察自动立项
               </span>
             )}
           </div>
@@ -433,7 +432,7 @@ export function ProjectsView() {
           {showAddSubtask && (
             <div className="p-4 bg-slate-50/90 border-b border-slate-200 space-y-3 text-[13px]">
               <div className="font-semibold text-slate-900">
-                在项目 {selectedProject.code} 下新建子任务（禁止自动填充，未齐可暂存为「待确认」）
+                在「{selectedProject.name}」下新建子任务（未齐要素可暂存为「待确认」）
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div className="md:col-span-2">
@@ -551,8 +550,8 @@ export function ProjectsView() {
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-[13px] font-medium text-slate-600">
-                  <th className="py-2.5 px-4">编号与标题</th>
-                  <th className="py-2.5 px-3">来源</th>
+                  <th className="py-2.5 px-4">任务事项</th>
+                  <th className="py-2.5 px-3">来源渠道</th>
                   <th className="py-2.5 px-3">执行者</th>
                   <th className="py-2.5 px-3">状态</th>
                   <th className="py-2.5 px-4 text-right">截止时间</th>
@@ -574,13 +573,12 @@ export function ProjectsView() {
                     >
                       <td className="py-3 px-4">
                         <div className="flex items-center gap-2">
-                          <span className="tabular-nums text-slate-500">{wi.id}</span>
                           <PriorityText priority={wi.priority} />
                           <span className="font-medium text-slate-900">{wi.title}</span>
                         </div>
                       </td>
-                      <td className="py-3 px-3 text-slate-500 tabular-nums">
-                        {wi.sourceSystem} · {wi.sourceExternalId}
+                      <td className="py-3 px-3 text-slate-500">
+                        {wi.sourceSystem}
                       </td>
                       <td className="py-3 px-3">
                         <AssigneeDisplay
@@ -635,7 +633,7 @@ export function ProjectsView() {
                   <option value="">-- 前置/来源任务 --</option>
                   {prjItems.map((w) => (
                     <option key={w.id} value={w.id}>
-                      {w.id} · {w.title}
+                      {w.title}
                     </option>
                   ))}
                 </select>
@@ -659,7 +657,7 @@ export function ProjectsView() {
                       .filter((w) => w.id !== depFromId)
                       .map((w) => (
                         <option key={w.id} value={w.id}>
-                          {w.id} · {w.title}
+                          {w.title}
                         </option>
                       ))}
                   </select>
@@ -693,36 +691,40 @@ export function ProjectsView() {
               <p className="text-[13px] text-slate-500">暂无显式任务依赖</p>
             ) : (
               <div className="divide-y divide-slate-200/70">
-                {prjDeps.map((dep) => (
-                  <div key={dep.id} className="py-2.5 first:pt-0 last:pb-0 text-[13px] space-y-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="tabular-nums text-slate-800 font-medium">
-                        {dep.fromWorkItemId}{' '}
-                        <span className={dep.type === 'blocks' ? 'text-red-600' : 'text-blue-700'}>
-                          {dep.type === 'blocks' ? '阻塞 →' : '关联 →'}
-                        </span>{' '}
-                        {dep.toWorkItemId}
+                {prjDeps.map((dep) => {
+                  const fromTitle = workItems.find((w) => w.id === dep.fromWorkItemId)?.title || '前置任务';
+                  const toTitle = workItems.find((w) => w.id === dep.toWorkItemId)?.title || '后续任务';
+                  return (
+                    <div key={dep.id} className="py-2.5 first:pt-0 last:pb-0 text-[13px] space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="text-slate-800 font-medium leading-snug">
+                          {fromTitle}{' '}
+                          <span className={dep.type === 'blocks' ? 'text-red-600' : 'text-blue-700'}>
+                            {dep.type === 'blocks' ? '阻塞 →' : '关联 →'}
+                          </span>{' '}
+                          {toTitle}
+                        </div>
+                        {canWriteWorkItem && (
+                          <button
+                            type="button"
+                            onClick={() => void removeDependency(dep.id)}
+                            title="移除该依赖关系"
+                            className="p-1 text-slate-400 hover:text-red-600 rounded shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
-                      {canWriteWorkItem && (
-                        <button
-                          type="button"
-                          onClick={() => void removeDependency(dep.id)}
-                          title="移除该依赖关系"
-                          className="p-1 text-slate-400 hover:text-red-600 rounded"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
+                      {dep.note && <div className="text-slate-600">{dep.note}</div>}
                     </div>
-                    {dep.note && <div className="text-slate-600">{dep.note}</div>}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
 
           <section className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
-            <h3 className="text-base font-semibold text-slate-900">项目交付成果与 Agent 执行</h3>
+            <h3 className="text-base font-semibold text-slate-900">项目交付成果与自动执行</h3>
             <div className="space-y-1.5">
               {selectedProject.deliverables.map((del) => (
                 <div key={del.id} className="flex items-center justify-between text-[13px] py-1.5 border-b border-slate-100 last:border-0">
@@ -735,13 +737,16 @@ export function ProjectsView() {
             </div>
             {prjExecs.length > 0 && (
               <div className="pt-2 border-t border-slate-100">
-                <div className="text-[13px] font-medium text-slate-500 mb-2">关联 Agent 执行批次</div>
-                {prjExecs.map((ex) => (
-                  <div key={ex.id} className="text-[13px] flex items-center justify-between py-1 tabular-nums">
-                    <span className="text-slate-600">{ex.id} ({ex.workItemId})</span>
-                    <span className="text-blue-700 font-medium">{ex.status} · {ex.progressPercent}%</span>
-                  </div>
-                ))}
+                <div className="text-[13px] font-medium text-slate-500 mb-2">关联自动执行进展</div>
+                {prjExecs.map((ex) => {
+                  const linkedTask = workItems.find((w) => w.id === ex.workItemId);
+                  return (
+                    <div key={ex.id} className="text-[13px] flex items-center justify-between gap-2 py-1">
+                      <span className="text-slate-700 truncate">{linkedTask?.title || '关联任务执行'}</span>
+                      <span className="text-blue-700 font-medium tabular-nums shrink-0">{ex.status} · {ex.progressPercent}%</span>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </section>
@@ -760,7 +765,7 @@ export function ProjectsView() {
                     <div className="font-medium text-slate-800">{ev.title}</div>
                     <div className="text-slate-600 mt-0.5">{ev.summary}</div>
                     <div className="tabular-nums text-[13px] text-slate-500 mt-1">
-                      {ev.type} · {ev.sourceSystem} ({ev.sourceExternalId}) · {ev.createdAt}
+                      {ev.type} · {ev.sourceSystem} · {ev.createdAt}
                     </div>
                   </div>
                 ))}
@@ -955,7 +960,6 @@ export function ProjectsView() {
                     >
                       <td className="py-3.5 px-4 max-w-md">
                         <div className="flex items-center gap-2 mb-0.5">
-                          <span className="tabular-nums text-slate-500">{p.code}</span>
                           <span className="text-sm font-semibold text-slate-900">{p.name}</span>
                         </div>
                         <div className="text-slate-600 line-clamp-1">{p.objective}</div>
@@ -1009,7 +1013,7 @@ export function ProjectsView() {
                 <option value="all">全部项目 ({workItems.filter((w) => w.projectId).length})</option>
                 {projects.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.code} · {p.name}
+                    {p.name}
                   </option>
                 ))}
               </select>
@@ -1092,9 +1096,9 @@ export function ProjectsView() {
                           } ${canWriteWorkItem ? 'cursor-grab active:cursor-grabbing' : ''}`}
                         >
                           <div className="flex items-center justify-between text-[13px] text-slate-500 tabular-nums">
-                            <span className="inline-flex items-center gap-1">
+                            <span className="inline-flex items-center gap-1 min-w-0">
                               {canWriteWorkItem && <GripVertical className="w-3.5 h-3.5 text-slate-400 shrink-0" />}
-                              <span>{wi.id} · {prj?.code}</span>
+                              <span className="truncate">{prj?.name || '未关联项目'}</span>
                             </span>
                             <PriorityText priority={wi.priority} />
                           </div>
@@ -1298,7 +1302,6 @@ export function ProjectsView() {
                             onClick={() => navigate('projects', { projectId: p.id })}
                             className="text-sm font-semibold text-slate-900 hover:text-blue-700 truncate block text-left"
                           >
-                            <span className="tabular-nums text-slate-500 mr-1.5">{p.code}</span>
                             {p.name}
                           </button>
                           <div className="text-[13px] text-slate-500 tabular-nums mt-0.5">
@@ -1356,7 +1359,6 @@ export function ProjectsView() {
                               >
                                 <div className="lg:col-span-4 pl-6 min-w-0">
                                   <div className="flex items-center gap-1.5 min-w-0">
-                                    <span className="tabular-nums text-slate-400 shrink-0">{wi.id}</span>
                                     <PriorityText priority={wi.priority} />
                                     <span className="font-medium text-slate-800 truncate">{wi.title}</span>
                                   </div>
@@ -1381,7 +1383,7 @@ export function ProjectsView() {
                                       overdueFlag
                                     )}`}
                                     style={{ left: `${tLeft}%`, width: `${tWidth}%` }}
-                                    title={`${wi.id} ${wi.title}｜${wi.startDate} ~ ${wi.dueDate}｜${wi.status}`}
+                                    title={`${wi.title}｜${wi.startDate} ~ ${wi.dueDate}｜${wi.status}`}
                                   >
                                     <span className="truncate">{wi.status}</span>
                                   </div>
