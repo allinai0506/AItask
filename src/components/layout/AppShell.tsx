@@ -85,15 +85,15 @@ const EXECUTIVE_NAV_ITEMS: {
 }[] = [
   {
     id: 'dashboard',
-    label: '进度总览',
-    desc: '红黄灯异常 · 项目甘特图',
+    label: '今日工作台',
+    desc: '待审批 · 红灯督办 · 简报',
     icon: LayoutDashboard,
     matches: ['dashboard'],
   },
   {
     id: 'inbox',
-    label: '会议与待办聚合',
-    desc: '纪要批量拆单 · 跨系统汇总',
+    label: '会议与消息待办',
+    desc: '纪要拆解 · 跨系统汇总',
     icon: Inbox,
     matches: ['inbox'],
   },
@@ -107,8 +107,8 @@ const EXECUTIVE_NAV_ITEMS: {
 ];
 
 const EXECUTIVE_MODULE_TITLES: Record<NavModule, string> = {
-  dashboard: '跨系统进度总览',
-  inbox: '会议与待办聚合',
+  dashboard: '今日工作台',
+  inbox: '会议与消息待办中心',
   workitems: '项目与任务追踪',
   projects: '项目与任务追踪 · 项目视图',
   discovery: '专业后台 · AI 工作发现',

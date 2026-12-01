@@ -9,7 +9,6 @@ import {
   Copy,
   Database,
   Download,
-  FileUp,
   Gauge,
   Info,
   Lock,
@@ -55,8 +54,8 @@ import {
   TrendBucketItem,
   ValueShareDonutChart,
 } from '../shared/AnalyticsCharts';
-import { PriorityBadge, SourceBadge, StatusBadge } from '../shared/StatusLabels';
-import { getTodayStr, isOverdue } from '../../utils/metrics';
+import { PriorityBadge, StatusBadge } from '../shared/StatusLabels';
+import { ExecutiveWorkspaceView } from './ExecutiveWorkspaceView';
 
 type DashboardTab = 'personal' | 'department' | 'strategic' | 'diagnostics';
 type DashboardPeriod = 'all' | 'week' | 'month' | 'quarter' | 'custom';
@@ -2450,8 +2449,6 @@ export function DashboardView() {
     organization,
     personalSummaries,
     busyAction,
-    signals,
-    users,
     workItems,
     projects,
     approvals,
@@ -2460,15 +2457,11 @@ export function DashboardView() {
     setDashboardIncludeDemo,
     deployDemoPack,
     generatePersonalSummaryWithAI,
-    addWorkItemComment,
     navigate,
     showToast,
   } = useAppStore();
 
-  const [execTaskFilter, setExecTaskFilter] = useState<'all' | 'alert' | 'review'>('all');
-  const [execSourceFilter, setExecSourceFilter] = useState<string>('全部');
   const [showSolarEnergyChart, setShowSolarEnergyChart] = useState(false);
-  const [nudgingTaskId, setNudgingTaskId] = useState<string | null>(null);
 
   const isSolarPvActive = useMemo(() => {
     if (lastDemoPackDeploy?.packId === 'solar_pv_ci') return true;
@@ -2753,435 +2746,47 @@ export function DashboardView() {
     { id: 'diagnostics', label: '瓶颈与组织诊断', icon: Gauge, allowed: true },
   ];
 
-  const execToday = activeServerDate || getTodayStr();
-  const userNameById = useMemo(() => new Map(users.map((u) => [u.id, u.name])), [users]);
-  const projectNameById = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
-
-  const activeWorkItems = useMemo(
-    () => workItems.filter((w) => w.status !== '已完成' && w.status !== '已取消'),
-    [workItems]
-  );
-  const execBlockedItems = useMemo(
-    () => activeWorkItems.filter((w) => w.status === '阻塞'),
-    [activeWorkItems]
-  );
-  const execOverdueItems = useMemo(
-    () => activeWorkItems.filter((w) => w.dueDate && isOverdue(w, execToday)),
-    [activeWorkItems, execToday]
-  );
-  const execReviewPendingItems = useMemo(
-    () => activeWorkItems.filter((w) => w.status === '待验收' || w.status === '待确认'),
-    [activeWorkItems]
-  );
-  const execPendingApprovalCount = useMemo(
-    () => approvals.filter((a) => a.status === '待审批').length,
-    [approvals]
-  );
-  const execPendingSignalCount = useMemo(
-    () => signals.filter((s) => s.status === '待 AI 处理' || s.status === '待人工确认').length,
-    [signals]
-  );
-  const execUniqueSources = useMemo(
-    () => Array.from(new Set(activeWorkItems.map((w) => w.sourceSystem))).filter(Boolean),
-    [activeWorkItems]
-  );
-
-  const execFilteredTasks = useMemo(() => {
-    return activeWorkItems
-      .filter((w) => {
-        if (execSourceFilter !== '全部' && w.sourceSystem !== execSourceFilter) return false;
-        if (execTaskFilter === 'alert') {
-          return w.status === '阻塞' || (Boolean(w.dueDate) && isOverdue(w, execToday));
-        }
-        if (execTaskFilter === 'review') {
-          return w.status === '待验收' || w.status === '待确认';
-        }
-        return true;
-      })
-      .sort((a, b) => {
-        const score = (w: WorkItem) => {
-          if (w.status === '阻塞') return 0;
-          if (w.dueDate && isOverdue(w, execToday)) return 1;
-          if (w.status === '待验收') return 2;
-          if (w.status === '待确认') return 3;
-          return 4;
-        };
-        return score(a) - score(b);
-      });
-  }, [activeWorkItems, execSourceFilter, execTaskFilter, execToday]);
-
-  const handleExecutiveNudge = async (wi: WorkItem) => {
-    setNudgingTaskId(wi.id);
-    try {
-      await addWorkItemComment(
-        wi.id,
-        `[领导一键催办] 请责任人尽快同步最新进展与预计闭环时间（来源：${wi.sourceSystem} · 截止：${wi.dueDate || '待补齐'}）。`
-      );
-      showToast(`已向「${wi.title.slice(0, 18)}」发送督办催办记录`, 'success');
-    } finally {
-      setNudgingTaskId(null);
-    }
-  };
-
   if (workspaceMode === 'executive') {
-    return (
-      <div className="space-y-5">
-        {/* Clean Executive Header */}
-        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3">
-          <div className="space-y-1">
-            <h1 className="text-2xl font-bold tracking-[-0.025em] text-slate-900">
-              {isSolarPvActive ? '工商业光伏项目进度总览' : '跨系统进度总览'}
-            </h1>
-            <p className="text-[13px] text-slate-500">
-              将会议纪要、企微、OA 与 ERP 待办统一汇于一屏，30 秒看清项目节奏、卡点与责任人
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            {canDeployDemoPack && (
-              <select
-                aria-label="切换演示行业数据包"
-                disabled={deployingDemoPack}
-                value={isSolarPvActive ? 'solar_pv_ci' : 'enterprise_general'}
-                onChange={(e) => void deployDemoPack(e.target.value as DemoPackId)}
-                className="px-3 py-1.5 rounded-md bg-white border border-slate-200 text-slate-700 text-[13px] font-medium focus:outline-none focus:ring-2 focus:ring-blue-700 disabled:opacity-50"
-              >
-                <option value="solar_pv_ci">行业数据：工商业分布式光伏电站</option>
-                <option value="enterprise_general">行业数据：通用企业数字化协同</option>
-              </select>
-            )}
-
-            <button
-              type="button"
-              onClick={() => navigate('inbox')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0"
-            >
-              <FileUp className="w-4 h-4 shrink-0" />
-              <span>会议纪要一键拆单</span>
-            </button>
-          </div>
+    const solarGanttNode = isSolarPvActive ? (
+      <div className="space-y-3">
+        <SolarPvPortfolioGanttPanel
+          projects={projects}
+          workItems={workItems}
+          onOpenProject={(projectId) => navigate('projects', { projectId })}
+          onOpenWorkItem={(workItemId) => navigate('workitems', { workItemId })}
+        />
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={() => setShowSolarEnergyChart((prev) => !prev)}
+            className="text-[13px] font-medium text-slate-600 hover:text-blue-700 inline-flex items-center gap-1"
+          >
+            <Sun className="w-3.5 h-3.5 text-amber-600" />
+            <span>{showSolarEnergyChart ? '收起电站发电量趋势与 PR 能效洞察' : '展开电站发电量趋势与 PR 能效洞察'}</span>
+          </button>
         </div>
-
-        {/* 1. Executive Red / Amber / Action Strip (Single flat hairline-divided strip) */}
-        <section
-          aria-label="领导关键异常与待办指标条"
-          className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 bg-white border border-slate-200 rounded-lg overflow-hidden"
-        >
-          <button
-            type="button"
-            onClick={() => setExecTaskFilter('alert')}
-            className={`px-5 py-4 text-left transition-colors hover:bg-slate-50 ${
-              execTaskFilter === 'alert' ? 'bg-red-50/40' : ''
-            }`}
-          >
-            <div className="text-[13px] font-medium text-slate-500">阻塞卡点（红灯）</div>
-            <div className="mt-1.5 flex items-baseline gap-2">
-              <span className="text-2xl font-bold tabular-nums text-red-700">{execBlockedItems.length}</span>
-              <span className="text-[13px] text-slate-500">项需优先督办</span>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setExecTaskFilter('alert')}
-            className="px-5 py-4 text-left transition-colors hover:bg-slate-50"
-          >
-            <div className="text-[13px] font-medium text-slate-500">已逾期 / 进度滞后（黄灯）</div>
-            <div className="mt-1.5 flex items-baseline gap-2">
-              <span className="text-2xl font-bold tabular-nums text-amber-700">{execOverdueItems.length}</span>
-              <span className="text-[13px] text-slate-500">项超期未闭环</span>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setExecTaskFilter('review')}
-            className={`px-5 py-4 text-left transition-colors hover:bg-slate-50 ${
-              execTaskFilter === 'review' ? 'bg-blue-50/40' : ''
-            }`}
-          >
-            <div className="text-[13px] font-medium text-slate-500">待验收 / 待我拍板</div>
-            <div className="mt-1.5 flex items-baseline gap-2">
-              <span className="text-2xl font-bold tabular-nums text-blue-700">
-                {execReviewPendingItems.length + execPendingApprovalCount}
-              </span>
-              <span className="text-[13px] text-slate-500 tabular-nums">
-                待验收 {execReviewPendingItems.length} · 审批 {execPendingApprovalCount}
-              </span>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => navigate('inbox')}
-            className="px-5 py-4 text-left transition-colors hover:bg-slate-50"
-          >
-            <div className="text-[13px] font-medium text-slate-500">待拆解会议与外部待办</div>
-            <div className="mt-1.5 flex items-baseline gap-2">
-              <span className="text-2xl font-bold tabular-nums text-slate-900">{execPendingSignalCount}</span>
-              <span className="text-[13px] text-blue-700 font-medium inline-flex items-center gap-0.5">
-                <span>前往拆单</span>
-                <ArrowRight className="w-3 h-3" />
-              </span>
-            </div>
-          </button>
-        </section>
-
-        {/* 2. Primary Visual Focal Point: Solar PV Gantt (+ AI Weekly Insight) OR General Project Progress Table */}
-        {isSolarPvActive ? (
-          <div className="space-y-3">
-            <SolarPvPortfolioGanttPanel
-              projects={projects}
-              workItems={workItems}
-              onOpenProject={(projectId) => navigate('projects', { projectId })}
-              onOpenWorkItem={(workItemId) => navigate('workitems', { workItemId })}
-            />
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={() => setShowSolarEnergyChart((prev) => !prev)}
-                className="text-[13px] font-medium text-slate-600 hover:text-blue-700 inline-flex items-center gap-1"
-              >
-                <Sun className="w-3.5 h-3.5 text-amber-600" />
-                <span>{showSolarEnergyChart ? '收起电站发电量趋势与 PR 能效洞察' : '展开电站发电量趋势与 PR 能效洞察'}</span>
-              </button>
-            </div>
-            {showSolarEnergyChart && (
-              <SolarPvInsightsPanel
-                projects={projects}
-                workItems={workItems}
-                onOpenProject={(projectId) => navigate('projects', { projectId })}
-                onOpenWorkItem={(workItemId) => navigate('workitems', { workItemId })}
-              />
-            )}
-          </div>
-        ) : (
-          <section
-            aria-label="核心项目进度总览"
-            className="bg-white border border-slate-200 rounded-lg p-5 space-y-3"
-          >
-            <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200">
-              <div>
-                <h2 className="text-base font-semibold text-slate-900">核心项目进度总览</h2>
-                <p className="text-[13px] text-slate-500 mt-0.5 tabular-nums">
-                  当前监测 {projects.length} 个重点项目 · 点击任意项目查看详细里程碑与任务清单
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => navigate('projects')}
-                className="text-[13px] font-medium text-blue-700 hover:underline whitespace-nowrap"
-              >
-                查看全部项目 →
-              </button>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-[13px]">
-                <thead>
-                  <tr className="text-[13px] text-slate-500 border-b border-slate-200">
-                    <th className="py-2 pr-3 font-medium">项目名称</th>
-                    <th className="py-2 px-3 font-medium whitespace-nowrap">责任人</th>
-                    <th className="py-2 px-3 font-medium whitespace-nowrap">完成进度</th>
-                    <th className="py-2 px-3 font-medium whitespace-nowrap">风险状态</th>
-                    <th className="py-2 pl-3 font-medium whitespace-nowrap text-right">计划完工</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {projects.map((p) => {
-                    const pTasks = workItems.filter((w) => w.projectId === p.id && w.status !== '已取消');
-                    const doneCnt = pTasks.filter((w) => w.status === '已完成').length;
-                    const blockedCnt = pTasks.filter((w) => w.status === '阻塞').length;
-                    const pct = pTasks.length > 0 ? Math.round((doneCnt / pTasks.length) * 100) : 0;
-                    return (
-                      <tr
-                        key={p.id}
-                        onClick={() => navigate('projects', { projectId: p.id })}
-                        className="hover:bg-slate-50 cursor-pointer transition-colors"
-                      >
-                        <td className="py-2.5 pr-3">
-                          <div className="font-medium text-slate-900">{p.name}</div>
-                          <div className="text-[13px] text-slate-500 tabular-nums">{p.code}</div>
-                        </td>
-                        <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">
-                          {userNameById.get(p.ownerId) || p.ownerId}
-                        </td>
-                        <td className="py-2.5 px-3 whitespace-nowrap">
-                          <div className="flex items-center gap-2">
-                            <div className="w-24 h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                              <div
-                                className="h-full bg-blue-700 rounded-full"
-                                style={{ width: `${Math.max(4, pct)}%` }}
-                              />
-                            </div>
-                            <span className="text-[13px] font-semibold text-slate-800 tabular-nums">
-                              {pct}% ({doneCnt}/{pTasks.length})
-                            </span>
-                          </div>
-                        </td>
-                        <td className="py-2.5 px-3 whitespace-nowrap text-[13px] tabular-nums">
-                          {blockedCnt > 0 ? (
-                            <span className="font-semibold text-red-700">阻塞 {blockedCnt} 项</span>
-                          ) : (
-                            <span className="text-emerald-700 font-medium">推进正常</span>
-                          )}
-                        </td>
-                        <td className="py-2.5 pl-3 text-right text-[13px] text-slate-600 tabular-nums whitespace-nowrap">
-                          {p.endDate || '—'}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </section>
+        {showSolarEnergyChart && (
+          <SolarPvInsightsPanel
+            projects={projects}
+            workItems={workItems}
+            onOpenProject={(projectId) => navigate('projects', { projectId })}
+            onOpenWorkItem={(workItemId) => navigate('workitems', { workItemId })}
+          />
         )}
-
-        {/* 3. Unified Cross-System To-Do Tracker */}
-        <section
-          aria-label="跨系统汇聚待办追踪表"
-          className="bg-white border border-slate-200 rounded-lg p-5 space-y-3.5"
-        >
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-slate-200">
-            <div>
-              <h2 className="text-base font-semibold text-slate-900">跨系统待办统一追踪</h2>
-              <p className="text-[13px] text-slate-500 mt-0.5 tabular-nums">
-                实时聚合会议纪要、企微、OA 与 ERP 待办（当前活跃 {activeWorkItems.length} 项，阻塞与超期自动置顶）
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-md text-[13px]">
-                {(
-                  [
-                    { id: 'all', label: `全部活跃 (${activeWorkItems.length})` },
-                    { id: 'alert', label: `红黄灯异常 (${new Set([...execBlockedItems, ...execOverdueItems].map((w) => w.id)).size})` },
-                    { id: 'review', label: `待验收/待确认 (${execReviewPendingItems.length})` },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setExecTaskFilter(opt.id)}
-                    className={`px-2.5 py-1 rounded font-medium transition-colors whitespace-nowrap tabular-nums ${
-                      execTaskFilter === opt.id
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-
-              <select
-                value={execSourceFilter}
-                onChange={(e) => setExecSourceFilter(e.target.value)}
-                aria-label="按来源系统筛选"
-                className="px-2.5 py-1 text-[13px] bg-white border border-slate-200 rounded-md text-slate-700"
-              >
-                <option value="全部">全部来源系统</option>
-                {execUniqueSources.map((src) => (
-                  <option key={src} value={src}>
-                    {src}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {execFilteredTasks.length === 0 ? (
-            <div className="py-8 text-center text-[13px] text-slate-500">
-              当前筛选条件下暂无待处理事项。
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-[13px]">
-                <thead>
-                  <tr className="text-[13px] text-slate-500 border-b border-slate-200">
-                    <th className="py-2 pr-3 font-medium whitespace-nowrap">来源系统</th>
-                    <th className="py-2 px-3 font-medium">待办事项与关联项目</th>
-                    <th className="py-2 px-3 font-medium whitespace-nowrap">责任人</th>
-                    <th className="py-2 px-3 font-medium whitespace-nowrap">截止时间</th>
-                    <th className="py-2 px-3 font-medium whitespace-nowrap">当前状态</th>
-                    <th className="py-2 pl-3 font-medium whitespace-nowrap text-right">快捷操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {execFilteredTasks.slice(0, 12).map((wi) => {
-                    const overdue = Boolean(wi.dueDate) && isOverdue(wi, execToday);
-                    return (
-                      <tr key={wi.id} className="hover:bg-slate-50/80 transition-colors">
-                        <td className="py-2.5 pr-3 whitespace-nowrap">
-                          <SourceBadge source={wi.sourceSystem} />
-                        </td>
-                        <td className="py-2.5 px-3 min-w-[240px]">
-                          <button
-                            type="button"
-                            onClick={() => navigate('workitems', { workItemId: wi.id })}
-                            className="font-medium text-slate-900 hover:text-blue-700 text-left leading-snug"
-                          >
-                            {wi.title}
-                          </button>
-                          <div className="text-[13px] text-slate-500 mt-0.5 tabular-nums">
-                            {wi.id}
-                            {wi.projectId && projectNameById.get(wi.projectId)
-                              ? ` · ${projectNameById.get(wi.projectId)}`
-                              : ''}
-                          </div>
-                        </td>
-                        <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">
-                          {wi.ownerId ? userNameById.get(wi.ownerId) || wi.ownerId : <span className="text-amber-700">待指定</span>}
-                        </td>
-                        <td
-                          className={`py-2.5 px-3 tabular-nums whitespace-nowrap text-[13px] ${
-                            overdue ? 'text-red-700 font-semibold' : 'text-slate-600'
-                          }`}
-                        >
-                          {wi.dueDate || '待定'}
-                          {overdue && <span className="ml-1">（超期）</span>}
-                        </td>
-                        <td className="py-2.5 px-3 whitespace-nowrap">
-                          <StatusBadge status={wi.status} />
-                        </td>
-                        <td className="py-2.5 pl-3 text-right whitespace-nowrap space-x-2">
-                          <button
-                            type="button"
-                            disabled={nudgingTaskId === wi.id}
-                            onClick={() => void handleExecutiveNudge(wi)}
-                            className="text-[13px] font-medium text-amber-700 hover:underline disabled:opacity-50"
-                          >
-                            {nudgingTaskId === wi.id ? '发送中' : '一键催办'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => navigate('workitems', { workItemId: wi.id })}
-                            className="text-[13px] font-medium text-blue-700 hover:underline"
-                          >
-                            详情 →
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-              {execFilteredTasks.length > 12 && (
-                <div className="pt-3 text-right">
-                  <button
-                    type="button"
-                    onClick={() => navigate('workitems')}
-                    className="text-[13px] font-medium text-blue-700 hover:underline tabular-nums"
-                  >
-                    查看全部 {execFilteredTasks.length} 条待办 →
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-        </section>
       </div>
+    ) : undefined;
+
+    return (
+      <ExecutiveWorkspaceView
+        serverDate={activeServerDate}
+        isSolarPvActive={isSolarPvActive}
+        canDeployDemoPack={canDeployDemoPack}
+        deployingDemoPack={deployingDemoPack}
+        onDeployDemoPack={async (packId) => {
+          await deployDemoPack(packId);
+        }}
+        solarGanttNode={solarGanttNode}
+      />
     );
   }
 
