@@ -72,3 +72,8 @@ PR #1 审核发现的 2 处失实表述，逐条对照代码验证后修正：
 
 新增 `server/db/solarDemoPackData.ts` 并扩展 `server/db/demoPack.ts` 与 `POST /api/admin/deploy-demo-pack` 支持 `packId` 白名单切换（`enterprise_general` / `solar_pv_ci`）：切换光伏包时在事务内隔离清理通用 `seed_demo` 业务数据（严禁触碰 `audit_logs`）并写入宁夏 100MW 集中式并网、N 型组件采购与 EPC 对账、华东工商业分布式屋顶集群运维三大跨部门项目、5 条七要素合规任务、1 条待处理 18MW TPO 屋面商机信号、2 条光伏 AI 业务发现、4 项光伏战略目标及 12 名岗位技能画像；看板、侧边栏底部与组织架构页均提供一键切换入口，并补充 `tests/demo_pack.test.ts` 用例 3 验证。
 
+## [2026-12-01] update | 落地一期「企业知识库与规则/模板中心」
+
+新增迁移 `db/migrations/014_enterprise_knowledge_hub.sql`（`knowledge_business_profiles`、`knowledge_documents`、`knowledge_review_rules`、`knowledge_doc_templates`）、`server/knowledge/knowledgeService.ts`、`server/routes/knowledgeRoutes.ts` 与前端 `src/components/modules/KnowledgeHubView.tsx`（接入侧边栏与领导视角入口）：落地 5 类业务档案与别名表（支持 CSV 台账导入）、4 桶知识文档（支持 `.docx`/`.pdf`/`.txt`/`.md`/`.csv` 条款/行级切块与 `现行有效`/`已废止` 硬开关）、自然语言审查规则（支持从历史批注反推规则草稿，未配置 LLM 密钥严格 `503 LLM_NOT_CONFIGURED`）及零幻觉填槽模板预览；全部写操作均走部门范围 RBAC 与哈希链只追加审计，并通过 `tests/knowledge_hub.test.ts` 验证。
+
+

@@ -35,6 +35,9 @@ const IntegrationsView = lazy(() =>
 const OrganizationView = lazy(() =>
   import('./components/modules/OrganizationView').then((m) => ({ default: m.OrganizationView }))
 );
+const KnowledgeHubView = lazy(() =>
+  import('./components/modules/KnowledgeHubView').then((m) => ({ default: m.KnowledgeHubView }))
+);
 
 export function hasValidSessionState(params: {
   isAuthenticated: boolean;
@@ -112,6 +115,8 @@ export default function App() {
         return <IntegrationsView />;
       case 'organization':
         return <OrganizationView />;
+      case 'knowledge':
+        return <KnowledgeHubView />;
       default:
         return <DashboardView />;
     }

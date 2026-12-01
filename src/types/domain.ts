@@ -1008,7 +1008,139 @@ export type NavModule =
   | 'risks'
   | 'analytics'
   | 'integrations'
-  | 'organization';
+  | 'organization'
+  | 'knowledge';
+
+export type KnowledgeProfileKind = '客户' | '供应商' | '项目' | '合同' | '公司家底';
+
+export interface KnowledgeBusinessProfile {
+  id: string;
+  kind: KnowledgeProfileKind;
+  name: string;
+  aliases: string[];
+  summary: string;
+  attributes: Record<string, string>;
+  pitfalls: string;
+  departmentId: string | null;
+  status: '现行有效' | '已停用';
+  dataOrigin: 'live_business' | 'seed_demo';
+  createdBy: string;
+  updatedAt: string;
+}
+
+export type KnowledgeBucket = '制度与红线' | '公司家底与业绩' | '优秀范本与片段' | '项目过程文件';
+
+export interface KnowledgeDocumentChunk {
+  index: number;
+  heading: string;
+  content: string;
+}
+
+export interface KnowledgeDocument {
+  id: string;
+  bucket: KnowledgeBucket;
+  title: string;
+  version: string;
+  status: '现行有效' | '已废止';
+  departmentId: string | null;
+  fileName: string;
+  format: string;
+  rawContent: string;
+  chunks: KnowledgeDocumentChunk[];
+  tags: string[];
+  effectiveDate: string;
+  dataOrigin: 'live_business' | 'seed_demo';
+  createdBy: string;
+  updatedAt: string;
+}
+
+export type KnowledgeRuleScenario =
+  | '采购合同'
+  | '销售合同'
+  | 'EPC工程合同'
+  | '招标文件核查'
+  | '标书合规检查'
+  | '通用文书';
+
+export type KnowledgeRuleSeverity = '红线必拦' | '高风险提示' | '建议优化';
+
+export interface KnowledgeReviewRule {
+  id: string;
+  title: string;
+  scenario: KnowledgeRuleScenario;
+  severity: KnowledgeRuleSeverity;
+  checkCriteria: string;
+  suggestedClause: string;
+  policyRef: string;
+  sourceDocId: string | null;
+  status: '已启用' | '草稿待审' | '已停用';
+  hitCount: number;
+  departmentId: string | null;
+  dataOrigin: 'live_business' | 'seed_demo';
+  createdBy: string;
+  updatedAt: string;
+}
+
+export type KnowledgeTemplateDocType = '投标文件' | '招标文件' | '标准合同' | '项目周报' | '专项汇报';
+
+export interface KnowledgeTemplateSlot {
+  key: string;
+  label: string;
+  sourceType: 'fact_profile' | 'knowledge_bucket' | 'llm_generate' | 'manual_input';
+  profileKind?: KnowledgeProfileKind;
+  bucket?: KnowledgeBucket;
+  queryHint?: string;
+  instruction: string;
+}
+
+export interface KnowledgeDocTemplate {
+  id: string;
+  name: string;
+  docType: KnowledgeTemplateDocType;
+  description: string;
+  skeletonContent: string;
+  slots: KnowledgeTemplateSlot[];
+  version: string;
+  status: '现行有效' | '已废止';
+  departmentId: string | null;
+  dataOrigin: 'live_business' | 'seed_demo';
+  createdBy: string;
+  updatedAt: string;
+}
+
+export interface KnowledgeSearchHit {
+  kind: 'document_chunk' | 'business_profile' | 'review_rule';
+  id: string;
+  title: string;
+  bucketOrCategory: string;
+  status: string;
+  version?: string;
+  heading?: string;
+  snippet: string;
+  matchedTerms: string[];
+  score: number;
+}
+
+export interface KnowledgeTemplateSlotPreview {
+  key: string;
+  label: string;
+  sourceType: KnowledgeTemplateSlot['sourceType'];
+  filledContent: string;
+  provenance: string;
+  zeroHallucination: boolean;
+}
+
+export interface KnowledgeOverview {
+  activeDocumentCount: number;
+  obsoleteDocumentCount: number;
+  profileCount: number;
+  aliasCount: number;
+  activeRuleCount: number;
+  draftRuleCount: number;
+  activeTemplateCount: number;
+  bucketCounts: Record<KnowledgeBucket, number>;
+  profileKindCounts: Record<KnowledgeProfileKind, number>;
+}
 
 export interface AgentDistilledRule {
   id: string;

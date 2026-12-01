@@ -2,6 +2,7 @@ import {
   Activity,
   BarChart3,
   Bell,
+  BookOpen,
   Bot,
   Briefcase,
   Building2,
@@ -70,6 +71,7 @@ const NAV_GROUPS: {
   {
     label: '报表与系统治理',
     items: [
+      { id: 'knowledge', label: '知识与规则库', icon: BookOpen },
       { id: 'analytics', label: '经营复盘与报表', icon: BarChart3 },
       { id: 'integrations', label: '系统集成与流程', icon: Plug },
       { id: 'organization', label: '组织权限与审计', icon: Building2 },
@@ -106,6 +108,13 @@ const EXECUTIVE_NAV_ITEMS: {
     matches: ['workitems', 'projects'],
   },
   {
+    id: 'knowledge',
+    label: '知识与规则库',
+    desc: '家底档案 · 审查红线 · 模板',
+    icon: BookOpen,
+    matches: ['knowledge'],
+  },
+  {
     id: 'analytics',
     label: '经营复盘周报',
     desc: '进展复盘 · 报表导出',
@@ -119,6 +128,7 @@ const EXECUTIVE_MODULE_TITLES: Record<NavModule, string> = {
   inbox: '会议与消息待办中心',
   workitems: '项目与任务追踪',
   projects: '项目与任务追踪 · 项目视图',
+  knowledge: '企业知识与规则模板中心',
   analytics: '经营复盘周报',
   discovery: '系统后台 · 智能洞察立项',
   agents: '系统后台 · 智能执行与规则',
@@ -135,6 +145,7 @@ const MODULE_TITLES: Record<NavModule, string> = {
   workitems: '任务管理',
   agents: '智能执行与规则调度',
   risks: '风险预警与督办闭环',
+  knowledge: '企业知识与规则模板中心',
   analytics: '经营复盘与报表导出',
   integrations: '系统集成与流程编排',
   organization: '组织权限与合规审计',

@@ -24,8 +24,10 @@ import { TransactionManager } from './connectors/mappingAndTransaction';
 import { HAFlowDatabase } from './db/database';
 import { deployEnterpriseDemoPack, isValidDemoPackId, type DemoPackId } from './db/demoPack';
 import { hashPasswordWithSalt, nowTimestamp, todayIso } from './db/seedBootstrap';
+import { KnowledgeHubService } from './knowledge/knowledgeService';
 import { defaultLLMClient, EnterpriseLLMClient } from './llm/llmClient';
 import { createIntegrationAndAnalyticsRouter, handleRouteError } from './routes/integrationAndAnalyticsRoutes';
+import { createKnowledgeHubRouter } from './routes/knowledgeRoutes';
 import {
   ALL_PERMISSION_ACTIONS,
   clearSessionCookie,
@@ -83,6 +85,7 @@ export function createHAFlowApp(options?: {
   const riskMonitor = new AutomatedRiskMonitor(db, security, connectorManager);
   const workflowEngine = new WorkflowEngine(db, connectorManager, security);
   const analytics = new AnalyticsService(db, llm);
+  const knowledge = new KnowledgeHubService(db, llm);
   const acceptanceReviewer = new DeliverableAcceptanceReviewer(db, llm, security);
   const wecomOAuth = new WeComOAuthService(db, security, { fetchImpl: options?.fetchImpl });
 
@@ -4195,6 +4198,14 @@ export function createHAFlowApp(options?: {
     })
   );
 
+  api.use(
+    createKnowledgeHubRouter({
+      db,
+      security,
+      knowledge,
+    })
+  );
+
   app.use('/api', api);
 
   // Global Express fault-tolerance middleware: handle malformed JSON and unexpected errors without crashing process
@@ -4235,6 +4246,7 @@ export function createHAFlowApp(options?: {
     workflowEngine,
     txManager,
     analytics,
+    knowledge,
     recoveryReport,
   };
 }
