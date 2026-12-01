@@ -9,12 +9,14 @@ import {
   Copy,
   Database,
   Download,
+  FileUp,
   Gauge,
   Info,
   Lock,
   PackagePlus,
   RefreshCw,
   ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   Target,
@@ -53,7 +55,8 @@ import {
   TrendBucketItem,
   ValueShareDonutChart,
 } from '../shared/AnalyticsCharts';
-import { PriorityBadge, StatusBadge } from '../shared/StatusLabels';
+import { PriorityBadge, SourceBadge, StatusBadge } from '../shared/StatusLabels';
+import { getTodayStr, isOverdue } from '../../utils/metrics';
 
 type DashboardTab = 'personal' | 'department' | 'strategic' | 'diagnostics';
 type DashboardPeriod = 'all' | 'week' | 'month' | 'quarter' | 'custom';
@@ -726,7 +729,7 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
       {
         id: 'gm-ec-1',
         title: '800MW SCADA 全量点表接入',
-        window: '1月 — 3月',
+        window: '1月至3月',
         owner: '陈墨',
         plannedPct: 100,
         actualPct: 100,
@@ -736,7 +739,7 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
       {
         id: 'gm-ec-2',
         title: 'Q4 集群 PR 能效与人效基线发布',
-        window: '7月 — 10月',
+        window: '7月至10月',
         owner: '何思敏',
         plannedPct: 100,
         actualPct: 100,
@@ -747,7 +750,7 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
       {
         id: 'gm-ec-3',
         title: '3 号屋顶组串衰减与 PDA 弱网消缺',
-        window: '10月 — 11月',
+        window: '10月至11月',
         owner: '陈墨',
         plannedPct: 95,
         actualPct: 42,
@@ -758,7 +761,7 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
       {
         id: 'gm-ec-4',
         title: '年度 PPA 电费抄表核销与回款 ≥98%',
-        window: '11月 — 12月',
+        window: '11月至12月',
         owner: '沈明哲',
         plannedPct: 90,
         actualPct: 88,
@@ -789,7 +792,7 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
       {
         id: 'gm-sz-1',
         title: '屋顶荷载加固与支架安装完工',
-        window: '1月 — 3月',
+        window: '1月至3月',
         owner: '林致远',
         plannedPct: 100,
         actualPct: 100,
@@ -799,7 +802,7 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
       {
         id: 'gm-sz-2',
         title: 'N 型双面组件吊装与直流汇流测试',
-        window: '3月 — 5月',
+        window: '3月至5月',
         owner: '陈墨',
         plannedPct: 100,
         actualPct: 100,
@@ -809,7 +812,7 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
       {
         id: 'gm-sz-3',
         title: '10kV 并网柜倒送电与质监验收',
-        window: '5月 — 6月',
+        window: '5月至6月',
         owner: '林致远',
         plannedPct: 100,
         actualPct: 100,
@@ -819,7 +822,7 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
       {
         id: 'gm-sz-4',
         title: '首期 PPA 电费结算与资产移交',
-        window: '6月 — 7月',
+        window: '6月至7月',
         owner: '沈明哲',
         plannedPct: 100,
         actualPct: 100,
@@ -851,7 +854,7 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
       {
         id: 'gm-nx-1',
         title: '土地合规审批与 110kV 接入批复',
-        window: '3月 — 5月',
+        window: '3月至5月',
         owner: '沈明哲',
         plannedPct: 100,
         actualPct: 100,
@@ -861,7 +864,7 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
       {
         id: 'gm-nx-2',
         title: '100MW N 型组件与跟踪支架安装',
-        window: '5月 — 9月',
+        window: '5月至9月',
         owner: '林致远',
         plannedPct: 100,
         actualPct: 100,
@@ -871,7 +874,7 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
       {
         id: 'gm-nx-3',
         title: '110kV 升压站倒送电与 480 点 SCADA 联调',
-        window: '9月 — 11月',
+        window: '9月至11月',
         owner: '陈墨',
         plannedPct: 100,
         actualPct: 100,
@@ -882,7 +885,7 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
       {
         id: 'gm-nx-4',
         title: 'AGC/AVC 涉网试验备案与全容量并网',
-        window: '11月 — 12月',
+        window: '11月至12月',
         owner: '林致远',
         plannedPct: 85,
         actualPct: 72,
@@ -914,7 +917,7 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
       {
         id: 'gm-epc-1',
         title: 'N 型 580W+ 组件年度框架集采锁价',
-        window: '4月 — 6月',
+        window: '4月至6月',
         owner: '沈明哲',
         plannedPct: 100,
         actualPct: 100,
@@ -924,7 +927,7 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
       {
         id: 'gm-epc-2',
         title: '批次到货质检与 EL 隐裂抽检',
-        window: '6月 — 9月',
+        window: '6月至9月',
         owner: '林致远',
         plannedPct: 100,
         actualPct: 92,
@@ -934,7 +937,7 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
       {
         id: 'gm-epc-3',
         title: 'SAP 集采订单与用友 EPC 自动对账闭环',
-        window: '9月 — 11月',
+        window: '9月至11月',
         owner: '陈墨',
         plannedPct: 80,
         actualPct: 68,
@@ -945,7 +948,7 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
       {
         id: 'gm-epc-4',
         title: '6 家 EPC 承包商结算终审与融资提款',
-        window: '11月 — 12月',
+        window: '11月至12月',
         owner: '何思敏',
         plannedPct: 95,
         actualPct: 90,
@@ -977,7 +980,7 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
       {
         id: 'gm-nb-1',
         title: '化工园区防爆与防腐专项设计评审',
-        window: '6月 — 7月',
+        window: '6月至7月',
         owner: '林致远',
         plannedPct: 100,
         actualPct: 100,
@@ -987,7 +990,7 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
       {
         id: 'gm-nb-2',
         title: 'BIPV 一体化防水屋面铺设',
-        window: '8月 — 10月',
+        window: '8月至10月',
         owner: '林致远',
         plannedPct: 90,
         actualPct: 78,
@@ -997,7 +1000,7 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
       {
         id: 'gm-nb-3',
         title: '组串逆变器安装与 35kV 开关柜调试',
-        window: '10月 — 12月',
+        window: '10月至12月',
         owner: '陈墨',
         plannedPct: 60,
         actualPct: 48,
@@ -1038,7 +1041,7 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
       {
         id: 'gm-cs-1',
         title: '园区屋顶踏勘与荷载第三方复核',
-        window: '9月 — 10月',
+        window: '9月至10月',
         owner: '林致远',
         plannedPct: 100,
         actualPct: 80,
@@ -1048,7 +1051,7 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
       {
         id: 'gm-cs-2',
         title: '光储充微网接入方案与 EMS 测算',
-        window: '10月 — 11月',
+        window: '10月至11月',
         owner: '陈墨',
         plannedPct: 50,
         actualPct: 30,
@@ -1058,7 +1061,7 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
       {
         id: 'gm-cs-3',
         title: '投资决策委员会立项审批',
-        window: '11月 — 12月',
+        window: '11月至12月',
         owner: '沈明哲',
         plannedPct: 20,
         actualPct: 10,
@@ -1068,7 +1071,7 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
       {
         id: 'gm-cs-4',
         title: 'EPC 与储能系统联合招标启动',
-        window: '12月 — 次年Q1',
+        window: '12月至次年Q1',
         owner: '何思敏',
         plannedPct: 0,
         actualPct: 0,
@@ -1109,7 +1112,7 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
       {
         id: 'gm-gba-2',
         title: 'EMC 能源管理协议与电价折扣谈判',
-        window: '11月 — 12月',
+        window: '11月至12月',
         owner: '沈明哲',
         plannedPct: 40,
         actualPct: 15,
@@ -1119,7 +1122,7 @@ const SOLAR_GANTT_PORTFOLIO: SolarGanttSeedItem[] = [
       {
         id: 'gm-gba-3',
         title: '发改委分布式项目备案与并网初审',
-        window: '12月 — 次年Q1',
+        window: '12月至次年Q1',
         owner: '何思敏',
         plannedPct: 10,
         actualPct: 0,
@@ -1149,7 +1152,7 @@ function formatMonthTick(val: number): string {
 function formatScheduleWindow(startMonth: number, endMonth: number): string {
   const startM = Math.floor(startMonth) + 1;
   const endM = Math.min(12, Math.ceil(endMonth));
-  return `${startM}月 — ${endM}月`;
+  return `${startM}月至${endM}月`;
 }
 
 function milestoneStatusTextClass(status: SolarMilestoneItem['statusLabel']): string {
@@ -1181,7 +1184,7 @@ function SolarGanttTooltip({
   const doneMs = row.liveMilestones.filter((m) => m.status === '已完成').length;
 
   return (
-    <div className="bg-white border border-slate-300 rounded-md px-3.5 py-2.5 shadow-md text-[12px] max-w-[320px] space-y-1.5">
+    <div className="bg-white border border-slate-300 rounded-md px-3.5 py-2.5 shadow-md text-[13px] max-w-[320px] space-y-1.5">
       <div className="flex items-center justify-between gap-2">
         <span className="font-semibold text-slate-900 leading-snug">{row.fullName}</span>
       </div>
@@ -1225,11 +1228,31 @@ function SolarGanttTooltip({
           <span className="text-slate-500 ml-1.5">（{row.nextGateDate}）</span>
         </div>
         {row.liveTaskNote && (
-          <div className="text-[11px] text-slate-500">{row.liveTaskNote}</div>
+          <div className="text-[13px] text-slate-500">{row.liveTaskNote}</div>
         )}
       </div>
     </div>
   );
+}
+
+interface SolarWeeklyLagItem {
+  projectName: string;
+  milestoneTitle: string;
+  lagPct: number;
+  plannedVsActual: string;
+  causeAndImpact: string;
+  mitigationAction: string;
+}
+
+interface SolarWeeklyInsightReport {
+  generatedAt: string;
+  llmModel: string;
+  analyzedProjectCount: number;
+  laggingMilestoneCount: number;
+  headline: string;
+  lagDiagnostics: SolarWeeklyLagItem[];
+  clientSummary: string;
+  nextWeekActions: string[];
 }
 
 function SolarPvPortfolioGanttPanel({
@@ -1246,6 +1269,11 @@ function SolarPvPortfolioGanttPanel({
   const [stageFilter, setStageFilter] = useState<'all' | SolarLifecycleStage>('all');
   const [hoveredRowId, setHoveredRowId] = useState<string | null>(null);
   const [pinnedRowId, setPinnedRowId] = useState<string>(SOLAR_GANTT_PORTFOLIO[0].id);
+  const [insightLoading, setInsightLoading] = useState(false);
+  const [insightError, setInsightError] = useState<string | null>(null);
+  const [weeklyInsight, setWeeklyInsight] = useState<SolarWeeklyInsightReport | null>(null);
+  const [insightCollapsed, setInsightCollapsed] = useState(false);
+  const [copiedClientBrief, setCopiedClientBrief] = useState(false);
 
   const ganttRows = useMemo<SolarGanttChartRow[]>(() => {
     const projectMap = new Map(projects.map((p) => [p.id, p]));
@@ -1367,6 +1395,63 @@ function SolarPvPortfolioGanttPanel({
     }
   }, []);
 
+  const inConstructionCount = useMemo(
+    () => ganttRows.filter((r) => r.stage === '在建').length,
+    [ganttRows]
+  );
+
+  const handleGenerateWeeklyInsight = useCallback(async () => {
+    setInsightLoading(true);
+    setInsightError(null);
+    setInsightCollapsed(false);
+    setCopiedClientBrief(false);
+    try {
+      const payloadProjects = ganttRows.map((row) => ({
+        code: row.code,
+        name: row.fullName,
+        stage: row.stage,
+        capacityMw: row.capacityMw,
+        ownerName: row.ownerName,
+        actualPct: row.actualPct,
+        nextGateDate: row.nextGateDate,
+        riskNote: row.riskNote,
+        milestones: row.liveMilestones.map((ms) => ({
+          title: ms.title,
+          window: ms.window,
+          owner: ms.owner,
+          plannedPct: ms.plannedPct,
+          actualPct: ms.actualPct,
+          status: ms.status,
+          deliverable: ms.deliverable,
+        })),
+      }));
+      const report = await apiRequest<SolarWeeklyInsightReport>('/analytics/solar-weekly-insight', {
+        method: 'POST',
+        body: {
+          focusedProjectName: activeDetailRow?.fullName,
+          projects: payloadProjects,
+        },
+      });
+      setWeeklyInsight(report);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '生成本周进度洞察失败，请稍后重试';
+      setInsightError(msg);
+    } finally {
+      setInsightLoading(false);
+    }
+  }, [ganttRows, activeDetailRow]);
+
+  const handleCopyClientBrief = useCallback(async () => {
+    if (!weeklyInsight?.clientSummary) return;
+    try {
+      await navigator.clipboard.writeText(weeklyInsight.clientSummary);
+      setCopiedClientBrief(true);
+      window.setTimeout(() => setCopiedClientBrief(false), 2200);
+    } catch {
+      setInsightError('当前浏览器环境限制剪贴板写入，请手动选中客户沟通摘要复制。');
+    }
+  }, [weeklyInsight]);
+
   const activeStageMeta = activeDetailRow ? SOLAR_STAGE_META[activeDetailRow.stage] : SOLAR_STAGE_META['在建'];
   const completedMilestoneCount = activeDetailRow
     ? activeDetailRow.liveMilestones.filter((m) => m.status === '已完成').length
@@ -1396,7 +1481,7 @@ function SolarPvPortfolioGanttPanel({
         </div>
 
         {/* Interactive Lifecycle Stage Filter Tabs */}
-        <div className="inline-flex items-center bg-slate-100 p-1 rounded-md text-[12px] shrink-0 self-start xl:self-auto">
+        <div className="inline-flex items-center bg-slate-100 p-1 rounded-md text-[13px] shrink-0 self-start xl:self-auto">
           {(
             [
               { id: 'all', label: `全部阶段 (${ganttRows.length})` },
@@ -1432,7 +1517,7 @@ function SolarPvPortfolioGanttPanel({
               stageFilter === s.stage ? 'bg-white' : ''
             }`}
           >
-            <div className="flex items-center justify-between gap-2 text-[12px]">
+            <div className="flex items-center justify-between gap-2 text-[13px]">
               <span className={`font-semibold ${s.meta.textClass}`}>{s.stage}项目</span>
               <span className="text-slate-500 tabular-nums">
                 {s.count} 个项目 · {s.totalMw.toLocaleString()} MW
@@ -1440,7 +1525,7 @@ function SolarPvPortfolioGanttPanel({
             </div>
             <div className="mt-1 flex items-baseline justify-between gap-2">
               <span className="text-lg font-bold text-slate-900 tabular-nums">平均进度 {s.avgPct}%</span>
-              <span className="text-[12px] text-slate-500 truncate">{s.meta.desc}</span>
+              <span className="text-[13px] text-slate-500 truncate">{s.meta.desc}</span>
             </div>
           </button>
         ))}
@@ -1451,7 +1536,7 @@ function SolarPvPortfolioGanttPanel({
         {/* Left 8 Columns: Interactive Recharts Gantt */}
         <div className="xl:col-span-8 flex flex-col space-y-3 min-w-0">
           {/* Legend Row (clean text + subtle bar swatch, zero pills) */}
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-slate-600">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] text-slate-600">
             <div className="flex flex-wrap items-center gap-4">
               {(['已投产', '在建', '规划中'] as const).map((st) => (
                 <span key={st} className="inline-flex items-center gap-1.5 whitespace-nowrap">
@@ -1606,9 +1691,153 @@ function SolarPvPortfolioGanttPanel({
             className="xl:col-span-4 xl:border-l xl:border-slate-200 xl:pl-5 pt-4 xl:pt-0 border-t xl:border-t-0 flex flex-col justify-between space-y-4 min-w-0"
           >
             <div className="space-y-3.5">
+              {/* Top of Gantt Sidebar: AI Weekly Progress Insight Action & Client Summary */}
+              <div className="pb-3.5 border-b border-slate-200 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={handleGenerateWeeklyInsight}
+                    disabled={insightLoading || inConstructionCount === 0}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 text-white text-[13px] font-medium transition-colors whitespace-nowrap shrink-0"
+                  >
+                    {insightLoading ? (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>
+                      {insightLoading
+                        ? 'AI 正在分析滞后...'
+                        : weeklyInsight
+                        ? '重新生成本周进度洞察'
+                        : '生成本周进度洞察'}
+                    </span>
+                  </button>
+
+                  {weeklyInsight && (
+                    <button
+                      type="button"
+                      onClick={() => setInsightCollapsed((prev) => !prev)}
+                      className="text-[13px] font-medium text-slate-500 hover:text-slate-900 whitespace-nowrap shrink-0"
+                    >
+                      {insightCollapsed ? '展开洞察' : '收起洞察'}
+                    </button>
+                  )}
+                </div>
+
+                {!weeklyInsight && !insightError && (
+                  <p className="text-[13px] text-slate-500 leading-relaxed tabular-nums">
+                    AI 自动诊断当前 {inConstructionCount} 个在建光伏项目的里程碑滞后情况，并生成可直接发送给客户的简洁沟通摘要。
+                  </p>
+                )}
+
+                {insightError && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50/70 px-2.5 py-2 text-[13px] text-red-800 leading-snug"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 text-red-600 shrink-0 mt-0.5" />
+                    <span>{insightError}</span>
+                  </div>
+                )}
+
+                {weeklyInsight && !insightCollapsed && (
+                  <div className="space-y-3 pt-1">
+                    {/* Headline & Grounded Metadata */}
+                    <div className="space-y-1">
+                      <div className="text-[13px] font-semibold text-slate-900 leading-snug">
+                        {weeklyInsight.headline}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[13px] text-slate-500 tabular-nums">
+                        <span>分析在建 {weeklyInsight.analyzedProjectCount} 项</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-amber-700 font-medium">
+                          识别滞后节点 {weeklyInsight.laggingMilestoneCount} 处
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>{weeklyInsight.llmModel}</span>
+                      </div>
+                    </div>
+
+                    {/* Lagging Milestones Diagnostics */}
+                    {weeklyInsight.lagDiagnostics.length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="text-[13px] font-semibold text-slate-700">
+                          在建项目里程碑滞后诊断
+                        </div>
+                        <ul className="divide-y divide-slate-100 border-y border-slate-200">
+                          {weeklyInsight.lagDiagnostics.map((item, idx) => (
+                            <li key={`${item.projectName}-${idx}`} className="py-2 space-y-1 text-[13px]">
+                              <div className="flex items-start justify-between gap-2">
+                                <span className="font-medium text-slate-900 leading-snug">
+                                  {item.projectName} · {item.milestoneTitle}
+                                </span>
+                                <span className="text-red-700 font-semibold whitespace-nowrap shrink-0 tabular-nums">
+                                  滞后 -{item.lagPct}%
+                                </span>
+                              </div>
+                              <div className="text-slate-500 tabular-nums">{item.plannedVsActual}</div>
+                              <div className="text-slate-600 leading-relaxed">{item.causeAndImpact}</div>
+                              <div className="text-blue-800 leading-relaxed">
+                                <span className="font-medium">纠偏：</span>
+                                {item.mitigationAction}
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {/* Client-Facing Concise Communication Summary (hairline divider, no nested card box) */}
+                    <div className="border-y border-slate-200 bg-slate-50/70 py-3 px-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[13px] font-semibold text-slate-800">
+                          面向客户的简洁沟通摘要
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleCopyClientBrief}
+                          className="inline-flex items-center gap-1 text-[13px] font-medium text-blue-700 hover:underline whitespace-nowrap shrink-0"
+                        >
+                          {copiedClientBrief ? (
+                            <>
+                              <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                              <span className="text-emerald-700">已复制</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" />
+                              <span>复制摘要</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                      <p className="text-[13px] text-slate-700 leading-relaxed whitespace-pre-line">
+                        {weeklyInsight.clientSummary}
+                      </p>
+                    </div>
+
+                    {/* Next-Week Key Actions */}
+                    {weeklyInsight.nextWeekActions.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="text-[13px] font-semibold text-slate-700">下周重点推进</div>
+                        <ol className="space-y-1 text-[13px] text-slate-600 leading-relaxed">
+                          {weeklyInsight.nextWeekActions.map((act, idx) => (
+                            <li key={idx} className="flex items-start gap-1.5">
+                              <span className="text-slate-400 tabular-nums shrink-0">{idx + 1}.</span>
+                              <span>{act}</span>
+                            </li>
+                          ))}
+                        </ol>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
               {/* Kicker & Project Title */}
               <div className="space-y-1">
-                <div className="flex items-center justify-between gap-2 text-[12px] text-slate-500">
+                <div className="flex items-center justify-between gap-2 text-[13px] text-slate-500">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className={isHoverPreviewing ? 'text-blue-700 font-medium' : 'text-slate-600 font-medium'}>
                       {isHoverPreviewing ? '悬停高亮联动' : '当前聚焦项目'}
@@ -1629,7 +1858,7 @@ function SolarPvPortfolioGanttPanel({
                     <button
                       type="button"
                       onClick={() => onOpenProject(activeDetailRow.projectId!)}
-                      className="inline-flex items-center gap-1 text-[12px] font-medium text-blue-700 hover:underline whitespace-nowrap shrink-0 mt-0.5"
+                      className="inline-flex items-center gap-1 text-[13px] font-medium text-blue-700 hover:underline whitespace-nowrap shrink-0 mt-0.5"
                     >
                       <span>项目详情</span>
                       <ArrowRight className="w-3 h-3" />
@@ -1639,7 +1868,7 @@ function SolarPvPortfolioGanttPanel({
               </div>
 
               {/* Highlighted Node Attributes Spec Strip (flat 2x2 grid separated by hairlines) */}
-              <div className="grid grid-cols-2 border-y border-slate-200 divide-x divide-slate-200 text-[12px] bg-slate-50/50">
+              <div className="grid grid-cols-2 border-y border-slate-200 divide-x divide-slate-200 text-[13px] bg-slate-50/50">
                 <div className="px-3 py-2 space-y-1">
                   <div className="text-slate-500">装机与年发电</div>
                   <div className="font-semibold text-slate-900 tabular-nums">
@@ -1660,7 +1889,7 @@ function SolarPvPortfolioGanttPanel({
 
               {/* Linked Concrete Milestone Node List */}
               <div className="space-y-2">
-                <div className="flex items-center justify-between text-[12px]">
+                <div className="flex items-center justify-between text-[13px]">
                   <span className="font-semibold text-slate-800">具体里程碑节点列表</span>
                   <span className="text-slate-500 tabular-nums">
                     已闭环 {completedMilestoneCount}/{activeDetailRow.liveMilestones.length} · {activeDetailRow.scheduleLabel}
@@ -1670,7 +1899,7 @@ function SolarPvPortfolioGanttPanel({
                 <ol className="divide-y divide-slate-100">
                   {activeDetailRow.liveMilestones.map((ms, idx) => (
                     <li key={ms.id} className="py-2.5 first:pt-1 last:pb-1 space-y-1.5">
-                      <div className="flex items-start justify-between gap-2 text-[12px]">
+                      <div className="flex items-start justify-between gap-2 text-[13px]">
                         <div className="min-w-0">
                           <span className="text-slate-400 tabular-nums mr-1.5">
                             {String(idx + 1).padStart(2, '0')}.
@@ -1688,7 +1917,7 @@ function SolarPvPortfolioGanttPanel({
 
                       <div className="w-full h-1 bg-slate-100 rounded-full overflow-hidden">
                         <div
-                          className="h-full rounded-full transition-all duration-150"
+                          className="h-full rounded-full transition-[width] duration-150"
                           style={{
                             width: `${Math.max(4, Math.min(100, ms.actualPct))}%`,
                             backgroundColor: milestoneBarColor(ms.status),
@@ -1696,7 +1925,7 @@ function SolarPvPortfolioGanttPanel({
                         />
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-slate-500">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 text-[13px] text-slate-500">
                         <span className="tabular-nums">
                           {ms.window} · 负责：{ms.owner}
                         </span>
@@ -1711,7 +1940,7 @@ function SolarPvPortfolioGanttPanel({
                           </button>
                         )}
                       </div>
-                      <p className="text-[11px] text-slate-600 leading-relaxed">{ms.deliverable}</p>
+                      <p className="text-[13px] text-slate-600 leading-relaxed">{ms.deliverable}</p>
                     </li>
                   ))}
                 </ol>
@@ -1719,11 +1948,11 @@ function SolarPvPortfolioGanttPanel({
             </div>
 
             {/* Bottom Risk & Next Gate Callout (clean hairline top border, no thick left bar) */}
-            <div className="pt-2.5 border-t border-slate-200 text-[12px] space-y-1">
+            <div className="pt-2.5 border-t border-slate-200 text-[13px] space-y-1">
               <div className="flex items-center justify-between gap-2 text-slate-600">
                 <span className="font-medium text-slate-800">下一关口：{activeDetailRow.nextGateDate}</span>
                 {activeDetailRow.liveTaskNote && (
-                  <span className="text-[11px] text-slate-500 tabular-nums">{activeDetailRow.liveTaskNote}</span>
+                  <span className="text-[13px] text-slate-500 tabular-nums">{activeDetailRow.liveTaskNote}</span>
                 )}
               </div>
               <p className="text-slate-600 leading-relaxed">{activeDetailRow.riskNote}</p>
@@ -1734,7 +1963,7 @@ function SolarPvPortfolioGanttPanel({
 
       {/* Compact Milestone Comparison Ledger (hover/click synced with Gantt & Sidebar) */}
       <div className="pt-3 border-t border-slate-200 overflow-x-auto">
-        <table className="w-full text-left border-collapse text-[12px]">
+        <table className="w-full text-left border-collapse text-[13px]">
           <thead>
             <tr className="text-slate-500 border-b border-slate-200">
               <th className="py-2 pr-3 font-medium">项目名称</th>
@@ -1903,7 +2132,7 @@ function SolarPvInsightsPanel({
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {/* Interactive Chart Focus Segmented Control */}
-          <div className="inline-flex items-center bg-slate-100 p-1 rounded-md text-[12px]">
+          <div className="inline-flex items-center bg-slate-100 p-1 rounded-md text-[13px]">
             {(
               [
                 { id: 'both', label: '双图联动' },
@@ -1929,7 +2158,7 @@ function SolarPvInsightsPanel({
           <button
             type="button"
             onClick={() => onOpenProject(activeProject.id)}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[12px] font-medium text-slate-700 whitespace-nowrap shrink-0 transition-colors"
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[13px] font-medium text-slate-700 whitespace-nowrap shrink-0 transition-colors"
           >
             <span>进入项目详情</span>
             <ArrowRight className="w-3.5 h-3.5" />
@@ -1962,22 +2191,22 @@ function SolarPvInsightsPanel({
       {/* Single Flat KPI Strip separated by subtle dividers (no nested cards) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 border border-slate-200 rounded-md bg-slate-50/60">
         <div className="px-4 py-3 space-y-0.5">
-          <div className="text-[12px] text-slate-500">装机 / 资产管理规模</div>
+          <div className="text-[13px] text-slate-500">装机 / 资产管理规模</div>
           <div className="text-lg font-bold text-slate-900 tabular-nums">{config.capacityLabel}</div>
         </div>
         <div className="px-4 py-3 space-y-0.5">
-          <div className="text-[12px] text-slate-500">预期年度发电规模</div>
+          <div className="text-[13px] text-slate-500">预期年度发电规模</div>
           <div className="text-lg font-bold text-amber-700 tabular-nums">{config.annualOutputLabel}</div>
         </div>
         <div className="px-4 py-3 space-y-0.5">
-          <div className="text-[12px] text-slate-500">能效 / 业财核心红线</div>
+          <div className="text-[13px] text-slate-500">能效 / 业财核心红线</div>
           <div className="text-lg font-bold text-blue-700 tabular-nums">{config.targetMetricLabel}</div>
         </div>
         <div className="px-4 py-3 space-y-0.5">
-          <div className="text-[12px] text-slate-500">项目综合里程碑进度</div>
+          <div className="text-[13px] text-slate-500">项目综合里程碑进度</div>
           <div className="text-lg font-bold text-emerald-700 tabular-nums">
             {avgMilestoneProgress}%
-            <span className="ml-2 text-[12px] font-medium text-slate-500">
+            <span className="ml-2 text-[13px] font-medium text-slate-500">
               （{activeProject.status}）
             </span>
           </div>
@@ -1996,9 +2225,9 @@ function SolarPvInsightsPanel({
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold text-slate-900">{config.generationChartTitle}</h3>
-                <p className="text-[12px] text-slate-500 mt-0.5">{config.generationChartSubtitle}</p>
+                <p className="text-[13px] text-slate-500 mt-0.5">{config.generationChartSubtitle}</p>
               </div>
-              <div className="flex items-center gap-3 text-[12px] text-slate-600 whitespace-nowrap">
+              <div className="flex items-center gap-3 text-[13px] text-slate-600 whitespace-nowrap">
                 <span>预期发电（万 kWh）</span>
                 <span aria-hidden="true">·</span>
                 <span className="text-emerald-700 font-medium">实测/预测（万 kWh）</span>
@@ -2102,9 +2331,9 @@ function SolarPvInsightsPanel({
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold text-slate-900">{config.milestoneChartTitle}</h3>
-                <p className="text-[12px] text-slate-500 mt-0.5">{config.milestoneChartSubtitle}</p>
+                <p className="text-[13px] text-slate-500 mt-0.5">{config.milestoneChartSubtitle}</p>
               </div>
-              <div className="flex items-center gap-2.5 text-[12px] text-slate-600 whitespace-nowrap">
+              <div className="flex items-center gap-2.5 text-[13px] text-slate-600 whitespace-nowrap">
                 <span className="text-emerald-700 font-medium">已完成</span>
                 <span aria-hidden="true">·</span>
                 <span className="text-blue-700 font-medium">推进中</span>
@@ -2184,7 +2413,7 @@ function SolarPvInsightsPanel({
                 key={ms.id}
                 type="button"
                 onClick={() => ms.linkedWorkItemId && onOpenWorkItem(ms.linkedWorkItemId)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[12px] font-medium text-slate-800 whitespace-nowrap transition-colors"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[13px] font-medium text-slate-800 whitespace-nowrap transition-colors"
               >
                 <span className="tabular-nums">{ms.linkedWorkItemId}</span>
                 <span aria-hidden="true" className="text-slate-400">·</span>
@@ -2212,6 +2441,8 @@ function SolarPvInsightsPanel({
 
 export function DashboardView() {
   const {
+    workspaceMode,
+    setWorkspaceMode,
     currentUserId,
     currentRole,
     permissions,
@@ -2219,6 +2450,8 @@ export function DashboardView() {
     organization,
     personalSummaries,
     busyAction,
+    signals,
+    users,
     workItems,
     projects,
     approvals,
@@ -2227,9 +2460,15 @@ export function DashboardView() {
     setDashboardIncludeDemo,
     deployDemoPack,
     generatePersonalSummaryWithAI,
+    addWorkItemComment,
     navigate,
     showToast,
   } = useAppStore();
+
+  const [execTaskFilter, setExecTaskFilter] = useState<'all' | 'alert' | 'review'>('all');
+  const [execSourceFilter, setExecSourceFilter] = useState<string>('全部');
+  const [showSolarEnergyChart, setShowSolarEnergyChart] = useState(false);
+  const [nudgingTaskId, setNudgingTaskId] = useState<string | null>(null);
 
   const isSolarPvActive = useMemo(() => {
     if (lastDemoPackDeploy?.packId === 'solar_pv_ci') return true;
@@ -2514,6 +2753,438 @@ export function DashboardView() {
     { id: 'diagnostics', label: '瓶颈与组织诊断', icon: Gauge, allowed: true },
   ];
 
+  const execToday = activeServerDate || getTodayStr();
+  const userNameById = useMemo(() => new Map(users.map((u) => [u.id, u.name])), [users]);
+  const projectNameById = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
+
+  const activeWorkItems = useMemo(
+    () => workItems.filter((w) => w.status !== '已完成' && w.status !== '已取消'),
+    [workItems]
+  );
+  const execBlockedItems = useMemo(
+    () => activeWorkItems.filter((w) => w.status === '阻塞'),
+    [activeWorkItems]
+  );
+  const execOverdueItems = useMemo(
+    () => activeWorkItems.filter((w) => w.dueDate && isOverdue(w, execToday)),
+    [activeWorkItems, execToday]
+  );
+  const execReviewPendingItems = useMemo(
+    () => activeWorkItems.filter((w) => w.status === '待验收' || w.status === '待确认'),
+    [activeWorkItems]
+  );
+  const execPendingApprovalCount = useMemo(
+    () => approvals.filter((a) => a.status === '待审批').length,
+    [approvals]
+  );
+  const execPendingSignalCount = useMemo(
+    () => signals.filter((s) => s.status === '待 AI 处理' || s.status === '待人工确认').length,
+    [signals]
+  );
+  const execUniqueSources = useMemo(
+    () => Array.from(new Set(activeWorkItems.map((w) => w.sourceSystem))).filter(Boolean),
+    [activeWorkItems]
+  );
+
+  const execFilteredTasks = useMemo(() => {
+    return activeWorkItems
+      .filter((w) => {
+        if (execSourceFilter !== '全部' && w.sourceSystem !== execSourceFilter) return false;
+        if (execTaskFilter === 'alert') {
+          return w.status === '阻塞' || (Boolean(w.dueDate) && isOverdue(w, execToday));
+        }
+        if (execTaskFilter === 'review') {
+          return w.status === '待验收' || w.status === '待确认';
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const score = (w: WorkItem) => {
+          if (w.status === '阻塞') return 0;
+          if (w.dueDate && isOverdue(w, execToday)) return 1;
+          if (w.status === '待验收') return 2;
+          if (w.status === '待确认') return 3;
+          return 4;
+        };
+        return score(a) - score(b);
+      });
+  }, [activeWorkItems, execSourceFilter, execTaskFilter, execToday]);
+
+  const handleExecutiveNudge = async (wi: WorkItem) => {
+    setNudgingTaskId(wi.id);
+    try {
+      await addWorkItemComment(
+        wi.id,
+        `[领导一键催办] 请责任人尽快同步最新进展与预计闭环时间（来源：${wi.sourceSystem} · 截止：${wi.dueDate || '待补齐'}）。`
+      );
+      showToast(`已向「${wi.title.slice(0, 18)}」发送督办催办记录`, 'success');
+    } finally {
+      setNudgingTaskId(null);
+    }
+  };
+
+  if (workspaceMode === 'executive') {
+    return (
+      <div className="space-y-5">
+        {/* Clean Executive Header */}
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3">
+          <div className="space-y-1">
+            <h1 className="text-2xl font-bold tracking-[-0.025em] text-slate-900">
+              {isSolarPvActive ? '工商业光伏项目进度总览' : '跨系统进度总览'}
+            </h1>
+            <p className="text-[13px] text-slate-500">
+              将会议纪要、企微、OA 与 ERP 待办统一汇于一屏，30 秒看清项目节奏、卡点与责任人
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {canDeployDemoPack && (
+              <select
+                aria-label="切换演示行业数据包"
+                disabled={deployingDemoPack}
+                value={isSolarPvActive ? 'solar_pv_ci' : 'enterprise_general'}
+                onChange={(e) => void deployDemoPack(e.target.value as DemoPackId)}
+                className="px-3 py-1.5 rounded-md bg-white border border-slate-200 text-slate-700 text-[13px] font-medium focus:outline-none focus:ring-2 focus:ring-blue-700 disabled:opacity-50"
+              >
+                <option value="solar_pv_ci">行业数据：工商业分布式光伏电站</option>
+                <option value="enterprise_general">行业数据：通用企业数字化协同</option>
+              </select>
+            )}
+
+            <button
+              type="button"
+              onClick={() => navigate('inbox')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0"
+            >
+              <FileUp className="w-4 h-4 shrink-0" />
+              <span>会议纪要一键拆单</span>
+            </button>
+          </div>
+        </div>
+
+        {/* 1. Executive Red / Amber / Action Strip (Single flat hairline-divided strip) */}
+        <section
+          aria-label="领导关键异常与待办指标条"
+          className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 bg-white border border-slate-200 rounded-lg overflow-hidden"
+        >
+          <button
+            type="button"
+            onClick={() => setExecTaskFilter('alert')}
+            className={`px-5 py-4 text-left transition-colors hover:bg-slate-50 ${
+              execTaskFilter === 'alert' ? 'bg-red-50/40' : ''
+            }`}
+          >
+            <div className="text-[13px] font-medium text-slate-500">阻塞卡点（红灯）</div>
+            <div className="mt-1.5 flex items-baseline gap-2">
+              <span className="text-2xl font-bold tabular-nums text-red-700">{execBlockedItems.length}</span>
+              <span className="text-[13px] text-slate-500">项需优先督办</span>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setExecTaskFilter('alert')}
+            className="px-5 py-4 text-left transition-colors hover:bg-slate-50"
+          >
+            <div className="text-[13px] font-medium text-slate-500">已逾期 / 进度滞后（黄灯）</div>
+            <div className="mt-1.5 flex items-baseline gap-2">
+              <span className="text-2xl font-bold tabular-nums text-amber-700">{execOverdueItems.length}</span>
+              <span className="text-[13px] text-slate-500">项超期未闭环</span>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setExecTaskFilter('review')}
+            className={`px-5 py-4 text-left transition-colors hover:bg-slate-50 ${
+              execTaskFilter === 'review' ? 'bg-blue-50/40' : ''
+            }`}
+          >
+            <div className="text-[13px] font-medium text-slate-500">待验收 / 待我拍板</div>
+            <div className="mt-1.5 flex items-baseline gap-2">
+              <span className="text-2xl font-bold tabular-nums text-blue-700">
+                {execReviewPendingItems.length + execPendingApprovalCount}
+              </span>
+              <span className="text-[13px] text-slate-500 tabular-nums">
+                待验收 {execReviewPendingItems.length} · 审批 {execPendingApprovalCount}
+              </span>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigate('inbox')}
+            className="px-5 py-4 text-left transition-colors hover:bg-slate-50"
+          >
+            <div className="text-[13px] font-medium text-slate-500">待拆解会议与外部待办</div>
+            <div className="mt-1.5 flex items-baseline gap-2">
+              <span className="text-2xl font-bold tabular-nums text-slate-900">{execPendingSignalCount}</span>
+              <span className="text-[13px] text-blue-700 font-medium inline-flex items-center gap-0.5">
+                <span>前往拆单</span>
+                <ArrowRight className="w-3 h-3" />
+              </span>
+            </div>
+          </button>
+        </section>
+
+        {/* 2. Primary Visual Focal Point: Solar PV Gantt (+ AI Weekly Insight) OR General Project Progress Table */}
+        {isSolarPvActive ? (
+          <div className="space-y-3">
+            <SolarPvPortfolioGanttPanel
+              projects={projects}
+              workItems={workItems}
+              onOpenProject={(projectId) => navigate('projects', { projectId })}
+              onOpenWorkItem={(workItemId) => navigate('workitems', { workItemId })}
+            />
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowSolarEnergyChart((prev) => !prev)}
+                className="text-[13px] font-medium text-slate-600 hover:text-blue-700 inline-flex items-center gap-1"
+              >
+                <Sun className="w-3.5 h-3.5 text-amber-600" />
+                <span>{showSolarEnergyChart ? '收起电站发电量趋势与 PR 能效洞察' : '展开电站发电量趋势与 PR 能效洞察'}</span>
+              </button>
+            </div>
+            {showSolarEnergyChart && (
+              <SolarPvInsightsPanel
+                projects={projects}
+                workItems={workItems}
+                onOpenProject={(projectId) => navigate('projects', { projectId })}
+                onOpenWorkItem={(workItemId) => navigate('workitems', { workItemId })}
+              />
+            )}
+          </div>
+        ) : (
+          <section
+            aria-label="核心项目进度总览"
+            className="bg-white border border-slate-200 rounded-lg p-5 space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">核心项目进度总览</h2>
+                <p className="text-[13px] text-slate-500 mt-0.5 tabular-nums">
+                  当前监测 {projects.length} 个重点项目 · 点击任意项目查看详细里程碑与任务清单
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate('projects')}
+                className="text-[13px] font-medium text-blue-700 hover:underline whitespace-nowrap"
+              >
+                查看全部项目 →
+              </button>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-[13px]">
+                <thead>
+                  <tr className="text-[13px] text-slate-500 border-b border-slate-200">
+                    <th className="py-2 pr-3 font-medium">项目名称</th>
+                    <th className="py-2 px-3 font-medium whitespace-nowrap">责任人</th>
+                    <th className="py-2 px-3 font-medium whitespace-nowrap">完成进度</th>
+                    <th className="py-2 px-3 font-medium whitespace-nowrap">风险状态</th>
+                    <th className="py-2 pl-3 font-medium whitespace-nowrap text-right">计划完工</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {projects.map((p) => {
+                    const pTasks = workItems.filter((w) => w.projectId === p.id && w.status !== '已取消');
+                    const doneCnt = pTasks.filter((w) => w.status === '已完成').length;
+                    const blockedCnt = pTasks.filter((w) => w.status === '阻塞').length;
+                    const pct = pTasks.length > 0 ? Math.round((doneCnt / pTasks.length) * 100) : 0;
+                    return (
+                      <tr
+                        key={p.id}
+                        onClick={() => navigate('projects', { projectId: p.id })}
+                        className="hover:bg-slate-50 cursor-pointer transition-colors"
+                      >
+                        <td className="py-2.5 pr-3">
+                          <div className="font-medium text-slate-900">{p.name}</div>
+                          <div className="text-[13px] text-slate-500 tabular-nums">{p.code}</div>
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">
+                          {userNameById.get(p.ownerId) || p.ownerId}
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <div className="flex items-center gap-2">
+                            <div className="w-24 h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                              <div
+                                className="h-full bg-blue-700 rounded-full"
+                                style={{ width: `${Math.max(4, pct)}%` }}
+                              />
+                            </div>
+                            <span className="text-[13px] font-semibold text-slate-800 tabular-nums">
+                              {pct}% ({doneCnt}/{pTasks.length})
+                            </span>
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap text-[13px] tabular-nums">
+                          {blockedCnt > 0 ? (
+                            <span className="font-semibold text-red-700">阻塞 {blockedCnt} 项</span>
+                          ) : (
+                            <span className="text-emerald-700 font-medium">推进正常</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 pl-3 text-right text-[13px] text-slate-600 tabular-nums whitespace-nowrap">
+                          {p.endDate || '—'}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
+        {/* 3. Unified Cross-System To-Do Tracker */}
+        <section
+          aria-label="跨系统汇聚待办追踪表"
+          className="bg-white border border-slate-200 rounded-lg p-5 space-y-3.5"
+        >
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-slate-200">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">跨系统待办统一追踪</h2>
+              <p className="text-[13px] text-slate-500 mt-0.5 tabular-nums">
+                实时聚合会议纪要、企微、OA 与 ERP 待办（当前活跃 {activeWorkItems.length} 项，阻塞与超期自动置顶）
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-md text-[13px]">
+                {(
+                  [
+                    { id: 'all', label: `全部活跃 (${activeWorkItems.length})` },
+                    { id: 'alert', label: `红黄灯异常 (${new Set([...execBlockedItems, ...execOverdueItems].map((w) => w.id)).size})` },
+                    { id: 'review', label: `待验收/待确认 (${execReviewPendingItems.length})` },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setExecTaskFilter(opt.id)}
+                    className={`px-2.5 py-1 rounded font-medium transition-colors whitespace-nowrap tabular-nums ${
+                      execTaskFilter === opt.id
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              <select
+                value={execSourceFilter}
+                onChange={(e) => setExecSourceFilter(e.target.value)}
+                aria-label="按来源系统筛选"
+                className="px-2.5 py-1 text-[13px] bg-white border border-slate-200 rounded-md text-slate-700"
+              >
+                <option value="全部">全部来源系统</option>
+                {execUniqueSources.map((src) => (
+                  <option key={src} value={src}>
+                    {src}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {execFilteredTasks.length === 0 ? (
+            <div className="py-8 text-center text-[13px] text-slate-500">
+              当前筛选条件下暂无待处理事项。
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-[13px]">
+                <thead>
+                  <tr className="text-[13px] text-slate-500 border-b border-slate-200">
+                    <th className="py-2 pr-3 font-medium whitespace-nowrap">来源系统</th>
+                    <th className="py-2 px-3 font-medium">待办事项与关联项目</th>
+                    <th className="py-2 px-3 font-medium whitespace-nowrap">责任人</th>
+                    <th className="py-2 px-3 font-medium whitespace-nowrap">截止时间</th>
+                    <th className="py-2 px-3 font-medium whitespace-nowrap">当前状态</th>
+                    <th className="py-2 pl-3 font-medium whitespace-nowrap text-right">快捷操作</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {execFilteredTasks.slice(0, 12).map((wi) => {
+                    const overdue = Boolean(wi.dueDate) && isOverdue(wi, execToday);
+                    return (
+                      <tr key={wi.id} className="hover:bg-slate-50/80 transition-colors">
+                        <td className="py-2.5 pr-3 whitespace-nowrap">
+                          <SourceBadge source={wi.sourceSystem} />
+                        </td>
+                        <td className="py-2.5 px-3 min-w-[240px]">
+                          <button
+                            type="button"
+                            onClick={() => navigate('workitems', { workItemId: wi.id })}
+                            className="font-medium text-slate-900 hover:text-blue-700 text-left leading-snug"
+                          >
+                            {wi.title}
+                          </button>
+                          <div className="text-[13px] text-slate-500 mt-0.5 tabular-nums">
+                            {wi.id}
+                            {wi.projectId && projectNameById.get(wi.projectId)
+                              ? ` · ${projectNameById.get(wi.projectId)}`
+                              : ''}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">
+                          {wi.ownerId ? userNameById.get(wi.ownerId) || wi.ownerId : <span className="text-amber-700">待指定</span>}
+                        </td>
+                        <td
+                          className={`py-2.5 px-3 tabular-nums whitespace-nowrap text-[13px] ${
+                            overdue ? 'text-red-700 font-semibold' : 'text-slate-600'
+                          }`}
+                        >
+                          {wi.dueDate || '待定'}
+                          {overdue && <span className="ml-1">（超期）</span>}
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <StatusBadge status={wi.status} />
+                        </td>
+                        <td className="py-2.5 pl-3 text-right whitespace-nowrap space-x-2">
+                          <button
+                            type="button"
+                            disabled={nudgingTaskId === wi.id}
+                            onClick={() => void handleExecutiveNudge(wi)}
+                            className="text-[13px] font-medium text-amber-700 hover:underline disabled:opacity-50"
+                          >
+                            {nudgingTaskId === wi.id ? '发送中' : '一键催办'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => navigate('workitems', { workItemId: wi.id })}
+                            className="text-[13px] font-medium text-blue-700 hover:underline"
+                          >
+                            详情 →
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+              {execFilteredTasks.length > 12 && (
+                <div className="pt-3 text-right">
+                  <button
+                    type="button"
+                    onClick={() => navigate('workitems')}
+                    className="text-[13px] font-medium text-blue-700 hover:underline tabular-nums"
+                  >
+                    查看全部 {execFilteredTasks.length} 条待办 →
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-5">
       {/* Header & 4 Dashboard Switcher */}
@@ -2577,7 +3248,7 @@ export function DashboardView() {
             <Calendar className="w-3.5 h-3.5 text-blue-700" />
             统计周期：
           </span>
-          <div className="inline-flex flex-wrap bg-slate-100 rounded-md p-0.5 gap-0.5 text-[12px]">
+          <div className="inline-flex flex-wrap bg-slate-100 rounded-md p-0.5 gap-0.5 text-[13px]">
             {(
               [
                 { id: 'all', label: '全部周期' },
@@ -2600,7 +3271,7 @@ export function DashboardView() {
             ))}
           </div>
           {period === 'custom' && (
-            <div className="flex items-center gap-1.5 text-[12px]">
+            <div className="flex items-center gap-1.5 text-[13px]">
               <input
                 type="date"
                 value={customStart}
@@ -2622,7 +3293,7 @@ export function DashboardView() {
             </div>
           )}
         </div>
-        <div className="text-[12px] text-slate-500 tabular-nums">
+        <div className="text-[13px] text-slate-500 tabular-nums">
           {activePeriodFilter ? `当前生效口径：${activePeriodFilter.label}` : '按 SQLite 任务起止周期实时聚合'}
         </div>
       </div>
@@ -2673,7 +3344,7 @@ export function DashboardView() {
                 名岗位技能画像
                 {lastDemoPackDeploy.discoveriesCount ? ` · ${lastDemoPackDeploy.discoveriesCount} 条 AI 业务发现` : ''}
               </div>
-              <div className="text-[12px] opacity-85">
+              <div className="text-[13px] opacity-85">
                 {lastDemoPackDeploy.packId === 'solar_pv_ci'
                   ? '已全面切换为宁夏 100MW 集中式并网、N 型组件采购与 EPC 对账、华东工商业分布式屋顶集群运维真实业务场景，通用测试种子已隔离清空。'
                   : '所有案例已按真实业务数据口径入库，四大看板、项目甘特图、收件箱与智能选人推荐现已全面可视。'}
@@ -2684,21 +3355,21 @@ export function DashboardView() {
             <button
               type="button"
               onClick={() => navigate('projects')}
-              className="px-2.5 py-1.5 rounded bg-white border border-slate-200 text-slate-800 hover:bg-slate-50 text-[12px] font-medium"
+              className="px-2.5 py-1.5 rounded bg-white border border-slate-200 text-slate-800 hover:bg-slate-50 text-[13px] font-medium"
             >
               查看 {lastDemoPackDeploy.projectsCount} 个跨部门项目
             </button>
             <button
               type="button"
               onClick={() => navigate('inbox')}
-              className="px-2.5 py-1.5 rounded bg-white border border-slate-200 text-slate-800 hover:bg-slate-50 text-[12px] font-medium"
+              className="px-2.5 py-1.5 rounded bg-white border border-slate-200 text-slate-800 hover:bg-slate-50 text-[13px] font-medium"
             >
               查看 {lastDemoPackDeploy.signalIds.length} 条会议/商机信号
             </button>
             <button
               type="button"
               onClick={() => navigate('organization')}
-              className="px-2.5 py-1.5 rounded bg-white border border-slate-200 text-slate-800 hover:bg-slate-50 text-[12px] font-medium"
+              className="px-2.5 py-1.5 rounded bg-white border border-slate-200 text-slate-800 hover:bg-slate-50 text-[13px] font-medium"
             >
               核验战略目标与技能画像
             </button>
@@ -3153,7 +3824,7 @@ export function DashboardView() {
                 {deptReport && (
                   <div className="space-y-3 pt-2 border-t border-slate-200/80">
                     <div className="bg-blue-50/60 rounded-md p-4 text-sm text-slate-800 leading-relaxed">
-                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5 text-[12px] text-blue-800 tabular-nums">
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5 text-[13px] text-blue-800 tabular-nums">
                         <span>生成时间：{deptReport.generatedAt} · 口径：{deptReport.periodLabel}</span>
                         <span>模型：{deptReport.llmModel}</span>
                       </div>
@@ -3363,7 +4034,7 @@ export function DashboardView() {
                 {entReport && (
                   <div className="space-y-3 pt-2 border-t border-slate-200/80">
                     <div className="bg-blue-50/60 rounded-md p-4 text-sm text-slate-800 leading-relaxed">
-                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5 text-[12px] text-blue-800 tabular-nums">
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5 text-[13px] text-blue-800 tabular-nums">
                         <span>生成时间：{entReport.generatedAt} · 口径：{entReport.periodLabel}</span>
                         <span>模型：{entReport.llmModel}</span>
                       </div>

@@ -252,7 +252,7 @@ export function ProjectsView() {
           <form onSubmit={handleSaveProjectEdit} className="bg-white border border-blue-200 rounded-lg p-5 space-y-4 text-[13px]">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
               <span className="text-base font-semibold text-slate-900">编辑项目详情（{selectedProject.code}）</span>
-              <span className="text-[12px] text-slate-500">修改将持久化至 SQLite 并写入审计日志</span>
+              <span className="text-[13px] text-slate-500">修改将持久化至 SQLite 并写入审计日志</span>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
               <div className="md:col-span-2">
@@ -616,7 +616,7 @@ export function ProjectsView() {
                 <button
                   type="button"
                   onClick={() => setShowAddDep(!showAddDep)}
-                  className="inline-flex items-center gap-1 text-[12px] font-medium text-blue-700 hover:underline"
+                  className="inline-flex items-center gap-1 text-[13px] font-medium text-blue-700 hover:underline"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>{showAddDep ? '收起' : '新增依赖'}</span>
@@ -625,7 +625,7 @@ export function ProjectsView() {
             </div>
 
             {showAddDep && (
-              <form onSubmit={handleAddProjectDependency} className="bg-slate-50 border border-slate-200 rounded-md p-3 space-y-2 text-[12px]">
+              <form onSubmit={handleAddProjectDependency} className="bg-slate-50 border border-slate-200 rounded-md p-3 space-y-2 text-[13px]">
                 <select
                   required
                   value={depFromId}
@@ -1014,7 +1014,7 @@ export function ProjectsView() {
                 ))}
               </select>
             </div>
-            <span className="text-[12px] text-slate-500">
+            <span className="text-[13px] text-slate-500">
               {canWriteWorkItem
                 ? '支持跨列拖拽任务卡片流转状态（实时遵循服务端状态机与七要素校验）'
                 : '当前角色为只读视图（无任务状态变更权限）'}
@@ -1064,7 +1064,7 @@ export function ProjectsView() {
                   </div>
                   <div className="space-y-2">
                     {colItems.length === 0 && (
-                      <div className="text-[12px] text-slate-400 text-center py-6 border border-dashed border-slate-300 rounded-md">
+                      <div className="text-[13px] text-slate-400 text-center py-6 border border-dashed border-slate-300 rounded-md">
                         {isDropTarget ? `松开以移入「${status}」` : '拖拽任务至此列'}
                       </div>
                     )}
@@ -1085,7 +1085,7 @@ export function ProjectsView() {
                             setDraggingWorkItemId(null);
                             setDragOverStatus(null);
                           }}
-                          className={`bg-white border rounded-md p-3 space-y-2 transition-all ${
+                          className={`bg-white border rounded-md p-3 space-y-2 transition-[border-color,opacity,transform] ${
                             isDragging
                               ? 'opacity-50 border-blue-400 scale-[0.99]'
                               : 'border-slate-200 hover:border-slate-300'
@@ -1104,7 +1104,7 @@ export function ProjectsView() {
                           >
                             {wi.title}
                           </div>
-                          <div className="text-[11px] tabular-nums text-slate-500 flex items-center justify-between">
+                          <div className="text-[13px] tabular-nums text-slate-500 flex items-center justify-between">
                             <span>截止 {wi.dueDate}</span>
                             {isOverdue(wi) && <span className="text-red-600 font-semibold">已逾期</span>}
                           </div>
@@ -1126,7 +1126,7 @@ export function ProjectsView() {
                                   `看板变更 ${wi.id} 状态为「${e.target.value}」`
                                 )
                               }
-                              className="text-[12px] border border-slate-200 rounded px-1.5 py-0.5 text-slate-700 bg-white disabled:opacity-50"
+                              className="text-[13px] border border-slate-200 rounded px-1.5 py-0.5 text-slate-700 bg-white disabled:opacity-50"
                             >
                               {kanbanStatuses.map((s) => (
                                 <option key={s} value={s}>
@@ -1204,11 +1204,11 @@ export function ProjectsView() {
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
               <div>
                 <span className="text-base font-semibold text-slate-900">企业项目 & 任务级甘特图（含里程碑）</span>
-                <p className="text-[12px] text-slate-500 mt-0.5">
+                <p className="text-[13px] text-slate-500 mt-0.5">
                   展开任意项目可查看各子任务排期条与交付里程碑（◆），点击任务条直达详情
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2 text-[12px]">
+              <div className="flex flex-wrap items-center gap-2 text-[13px]">
                 <span className="inline-flex items-center gap-1 text-slate-600">
                   <span className="w-2.5 h-2.5 rounded-sm bg-blue-600 inline-block" /> 进行中
                 </span>
@@ -1242,7 +1242,7 @@ export function ProjectsView() {
             </div>
 
             {/* Ruler Header */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center text-[11px] text-slate-500 tabular-nums border-b border-slate-100 pb-2">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center text-[13px] text-slate-500 tabular-nums border-b border-slate-100 pb-2">
               <div className="lg:col-span-4 font-semibold text-slate-700">项目 / 子任务与执行人</div>
               <div className="lg:col-span-8 relative h-5">
                 {axisTicks.map((t, i) => (
@@ -1255,7 +1255,7 @@ export function ProjectsView() {
                   </span>
                 ))}
                 <span
-                  className="absolute -top-0.5 -translate-x-1/2 px-1 bg-red-600 text-white rounded text-[10px] font-semibold"
+                  className="absolute -top-0.5 -translate-x-1/2 px-1 bg-red-600 text-white rounded text-[13px] font-semibold"
                   style={{ left: `${todayPct}%` }}
                 >
                   今日 {todayStr.slice(5)}
@@ -1301,7 +1301,7 @@ export function ProjectsView() {
                             <span className="tabular-nums text-slate-500 mr-1.5">{p.code}</span>
                             {p.name}
                           </button>
-                          <div className="text-[12px] text-slate-500 tabular-nums mt-0.5">
+                          <div className="text-[13px] text-slate-500 tabular-nums mt-0.5">
                             {p.startDate} → {p.endDate} · 完成 {prog.percent}% ({prog.completed}/{prog.total}) ·{' '}
                             {p.deliverables.length} 个交付里程碑
                           </div>
@@ -1315,7 +1315,7 @@ export function ProjectsView() {
                         />
                         <div
                           onClick={() => navigate('projects', { projectId: p.id })}
-                          className={`absolute top-1 bottom-1 rounded px-2 flex items-center text-[12px] tabular-nums text-white font-semibold cursor-pointer ${
+                          className={`absolute top-1 bottom-1 rounded px-2 flex items-center text-[13px] tabular-nums text-white font-semibold cursor-pointer ${
                             p.status === '有风险'
                               ? 'bg-amber-600'
                               : p.status === '已完成'
@@ -1340,7 +1340,7 @@ export function ProjectsView() {
                     {expanded && (
                       <div className="divide-y divide-slate-100 bg-white">
                         {prjTasks.length === 0 ? (
-                          <div className="px-4 py-3 text-[12px] text-slate-400">该项目暂无关联子任务排期</div>
+                          <div className="px-4 py-3 text-[13px] text-slate-400">该项目暂无关联子任务排期</div>
                         ) : (
                           prjTasks.map((wi) => {
                             const tLeft = pctOf(wi.startDate || p.startDate);
@@ -1352,7 +1352,7 @@ export function ProjectsView() {
                               <div
                                 key={wi.id}
                                 onClick={() => navigate('workitems', { workItemId: wi.id })}
-                                className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center px-3 py-2 hover:bg-slate-50 cursor-pointer text-[12px]"
+                                className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center px-3 py-2 hover:bg-slate-50 cursor-pointer text-[13px]"
                               >
                                 <div className="lg:col-span-4 pl-6 min-w-0">
                                   <div className="flex items-center gap-1.5 min-w-0">
@@ -1360,7 +1360,7 @@ export function ProjectsView() {
                                     <PriorityText priority={wi.priority} />
                                     <span className="font-medium text-slate-800 truncate">{wi.title}</span>
                                   </div>
-                                  <div className="text-[11px] text-slate-500 tabular-nums mt-0.5 flex items-center gap-2">
+                                  <div className="text-[13px] text-slate-500 tabular-nums mt-0.5 flex items-center gap-2">
                                     <span>{ownerUser?.name || '未指派'}</span>
                                     <span>·</span>
                                     <span>{wi.startDate} ~ {wi.dueDate}</span>
@@ -1376,7 +1376,7 @@ export function ProjectsView() {
                                     style={{ left: `${todayPct}%` }}
                                   />
                                   <div
-                                    className={`absolute top-1 bottom-1 rounded px-1.5 flex items-center text-[11px] text-white font-medium ${taskBarColor(
+                                    className={`absolute top-1 bottom-1 rounded px-1.5 flex items-center text-[13px] text-white font-medium ${taskBarColor(
                                       wi.status,
                                       overdueFlag
                                     )}`}
@@ -1392,7 +1392,7 @@ export function ProjectsView() {
                         )}
 
                         {p.deliverables.length > 0 && (
-                          <div className="px-4 py-2 bg-amber-50/40 flex flex-wrap items-center gap-2 text-[12px]">
+                          <div className="px-4 py-2 bg-amber-50/40 flex flex-wrap items-center gap-2 text-[13px]">
                             <span className="font-semibold text-amber-800 inline-flex items-center gap-1">
                               <Flag className="w-3.5 h-3.5" />
                               交付里程碑：
@@ -1400,7 +1400,7 @@ export function ProjectsView() {
                             {p.deliverables.map((del) => (
                               <span
                                 key={del.id}
-                                className={`px-2 py-0.5 rounded border text-[11px] ${
+                                className={`px-2 py-0.5 rounded border text-[13px] ${
                                   del.status === '已交付'
                                     ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
                                     : del.status === '编写中'

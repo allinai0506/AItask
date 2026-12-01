@@ -337,12 +337,12 @@ export function BridgeAndStoragePanel() {
               <div className="font-semibold text-slate-900">
                 金蝶 ERP 连接器（{kingdeeSource?.integrationMode || '认证 HTTP 网关'}）
               </div>
-              <div className="text-[12px] text-slate-600 mt-0.5">
+              <div className="text-[13px] text-slate-600 mt-0.5">
                 真实凭据状态：{kingdeeSource?.externalEnvReady ? '服务端环境变量已就绪' : '外部环境待验证（需配置 KINGDEE_* 环境变量）'}
               </div>
             </div>
             <span
-              className={`text-[12px] font-semibold whitespace-nowrap ${
+              className={`text-[13px] font-semibold whitespace-nowrap ${
                 kingdeeSource?.externalEnvReady ? 'text-emerald-700' : 'text-amber-700'
               }`}
             >
@@ -354,12 +354,12 @@ export function BridgeAndStoragePanel() {
               <div className="font-semibold text-slate-900">
                 泛微 OA 连接器（{weaverSource?.integrationMode || '认证 HTTP 网关'}）
               </div>
-              <div className="text-[12px] text-slate-600 mt-0.5">
+              <div className="text-[13px] text-slate-600 mt-0.5">
                 真实凭据状态：{weaverSource?.externalEnvReady ? '服务端环境变量已就绪' : '外部环境待验证（需配置 WEAVER_* 环境变量）'}
               </div>
             </div>
             <span
-              className={`text-[12px] font-semibold whitespace-nowrap ${
+              className={`text-[13px] font-semibold whitespace-nowrap ${
                 weaverSource?.externalEnvReady ? 'text-emerald-700' : 'text-amber-700'
               }`}
             >
@@ -388,19 +388,19 @@ export function BridgeAndStoragePanel() {
             <input
               value={bridgePanelState.jdbcHost}
               onChange={(e) => updateBridgePanelState({ jdbcHost: e.target.value })}
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono"
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
             />
           </div>
           <div className="md:col-span-3">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
               <label className="font-medium text-slate-700">参数化增量只读 SQL 模板（禁止 DDL / DML 写入）</label>
-              <span className="text-[12px] text-slate-500">自动脱敏字段：bank_account, id_card, famount</span>
+              <span className="text-[13px] text-slate-500">自动脱敏字段：bank_account, id_card, famount</span>
             </div>
             <textarea
               rows={2}
               value={bridgePanelState.jdbcSql}
               onChange={(e) => updateBridgePanelState({ jdbcSql: e.target.value })}
-              className="w-full px-3 py-2 text-[13px] font-mono border border-slate-300 rounded-md bg-slate-50/70"
+              className="w-full px-3 py-2 text-[13px] tabular-nums border border-slate-300 rounded-md bg-slate-50/70"
             />
           </div>
         </div>
@@ -421,7 +421,7 @@ export function BridgeAndStoragePanel() {
             <tbody className="divide-y divide-slate-100">
               {jdbcRows.map((row) => (
                 <tr key={row.doc_no}>
-                  <td className="py-2 px-3.5 font-mono text-slate-900 font-medium">{row.doc_no}</td>
+                  <td className="py-2 px-3.5 tabular-nums text-slate-900 font-medium">{row.doc_no}</td>
                   <td className="py-2 px-3.5 text-slate-700">{row.system_mod}</td>
                   <td className="py-2 px-3.5 text-slate-700">{row.owner_name}</td>
                   <td className="py-2 px-3.5 tabular-nums text-slate-600">{row.amount_masked}</td>
@@ -431,7 +431,7 @@ export function BridgeAndStoragePanel() {
                       type="button"
                       disabled={!canIngestSignal || pushingRowNo === row.doc_no}
                       onClick={() => void handlePushJdbcRowToInbox(row)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 disabled:opacity-50 rounded"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[13px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 disabled:opacity-50 rounded"
                     >
                       <Send className="w-3 h-3" />
                       <span>{pushingRowNo === row.doc_no ? '写入中...' : '推送至收件箱'}</span>
@@ -485,15 +485,15 @@ export function BridgeAndStoragePanel() {
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[13px] font-semibold text-slate-900">{job.name}</span>
                     <span
-                      className={`text-[12px] font-medium ${
+                      className={`text-[13px] font-medium ${
                         isRunningThis ? 'text-blue-700' : 'text-emerald-700'
                       }`}
                     >
                       {isRunningThis ? '采集中' : '就绪'}
                     </span>
                   </div>
-                  <div className="text-[12px] text-slate-600">{job.targetSystem}</div>
-                  <div className="flex items-center justify-between text-[12px] text-slate-500 tabular-nums pt-1 border-t border-slate-100">
+                  <div className="text-[13px] text-slate-600">{job.targetSystem}</div>
+                  <div className="flex items-center justify-between text-[13px] text-slate-500 tabular-nums pt-1 border-t border-slate-100">
                     <span>{job.schedule}</span>
                     <span>累计捕获 {extractedCount} 条</span>
                   </div>
@@ -505,7 +505,7 @@ export function BridgeAndStoragePanel() {
           <div className="xl:col-span-7 bg-slate-50/80 border border-slate-200 rounded-lg p-4 space-y-3 text-[13px]">
             <div className="flex items-center justify-between">
               <span className="font-semibold text-slate-900">RPA 编排执行步骤 · {selectedRpa.name}</span>
-              <span className="text-[12px] text-slate-500 tabular-nums">
+              <span className="text-[13px] text-slate-500 tabular-nums">
                 上次运行：{bridgePanelState.rpaLastRunAt[selectedRpa.id] || selectedRpa.defaultLastRunAt}
               </span>
             </div>
@@ -534,13 +534,13 @@ export function BridgeAndStoragePanel() {
             </div>
 
             {rpaOutputPreview && (
-              <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-md px-3.5 py-2.5 text-[12px] leading-relaxed flex flex-wrap items-center justify-between gap-2">
+              <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-md px-3.5 py-2.5 text-[13px] leading-relaxed flex flex-wrap items-center justify-between gap-2">
                 <span className="flex-1 min-w-[200px]">{rpaOutputPreview}</span>
                 <button
                   type="button"
                   disabled={!canIngestSignal || pushingRpa}
                   onClick={() => void handlePushRpaOutputToInbox()}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 text-[12px] font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 rounded shrink-0"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 rounded shrink-0"
                 >
                   <Send className="w-3 h-3" />
                   <span>{pushingRpa ? '写入中...' : '推送至真实收件箱'}</span>
@@ -591,26 +591,26 @@ export function BridgeAndStoragePanel() {
         {liveDbStatus && (
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-[13px] bg-slate-50/90 border border-slate-200/80 rounded-lg p-3.5">
             <div>
-              <div className="text-slate-500 text-[12px]">当前真实持久化库</div>
-              <div className="font-mono font-semibold text-slate-900 truncate mt-0.5">
+              <div className="text-slate-500 text-[13px]">当前真实持久化库</div>
+              <div className="tabular-nums font-semibold text-slate-900 truncate mt-0.5">
                 {liveDbStatus.dbPath || 'data/haflow.sqlite'}
               </div>
             </div>
             <div>
-              <div className="text-slate-500 text-[12px]">日志模式 / 完整性</div>
-              <div className="font-mono font-semibold text-emerald-700 mt-0.5">
+              <div className="text-slate-500 text-[13px]">日志模式 / 完整性</div>
+              <div className="tabular-nums font-semibold text-emerald-700 mt-0.5">
                 {(liveDbStatus.journalMode || 'wal').toUpperCase()} · {liveDbStatus.integrity || 'ok'}
               </div>
             </div>
             <div>
-              <div className="text-slate-500 text-[12px]">实测库文件大小</div>
+              <div className="text-slate-500 text-[13px]">实测库文件大小</div>
               <div className="font-semibold text-slate-900 tabular-nums mt-0.5">
                 {liveDbStatus.sizeBytes ? `${(liveDbStatus.sizeBytes / 1024).toFixed(1)} KB` : `${totalVectors} 条核心实体`}
               </div>
             </div>
             <div>
-              <div className="text-slate-500 text-[12px]">最近热备快照</div>
-              <div className="font-mono text-[12px] text-slate-700 truncate mt-0.5">
+              <div className="text-slate-500 text-[13px]">最近热备快照</div>
+              <div className="tabular-nums text-[13px] text-slate-700 truncate mt-0.5">
                 {liveDbStatus.latestBackup || '尚无热备记录'}
               </div>
             </div>
@@ -633,7 +633,7 @@ export function BridgeAndStoragePanel() {
                 <HardDrive className="w-4 h-4 text-slate-700" />
                 <span>内置单机模式 · Node.js 原生 SQLite (WAL)</span>
               </span>
-              <span className="text-[12px] font-semibold text-emerald-700">当前真实运行中</span>
+              <span className="text-[13px] font-semibold text-emerald-700">当前真实运行中</span>
             </div>
             <p className="text-slate-600">
               零外部依赖、支持在线热备快照与只追加审计触发器，当前所有任务、工作流与审计日志均落盘于此。
@@ -654,7 +654,7 @@ export function BridgeAndStoragePanel() {
                 <Database className="w-4 h-4 text-blue-700" />
                 <span>企业集群模式 · PostgreSQL 16 + pgvector</span>
               </span>
-              <span className="text-[12px] font-medium text-amber-700">外部环境待验证</span>
+              <span className="text-[13px] font-medium text-amber-700">外部环境待验证</span>
             </div>
             <p className="text-slate-600">
               面向多节点无状态水平扩展与百万级 HNSW 语义向量检索的架构规划配置（切换后需独立部署 PG 实例）。
@@ -670,7 +670,7 @@ export function BridgeAndStoragePanel() {
               <input
                 value={bridgePanelState.pgHost}
                 onChange={(e) => updateBridgePanelState({ pgHost: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white font-mono"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white tabular-nums"
               />
             </div>
             <div>
@@ -678,7 +678,7 @@ export function BridgeAndStoragePanel() {
               <input
                 value={bridgePanelState.pgDatabase}
                 onChange={(e) => updateBridgePanelState({ pgDatabase: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white font-mono"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white tabular-nums"
               />
             </div>
             <div>
@@ -716,13 +716,13 @@ export function BridgeAndStoragePanel() {
 
         {reindexing && (
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-[12px] text-slate-600 tabular-nums">
+            <div className="flex items-center justify-between text-[13px] text-slate-600 tabular-nums">
               <span>正在校验实时实体元数据与存储索引状态...</span>
               <span>{reindexProgress}%</span>
             </div>
             <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
               <div
-                className="h-full bg-blue-700 transition-all duration-300"
+                className="h-full bg-blue-700 transition-[width] duration-300"
                 style={{ width: `${reindexProgress}%` }}
               />
             </div>

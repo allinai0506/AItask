@@ -337,7 +337,7 @@ export function DirectorySyncAndSsoPanel() {
         <div className="bg-slate-50/90 border border-slate-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-[13px]">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-700 tabular-nums">
             <span className="font-semibold text-slate-900">当前服务端认证策略（实时）：</span>
-            <span>运行模式：<strong className="font-mono text-blue-700">{authStatus.mode}</strong></span>
+            <span>运行模式：<strong className="tabular-nums text-blue-700">{authStatus.mode}</strong></span>
             <span>会话有效期：<strong>{authStatus.sessionTtlMinutes} 分钟</strong></span>
             <span>闲置超时：<strong>{authStatus.sessionIdleMinutes} 分钟</strong></span>
             <span>演示账号：{authStatus.allowTestAccounts ? '开发期允许' : '生产已禁用'}</span>
@@ -345,7 +345,7 @@ export function DirectorySyncAndSsoPanel() {
           <button
             type="button"
             onClick={() => navigate('integrations')}
-            className="inline-flex items-center gap-1 text-[12px] font-medium text-blue-700 hover:underline"
+            className="inline-flex items-center gap-1 text-[13px] font-medium text-blue-700 hover:underline"
           >
             <ExternalLink className="w-3.5 h-3.5" />
             <span>前往连接器中心核验企微/钉钉/飞书凭据</span>
@@ -409,20 +409,20 @@ export function DirectorySyncAndSsoPanel() {
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-semibold text-slate-900">{p.name}</span>
                   <span
-                    className={`text-[12px] font-medium px-2 py-0.5 rounded ${
+                    className={`text-[13px] font-medium px-2 py-0.5 rounded ${
                       enabled ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'
                     }`}
                   >
                     {enabled ? '已启用同步策略' : '未启用'}
                   </span>
                 </div>
-                <div className="text-[12px] text-slate-600 flex items-center justify-between gap-2">
-                  <span className="font-mono">{p.corpLabel}: {p.corpId}</span>
+                <div className="text-[13px] text-slate-600 flex items-center justify-between gap-2">
+                  <span className="tabular-nums">{p.corpLabel}: {p.corpId}</span>
                   <span className={realConn?.externalEnvReady ? 'text-emerald-700 font-medium' : 'text-amber-700 font-medium'}>
                     {realConn?.externalEnvReady ? '真实凭据就绪' : '外部环境待验证'}
                   </span>
                 </div>
-                <div className="flex items-center justify-between text-[12px] text-slate-500 pt-1 border-t border-slate-100 tabular-nums">
+                <div className="flex items-center justify-between text-[13px] text-slate-500 pt-1 border-t border-slate-100 tabular-nums">
                   <span>
                     实时组织：{departments.length} 部门 · {users.length} 成员
                   </span>
@@ -540,7 +540,7 @@ export function DirectorySyncAndSsoPanel() {
                 type="button"
                 onClick={() => void handleApplyDiffPreview()}
                 disabled={allDiffsApplied || !canManageOrg || busyAction === `directory-sync:apply:${selectedProviderId}`}
-                className="px-3 py-1 text-[12px] font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 rounded-md transition-colors"
+                className="px-3 py-1 text-[13px] font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 rounded-md transition-colors"
               >
                 {busyAction === `directory-sync:apply:${selectedProviderId}`
                   ? '正在写入组织架构...'
@@ -614,7 +614,7 @@ export function DirectorySyncAndSsoPanel() {
                   <span className="text-slate-400">·</span>
                   <span className="text-slate-700">{log.summary}</span>
                 </div>
-                <div className="flex items-center gap-3 tabular-nums text-[12px]">
+                <div className="flex items-center gap-3 tabular-nums text-[13px]">
                   <span className="text-emerald-700 font-medium">{log.status}</span>
                   <span className="text-slate-500">{log.timestamp}</span>
                 </div>
@@ -705,7 +705,7 @@ export function DirectorySyncAndSsoPanel() {
                 <input
                   value={state.oidcIssuer}
                   onChange={(e) => updateDirectorySsoPanelState({ oidcIssuer: e.target.value })}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
                 />
               </div>
               <div>
@@ -713,7 +713,7 @@ export function DirectorySyncAndSsoPanel() {
                 <input
                   value={state.oidcClientId}
                   onChange={(e) => updateDirectorySsoPanelState({ oidcClientId: e.target.value })}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
                 />
               </div>
               <div>
@@ -734,7 +734,7 @@ export function DirectorySyncAndSsoPanel() {
                 <input
                   value={state.samlEntityId}
                   onChange={(e) => updateDirectorySsoPanelState({ samlEntityId: e.target.value })}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
                 />
               </div>
               <div>
@@ -742,7 +742,7 @@ export function DirectorySyncAndSsoPanel() {
                 <input
                   value={state.samlSsoUrl}
                   onChange={(e) => updateDirectorySsoPanelState({ samlSsoUrl: e.target.value })}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
                 />
               </div>
               <div>
@@ -750,7 +750,7 @@ export function DirectorySyncAndSsoPanel() {
                 <input
                   readOnly
                   value="SHA256: 9F:2E:81:C0:44:7B:...:A3:11 (待运维注入)"
-                  className="w-full px-3 py-2 text-sm border border-slate-200 bg-slate-50 text-slate-600 rounded-md font-mono"
+                  className="w-full px-3 py-2 text-sm border border-slate-200 bg-slate-50 text-slate-600 rounded-md tabular-nums"
                 />
               </div>
             </>
@@ -763,8 +763,8 @@ export function DirectorySyncAndSsoPanel() {
                 return (
                   <div key={pm.id} className="border border-slate-200 rounded-md p-3.5 bg-slate-50/70 space-y-1">
                     <div className="font-semibold text-slate-900">{pm.name} 免登</div>
-                    <div className="font-mono text-[12px] text-slate-600">{pm.corpLabel}: {pm.corpId}</div>
-                    <div className={`text-[12px] font-medium ${conn?.externalEnvReady ? 'text-emerald-700' : 'text-amber-700'}`}>
+                    <div className="tabular-nums text-[13px] text-slate-600">{pm.corpLabel}: {pm.corpId}</div>
+                    <div className={`text-[13px] font-medium ${conn?.externalEnvReady ? 'text-emerald-700' : 'text-amber-700'}`}>
                       {conn?.externalEnvReady ? '后端凭据已就绪' : '外部环境待验证（需配置连接器环境变量）'}
                     </div>
                   </div>
@@ -779,7 +779,7 @@ export function DirectorySyncAndSsoPanel() {
               <input
                 readOnly
                 value={callbackUrl}
-                className="flex-1 px-3 py-2 text-sm border border-slate-200 bg-slate-50 text-slate-700 rounded-md font-mono"
+                className="flex-1 px-3 py-2 text-sm border border-slate-200 bg-slate-50 text-slate-700 rounded-md tabular-nums"
               />
               <button
                 type="button"
@@ -797,14 +797,14 @@ export function DirectorySyncAndSsoPanel() {
               <label className="block font-medium text-slate-700 mb-1">邮箱声明字段 (Claim)</label>
               <input
                 defaultValue="email"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
               />
             </div>
             <div>
               <label className="block font-medium text-slate-700 mb-1">部门 / 群组声明字段</label>
               <input
                 defaultValue="department, groups"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
               />
             </div>
             <div>
@@ -832,7 +832,7 @@ export function DirectorySyncAndSsoPanel() {
                 <Link2 className="w-4 h-4 text-blue-700" />
                 <span>SSO 接入诊断报告</span>
               </span>
-              <span className="text-[12px] text-slate-500 tabular-nums">{ssoTestResult.checkedAt}</span>
+              <span className="text-[13px] text-slate-500 tabular-nums">{ssoTestResult.checkedAt}</span>
             </div>
             <div className="space-y-1.5">
               {ssoTestResult.checks.map((c) => (

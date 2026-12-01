@@ -4,6 +4,7 @@ import { EligibleProjectMember, useAppStore } from '../../store/useAppStore';
 import { Organization, ProjectMemberRole, Role, RoleDataScope, User } from '../../types/domain';
 import { downloadCsvFile, downloadJsonFile } from '../../utils/exportData';
 import { getUserWorkload } from '../../utils/metrics';
+import { NativeDialog } from '../shared/NativeDialog';
 import { DirectorySyncAndSsoPanel } from './DirectorySyncAndSsoPanel';
 
 const AUDIT_CATEGORIES = [
@@ -341,15 +342,10 @@ export function OrganizationView() {
     };
   }, [tab, activeProject?.id, canManageSelectedProject, fetchProjectEligibleMembers]);
 
-  const groupedPermissions = useMemo(() => {
-    const groups: Record<string, string[]> = {};
-    for (const perm of allPermissionActions) {
-      const prefix = perm.split(':')[0] || 'other';
-      if (!groups[prefix]) groups[prefix] = [];
-      groups[prefix].push(perm);
-    }
-    return groups;
-  }, [allPermissionActions]);
+  const groupedPermissions = useMemo(
+    () => Object.groupBy(allPermissionActions, (perm) => perm.split(':')[0] || 'other'),
+    [allPermissionActions]
+  );
 
   const openCreateRoleModal = () => {
     setEditingRole(null);
@@ -593,7 +589,7 @@ export function OrganizationView() {
                       <div className="md:col-span-1 flex items-center justify-end gap-1.5">
                         {linkedCount > 0 ? (
                           <span
-                            className="text-[11px] text-slate-500 whitespace-nowrap tabular-nums"
+                            className="text-[13px] text-slate-500 whitespace-nowrap tabular-nums"
                             title={`已有 ${linkedCount} 个项目关联此目标，不可删除`}
                           >
                             {linkedCount}项目
@@ -624,7 +620,7 @@ export function OrganizationView() {
                     <div key={g.id} className="bg-slate-50/80 border border-slate-200/80 rounded-md p-3.5 space-y-1.5">
                       <div className="font-semibold text-slate-900">{g.title}</div>
                       <div className="text-blue-700 font-medium">目标指标：{g.targetMetric}</div>
-                      <div className="flex items-center justify-between text-[12px] text-slate-500 pt-1 border-t border-slate-200/60 tabular-nums">
+                      <div className="flex items-center justify-between text-[13px] text-slate-500 pt-1 border-t border-slate-200/60 tabular-nums">
                         <span>牵头：{dept?.name || g.ownerDeptId}</span>
                         <span>关联 {linkedCount} 个项目</span>
                       </div>
@@ -704,7 +700,7 @@ export function OrganizationView() {
                     value={deptCode}
                     onChange={(e) => setDeptCode(e.target.value.toUpperCase())}
                     placeholder="编码 (如 AI_LAB) *"
-                    className="px-2.5 py-1.5 border border-slate-300 rounded-md bg-white font-mono"
+                    className="px-2.5 py-1.5 border border-slate-300 rounded-md bg-white tabular-nums"
                   />
                   <select
                     value={deptManagerId}
@@ -871,12 +867,12 @@ export function OrganizationView() {
                           <div className="font-semibold text-slate-900 flex items-center gap-1.5">
                             <span>{u.name}</span>
                             {!u.active && (
-                              <span className="text-[11px] font-medium text-red-700 bg-red-50 border border-red-200 px-1.5 py-0.5 rounded">
-                                已停用
+                              <span className="text-[13px] font-medium text-red-700">
+                                · 已停用
                               </span>
                             )}
                           </div>
-                          <div className="text-[12px] text-slate-500">{u.title} · {u.email}</div>
+                          <div className="text-[13px] text-slate-500">{u.title} · {u.email}</div>
                         </td>
                         <td className="py-2.5" onClick={(e) => e.stopPropagation()}>
                           {canManageOrg ? (
@@ -886,7 +882,7 @@ export function OrganizationView() {
                                 value={u.departmentId}
                                 disabled={busyAction === `user:org:${u.id}`}
                                 onChange={(e) => void updateUserOrg(u.id, { departmentId: e.target.value })}
-                                className="text-[12px] text-slate-800 bg-white border border-slate-300 rounded px-2 py-1"
+                                className="text-[13px] text-slate-800 bg-white border border-slate-300 rounded px-2 py-1"
                               >
                                 {departments.map((d) => (
                                   <option key={d.id} value={d.id}>{d.name}</option>
@@ -897,7 +893,7 @@ export function OrganizationView() {
                                 value={u.roleId}
                                 disabled={busyAction === `rbac:assign-user:${u.id}`}
                                 onChange={(e) => void assignUserRole(u.id, e.target.value)}
-                                className="text-[12px] text-blue-700 font-medium bg-white border border-slate-300 rounded px-2 py-1"
+                                className="text-[13px] text-blue-700 font-medium bg-white border border-slate-300 rounded px-2 py-1"
                               >
                                 {roles.map((r) => (
                                   <option key={r.id} value={r.id}>
@@ -933,12 +929,12 @@ export function OrganizationView() {
                               <button
                                 type="button"
                                 onClick={() => openEditProfileModal(u)}
-                                className="inline-flex items-center gap-1 px-2 py-1 text-[12px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded transition-colors"
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[13px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded transition-colors"
                               >
                                 <Pencil className="w-3 h-3" /> 技能/工时
                               </button>
                             ) : (
-                              <span className="text-[12px] text-slate-400">只读</span>
+                              <span className="text-[13px] text-slate-400">只读</span>
                             )}
                             {canManageOrg && u.id !== currentUserId && (
                               <>
@@ -946,7 +942,7 @@ export function OrganizationView() {
                                   type="button"
                                   disabled={busyAction === `user:org:${u.id}`}
                                   onClick={() => void updateUserOrg(u.id, { active: !u.active })}
-                                  className={`px-2 py-1 text-[12px] font-medium rounded border transition-colors ${
+                                  className={`px-2 py-1 text-[13px] font-medium rounded border transition-colors ${
                                     u.active
                                       ? 'text-amber-700 bg-amber-50 border-amber-200 hover:bg-amber-100'
                                       : 'text-emerald-700 bg-emerald-50 border-emerald-200 hover:bg-emerald-100'
@@ -1012,7 +1008,7 @@ export function OrganizationView() {
                         <span className="text-slate-500 shrink-0">{r.isSystem ? '系统内置' : '自定义'}</span>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
-                        <span className="font-mono text-blue-700">{r.code}</span>
+                        <span className="tabular-nums text-blue-700">{r.code}</span>
                         {canManageOrg && (
                           <>
                             <button
@@ -1214,7 +1210,7 @@ export function OrganizationView() {
                       {rbacMatrix.map((entry) => (
                         <th key={entry.roleCode} className="py-2.5 px-3 font-semibold min-w-[200px]">
                           <div className="text-slate-900">{entry.roleName}</div>
-                          <div className="font-mono text-[13px] text-blue-700 font-normal">
+                          <div className="tabular-nums text-[13px] text-blue-700 font-normal">
                             {entry.roleCode} · {entry.dataScopeLabel}
                           </div>
                         </th>
@@ -1224,7 +1220,7 @@ export function OrganizationView() {
                   <tbody className="divide-y divide-slate-100">
                     {Object.keys(rbacMatrix[0].resources).map((resourceKey) => (
                       <tr key={resourceKey} className="align-top hover:bg-slate-50/70">
-                        <td className="py-2.5 px-3 font-mono font-semibold text-slate-800 whitespace-nowrap">
+                        <td className="py-2.5 px-3 tabular-nums font-semibold text-slate-800 whitespace-nowrap">
                           {resourceKey}
                         </td>
                         {rbacMatrix.map((entry) => {
@@ -1234,7 +1230,7 @@ export function OrganizationView() {
                             <td key={`${entry.roleCode}-${resourceKey}`} className="py-2.5 px-3">
                               {hasActions ? (
                                 <div className="space-y-1">
-                                  <div className="font-mono text-[13px] text-emerald-800 break-words">
+                                  <div className="tabular-nums text-[13px] text-emerald-800 break-words">
                                     {cell.actions.join(', ')}
                                   </div>
                                   <div className="text-[13px] text-slate-500">{cell.scopeRule}</div>
@@ -1302,7 +1298,7 @@ export function OrganizationView() {
                       type="button"
                       disabled={busyAction === 'audit:verify-integrity'}
                       onClick={() => void verifyAuditIntegrity()}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-medium text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 disabled:opacity-50 rounded"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[13px] font-medium text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 disabled:opacity-50 rounded"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${busyAction === 'audit:verify-integrity' ? 'animate-spin' : ''}`} />
                       <span>实时核验哈希链</span>
@@ -1333,7 +1329,7 @@ export function OrganizationView() {
                         );
                         showToast(`已导出 ${filteredEvents.length} 条合规审计日志 (CSV)`, 'success');
                       }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded"
                     >
                       <Download className="w-3.5 h-3.5" />
                       <span>导出 CSV</span>
@@ -1352,7 +1348,7 @@ export function OrganizationView() {
                         });
                         showToast(`已导出 ${filteredEvents.length} 条合规审计日志 (JSON)`, 'success');
                       }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded"
                     >
                       <Download className="w-3.5 h-3.5" />
                       <span>导出 JSON</span>
@@ -1378,7 +1374,7 @@ export function OrganizationView() {
                         <td className="py-2.5 tabular-nums text-slate-500 whitespace-nowrap pr-3">{ev.timestamp}</td>
                         <td className="py-2.5 font-medium text-slate-700 whitespace-nowrap pr-3">{ev.category || '任务编辑'}</td>
                         <td className="py-2.5 text-slate-800 whitespace-nowrap pr-3">{ev.actorName}</td>
-                        <td className="py-2.5 font-mono text-slate-600 whitespace-nowrap pr-3">
+                        <td className="py-2.5 tabular-nums text-slate-600 whitespace-nowrap pr-3">
                           {ev.entityType}:{ev.entityId}
                         </td>
                         <td className="py-2.5 whitespace-nowrap pr-3">
@@ -1403,9 +1399,15 @@ export function OrganizationView() {
       )}
 
       {/* Create / Edit Custom RBAC Role Modal */}
-      {roleModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/40 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-lg w-full max-w-2xl shadow-xl overflow-hidden max-h-[90vh] flex flex-col">
+      <NativeDialog
+        open={roleModalOpen}
+        onClose={() => setRoleModalOpen(false)}
+        variant="center"
+        closedBy="closerequest"
+        ariaLabel={editingRole ? `编辑角色权限：${editingRole.name}` : '新建自定义 RBAC 角色'}
+        className="max-w-2xl"
+      >
+        <div className="bg-white border border-slate-200 rounded-lg w-full shadow-xl overflow-hidden max-h-[90dvh] flex flex-col">
             <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200">
               <h2 className="text-base font-semibold text-slate-900">
                 {editingRole ? `编辑角色权限：${editingRole.name}` : '新建自定义 RBAC 角色'}
@@ -1438,7 +1440,7 @@ export function OrganizationView() {
                     disabled={Boolean(editingRole)}
                     onChange={(e) => setRoleCode(e.target.value.toUpperCase())}
                     placeholder="例如：PROJECT_PMO"
-                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md disabled:bg-slate-100 focus:border-blue-700 focus:outline-none"
+                    className="w-full px-3 py-2 text-sm tabular-nums border border-slate-300 rounded-md disabled:bg-slate-100 focus:border-blue-700 focus:outline-none"
                   />
                 </div>
                 <div className="md:col-span-2">
@@ -1480,14 +1482,14 @@ export function OrganizationView() {
                         {PERMISSION_GROUP_LABELS[group] || group}
                       </div>
                       <div className="space-y-1">
-                        {items.map((perm) => (
+                        {(items ?? []).map((perm) => (
                           <label key={perm} className="flex items-center gap-2 text-slate-700 cursor-pointer">
                             <input
                               type="checkbox"
                               checked={rolePerms.includes(perm)}
                               onChange={() => togglePermission(perm)}
                             />
-                            <span className="font-mono">{perm}</span>
+                            <span className="tabular-nums">{perm}</span>
                           </label>
                         ))}
                       </div>
@@ -1515,18 +1517,24 @@ export function OrganizationView() {
               </button>
             </div>
           </div>
-        </div>
-      )}
+      </NativeDialog>
       {/* Edit User Skills & Capacity Modal */}
-      {editingProfileUser && (
-        <div className="fixed inset-0 z-50 bg-slate-950/40 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-lg w-full max-w-lg shadow-xl overflow-hidden flex flex-col">
+      <NativeDialog
+        open={Boolean(editingProfileUser)}
+        onClose={() => setEditingProfileUser(null)}
+        variant="center"
+        closedBy="closerequest"
+        ariaLabel={editingProfileUser ? `维护成员能力画像：${editingProfileUser.name}` : '维护成员能力画像'}
+        className="max-w-lg"
+      >
+        {editingProfileUser && (
+          <div className="bg-white border border-slate-200 rounded-lg w-full shadow-xl overflow-hidden flex flex-col">
             <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200">
               <div>
                 <h2 className="text-base font-semibold text-slate-900">
                   维护成员能力画像：{editingProfileUser.name}
                 </h2>
-                <p className="text-[12px] text-slate-500 mt-0.5">
+                <p className="text-[13px] text-slate-500 mt-0.5">
                   修改技能标签与周工时后将立即落盘 SQLite，并实时影响「智能选人」算法评分与负载计算
                 </p>
               </div>
@@ -1621,8 +1629,8 @@ export function OrganizationView() {
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </NativeDialog>
     </div>
   );
 }

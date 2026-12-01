@@ -313,7 +313,7 @@ export function AnalyticsView() {
             <Calendar className="w-3.5 h-3.5 text-blue-700" />
             统计周期：
           </span>
-          <div className="inline-flex flex-wrap bg-slate-100 rounded-md p-0.5 gap-0.5 text-[12px]">
+          <div className="inline-flex flex-wrap bg-slate-100 rounded-md p-0.5 gap-0.5 text-[13px]">
             {(
               [
                 { id: 'all', label: '全部周期' },
@@ -336,7 +336,7 @@ export function AnalyticsView() {
             ))}
           </div>
           {period === 'custom' && (
-            <div className="flex items-center gap-1.5 text-[12px]">
+            <div className="flex items-center gap-1.5 text-[13px]">
               <input
                 type="date"
                 value={customStart}
@@ -355,7 +355,7 @@ export function AnalyticsView() {
             </div>
           )}
         </div>
-        <div className="text-[12px] text-slate-500 tabular-nums">
+        <div className="text-[13px] text-slate-500 tabular-nums">
           {(scope === 'enterprise' ? strategic?.periodFilter?.label : diag?.periodFilter?.label) || '全部周期'}
         </div>
       </div>
@@ -761,7 +761,7 @@ export function AnalyticsView() {
                   维度：{m.category} · 单位 {m.unit}
                 </div>
               </div>
-              <div className="md:col-span-5 font-mono text-[13px] text-slate-700 bg-slate-50/90 rounded-md p-2.5">
+              <div className="md:col-span-5 tabular-nums text-[13px] text-slate-700 bg-slate-50/90 rounded-md p-2.5">
                 {m.formula}
               </div>
               <div className="md:col-span-4 text-slate-600 leading-relaxed">说明：{m.caveat}</div>

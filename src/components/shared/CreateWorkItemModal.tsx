@@ -2,6 +2,7 @@ import { AlertCircle, CheckCircle2, Sparkles, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import { AssigneeRecommendationResult, Priority, WorkItem } from '../../types/domain';
+import { NativeDialog } from './NativeDialog';
 
 export function CreateWorkItemModal({
   open,
@@ -120,8 +121,15 @@ export function CreateWorkItemModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/40 flex items-center justify-center p-4">
-      <div className="bg-white border border-slate-200 rounded-lg w-full max-w-2xl shadow-xl overflow-hidden">
+    <NativeDialog
+      open={open}
+      onClose={onClose}
+      variant="center"
+      closedBy="closerequest"
+      ariaLabel="新建工作事项（严格七要素校验）"
+      className="max-w-2xl"
+    >
+      <div className="bg-white border border-slate-200 rounded-lg w-full shadow-xl overflow-hidden">
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200">
           <div>
             <h2 className="text-base font-semibold text-slate-900">新建工作事项（严格七要素校验）</h2>
@@ -141,7 +149,11 @@ export function CreateWorkItemModal({
 
         <form onSubmit={handleSubmit} className="p-5 space-y-4 max-h-[82vh] overflow-y-auto">
           {missingElements.length > 0 || dateInvalid ? (
-            <div className="flex items-start gap-2 bg-amber-50 rounded-md p-3 text-[13px] text-amber-900">
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex items-start gap-2 bg-amber-50 rounded-md p-3 text-[13px] text-amber-900"
+            >
               <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
               <div>
                 <div className="font-semibold">
@@ -153,7 +165,11 @@ export function CreateWorkItemModal({
               </div>
             </div>
           ) : (
-            <div className="flex items-center gap-2 bg-emerald-50 rounded-md px-3 py-2 text-[13px] text-emerald-800">
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex items-center gap-2 bg-emerald-50 rounded-md px-3 py-2 text-[13px] text-emerald-800"
+            >
               <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
               <span>严格七要素已全部齐全，可通过校验并创建正式任务。</span>
             </div>
@@ -429,7 +445,7 @@ export function CreateWorkItemModal({
           </div>
         </form>
       </div>
-    </div>
+    </NativeDialog>
   );
 }
 

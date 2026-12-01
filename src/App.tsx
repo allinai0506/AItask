@@ -1,19 +1,40 @@
-import { useEffect } from 'react';
+import { Suspense, lazy, useEffect } from 'react';
 import { LoginView } from './components/auth/LoginView';
 import { AppShell } from './components/layout/AppShell';
-import { AgentsView } from './components/modules/AgentsView';
-import { AnalyticsView } from './components/modules/AnalyticsView';
-import { DashboardView } from './components/modules/DashboardView';
-import { DiscoveryView } from './components/modules/DiscoveryView';
-import { InboxView } from './components/modules/InboxView';
-import { IntegrationsView } from './components/modules/IntegrationsView';
-import { OrganizationView } from './components/modules/OrganizationView';
-import { ProjectsView } from './components/modules/ProjectsView';
-import { RisksView } from './components/modules/RisksView';
-import { WorkItemsView } from './components/modules/WorkItemsView';
 import { getMemoryAuthToken, setOnUnauthorizedHandler } from './services/apiClient';
 import { useAppStore } from './store/useAppStore';
 import { Role } from './types/domain';
+
+const DashboardView = lazy(() =>
+  import('./components/modules/DashboardView').then((m) => ({ default: m.DashboardView }))
+);
+const InboxView = lazy(() =>
+  import('./components/modules/InboxView').then((m) => ({ default: m.InboxView }))
+);
+const DiscoveryView = lazy(() =>
+  import('./components/modules/DiscoveryView').then((m) => ({ default: m.DiscoveryView }))
+);
+const ProjectsView = lazy(() =>
+  import('./components/modules/ProjectsView').then((m) => ({ default: m.ProjectsView }))
+);
+const WorkItemsView = lazy(() =>
+  import('./components/modules/WorkItemsView').then((m) => ({ default: m.WorkItemsView }))
+);
+const AgentsView = lazy(() =>
+  import('./components/modules/AgentsView').then((m) => ({ default: m.AgentsView }))
+);
+const RisksView = lazy(() =>
+  import('./components/modules/RisksView').then((m) => ({ default: m.RisksView }))
+);
+const AnalyticsView = lazy(() =>
+  import('./components/modules/AnalyticsView').then((m) => ({ default: m.AnalyticsView }))
+);
+const IntegrationsView = lazy(() =>
+  import('./components/modules/IntegrationsView').then((m) => ({ default: m.IntegrationsView }))
+);
+const OrganizationView = lazy(() =>
+  import('./components/modules/OrganizationView').then((m) => ({ default: m.OrganizationView }))
+);
 
 export function hasValidSessionState(params: {
   isAuthenticated: boolean;
@@ -98,8 +119,8 @@ export default function App() {
 
   if (isBootstrapping) {
     return (
-      <div className="min-h-screen bg-[#F7F8FA] flex items-center justify-center">
-        <div className="bg-white border border-slate-200 rounded-lg px-6 py-5 text-center space-y-2">
+      <div className="min-h-dvh bg-[#F7F8FA] flex items-center justify-center">
+        <div className="bg-white border border-slate-200 rounded-lg px-6 py-5 text-center space-y-2" role="status" aria-live="polite">
           <div className="text-sm font-semibold text-slate-900">HAFlow 企业级任务调度中枢</div>
           <div className="text-[13px] text-slate-500">正在检查服务端认证配置...</div>
         </div>
@@ -111,5 +132,17 @@ export default function App() {
     return <LoginView />;
   }
 
-  return <AppShell>{renderModule()}</AppShell>;
+  return (
+    <AppShell>
+      <Suspense
+        fallback={
+          <div className="bg-white border border-slate-200 rounded-lg px-6 py-12 text-center text-[13px] text-slate-500" role="status" aria-live="polite">
+            正在按需加载功能模块...
+          </div>
+        }
+      >
+        {renderModule()}
+      </Suspense>
+    </AppShell>
+  );
 }

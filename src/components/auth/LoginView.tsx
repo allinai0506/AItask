@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
+import { NativeDialog } from '../shared/NativeDialog';
 
 type SsoProviderType = 'wecom' | 'dingtalk' | 'feishu' | 'oidc';
 
@@ -378,7 +379,7 @@ export function LoginView() {
   const activeSsoMeta = SSO_PROVIDERS.find((p) => p.id === activeSso) || null;
 
   return (
-    <div className="min-h-screen bg-[#F7F8FA] flex flex-col justify-center items-center px-4 py-10">
+    <div className="min-h-dvh bg-[#F7F8FA] flex flex-col justify-center items-center px-4 py-10">
       <div className="w-full max-w-[460px] space-y-6">
         <div className="text-center space-y-2">
           <div className="inline-flex items-center justify-center w-11 h-11 rounded-lg bg-blue-700 text-white mb-1">
@@ -403,7 +404,11 @@ export function LoginView() {
             </div>
 
             {claimError && (
-              <div className="bg-red-50 border border-red-200 text-red-700 text-[13px] rounded-md px-3.5 py-2.5 flex items-start gap-2">
+              <div
+                role="alert"
+                aria-live="assertive"
+                className="bg-red-50 border border-red-200 text-red-700 text-[13px] rounded-md px-3.5 py-2.5 flex items-start gap-2"
+              >
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>{claimError}</span>
               </div>
@@ -452,7 +457,11 @@ export function LoginView() {
             )}
 
             {authError && (
-              <div className="bg-red-50 border border-red-200 text-red-700 text-[13px] rounded-md px-3.5 py-2.5 flex items-start gap-2">
+              <div
+                role="alert"
+                aria-live="assertive"
+                className="bg-red-50 border border-red-200 text-red-700 text-[13px] rounded-md px-3.5 py-2.5 flex items-start gap-2"
+              >
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span className="leading-relaxed">{authError}</span>
               </div>
@@ -515,7 +524,7 @@ export function LoginView() {
             <div className="space-y-3 pt-1">
               <div className="relative flex items-center">
                 <div className="flex-1 border-t border-slate-200" />
-                <span className="px-3 text-[12px] font-medium text-slate-500">企业单点登录（SSO / 免登）</span>
+                <span className="px-3 text-[13px] font-medium text-slate-500">企业单点登录（SSO / 免登）</span>
                 <div className="flex-1 border-t border-slate-200" />
               </div>
 
@@ -527,7 +536,7 @@ export function LoginView() {
                       key={provider.id}
                       type="button"
                       onClick={() => openSsoModal(provider.id)}
-                      className={`py-2 px-2.5 text-[13px] font-medium border rounded-md transition-colors inline-flex items-center justify-center gap-1.5 ${
+                      className={`py-2 px-2.5 text-[13px] font-medium border rounded-md transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
                         isWeComReady
                           ? 'text-emerald-800 bg-emerald-50/70 hover:bg-emerald-50 border-emerald-300'
                           : 'text-slate-700 bg-slate-50 hover:bg-blue-50/60 hover:text-blue-700 border-slate-200 hover:border-blue-200'
@@ -535,9 +544,6 @@ export function LoginView() {
                     >
                       <QrCode className="w-3.5 h-3.5 shrink-0" />
                       <span>{provider.shortLabel}</span>
-                      {isWeComReady && (
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 shrink-0" title="已接入真实 OAuth2" />
-                      )}
                     </button>
                   );
                 })}
@@ -562,7 +568,7 @@ export function LoginView() {
           </div>
         )}
 
-        {/* Dev/Test reference directory — ONLY rendered when backend confirms non-production */}
+        {/* Dev/Test reference directory: ONLY rendered when backend confirms non-production */}
         {authStatus?.allowTestAccounts && authStatus.demoAccounts && authStatus.demoAccounts.length > 0 && (
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
             <div className="px-4 py-3 bg-slate-50/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
@@ -598,15 +604,16 @@ export function LoginView() {
       </div>
 
       {/* Enterprise SSO / IM 免登 Modal */}
-      {activeSso && activeSsoMeta && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/45 flex items-center justify-center p-4"
-          onClick={closeSsoModal}
-        >
-          <div
-            className="bg-white border border-slate-200 rounded-xl w-full max-w-md shadow-xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
+      <NativeDialog
+        open={Boolean(activeSso && activeSsoMeta)}
+        onClose={closeSsoModal}
+        variant="center"
+        closedBy="any"
+        ariaLabel={activeSsoMeta?.label || '企业单点登录'}
+        className="max-w-md"
+      >
+        {activeSso && activeSsoMeta && (
+          <div className="bg-white border border-slate-200 rounded-xl w-full shadow-xl overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-blue-700" />
@@ -626,7 +633,7 @@ export function LoginView() {
               {!(activeSso === 'wecom' && isWeComRealConfigured) && (
                 <div className={`rounded-md border px-3 py-2 flex items-center justify-between ${activeSsoMeta.accentClass}`}>
                   <span className="font-medium">{activeSsoMeta.protocol}</span>
-                  <span className="text-[12px] font-medium">
+                  <span className="text-[13px] font-medium">
                     {activeSso === 'wecom' ? '真实通道已实现 · 待配凭据' : '原型流转预览'}
                   </span>
                 </div>
@@ -635,7 +642,7 @@ export function LoginView() {
               {activeSso === 'wecom' ? (
                 <div className="space-y-3">
                   {wecomError && (
-                    <div className="bg-red-50 border border-red-200 text-red-700 rounded-md px-3.5 py-2.5 flex items-start gap-2 text-[12px] leading-relaxed">
+                    <div className="bg-red-50 border border-red-200 text-red-700 rounded-md px-3.5 py-2.5 flex items-start gap-2 text-[13px] leading-relaxed">
                       <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                       <span>{wecomError}</span>
                     </div>
@@ -652,7 +659,7 @@ export function LoginView() {
                         ) : wecomQrLoading || !wecomEmbedUrl ? (
                           <div className="flex flex-col items-center gap-2 text-slate-500">
                             <RefreshCw className="w-5 h-5 animate-spin text-slate-400" />
-                            <span className="text-[12px]">正在加载企业微信二维码...</span>
+                            <span className="text-[13px]">正在加载企业微信二维码...</span>
                           </div>
                         ) : (
                           <iframe
@@ -674,7 +681,7 @@ export function LoginView() {
                           />
                         )}
                       </div>
-                      <div className="flex items-center justify-between text-[12px] text-slate-500 px-0.5">
+                      <div className="flex items-center justify-between text-[13px] text-slate-500 px-0.5">
                         <span>请使用企业微信手机端扫码确认</span>
                         <div className="flex items-center gap-3">
                           <button
@@ -703,7 +710,7 @@ export function LoginView() {
                       <div className="font-semibold text-slate-900">
                         真实企业微信 OAuth2 接口已就绪，填入凭据即可直接扫码登录
                       </div>
-                      <div className="text-[12px] text-slate-600 space-y-1.5 leading-relaxed">
+                      <div className="text-[13px] text-slate-600 space-y-1.5 leading-relaxed">
                         <div>
                           当前服务端尚未配置以下环境变量（严格 Fail-Closed，未配凭据时不会伪造企微验签）：
                         </div>
@@ -712,7 +719,7 @@ export function LoginView() {
                             (envKey) => (
                               <code
                                 key={envKey}
-                                className="px-2 py-0.5 bg-white border border-slate-300 rounded text-[11px] font-mono text-slate-800"
+                                className="px-2 py-0.5 bg-white border border-slate-300 rounded text-[13px] tabular-nums text-slate-800"
                               >
                                 {envKey}
                               </code>
@@ -722,17 +729,17 @@ export function LoginView() {
                       </div>
                       {wecomStatus?.callbackUrl && (
                         <div className="space-y-1">
-                          <div className="text-[12px] font-medium text-slate-700">
+                          <div className="text-[13px] font-medium text-slate-700">
                             企业微信后台「授权回调域 / 回调地址」：
                           </div>
                           <div className="flex items-center gap-1.5">
-                            <code className="flex-1 min-w-0 truncate px-2.5 py-1.5 bg-white border border-slate-300 rounded text-[11px] font-mono text-slate-800">
+                            <code className="flex-1 min-w-0 truncate px-2.5 py-1.5 bg-white border border-slate-300 rounded text-[13px] tabular-nums text-slate-800">
                               {wecomStatus.callbackUrl}
                             </code>
                             <button
                               type="button"
                               onClick={() => void handleCopyCallbackUrl()}
-                              className="px-2.5 py-1.5 text-[12px] font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded inline-flex items-center gap-1 shrink-0"
+                              className="px-2.5 py-1.5 text-[13px] font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded inline-flex items-center gap-1 shrink-0"
                             >
                               {copiedCallback ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
                               <span>{copiedCallback ? '已复制' : '复制'}</span>
@@ -744,15 +751,15 @@ export function LoginView() {
                   )}
                 </div>
               ) : activeSso !== 'oidc' ? (
-                <div className="flex flex-col items-center justify-center py-4 bg-slate-50 border border-slate-200/80 rounded-lg space-y-2.5">
-                  <div className="w-36 h-36 bg-white border border-slate-200 rounded-lg p-3 flex flex-col items-center justify-center gap-2 shadow-xs">
+                <div className="flex flex-col items-center justify-center py-5 bg-slate-50 rounded-lg space-y-2.5">
+                  <div className="w-36 h-36 bg-white rounded-lg p-3 flex flex-col items-center justify-center gap-2">
                     <QrCode className="w-20 h-20 text-slate-800 stroke-[1.5]" />
-                    <span className="text-[11px] font-mono text-slate-500">STATE: HF-2026-SSO</span>
+                    <span className="text-[13px] tabular-nums text-slate-500">STATE: HF-2026-SSO</span>
                   </div>
                   <div className="text-slate-700 font-medium">
                     请使用手机端 {activeSsoMeta.shortLabel} 扫描二维码完成免登授权
                   </div>
-                  <div className="text-[12px] text-slate-500 text-center px-4">
+                  <div className="text-[13px] text-slate-500 text-center px-4">
                     工作台内打开时将自动静默换取 OAuth2 Code 并签发服务端 Bearer Token
                   </div>
                 </div>
@@ -767,9 +774,9 @@ export function LoginView() {
                       className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
                     />
                   </div>
-                  <div className="text-[12px] text-slate-600 space-y-1">
+                  <div className="text-[13px] text-slate-600 space-y-1">
                     <div>
-                      已发现企业 IdP：<span className="font-mono text-slate-900">{activeSsoMeta.endpointHint}</span>
+                      已发现企业 IdP：<span className="tabular-nums text-slate-900">{activeSsoMeta.endpointHint}</span>
                     </div>
                     <div className="text-emerald-700 flex items-center gap-1">
                       <CheckCircle2 className="w-3.5 h-3.5" />
@@ -810,14 +817,14 @@ export function LoginView() {
                   </button>
                 </div>
               ) : activeSso !== 'wecom' || !isWeComRealConfigured ? (
-                <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-md px-3.5 py-2.5 text-[12px] leading-relaxed">
+                <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-md px-3.5 py-2.5 text-[13px] leading-relaxed">
                   当前为生产安全模式，已禁用演示快捷登录。请联系管理员在服务端配置真实企业 IdP 凭据后启用免登。
                 </div>
               ) : null}
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </NativeDialog>
     </div>
   );
 }

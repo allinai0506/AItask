@@ -712,7 +712,7 @@ export function WorkflowCanvas({
 
       {/* Horizontal Top Draggable Node Palette Strip (gives 100% horizontal space to canvas + inspector) */}
       <div className="flex items-center gap-2 overflow-x-auto bg-white border-b border-slate-200 px-3.5 py-2 shrink-0">
-        <span className="text-[12px] font-semibold text-slate-500 whitespace-nowrap shrink-0">
+        <span className="text-[13px] font-semibold text-slate-500 whitespace-nowrap shrink-0">
           节点组件：
         </span>
         {WORKFLOW_NODE_TYPES.map((type) => {
@@ -737,10 +737,10 @@ export function WorkflowCanvas({
 
       {/* Live Run Trace Highlight Banner */}
       {activeRunTrace && (
-        <div className="flex flex-wrap items-center justify-between gap-2 bg-blue-50/90 border-b border-blue-200 px-3.5 py-2 text-[12px] shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-blue-50/90 border-b border-blue-200 px-3.5 py-2 text-[13px] shrink-0">
           <div className="flex flex-wrap items-center gap-2 text-blue-950">
             <span className="font-semibold">运行轨迹高亮：</span>
-            <span className="font-mono font-semibold">{activeRunTrace.runId}</span>
+            <span className="tabular-nums font-semibold">{activeRunTrace.runId}</span>
             {activeRunTrace.isSandbox && (
               <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 font-medium">
                 前端沙箱演练
@@ -755,7 +755,7 @@ export function WorkflowCanvas({
             <button
               type="button"
               onClick={onClearTrace}
-              className="px-2 py-0.5 text-[12px] font-medium text-blue-800 bg-white border border-blue-200 hover:bg-blue-100 rounded transition-colors"
+              className="px-2 py-0.5 text-[13px] font-medium text-blue-800 bg-white border border-blue-200 hover:bg-blue-100 rounded transition-colors"
             >
               清除高亮
             </button>
@@ -1000,7 +1000,7 @@ export function WorkflowCanvas({
                       width: NODE_WIDTH,
                       height: NODE_HEIGHT,
                     }}
-                    className={`absolute bg-white rounded-md border transition-all cursor-move flex flex-col justify-between ${
+                    className={`absolute bg-white rounded-md border transition-[border-color,box-shadow] cursor-move flex flex-col justify-between ${
                       isSelected
                         ? 'border-blue-700 ring-2 ring-blue-200 shadow-md z-30'
                         : traceBorderClass
@@ -1009,7 +1009,7 @@ export function WorkflowCanvas({
                     {/* Live Execution Step Badge */}
                     {traceHit && (
                       <div
-                        className={`absolute -top-2.5 right-2 px-1.5 py-0.5 rounded text-[10px] font-semibold shadow-2xs tabular-nums ${
+                        className={`absolute -top-2.5 right-2 px-1.5 py-0.5 rounded text-[13px] font-semibold shadow-2xs tabular-nums ${
                           traceHit.kind === 'error'
                             ? 'bg-red-600 text-white'
                             : traceHit.kind === 'waiting'
@@ -1040,16 +1040,16 @@ export function WorkflowCanvas({
                     <div
                       className={`px-2.5 py-1.5 rounded-t-[5px] border-b border-slate-200/80 flex items-center justify-between gap-1.5 ${meta.headerBg}`}
                     >
-                      <div className={`flex items-center gap-1.5 text-[12px] font-semibold ${meta.accent}`}>
+                      <div className={`flex items-center gap-1.5 text-[13px] font-semibold ${meta.accent}`}>
                         <Icon className="w-3.5 h-3.5 shrink-0" />
                         <span>{meta.label}</span>
                       </div>
-                      <span className="font-mono text-[11px] text-slate-500">{node.id}</span>
+                      <span className="tabular-nums text-[13px] text-slate-500">{node.id}</span>
                     </div>
 
                     <div className="px-2.5 py-1.5 flex-1 flex flex-col justify-center min-w-0">
                       <div className="text-[13px] font-semibold text-slate-900 truncate">{node.label}</div>
-                      <div className="text-[12px] text-slate-500 truncate tabular-nums">
+                      <div className="text-[13px] text-slate-500 truncate tabular-nums">
                         {traceHit ? traceHit.detail : subline}
                       </div>
                     </div>
@@ -1060,7 +1060,7 @@ export function WorkflowCanvas({
           </div>
 
           {/* Quiet Floating Stats Overlay (Bottom-Left) */}
-          <div className="sticky bottom-3 left-3 inline-flex items-center gap-2.5 px-3 py-1.5 bg-white/95 border border-slate-200 rounded-md text-[12px] text-slate-600 tabular-nums pointer-events-none ml-3 mb-3">
+          <div className="sticky bottom-3 left-3 inline-flex items-center gap-2.5 px-3 py-1.5 bg-white/95 border border-slate-200 rounded-md text-[13px] text-slate-600 tabular-nums pointer-events-none ml-3 mb-3">
             <span>节点 {workflow.nodes.length}</span>
             <span aria-hidden="true">·</span>
             <span>连线 {edges.length}</span>
@@ -1100,7 +1100,7 @@ export function WorkflowCanvas({
                 {activeRunTrace && traceNodeMap.has(selectedNode.id) && (() => {
                   const hit = traceNodeMap.get(selectedNode.id)!;
                   return (
-                    <div className="rounded-md border border-blue-200 bg-blue-50/70 p-2.5 space-y-1 text-[12px]">
+                    <div className="rounded-md border border-blue-200 bg-blue-50/70 p-2.5 space-y-1 text-[13px]">
                       <div className="flex items-center justify-between font-semibold text-blue-950">
                         <span>轨迹节点 #{hit.order}</span>
                         <span>{hit.status}</span>
@@ -1116,7 +1116,7 @@ export function WorkflowCanvas({
                     <input
                       value={String(selectedNode.config.eventType || 'webhook.received')}
                       onChange={(e) => updateSelectedNodeConfig({ eventType: e.target.value })}
-                      className="w-full px-2.5 py-1.5 font-mono border border-slate-300 rounded-md"
+                      className="w-full px-2.5 py-1.5 tabular-nums border border-slate-300 rounded-md"
                     />
                   </div>
                 )}
@@ -1155,7 +1155,7 @@ export function WorkflowCanvas({
                       <input
                         value={String(selectedNode.config.field || '')}
                         onChange={(e) => updateSelectedNodeConfig({ field: e.target.value })}
-                        className="w-full px-2.5 py-1.5 font-mono border border-slate-300 rounded-md"
+                        className="w-full px-2.5 py-1.5 tabular-nums border border-slate-300 rounded-md"
                       />
                     </div>
                     <div>
@@ -1163,7 +1163,7 @@ export function WorkflowCanvas({
                       <select
                         value={String(selectedNode.config.operator || 'eq')}
                         onChange={(e) => updateSelectedNodeConfig({ operator: e.target.value })}
-                        className="w-full px-2.5 py-1.5 font-mono border border-slate-300 rounded-md bg-white"
+                        className="w-full px-2.5 py-1.5 tabular-nums border border-slate-300 rounded-md bg-white"
                       >
                         {['eq', 'neq', 'in', 'not_in', 'gt', 'gte', 'lt', 'lte', 'contains', 'exists'].map((op) => (
                           <option key={op} value={op}>
@@ -1188,7 +1188,7 @@ export function WorkflowCanvas({
                               : e.target.value;
                           updateSelectedNodeConfig({ value: val });
                         }}
-                        className="w-full px-2.5 py-1.5 font-mono border border-slate-300 rounded-md"
+                        className="w-full px-2.5 py-1.5 tabular-nums border border-slate-300 rounded-md"
                       />
                     </div>
                   </div>
@@ -1200,7 +1200,7 @@ export function WorkflowCanvas({
                     <select
                       value={String(selectedNode.config.approverRole || 'DEPT_LEAD')}
                       onChange={(e) => updateSelectedNodeConfig({ approverRole: e.target.value })}
-                      className="w-full px-2.5 py-1.5 font-mono border border-slate-300 rounded-md bg-white"
+                      className="w-full px-2.5 py-1.5 tabular-nums border border-slate-300 rounded-md bg-white"
                     >
                       <option value="DEPT_LEAD">DEPT_LEAD (部门负责人)</option>
                       <option value="EXECUTIVE">EXECUTIVE (企业管理者)</option>
@@ -1215,7 +1215,7 @@ export function WorkflowCanvas({
                     <select
                       value={String(selectedNode.config.actionType || 'create_signal')}
                       onChange={(e) => updateSelectedNodeConfig({ actionType: e.target.value })}
-                      className="w-full px-2.5 py-1.5 font-mono border border-slate-300 rounded-md bg-white"
+                      className="w-full px-2.5 py-1.5 tabular-nums border border-slate-300 rounded-md bg-white"
                     >
                       <option value="create_signal">create_signal (写入收件箱)</option>
                       <option value="send_message">send_message (发送通知)</option>
@@ -1242,7 +1242,7 @@ export function WorkflowCanvas({
                       <select
                         value={String(selectedNode.config.compensationAction || 'rollback_all')}
                         onChange={(e) => updateSelectedNodeConfig({ compensationAction: e.target.value })}
-                        className="w-full px-2.5 py-1.5 font-mono border border-slate-300 rounded-md bg-white"
+                        className="w-full px-2.5 py-1.5 tabular-nums border border-slate-300 rounded-md bg-white"
                       >
                         <option value="rollback_all">rollback_all (全量回滚)</option>
                         <option value="rollback_signal">rollback_signal (回滚信号)</option>
@@ -1277,7 +1277,7 @@ export function WorkflowCanvas({
                   </div>
                 )}
 
-                <div className="pt-2.5 border-t border-slate-100 text-[12px] text-slate-500 tabular-nums">
+                <div className="pt-2.5 border-t border-slate-100 text-[13px] text-slate-500 tabular-nums">
                   画布坐标：X={getNodePos(selectedNode).x} · Y={getNodePos(selectedNode).y}
                 </div>
               </>

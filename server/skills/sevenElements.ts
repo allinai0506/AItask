@@ -312,6 +312,7 @@ export function normalizeSevenElementsDraft(
     priority: normalizedPriority,
     acceptanceCriteria: (raw.acceptanceCriteria || '').trim(),
     projectId: raw.projectId ? String(raw.projectId).trim() : null,
+    sourceExcerpt: raw.sourceExcerpt ? String(raw.sourceExcerpt).trim().slice(0, 220) : undefined,
     missingFields: validation.missingFields,
     uncertainFields: validation.uncertainFields,
     validationErrors: validation.validationErrors,

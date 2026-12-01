@@ -269,7 +269,7 @@ export function AgentsView() {
             <div className="flex items-start justify-between gap-2">
               <div>
                 <div className="text-[13px] text-blue-700 font-semibold">
-                  {ag!.tier === 'master' ? '主调度器' : '核心技能'} · <span className="font-mono">{ag!.code}</span>
+                  {ag!.tier === 'master' ? '主调度器' : '核心技能'} · <span className="tabular-nums">{ag!.code}</span>
                 </div>
                 <div className="text-base font-semibold text-slate-900 mt-0.5">{ag!.name}</div>
               </div>
@@ -384,7 +384,7 @@ export function AgentsView() {
                 <button
                   type="button"
                   onClick={handleApplyRulesToCurrentPlan}
-                  className="px-2.5 py-1 text-[12px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded"
+                  className="px-2.5 py-1 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded"
                 >
                   重算并应用护栏至当前草案
                 </button>
@@ -392,7 +392,7 @@ export function AgentsView() {
               <button
                 type="button"
                 onClick={() => setAgentTab('rules')}
-                className="text-[12px] font-medium text-blue-700 hover:underline"
+                className="text-[13px] font-medium text-blue-700 hover:underline"
               >
                 管理/启停规则库 →
               </button>
@@ -405,24 +405,28 @@ export function AgentsView() {
                   key={m.rule.id}
                   className="bg-white border border-blue-200/80 rounded-md px-3 py-2 space-y-1"
                 >
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-mono text-[12px] font-semibold text-blue-800">{m.rule.id}</span>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[13px]">
+                    <span className="tabular-nums font-semibold text-blue-800">{m.rule.id}</span>
                     <span className="font-semibold text-slate-900">{m.rule.title}</span>
-                    <span className="text-[11px] bg-blue-50 text-blue-700 px-1.5 py-0.5 rounded">
+                    <span aria-hidden="true" className="text-slate-300">·</span>
+                    <span className="text-blue-700">
                       命中：{m.matchedKeywords.join(' / ')}
                     </span>
                     {m.requiresApprovalGuard && (
-                      <span className="text-[11px] bg-amber-50 text-amber-800 border border-amber-200 px-1.5 py-0.5 rounded font-medium">
-                        自动插卡高风险审批
-                      </span>
+                      <>
+                        <span aria-hidden="true" className="text-slate-300">·</span>
+                        <span className="text-amber-700 font-medium">
+                          自动插卡高风险审批
+                        </span>
+                      </>
                     )}
                   </div>
-                  <div className="text-[12px] text-slate-600">{m.rule.action}</div>
+                  <div className="text-[13px] text-slate-600">{m.rule.action}</div>
                 </div>
               ))}
             </div>
           ) : (
-            <div className="text-[12px] text-slate-500">
+            <div className="text-[13px] text-slate-500">
               当前任务未命中已发布的调度专项拦截规则；若需对当前业务场景加严审批或选人约束，可在「经验规则沉淀与自学习」页审核发布对应规则。
             </div>
           )}
@@ -462,14 +466,14 @@ export function AgentsView() {
                         <div className="text-[13px] text-slate-600 leading-relaxed">{c.reasons.join('；')}</div>
                       </div>
                       <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
-                        <span className="text-[12px] text-slate-500">
+                        <span className="text-[13px] text-slate-500">
                           {isCurrentOwner ? '当前已指派为负责人' : '可一键采纳并落库派发'}
                         </span>
                         <button
                           type="button"
                           disabled={isCurrentOwner || assigningUserId === c.userId}
                           onClick={() => void handleAssignRecommendedUser(c.userId, c.userName)}
-                          className={`px-2.5 py-1 text-[12px] font-medium rounded transition-colors ${
+                          className={`px-2.5 py-1 text-[13px] font-medium rounded transition-colors ${
                             isCurrentOwner
                               ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 cursor-default'
                               : 'bg-blue-700 hover:bg-blue-800 text-white disabled:opacity-50'
@@ -501,7 +505,7 @@ export function AgentsView() {
                 <p className="text-[13px] text-slate-700 mt-0.5">{planPreview.planSummary}</p>
               </div>
               {planPreview.modelUsed && (
-                <span className="font-mono text-[13px] text-blue-700">模型：{planPreview.modelUsed}</span>
+                <span className="tabular-nums text-[13px] text-blue-700">模型：{planPreview.modelUsed}</span>
               )}
             </div>
 
@@ -546,7 +550,7 @@ export function AgentsView() {
                       <select
                         value={node.toolName || ''}
                         onChange={(e) => updatePlanNodeTool(idx, e.target.value)}
-                        className="text-[12px] font-mono border border-slate-200 rounded px-2 py-1 bg-white max-w-[210px]"
+                        className="text-[13px] tabular-nums border border-slate-200 rounded px-2 py-1 bg-white max-w-[210px]"
                       >
                         <option value="">-- 未绑定工具 --</option>
                         {WHITELISTED_DAG_TOOLS.map((t) => (
@@ -588,7 +592,7 @@ export function AgentsView() {
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-slate-600">
                       {node.toolName && (
                         <span>
-                          绑定白名单工具：<code className="font-mono">{node.toolName}</code>
+                          绑定白名单工具：<code className="tabular-nums">{node.toolName}</code>
                         </span>
                       )}
                       {node.requiresApproval && <span className="text-amber-700 font-semibold">需高风险审批</span>}
@@ -597,7 +601,7 @@ export function AgentsView() {
                       )}
                       {node.conditionExpr && (
                         <span>
-                          分支条件：<code className="font-mono">{node.conditionExpr}</code>
+                          分支条件：<code className="tabular-nums">{node.conditionExpr}</code>
                         </span>
                       )}
                     </div>
@@ -852,14 +856,20 @@ export function AgentsView() {
                         <span className="tabular-nums text-[13px] text-slate-500">L{st.topoLevel}</span>
                       )}
                       {st.toolName && (
-                        <span className="font-mono text-[13px] text-slate-700 bg-slate-100 px-1.5 py-0.5 rounded">
-                          {st.toolName}
-                        </span>
+                        <>
+                          <span aria-hidden="true" className="text-slate-300">·</span>
+                          <span className="tabular-nums text-[13px] text-slate-700 font-medium">
+                            {st.toolName}
+                          </span>
+                        </>
                       )}
                       {st.evidenceId && (
-                        <span className="tabular-nums text-[13px] text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">
-                          证据 {st.evidenceId}
-                        </span>
+                        <>
+                          <span aria-hidden="true" className="text-slate-300">·</span>
+                          <span className="tabular-nums text-[13px] text-emerald-700 font-medium">
+                            证据 {st.evidenceId}
+                          </span>
+                        </>
                       )}
                     </div>
                     {((st.dependsOnStepIds && st.dependsOnStepIds.length > 0) || st.conditionExpr) && (
@@ -869,7 +879,7 @@ export function AgentsView() {
                         )}
                         {st.conditionExpr && (
                           <span>
-                            条件：<code className="font-mono">{st.conditionExpr}</code>
+                            条件：<code className="tabular-nums">{st.conditionExpr}</code>
                           </span>
                         )}
                       </div>
@@ -882,7 +892,7 @@ export function AgentsView() {
                     )}
                     {st.outputSnippet && (
                       <p
-                        className={`font-mono text-[13px] ${
+                        className={`tabular-nums text-[13px] ${
                           st.status === '失败' || st.status === '已阻断'
                             ? 'text-red-700'
                             : st.status === '等待执行器'
@@ -896,7 +906,7 @@ export function AgentsView() {
                       </p>
                     )}
                     {st.errorMessage && st.status !== '已阻断' && (
-                      <p className="text-red-700 font-mono text-[13px]">
+                      <p className="text-red-700 tabular-nums text-[13px]">
                         [{st.errorCode || 'ERROR'}] {st.errorMessage}
                       </p>
                     )}
@@ -1006,7 +1016,7 @@ export function AgentsView() {
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <div className="font-semibold text-slate-900">{ag.name}</div>
-                  <div className="text-[13px] font-mono text-slate-500">{ag.code}</div>
+                  <div className="text-[13px] tabular-nums text-slate-500">{ag.code}</div>
                 </div>
                 <AgentStatusBadge status={ag.status} />
               </div>

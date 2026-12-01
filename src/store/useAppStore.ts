@@ -202,9 +202,12 @@ interface BootstrapPayload {
   allPermissionActions?: string[];
 }
 
+export type WorkspaceMode = 'executive' | 'full';
+
 export interface AppState {
   activeModule: NavModule;
   viewportMode: ViewportMode;
+  workspaceMode: WorkspaceMode;
   isAuthenticated: boolean;
   authStatus: AuthRuntimeStatus | null;
   authError: string | null;
@@ -283,6 +286,7 @@ export interface AppState {
   claimProductionAdmin: (newPassword: string) => Promise<{ ok: boolean; adminEmail?: string; error?: string }>;
   refreshBootstrap: () => Promise<void>;
   setViewportMode: (mode: ViewportMode) => void;
+  setWorkspaceMode: (mode: WorkspaceMode) => void;
   setDashboardIncludeDemo: (includeDemo: boolean) => void;
   navigate: (
     module: NavModule,
@@ -319,6 +323,20 @@ export interface AppState {
     projectId: string | null,
     allowPendingConfirmation?: boolean
   ) => Promise<WorkItem | null>;
+  batchConvertSignalToWorkItems: (
+    signalId: string,
+    items: Array<{
+      draftIndex: number;
+      draft: SevenElementsDraft;
+      allowPendingConfirmation: boolean;
+    }>
+  ) => Promise<{
+    created: WorkItem[];
+    createdDraftIndices: Array<{ draftIndex: number; workItemId: string; status: string }>;
+    formalCount: number;
+    pendingCount: number;
+    skipped: Array<{ draftIndex: number; title: string; reason: string }>;
+  } | null>;
   linkSignalToWorkItem: (signalId: string, workItemId: string) => Promise<void>;
   linkSignalToProject: (signalId: string, projectId: string) => Promise<void>;
   mergeDuplicateSignal: (signalId: string, targetSignalId: string) => Promise<void>;
@@ -637,10 +655,21 @@ const INITIAL_DIRECTORY_SSO_STATE: DirectorySsoPanelState = {
 // Monotonic session epoch invalidates in-flight async responses after 401/logout/re-login.
 let sessionEpoch = 0;
 
+function readInitialWorkspaceMode(): WorkspaceMode {
+  try {
+    const saved = window.localStorage.getItem('haflow_workspace_mode');
+    if (saved === 'full' || saved === 'executive') return saved;
+  } catch {
+    // Ignore storage restriction in sandboxed iframes
+  }
+  return 'executive';
+}
+
 function createClearedSessionState() {
   return {
     activeModule: 'dashboard' as NavModule,
     viewportMode: 'pc' as ViewportMode,
+    workspaceMode: readInitialWorkspaceMode(),
     isAuthenticated: false,
     currentUserId: '',
     currentRole: null as Role | null,
@@ -1080,6 +1109,23 @@ export const useAppStore = create<AppState>()((set, get) => {
     },
 
   setViewportMode: (mode) => set({ viewportMode: mode }),
+  setWorkspaceMode: (mode) =>
+    set((state) => {
+      try {
+        window.localStorage.setItem('haflow_workspace_mode', mode);
+      } catch {
+        // Ignore storage restriction
+      }
+      const executiveCoreModules: NavModule[] = ['dashboard', 'inbox', 'workitems', 'projects'];
+      const nextModule =
+        mode === 'executive' && !executiveCoreModules.includes(state.activeModule)
+          ? 'dashboard'
+          : state.activeModule;
+      return {
+        workspaceMode: mode,
+        activeModule: nextModule,
+      };
+    }),
   setDashboardIncludeDemo: (includeDemo) =>
     set({ dashboardIncludeDemo: includeDemo, dashboardDemoToggledByUser: true }),
 
@@ -1212,6 +1258,36 @@ export const useAppStore = create<AppState>()((set, get) => {
     } catch (err) {
       notifyActionError(err);
       return null;
+    }
+  },
+
+  batchConvertSignalToWorkItems: async (signalId, items) => {
+    const actionKey = `batch-convert:${signalId}`;
+    set({ busyAction: actionKey });
+    try {
+      const res = await apiRequest<{
+        created: WorkItem[];
+        createdDraftIndices: Array<{ draftIndex: number; workItemId: string; status: string }>;
+        formalCount: number;
+        pendingCount: number;
+        skipped: Array<{ draftIndex: number; title: string; reason: string }>;
+      }>(`/signals/${signalId}/convert-batch`, {
+        method: 'POST',
+        body: { items },
+      });
+      await get().refreshBootstrap();
+      notifyActionSuccess(
+        `批量生成 ${res.created.length} 条任务并已关联至同一次会议（正式任务 ${res.formalCount} 条${
+          res.pendingCount > 0 ? `，待确认暂存 ${res.pendingCount} 条` : ''
+        }${res.skipped.length > 0 ? `，跳过 ${res.skipped.length} 条` : ''}）`,
+        'success'
+      );
+      return res;
+    } catch (err) {
+      notifyActionError(err);
+      return null;
+    } finally {
+      clearBusyIfMatches(actionKey);
     }
   },
 

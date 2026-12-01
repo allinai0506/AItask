@@ -233,6 +233,7 @@ export interface SevenElementsDraft {
   priority: Priority;
   acceptanceCriteria: string;
   projectId: string | null;
+  sourceExcerpt?: string;
   missingFields: string[];
   uncertainFields?: string[];
   validationErrors?: string[];

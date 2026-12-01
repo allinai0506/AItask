@@ -8,7 +8,7 @@ HAFlow 是基于 **Node.js 22 + Express + 原生 `node:sqlite` + React 19** 的�
 ## 2. 事实来源指针（按领域查阅）
 - **强制红线**：`RULES.md`（本仓库不可妥协的业务与安全红线）
 - **系统知识层（理解系统先读这里）**：`wiki/index.md`（AI 生成的结构化 Wiki：领域模型、状态机、执行引擎、集成边界、26 条真坑与常见变更路径；维护规则见 `wiki/WIKI.md`；Wiki 结论必须经 Evidence 回溯到代码，冲突时以代码为准）
-- **项目与运维文档**：`README.md`、`docs/ARCHITECTURE.md`、`docs/DEPLOYMENT.md`、`docs/USER_GUIDE.md`、`docs/REQUIREMENTS_MATRIX.md`
+- **项目与运维文档**：`README.md`、`docs/ARCHITECTURE.md`、`docs/DESIGN_SYSTEM.md`、`docs/DEPLOYMENT.md`、`docs/USER_GUIDE.md`、`docs/REQUIREMENTS_MATRIX.md`
 - **后端核心目录**：`server/security/`（认证/RBAC/审计）、`server/db/` + `db/migrations/`（SQLite 与迁移）、`server/skills/`（业务 Skill，**非 Agent 提示词技能**）、`server/agents/`（DAG/执行 Runtime/风控/发现）、`server/connectors/`（8 厂商适配器/工作流/事务）、`server/analytics/`（四大看板）
 - **前端与测试**：`src/components/modules/`（10 业务模块）、`src/store/useAppStore.ts`、`tests/*.test.ts`、`.github/workflows/ci.yml`
 - **运维脚本（支持 `--help`）**：`scripts/db-backup.ts`、`scripts/db-restore.ts`

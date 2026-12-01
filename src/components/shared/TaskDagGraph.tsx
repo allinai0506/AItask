@@ -287,7 +287,7 @@ export function TaskDagGraph({
 
   return (
     <div className="border border-slate-200 rounded-lg bg-slate-50/70 overflow-hidden">
-      <div className="px-3.5 py-2 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[12px]">
+      <div className="px-3.5 py-2 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[13px]">
         <div className="flex items-center gap-1.5 font-semibold text-slate-800">
           <GitBranch className="w-3.5 h-3.5 text-blue-700" />
           <span>{title || (mode === 'plan' ? '任务 DAG 拓扑预览图（实时联动编辑）' : '任务执行 DAG 实时拓扑轨迹')}</span>
@@ -393,7 +393,7 @@ export function TaskDagGraph({
                   width: NODE_W,
                   height: nodeH,
                 }}
-                className={`absolute text-left rounded-md border transition-all flex flex-col justify-between overflow-hidden ${
+                className={`absolute text-left rounded-md border transition-[border-color,box-shadow] flex flex-col justify-between overflow-hidden ${
                   mode === 'execution'
                     ? `${visual!.bg} ${visual!.border}`
                     : node.requiresApproval
@@ -402,7 +402,7 @@ export function TaskDagGraph({
                 } ${isSelected ? 'ring-2 ring-blue-600 shadow-md z-20' : 'shadow-2xs z-10'}`}
               >
                 <div
-                  className={`px-2 py-1 text-[11px] font-semibold flex items-center justify-between gap-1 border-b border-slate-200/70 ${
+                  className={`px-2 py-1 text-[13px] font-semibold flex items-center justify-between gap-1 border-b border-slate-200/70 ${
                     mode === 'execution'
                       ? visual!.headerBg
                       : node.mode === 'parallel'
@@ -418,7 +418,7 @@ export function TaskDagGraph({
                         className={`w-3 h-3 shrink-0 ${node.status === '执行中' ? 'animate-spin' : ''}`}
                       />
                     )}
-                    <span className="font-mono">{node.id}</span>
+                    <span className="tabular-nums">{node.id}</span>
                     <span>· {MODE_LABELS[node.mode]}</span>
                   </span>
                   <span className="shrink-0 tabular-nums">
@@ -431,11 +431,11 @@ export function TaskDagGraph({
                 </div>
 
                 <div className="px-2.5 py-1.5 flex-1 flex flex-col justify-between min-w-0">
-                  <div className="text-[12px] font-semibold text-slate-900 truncate" title={node.title}>
+                  <div className="text-[13px] font-semibold text-slate-900 truncate" title={node.title}>
                     {node.title}
                   </div>
-                  <div className="flex items-center justify-between gap-1 text-[11px] text-slate-500">
-                    <span className="inline-flex items-center gap-1 truncate font-mono">
+                  <div className="flex items-center justify-between gap-1 text-[13px] text-slate-500">
+                    <span className="inline-flex items-center gap-1 truncate tabular-nums">
                       <Wrench className="w-2.5 h-2.5 shrink-0 text-slate-400" />
                       <span className="truncate">{node.toolName || '未绑定工具'}</span>
                     </span>

@@ -27,6 +27,7 @@ import {
   RotateCcw,
   ScanLine,
   Search,
+  SlidersHorizontal,
   Smartphone,
   Sun,
   Upload,
@@ -38,6 +39,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { NavModule, ViewportMode } from '../../types/domain';
 import { CreateWorkItemModal } from '../shared/CreateWorkItemModal';
 import { GlobalSemanticSearchModal } from '../shared/GlobalSemanticSearchModal';
+import { NativeDialog } from '../shared/NativeDialog';
 import {
   NotificationAndApprovalDrawer,
   useNotificationAndApprovalSummary,
@@ -74,6 +76,49 @@ const NAV_GROUPS: {
   },
 ];
 
+const EXECUTIVE_NAV_ITEMS: {
+  id: NavModule;
+  label: string;
+  desc: string;
+  icon: typeof LayoutDashboard;
+  matches?: NavModule[];
+}[] = [
+  {
+    id: 'dashboard',
+    label: '进度总览',
+    desc: '红黄灯异常 · 项目甘特图',
+    icon: LayoutDashboard,
+    matches: ['dashboard'],
+  },
+  {
+    id: 'inbox',
+    label: '会议与待办聚合',
+    desc: '纪要批量拆单 · 跨系统汇总',
+    icon: Inbox,
+    matches: ['inbox'],
+  },
+  {
+    id: 'workitems',
+    label: '项目与任务追踪',
+    desc: '按项目 / 责任人一键督办',
+    icon: CheckSquare,
+    matches: ['workitems', 'projects'],
+  },
+];
+
+const EXECUTIVE_MODULE_TITLES: Record<NavModule, string> = {
+  dashboard: '跨系统进度总览',
+  inbox: '会议与待办聚合',
+  workitems: '项目与任务追踪',
+  projects: '项目与任务追踪 · 项目视图',
+  discovery: '专业后台 · AI 工作发现',
+  agents: '专业后台 · Agent 与 Skill 调度',
+  risks: '专业后台 · 自动风控与催办',
+  analytics: '专业后台 · 结果分析与报表导出',
+  integrations: '专业后台 · 连接器与低代码流',
+  organization: '专业后台 · 组织、权限与审计',
+};
+
 const MODULE_TITLES: Record<NavModule, string> = {
   dashboard: '四大管理看板 Dashboard',
   inbox: '统一收件箱 & 现场信息采集',
@@ -98,6 +143,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     activeModule,
     viewportMode,
     setViewportMode,
+    workspaceMode,
+    setWorkspaceMode,
     navigate,
     signals,
     discoveries,
@@ -157,6 +204,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [pdaExpandedTaskId, setPdaExpandedTaskId] = useState<string | null>(null);
   const [pdaCommentDrafts, setPdaCommentDrafts] = useState<Record<string, string>>({});
   const [pdaUploadingTaskId, setPdaUploadingTaskId] = useState<string | null>(null);
+  const [toastPaused, setToastPaused] = useState(false);
 
   const handlePdaPhotoUpload = async (workItemId: string, e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -246,7 +294,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      if (!e.isComposing && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setSearchOpen((prev) => !prev);
       }
@@ -263,10 +311,14 @@ export function AppShell({ children }: { children: ReactNode }) {
   const currentUser = users.find((u) => u.id === currentUserId) || users[0];
 
   useEffect(() => {
-    if (!toastMessage) return;
+    setToastPaused(false);
+  }, [toastMessage?.id]);
+
+  useEffect(() => {
+    if (!toastMessage || toastPaused) return;
     const timer = setTimeout(() => clearToast(), 4200);
     return () => clearTimeout(timer);
-  }, [toastMessage, clearToast]);
+  }, [toastMessage, toastPaused, clearToast]);
 
   const getCounter = (id: NavModule): number | null => {
     if (id === 'inbox' && pendingInboxCount > 0) return pendingInboxCount;
@@ -276,7 +328,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   };
 
   const breadcrumbTrail = () => {
-    const parts = [MODULE_TITLES[activeModule]];
+    const titleMap = workspaceMode === 'executive' ? EXECUTIVE_MODULE_TITLES : MODULE_TITLES;
+    const parts = [titleMap[activeModule]];
     if (activeModule === 'workitems' && selectedWorkItemId) parts.push(selectedWorkItemId);
     if (activeModule === 'projects' && selectedProjectId) parts.push(selectedProjectId);
     return parts;
@@ -339,7 +392,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     ];
 
     return (
-      <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center p-3">
+      <div className="min-h-dvh bg-slate-950 text-white flex flex-col items-center p-3">
         <div className="w-full max-w-[420px] bg-slate-900 border border-slate-700 rounded-xl overflow-hidden flex flex-col min-h-[760px]">
           <header className="px-4 py-3.5 bg-slate-950 border-b border-slate-700 flex items-center justify-between gap-2">
             <div className="min-w-0">
@@ -368,8 +421,8 @@ export function AppShell({ children }: { children: ReactNode }) {
 
           {/* Hardware Infrared Scanner Status & Quick Trigger */}
           <div className="px-4 py-2.5 bg-slate-900/90 border-b border-slate-800 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-[12px] text-emerald-300 min-w-0">
-              <Radio className="w-3.5 h-3.5 shrink-0 animate-pulse" />
+            <div className="flex items-center gap-2 text-[13px] text-emerald-300 min-w-0">
+              <Radio className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate">
                 {pdaLastScanLabel || '扫码输入就绪 · 支持键盘扫码枪 / Web 拍照证据'}
               </span>
@@ -388,7 +441,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             {/* Scanned Work Item Quick Action Card */}
             {scannedTask && (
               <div className="bg-amber-500/15 border-2 border-amber-400 rounded-lg p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between gap-2 text-[12px]">
+                <div className="flex items-center justify-between gap-2 text-[13px]">
                   <span className="font-bold text-amber-300 inline-flex items-center gap-1.5">
                     <QrCode className="w-3.5 h-3.5" />
                     <span>扫码命中工单 · 快捷执行</span>
@@ -405,11 +458,11 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <div className="text-sm font-bold text-white leading-snug">
                   {scannedTask.id} · {scannedTask.title}
                 </div>
-                <div className="text-[12px] text-slate-200 tabular-nums">
+                <div className="text-[13px] text-slate-200 tabular-nums">
                   状态：{scannedTask.status} · 优先级 {scannedTask.priority} · 截止 {scannedTask.dueDate}
                 </div>
                 {scannedTask.acceptanceCriteria && (
-                  <div className="text-[12px] text-amber-100 bg-slate-950/60 rounded p-2">
+                  <div className="text-[13px] text-amber-100 bg-slate-950/60 rounded p-2">
                     验收标准：{scannedTask.acceptanceCriteria}
                   </div>
                 )}
@@ -458,7 +511,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <button
                   type="button"
                   onClick={() => setPdaScannerOpen(true)}
-                  className="text-[12px] font-semibold text-amber-400 hover:text-amber-300 inline-flex items-center gap-1"
+                  className="text-[13px] font-semibold text-amber-400 hover:text-amber-300 inline-flex items-center gap-1"
                 >
                   <ScanLine className="w-3.5 h-3.5" />
                   <span>扫条码填入</span>
@@ -527,7 +580,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                       <span className="text-slate-300">截止 {wi.dueDate}</span>
                     </div>
                     <div className="text-sm font-semibold text-white leading-snug">{wi.title}</div>
-                    <div className="flex items-center justify-between text-[12px] text-slate-300">
+                    <div className="flex items-center justify-between text-[13px] text-slate-300">
                       <span>状态：{wi.status} · 证据 {wi.evidenceIds.length} · 评论 {wi.comments.length}</span>
                       <button
                         type="button"
@@ -541,7 +594,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
                     {/* Expandable Field Detail: Objective, Acceptance Criteria, Real Photo Upload, Real Comments */}
                     {isExpanded && (
-                      <div className="bg-slate-950/75 border border-slate-700 rounded-md p-3 space-y-3 text-[12px]">
+                      <div className="bg-slate-950/75 border border-slate-700 rounded-md p-3 space-y-3 text-[13px]">
                         <div>
                           <div className="text-slate-400 font-semibold">任务目标</div>
                           <div className="text-slate-100 mt-0.5 leading-relaxed">{wi.objective || '—'}</div>
@@ -579,7 +632,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                               (c.authorType === 'agent' ? `Agent (${c.authorId})` : c.authorId);
                             return (
                               <div key={c.id} className="bg-slate-900 border border-slate-800 rounded p-2 text-slate-200">
-                                <div className="text-[11px] text-slate-400 tabular-nums">{authorLabel} · {c.createdAt}</div>
+                                <div className="text-[13px] text-slate-400 tabular-nums">{authorLabel} · {c.createdAt}</div>
                                 <div className="mt-0.5">{c.content}</div>
                               </div>
                             );
@@ -680,15 +733,16 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
 
         {/* Industrial PDA Hardware / Camera Barcode Scanner Modal */}
-        {pdaScannerOpen && (
-          <div
-            className="fixed inset-0 z-50 bg-slate-950/85 flex items-center justify-center p-4"
-            onClick={() => setPdaScannerOpen(false)}
-          >
-            <div
-              className="w-full max-w-[390px] bg-slate-900 border border-slate-600 rounded-xl overflow-hidden shadow-2xl"
-              onClick={(e) => e.stopPropagation()}
-            >
+        <NativeDialog
+          open={pdaScannerOpen}
+          onClose={() => setPdaScannerOpen(false)}
+          variant="center"
+          closedBy="any"
+          backdropTone="dark"
+          ariaLabel="PDA 红外扫码与摄像头取景框"
+          className="max-w-[390px]"
+        >
+          <div className="w-full bg-slate-900 text-white border border-slate-600 rounded-xl overflow-hidden shadow-2xl">
               <div className="px-4 py-3 bg-slate-950 border-b border-slate-700 flex items-center justify-between">
                 <div className="flex items-center gap-2 text-amber-400 font-bold text-sm">
                   <ScanLine className="w-4 h-4" />
@@ -708,10 +762,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                 {/* Simulated Laser Viewfinder */}
                 <div className="relative h-40 rounded-lg bg-slate-950 border border-slate-700 flex flex-col items-center justify-center overflow-hidden">
                   <div className="w-48 h-24 border-2 border-amber-400/80 rounded-md relative flex items-center justify-center">
-                    <div className="absolute inset-x-2 top-1/2 -translate-y-1/2 h-0.5 bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.95)] animate-pulse" />
+                    <div className="absolute inset-x-2 top-1/2 -translate-y-1/2 h-0.5 bg-red-500" />
                     <QrCode className="w-10 h-10 text-slate-600" />
                   </div>
-                  <span className="text-[11px] text-slate-400 mt-2">
+                  <span className="text-[13px] text-slate-400 mt-2">
                     对准工单二维码或按下 PDA 侧边红外扫描键（原型模拟）
                   </span>
                 </div>
@@ -729,7 +783,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                     onChange={(e) => setPdaWedgeInput(e.target.value)}
                     placeholder="扫码枪键盘输入或手输条码回车..."
                     autoFocus
-                    className="flex-1 px-3 py-2 text-sm bg-slate-950 border border-slate-600 rounded-md text-white placeholder:text-slate-400 font-mono"
+                    className="flex-1 px-3 py-2 text-sm bg-slate-950 border border-slate-600 rounded-md text-white placeholder:text-slate-400 tabular-nums"
                   />
                   <button
                     type="submit"
@@ -741,7 +795,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
                 {/* Preset One-Tap Barcode Simulation Chips */}
                 <div className="space-y-2">
-                  <div className="text-[12px] font-semibold text-slate-300">点击下方现场示例码一键模拟扫入：</div>
+                  <div className="text-[13px] font-semibold text-slate-300">点击下方现场示例码一键模拟扫入：</div>
                   <div className="space-y-1.5">
                     {presetFieldBarcodes.map((item) => (
                       <button
@@ -751,7 +805,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                         className="w-full text-left px-3 py-2.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 hover:border-amber-400/70 rounded-md flex items-center justify-between gap-2 transition-colors"
                       >
                         <span className="text-[13px] font-medium text-white truncate">{item.label}</span>
-                        <span className="text-[11px] font-semibold text-amber-300 bg-amber-500/15 px-2 py-0.5 rounded shrink-0">
+                        <span className="text-[13px] font-medium text-amber-300 shrink-0">
                           {item.badge}
                         </span>
                       </button>
@@ -760,13 +814,21 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </div>
               </div>
             </div>
-          </div>
-        )}
+        </NativeDialog>
 
         {toastMessage && (
-          <div className="fixed bottom-4 inset-x-4 max-w-[400px] mx-auto bg-amber-400 text-slate-950 px-4 py-3 rounded-lg font-semibold text-[13px] flex items-center justify-between gap-3">
+          <div
+            role={toastMessage.tone === 'warning' ? 'alert' : 'status'}
+            aria-live={toastMessage.tone === 'warning' ? 'assertive' : 'polite'}
+            aria-atomic="true"
+            onMouseEnter={() => setToastPaused(true)}
+            onMouseLeave={() => setToastPaused(false)}
+            onFocus={() => setToastPaused(true)}
+            onBlur={() => setToastPaused(false)}
+            className="fixed bottom-4 inset-x-4 max-w-[400px] mx-auto bg-amber-400 text-slate-950 px-4 py-3 rounded-lg font-semibold text-[13px] flex items-center justify-between gap-3"
+          >
             <span>{toastMessage.text}</span>
-            <button type="button" onClick={clearToast}>
+            <button type="button" onClick={clearToast} aria-label="关闭提示">
               <X className="w-4 h-4" />
             </button>
           </div>
@@ -781,7 +843,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <button
           type="button"
           onClick={() => navigate('dashboard')}
-          className="text-lg font-bold tracking-[-0.03em] text-slate-900 whitespace-nowrap shrink-0"
+          className="text-[21px] font-bold tracking-[-0.035em] text-slate-900 whitespace-nowrap shrink-0"
         >
           HAFlow
         </button>
@@ -796,50 +858,140 @@ export function AppShell({ children }: { children: ReactNode }) {
       </div>
 
       <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
-        {NAV_GROUPS.map((group) => (
-          <div key={group.label}>
-            <div className="px-2.5 mb-1.5 text-[13px] font-medium text-slate-500">{group.label}</div>
-            <div className="space-y-0.5">
-              {group.items.map((item) => {
-                const Icon = item.icon;
-                const active = activeModule === item.id;
-                const count = getCounter(item.id);
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      navigate(item.id, {
-                        workItemId: item.id === 'workitems' ? null : undefined,
-                        projectId: item.id === 'projects' ? null : undefined,
-                      });
-                      setMobileNavOpen(false);
-                    }}
-                    className={`w-full flex items-center justify-between px-2.5 py-2 rounded-md text-sm transition-colors whitespace-nowrap ${
-                      active
-                        ? 'bg-blue-50 text-blue-700 font-semibold'
-                        : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 font-medium'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5 truncate">
-                      <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-blue-700' : 'text-slate-500'}`} />
-                      <span className="truncate">{item.label}</span>
-                    </span>
-                    {count !== null && (
-                      <span
-                        className={`text-[13px] tabular-nums ${
-                          item.id === 'risks' ? 'text-red-700 font-semibold' : 'text-slate-600'
-                        }`}
-                      >
-                        {count}
+        {workspaceMode === 'executive' ? (
+          <div className="space-y-4">
+            <div>
+              <div className="px-2.5 mb-2 text-[13px] font-medium text-slate-500 flex items-center justify-between">
+                <span>领导核心视图</span>
+                <span className="text-[13px] text-slate-400 tabular-nums">3 项入口</span>
+              </div>
+              <div className="space-y-1">
+                {EXECUTIVE_NAV_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  const active = item.matches ? item.matches.includes(activeModule) : activeModule === item.id;
+                  const count = getCounter(item.id);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        navigate(item.id, {
+                          workItemId: item.id === 'workitems' ? null : undefined,
+                          projectId: item.id === 'projects' ? null : undefined,
+                        });
+                        setMobileNavOpen(false);
+                      }}
+                      className={`w-full flex items-start justify-between gap-2 px-2.5 py-2.5 rounded-md text-left transition-colors ${
+                        active
+                          ? 'bg-blue-50 text-blue-700'
+                          : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                      }`}
+                    >
+                      <span className="flex items-start gap-2.5 min-w-0">
+                        <Icon
+                          className={`w-4 h-4 shrink-0 mt-0.5 ${active ? 'text-blue-700' : 'text-slate-500'}`}
+                        />
+                        <span className="min-w-0">
+                          <span className={`block text-sm leading-tight truncate ${active ? 'font-semibold' : 'font-medium'}`}>
+                            {item.label}
+                          </span>
+                          <span className="block text-[13px] text-slate-500 mt-0.5 truncate">{item.desc}</span>
+                        </span>
                       </span>
-                    )}
-                  </button>
-                );
-              })}
+                      {count !== null && (
+                        <span className="text-[13px] font-semibold tabular-nums text-blue-700 shrink-0 mt-0.5">
+                          {count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => {
+                  setWorkspaceMode('full');
+                  setMobileNavOpen(false);
+                }}
+                className="w-full flex items-start gap-2.5 px-2.5 py-2.5 rounded-md text-left text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors"
+              >
+                <SlidersHorizontal className="w-4 h-4 shrink-0 mt-0.5 text-slate-500" />
+                <span className="min-w-0">
+                  <span className="block text-sm font-medium text-slate-800">切换至专业管理后台</span>
+                  <span className="block text-[13px] text-slate-500 mt-0.5 leading-snug">
+                    展开连接器、Agent 与审计（7 项）
+                  </span>
+                </span>
+              </button>
             </div>
           </div>
-        ))}
+        ) : (
+          <>
+            <div className="pb-3 border-b border-slate-200">
+              <button
+                type="button"
+                onClick={() => {
+                  setWorkspaceMode('executive');
+                  setMobileNavOpen(false);
+                }}
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-md text-[13px] font-medium text-blue-700 bg-blue-50/70 hover:bg-blue-100/70 transition-colors"
+              >
+                <span className="flex items-center gap-2 truncate">
+                  <LayoutDashboard className="w-4 h-4 shrink-0" />
+                  <span className="truncate">返回领导极简视图</span>
+                </span>
+                <span className="text-[13px] text-blue-700 shrink-0 tabular-nums">3 入口</span>
+              </button>
+            </div>
+            {NAV_GROUPS.map((group) => (
+              <div key={group.label}>
+                <div className="px-2.5 mb-1.5 text-[13px] font-medium text-slate-500">{group.label}</div>
+                <div className="space-y-0.5">
+                  {group.items.map((item) => {
+                    const Icon = item.icon;
+                    const active = activeModule === item.id;
+                    const count = getCounter(item.id);
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          navigate(item.id, {
+                            workItemId: item.id === 'workitems' ? null : undefined,
+                            projectId: item.id === 'projects' ? null : undefined,
+                          });
+                          setMobileNavOpen(false);
+                        }}
+                        className={`w-full flex items-center justify-between px-2.5 py-2 rounded-md text-sm transition-colors whitespace-nowrap ${
+                          active
+                            ? 'bg-blue-50 text-blue-700 font-semibold'
+                            : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 font-medium'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5 truncate">
+                          <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-blue-700' : 'text-slate-500'}`} />
+                          <span className="truncate">{item.label}</span>
+                        </span>
+                        {count !== null && (
+                          <span
+                            className={`text-[13px] tabular-nums ${
+                              item.id === 'risks' ? 'text-red-700 font-semibold' : 'text-slate-600'
+                            }`}
+                          >
+                            {count}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </>
+        )}
       </nav>
 
       <div className="p-3.5 border-t border-slate-200 space-y-2.5 shrink-0 bg-slate-50/70">
@@ -879,6 +1031,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                   type="button"
                   disabled={busyAction === 'admin:deploy-demo-pack'}
                   onClick={() => setDemoPackMenuOpen((prev) => !prev)}
+                  aria-haspopup="menu"
+                  aria-expanded={demoPackMenuOpen}
                   title="一键切换行业演示数据包（工商业分布式光伏电站 / 通用企业协同）"
                   className="inline-flex items-center gap-1 text-[13px] font-medium text-blue-700 hover:text-blue-800 disabled:opacity-50 whitespace-nowrap"
                 >
@@ -897,7 +1051,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                       onClick={() => setDemoPackMenuOpen(false)}
                     />
                     <div className="absolute bottom-8 left-0 z-50 w-64 bg-white border border-slate-200 rounded-lg shadow-lg p-1.5 space-y-1">
-                      <div className="px-2.5 py-1 text-[11px] font-semibold text-slate-500">
+                      <div className="px-2.5 py-1 text-[13px] font-semibold text-slate-500">
                         一键切换客户演示数据包
                       </div>
                       <button
@@ -915,10 +1069,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                       >
                         <Sun className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                         <div className="min-w-0">
-                          <div className="text-[12px] font-semibold leading-snug">
+                          <div className="text-[13px] font-semibold leading-snug">
                             工商业分布式光伏电站演示包
                           </div>
-                          <div className="text-[11px] text-slate-500 leading-tight mt-0.5">
+                          <div className="text-[13px] text-slate-500 leading-tight mt-0.5">
                             宁夏100MW并网 · 华东屋顶运维 · N型组件EPC对账
                           </div>
                         </div>
@@ -938,10 +1092,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                       >
                         <PackagePlus className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
                         <div className="min-w-0">
-                          <div className="text-[12px] font-semibold leading-snug">
+                          <div className="text-[13px] font-semibold leading-snug">
                             通用企业数字化协同演示包
                           </div>
-                          <div className="text-[11px] text-slate-500 leading-tight mt-0.5">
+                          <div className="text-[13px] text-slate-500 leading-tight mt-0.5">
                             SAP-用友业财 · 企微采集 · 大客户SLA风控
                           </div>
                         </div>
@@ -976,17 +1130,22 @@ export function AppShell({ children }: { children: ReactNode }) {
   );
 
   return (
-    <div className="min-h-screen flex bg-[#F7F8FA] text-slate-900">
-      <aside className={`${viewportMode === 'mobile' ? 'hidden' : 'hidden lg:block'} w-[248px] shrink-0 sticky top-0 h-screen`}>
+    <div className="min-h-dvh flex bg-[#F7F8FA] text-slate-900">
+      <aside className={`${viewportMode === 'mobile' ? 'hidden' : 'hidden lg:block'} w-[248px] shrink-0 sticky top-0 h-dvh`}>
         {renderNav()}
       </aside>
 
-      {mobileNavOpen && (
-        <div className="fixed inset-0 z-40 flex">
-          <div className="w-[260px] h-full shadow-xl">{renderNav()}</div>
-          <div className="flex-1 bg-slate-950/30" onClick={() => setMobileNavOpen(false)} />
-        </div>
-      )}
+      <NativeDialog
+        open={mobileNavOpen}
+        onClose={() => setMobileNavOpen(false)}
+        variant="drawer-left"
+        closedBy="any"
+        backdropTone="subtle"
+        ariaLabel="主导航菜单"
+        className="w-[260px]"
+      >
+        <div className="w-full h-full shadow-xl">{renderNav()}</div>
+      </NativeDialog>
 
       <div
         className={`flex-1 min-w-0 flex flex-col ${
@@ -998,6 +1157,8 @@ export function AppShell({ children }: { children: ReactNode }) {
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
+              aria-expanded={mobileNavOpen}
+              aria-haspopup="dialog"
               className={`${viewportMode === 'mobile' ? 'inline-flex' : 'lg:hidden'} p-1.5 text-slate-600 hover:text-slate-900 rounded hover:bg-slate-100`}
               aria-label="打开菜单"
             >
@@ -1027,42 +1188,76 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            {/* One-Click Workspace Mode Switcher: Executive Minimal vs Full Professional Backend */}
+            <div
+              role="group"
+              aria-label="视图模式切换"
+              className="inline-flex items-center border border-slate-200 rounded-md overflow-hidden bg-slate-50 shrink-0"
+            >
+              <button
+                type="button"
+                onClick={() => setWorkspaceMode('executive')}
+                className={`px-3 py-1.5 text-[13px] font-medium whitespace-nowrap transition-colors ${
+                  workspaceMode === 'executive'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                领导极简
+              </button>
+              <button
+                type="button"
+                onClick={() => setWorkspaceMode('full')}
+                className={`px-3 py-1.5 text-[13px] font-medium whitespace-nowrap transition-colors ${
+                  workspaceMode === 'full'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                专业后台
+              </button>
+            </div>
+
             {/* Global AI Semantic Search Trigger */}
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
+              aria-haspopup="dialog"
+              aria-expanded={searchOpen}
               className="inline-flex items-center gap-2 px-2.5 py-1.5 text-[13px] text-slate-600 hover:text-slate-900 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md transition-colors whitespace-nowrap"
               title="全局 AI 语义检索 (⌘K / Ctrl+K)"
             >
               <Search className="w-3.5 h-3.5 text-blue-700 shrink-0" />
-              <span className="hidden md:inline">AI 语义检索...</span>
-              <kbd className="hidden xl:inline-block text-[11px] font-mono text-slate-500 bg-white border border-slate-200 rounded px-1.5 py-0.5">
+              <span className="hidden md:inline">{workspaceMode === 'executive' ? '搜索项目/待办' : 'AI 语义检索'}</span>
+              <kbd className="hidden xl:inline-block text-[13px] tabular-nums text-slate-500">
                 ⌘K
               </kbd>
             </button>
 
-            {/* PC / Mobile / Industrial PDA Switcher */}
-            <div className="hidden sm:flex items-center border border-slate-200 rounded-md overflow-hidden bg-slate-50">
-              {VIEWPORT_OPTIONS.map((opt) => {
-                const Icon = opt.icon;
-                const active = viewportMode === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setViewportMode(opt.id)}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[13px] font-medium whitespace-nowrap transition-colors ${
-                      active ? 'bg-blue-700 text-white' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5 shrink-0" />
-                    <span>{opt.label}</span>
-                  </button>
-                );
-              })}
-            </div>
+            {/* PC / Mobile / Industrial PDA Switcher (visible in Professional Backend mode) */}
+            {workspaceMode === 'full' && (
+              <div className="hidden sm:flex items-center border border-slate-200 rounded-md overflow-hidden bg-slate-50">
+                {VIEWPORT_OPTIONS.map((opt) => {
+                  const Icon = opt.icon;
+                  const active = viewportMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setViewportMode(opt.id)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[13px] font-medium whitespace-nowrap transition-colors ${
+                        active ? 'bg-blue-700 text-white' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
-            {/* Unified Approval & Notification Bell Trigger */}
+            {/* Unified Approval & Notification Trigger (inline tabular count, zero micro-pill) */}
             <button
               type="button"
               onClick={() => {
@@ -1070,12 +1265,14 @@ export function AppShell({ children }: { children: ReactNode }) {
                 setNotifDrawerOpen(true);
               }}
               aria-label="打开统一审批与消息通知中心"
+              aria-haspopup="dialog"
+              aria-expanded={notifDrawerOpen}
               title={`待审批 ${notifSummary.pendingApprovalCount} · 未读消息 ${notifSummary.unreadNotificationCount}`}
-              className="relative inline-flex items-center justify-center p-2 text-slate-600 hover:text-slate-900 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md transition-colors shrink-0"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[13px] text-slate-700 hover:text-slate-900 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md transition-colors shrink-0 whitespace-nowrap"
             >
-              <Bell className="w-4 h-4" />
+              <Bell className="w-4 h-4 shrink-0" />
               {notifSummary.totalBadgeCount > 0 && (
-                <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold tabular-nums flex items-center justify-center">
+                <span className="font-semibold tabular-nums text-red-700">
                   {notifSummary.totalBadgeCount > 99 ? '99+' : notifSummary.totalBadgeCount}
                 </span>
               )}
@@ -1084,15 +1281,78 @@ export function AppShell({ children }: { children: ReactNode }) {
             <button
               type="button"
               onClick={() => setCreateModalOpen(true)}
+              aria-haspopup="dialog"
+              aria-expanded={createModalOpen}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4 shrink-0" />
-              <span className={viewportMode === 'mobile' ? 'hidden' : 'inline'}>新建工作事项</span>
+              <span className={viewportMode === 'mobile' ? 'hidden' : 'inline'}>
+                {workspaceMode === 'executive' ? '新建待办' : '新建工作事项'}
+              </span>
             </button>
           </div>
         </header>
 
         <main className={`flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto ${viewportMode === 'mobile' ? 'pb-24' : ''}`}>
+          {/* Executive Sub-Switcher between Tasks & Projects under the 3rd core entry */}
+          {workspaceMode === 'executive' && (activeModule === 'workitems' || activeModule === 'projects') && (
+            <div className="mb-4 pb-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center bg-slate-100 p-1 rounded-md text-[13px]">
+                <button
+                  type="button"
+                  onClick={() => navigate('workitems', { workItemId: null })}
+                  className={`px-3 py-1 rounded font-medium transition-colors whitespace-nowrap ${
+                    activeModule === 'workitems'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  跨系统任务台账
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('projects', { projectId: null })}
+                  className={`px-3 py-1 rounded font-medium transition-colors whitespace-nowrap ${
+                    activeModule === 'projects'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  项目进度视图
+                </button>
+              </div>
+              <span className="text-[13px] text-slate-500">
+                汇总来自会议纪要、企微、OA 与 ERP 的全部待办与项目进展
+              </span>
+            </div>
+          )}
+
+          {/* Contextual Banner when deep-linked into an advanced backend view while in Executive Mode */}
+          {workspaceMode === 'executive' &&
+            !['dashboard', 'inbox', 'workitems', 'projects'].includes(activeModule) && (
+              <div className="mb-4 px-4 py-2.5 bg-white border border-slate-200 rounded-md flex flex-wrap items-center justify-between gap-2 text-[13px]">
+                <span className="text-slate-600">
+                  当前正查看专业后台页面：<strong className="text-slate-900">{MODULE_TITLES[activeModule]}</strong>
+                </span>
+                <div className="flex items-center gap-3 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => navigate('dashboard')}
+                    className="font-medium text-blue-700 hover:underline whitespace-nowrap"
+                  >
+                    返回进度总览
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWorkspaceMode('full')}
+                    className="font-medium text-slate-700 hover:text-slate-900 whitespace-nowrap"
+                  >
+                    展开完整后台菜单
+                  </button>
+                </div>
+              </div>
+            )}
+
           {children}
         </main>
 
@@ -1116,7 +1376,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   key={item.id}
                   type="button"
                   onClick={() => navigate(item.id)}
-                  className={`flex flex-col items-center justify-center py-1 rounded-md text-[11px] font-medium ${
+                  className={`flex flex-col items-center justify-center py-1 rounded-md text-[13px] font-medium ${
                     active ? 'text-blue-700 bg-blue-50/80' : 'text-slate-600 hover:bg-slate-50'
                   }`}
                 >
@@ -1131,30 +1391,36 @@ export function AppShell({ children }: { children: ReactNode }) {
                 setNotifDrawerTab('approvals');
                 setNotifDrawerOpen(true);
               }}
-              className="relative flex flex-col items-center justify-center py-1 rounded-md text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+              className="flex flex-col items-center justify-center py-1 rounded-md text-[13px] font-medium text-slate-600 hover:bg-slate-50"
             >
               <Bell className="w-4 h-4 mb-0.5" />
-              <span>审批通知</span>
-              {notifSummary.totalBadgeCount > 0 && (
-                <span className="absolute top-0.5 right-3 min-w-[15px] h-[15px] px-1 rounded-full bg-red-600 text-white text-[9px] font-bold flex items-center justify-center">
-                  {notifSummary.totalBadgeCount > 99 ? '99+' : notifSummary.totalBadgeCount}
-                </span>
-              )}
+              <span className="tabular-nums">
+                通知{notifSummary.totalBadgeCount > 0 ? `(${notifSummary.totalBadgeCount > 99 ? '99+' : notifSummary.totalBadgeCount})` : ''}
+              </span>
             </button>
             <button
               type="button"
               onClick={() => setMobileQuickCaptureOpen(true)}
-              className="flex flex-col items-center justify-center py-1 rounded-md text-[11px] font-semibold text-white bg-blue-700 hover:bg-blue-800"
+              className="flex flex-col items-center justify-center py-1 rounded-md text-[13px] font-semibold text-white bg-blue-700 hover:bg-blue-800"
             >
               <Camera className="w-4 h-4 mb-0.5" />
-              <span>快捷采集</span>
+              <span>采集</span>
             </button>
           </nav>
         )}
       </div>
 
       {toastMessage && (
-        <div className="fixed bottom-5 right-5 z-50 max-w-md bg-slate-900 text-white px-4 py-3 rounded-lg shadow-lg border border-slate-700 flex items-center justify-between gap-4">
+        <div
+          role={toastMessage.tone === 'warning' ? 'alert' : 'status'}
+          aria-live={toastMessage.tone === 'warning' ? 'assertive' : 'polite'}
+          aria-atomic="true"
+          onMouseEnter={() => setToastPaused(true)}
+          onMouseLeave={() => setToastPaused(false)}
+          onFocus={() => setToastPaused(true)}
+          onBlur={() => setToastPaused(false)}
+          className="fixed bottom-5 right-5 z-50 max-w-md bg-slate-900 text-white px-4 py-3 rounded-lg shadow-lg border border-slate-700 flex items-center justify-between gap-4"
+        >
           <span className="text-[13px] leading-relaxed">{toastMessage.text}</span>
           <button
             type="button"
@@ -1182,28 +1448,29 @@ export function AppShell({ children }: { children: ReactNode }) {
       />
 
       {/* Mobile Quick Voice / Photo Signal Intake Modal */}
-      {mobileQuickCaptureOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/50 flex items-end sm:items-center justify-center p-3"
-          onClick={() => setMobileQuickCaptureOpen(false)}
-        >
-          <div
-            className="w-full max-w-[420px] bg-white rounded-xl border border-slate-200 shadow-2xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-4 py-3.5 border-b border-slate-200 flex items-center justify-between">
-              <div className="font-semibold text-slate-900 text-sm flex items-center gap-1.5">
-                <Camera className="w-4 h-4 text-blue-700" />
-                <span>移动端快捷语音 / 拍照采集</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setMobileQuickCaptureOpen(false)}
-                className="text-slate-400 hover:text-slate-700"
-              >
-                <X className="w-4 h-4" />
-              </button>
+      <NativeDialog
+        open={mobileQuickCaptureOpen}
+        onClose={() => setMobileQuickCaptureOpen(false)}
+        variant="bottom-sheet"
+        closedBy="any"
+        ariaLabel="移动端快捷语音与拍照采集"
+        className="max-w-[420px]"
+      >
+        <div className="w-full bg-white rounded-xl border border-slate-200 shadow-2xl overflow-hidden">
+          <div className="px-4 py-3.5 border-b border-slate-200 flex items-center justify-between">
+            <div className="font-semibold text-slate-900 text-sm flex items-center gap-1.5">
+              <Camera className="w-4 h-4 text-blue-700" />
+              <span>移动端快捷语音 / 拍照采集</span>
             </div>
+            <button
+              type="button"
+              aria-label="关闭采集弹窗"
+              onClick={() => setMobileQuickCaptureOpen(false)}
+              className="text-slate-400 hover:text-slate-700"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
@@ -1236,7 +1503,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   <button
                     type="button"
                     onClick={handleMobileVoiceInput}
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[12px] font-medium ${
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[13px] font-medium ${
                       mobileVoiceListening
                         ? 'bg-red-100 text-red-700'
                         : 'bg-blue-50 text-blue-700 hover:bg-blue-100'
@@ -1293,16 +1560,22 @@ export function AppShell({ children }: { children: ReactNode }) {
               </div>
             </form>
           </div>
-        </div>
-      )}
+      </NativeDialog>
 
-      {passwordModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/40 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-lg w-full max-w-sm shadow-xl overflow-hidden">
+      <NativeDialog
+        open={passwordModalOpen}
+        onClose={() => setPasswordModalOpen(false)}
+        variant="center"
+        closedBy="closerequest"
+        ariaLabel="修改登录密码"
+        className="max-w-sm"
+      >
+        <div className="bg-white border border-slate-200 rounded-lg w-full shadow-xl overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
               <h3 className="text-base font-semibold text-slate-900">修改登录密码</h3>
               <button
                 type="button"
+                aria-label="关闭修改密码弹窗"
                 onClick={() => setPasswordModalOpen(false)}
                 className="text-slate-500 hover:text-slate-800"
               >
@@ -1327,7 +1600,11 @@ export function AppShell({ children }: { children: ReactNode }) {
               className="p-5 space-y-4"
             >
               {pwdError && (
-                <div className="bg-red-50 border border-red-200 text-red-700 text-[13px] rounded px-3 py-2">
+                <div
+                  role="alert"
+                  aria-live="assertive"
+                  className="bg-red-50 border border-red-200 text-red-700 text-[13px] rounded px-3 py-2"
+                >
                   {pwdError}
                 </div>
               )}
@@ -1382,8 +1659,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               </div>
             </form>
           </div>
-        </div>
-      )}
+      </NativeDialog>
     </div>
   );
 }

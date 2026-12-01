@@ -356,7 +356,7 @@ export function WorkItemsView() {
                       <button
                         type="button"
                         onClick={handleSaveCriteria}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded transition-colors"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded transition-colors"
                       >
                         <Save className="w-3 h-3" />
                         保存交付标准
@@ -410,7 +410,7 @@ export function WorkItemsView() {
                   </div>
                   <div className="text-[13px] text-slate-600 flex items-end pb-2 tabular-nums">
                     动态 DAG 节点数：<strong className="mx-1 text-slate-900">{plannedPreview.planNodes.length}</strong> 步
-                    {plannedPreview.modelUsed && <span className="font-mono text-blue-700 ml-2">({plannedPreview.modelUsed})</span>}
+                    {plannedPreview.modelUsed && <span className="tabular-nums text-blue-700 ml-2">({plannedPreview.modelUsed})</span>}
                   </div>
                 </div>
 
@@ -437,7 +437,7 @@ export function WorkItemsView() {
                     <button
                       type="button"
                       onClick={addPreviewNode}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded transition-colors"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[13px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded transition-colors"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       新增步骤
@@ -469,7 +469,7 @@ export function WorkItemsView() {
                                   executionMode: e.target.value as 'serial' | 'parallel' | 'conditional',
                                 })
                               }
-                              className="text-[12px] border border-slate-200 rounded px-2 py-1 bg-white"
+                              className="text-[13px] border border-slate-200 rounded px-2 py-1 bg-white"
                             >
                               <option value="serial">串行</option>
                               <option value="parallel">并行</option>
@@ -486,7 +486,7 @@ export function WorkItemsView() {
                                   requiresApproval: toolMeta?.riskLevel === 'high',
                                 });
                               }}
-                              className="text-[12px] border border-slate-200 rounded px-2 py-1 bg-white font-mono max-w-[210px]"
+                              className="text-[13px] border border-slate-200 rounded px-2 py-1 bg-white tabular-nums max-w-[210px]"
                             >
                               <option value="">-- 未绑定执行器 --</option>
                               {WHITELISTED_DAG_TOOLS.map((t) => (
@@ -507,7 +507,7 @@ export function WorkItemsView() {
                             )}
                           </div>
                         </div>
-                        <div className="text-[12px] text-slate-600 tabular-nums flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <div className="text-[13px] text-slate-600 tabular-nums flex flex-wrap items-center gap-x-3 gap-y-1">
                           <span>目标：{st.objective}</span>
                           {st.prerequisites.length > 0 && <span>前置：{st.prerequisites.join(', ')}</span>}
                           <span>排期：{st.startDate} ~ {st.dueDate}</span>
@@ -735,7 +735,7 @@ export function WorkItemsView() {
                           <span className="tabular-nums text-slate-500 font-medium">Step 0{st.stepOrder}</span>
                           <span>{st.title}</span>
                           {st.toolName && (
-                            <span className="font-mono text-[12px] font-normal text-slate-600 bg-white px-1.5 py-0.5 rounded border border-slate-200">
+                            <span className="tabular-nums text-[13px] font-normal text-slate-600 bg-white px-1.5 py-0.5 rounded border border-slate-200">
                               {st.toolName}
                             </span>
                           )}
@@ -746,7 +746,7 @@ export function WorkItemsView() {
                       </div>
                       <div className="text-slate-600 mt-1">{st.logDetail}</div>
                       {st.outputSnippet && (
-                        <div className="mt-2 font-mono text-[13px] text-slate-700 bg-white rounded px-2.5 py-1.5">
+                        <div className="mt-2 tabular-nums text-[13px] text-slate-700 bg-white rounded px-2.5 py-1.5">
                           输出：{st.outputSnippet}
                         </div>
                       )}
@@ -758,7 +758,7 @@ export function WorkItemsView() {
                             onClick={() =>
                               void approveExecutionStep(latestExec.id, st.id, true, '任务详情页核验工具参数安全，批准执行')
                             }
-                            className="px-2.5 py-1 text-[12px] font-medium text-white bg-emerald-600 hover:bg-emerald-700 rounded"
+                            className="px-2.5 py-1 text-[13px] font-medium text-white bg-emerald-600 hover:bg-emerald-700 rounded"
                           >
                             批准高风险步骤
                           </button>
@@ -768,7 +768,7 @@ export function WorkItemsView() {
                             onClick={() =>
                               void approveExecutionStep(latestExec.id, st.id, false, '任务详情页人工复核驳回高风险步骤')
                             }
-                            className="px-2.5 py-1 text-[12px] font-medium text-red-700 border border-red-300 bg-red-50 hover:bg-red-100 rounded"
+                            className="px-2.5 py-1 text-[13px] font-medium text-red-700 border border-red-300 bg-red-50 hover:bg-red-100 rounded"
                           >
                             驳回
                           </button>
@@ -933,7 +933,7 @@ export function WorkItemsView() {
                           onClick={() =>
                             runDeliverableAudioTranscript(`${selectedWi.id}-现场验收访谈录音.m4a`, null)
                           }
-                          className="inline-flex items-center gap-1 text-[12px] font-medium text-blue-700 hover:underline whitespace-nowrap"
+                          className="inline-flex items-center gap-1 text-[13px] font-medium text-blue-700 hover:underline whitespace-nowrap"
                         >
                           <Mic className="w-3 h-3" />
                           <span>示例验收录音转写</span>
@@ -960,14 +960,14 @@ export function WorkItemsView() {
                             <Volume2 className="w-4 h-4 text-blue-700" />
                             <span>音频交付物转写预览：{deliverableAudioPreview.fileName}</span>
                           </span>
-                          <span className="text-[12px] text-slate-500 tabular-nums">
+                          <span className="text-[13px] text-slate-500 tabular-nums">
                             {deliverableAudioPreview.durationLabel}
                           </span>
                         </div>
                         {deliverableAudioPreview.objectUrl && (
                           <audio controls src={deliverableAudioPreview.objectUrl} className="w-full h-9" />
                         )}
-                        <div className="space-y-1 text-[12px] text-slate-700">
+                        <div className="space-y-1 text-[13px] text-slate-700">
                           {deliverableAudioPreview.highlights.map((line, idx) => (
                             <div key={idx}>{line}</div>
                           ))}

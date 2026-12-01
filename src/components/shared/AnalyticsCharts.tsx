@@ -59,9 +59,9 @@ export function CompletionTrendChart({
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h3 className="text-base font-semibold text-slate-900">{title}</h3>
-          {subtitle && <p className="text-[12px] text-slate-500 mt-0.5">{subtitle}</p>}
+          {subtitle && <p className="text-[13px] text-slate-500 mt-0.5">{subtitle}</p>}
         </div>
-        <div className="flex items-center gap-3 text-[12px] text-slate-600">
+        <div className="flex items-center gap-3 text-[13px] text-slate-600">
           <span className="inline-flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-full bg-emerald-600 inline-block" />
             已完成
@@ -153,7 +153,7 @@ export function ValueShareDonutChart({
     <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
       <div>
         <h3 className="text-base font-semibold text-slate-900">{title}</h3>
-        {subtitle && <p className="text-[12px] text-slate-500 mt-0.5">{subtitle}</p>}
+        {subtitle && <p className="text-[13px] text-slate-500 mt-0.5">{subtitle}</p>}
       </div>
 
       {totalCount === 0 ? (
@@ -206,7 +206,7 @@ export function ValueShareDonutChart({
                   </div>
                   <div className="tabular-nums text-slate-600 shrink-0">
                     <span className="font-semibold text-slate-900">{seg.sharePercent}%</span>
-                    <span className="text-[12px] text-slate-500 ml-1.5">
+                    <span className="text-[13px] text-slate-500 ml-1.5">
                       ({seg.done}/{seg.total})
                     </span>
                   </div>
@@ -261,7 +261,7 @@ export function TeamLoadBarChart({
     <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-base font-semibold text-slate-900">{title}</h3>
-        <div className="flex items-center gap-3 text-[12px] text-slate-600">
+        <div className="flex items-center gap-3 text-[13px] text-slate-600">
           <span className="inline-flex items-center gap-1">
             <span className="w-2.5 h-2.5 rounded-sm bg-blue-700 inline-block" /> 正常 (&lt;80%)
           </span>
@@ -351,7 +351,7 @@ export function RootCauseBarChart({
     <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-base font-semibold text-slate-900">{title}</h3>
-        <div className="flex items-center gap-3 text-[12px] text-slate-600">
+        <div className="flex items-center gap-3 text-[13px] text-slate-600">
           <span className="inline-flex items-center gap-1">
             <span className="w-2.5 h-2.5 rounded-sm bg-red-600 inline-block" /> 活跃未缓解
           </span>

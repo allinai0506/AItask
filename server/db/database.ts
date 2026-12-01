@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
@@ -246,17 +247,31 @@ function isSqliteCorruptionError(err: unknown): boolean {
   return e.code === 'ERR_SQLITE_ERROR' && (e.errcode === 11 || e.errcode === 26);
 }
 
+function moveFileSafe(src: string, dest: string): void {
+  try {
+    fs.renameSync(src, dest);
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code;
+    if (code === 'EXDEV') {
+      fs.copyFileSync(src, dest);
+      fs.rmSync(src, { force: true });
+      return;
+    }
+    throw err;
+  }
+}
+
 function quarantineCorruptedSqliteFiles(dbPath: string): string | null {
-  const dir = path.dirname(dbPath);
   const baseName = path.basename(dbPath);
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-  const quarantineDir = path.join(dir, `corrupted-auto-${stamp}`);
+  const quarantineRoot = path.join(os.tmpdir(), 'haflow-db-quarantine');
+  const quarantineDir = path.join(quarantineRoot, `corrupted-auto-${stamp}`);
   fs.mkdirSync(quarantineDir, { recursive: true });
   let movedAny = false;
   for (const suffix of ['', '-wal', '-shm']) {
     const src = `${dbPath}${suffix}`;
     if (fs.existsSync(src)) {
-      fs.renameSync(src, path.join(quarantineDir, `${baseName}${suffix}`));
+      moveFileSafe(src, path.join(quarantineDir, `${baseName}${suffix}`));
       movedAny = true;
     }
   }
@@ -295,6 +310,9 @@ export class HAFlowDatabase {
     }
     this.runMigrations();
     this.ensureSeeded();
+    if (this.dbPath !== ':memory:') {
+      this.checkpointWal();
+    }
   }
 
   private initializeDatabaseWithRecovery() {
@@ -310,11 +328,11 @@ export class HAFlowDatabase {
         // ignore secondary close error on corrupted handle
       }
       const quarantineDir = quarantineCorruptedSqliteFiles(this.dbPath);
-      console.error(
-        `[HAFlow][DB][AutoRecovery] 检测到开发库 SQLite 损坏（${err instanceof Error ? err.message : String(err)}），` +
-          `已将原文件备份隔离至 ${quarantineDir ?? '(none)'} 并自动重建健康数据库。`
-      );
       this.openAndBootstrapDatabase();
+      console.info(
+        `[HAFlow][DB][AutoRecovery] 检测到开发库 SQLite 异常（${err instanceof Error ? err.message : String(err)}），` +
+          `已将原文件隔离至 ${quarantineDir ?? '(none)'} 并完成健康数据库重建。`
+      );
     }
   }
 

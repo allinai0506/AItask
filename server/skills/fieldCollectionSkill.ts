@@ -52,8 +52,9 @@ const EXTRACTION_SCHEMA: Schema = {
           priority: { type: Type.STRING, description: '仅在文本明确体现优先级或紧急程度时填 P0 | P1 | P2 | P3，否则留空 ""，严禁随意默认' },
           acceptanceCriteria: { type: Type.STRING, description: '仅从原文提取明确的交付/验收标准，原文未提及则留空 ""，严禁编造' },
           projectId: { type: Type.STRING, nullable: true, description: '仅在与现有项目列表明确匹配时填项目ID，严禁随意关联默认项目，否则必须为 null' },
+          sourceExcerpt: { type: Type.STRING, description: '该条任务对应的会议纪要/原文关键短句摘录（不超过120字），便于人工核对溯源' },
         },
-        required: ['title', 'objective', 'ownerId', 'startDate', 'dueDate', 'priority', 'acceptanceCriteria'],
+        required: ['title', 'objective', 'ownerId', 'startDate', 'dueDate', 'priority', 'acceptanceCriteria', 'sourceExcerpt'],
       },
     },
   },
@@ -77,6 +78,7 @@ interface RawLLMExtraction {
     priority: Priority;
     acceptanceCriteria: string;
     projectId?: string | null;
+    sourceExcerpt?: string;
   }[];
 }
 
@@ -189,7 +191,7 @@ export class FieldCollectionSkill {
 2. 若原文未明确提到责任人姓名或角色无法唯一匹配以下成员列表，ownerId 必须留空 ""，绝对禁止随机编造责任人！
 3. 若原文未明确给出交付物或验收标准，acceptanceCriteria 必须留空 ""，绝对禁止凭空编造！
 4. 若原文未明确提及所属项目且无法从项目列表确凿匹配，projectId 必须为 null，绝对禁止随意关联默认项目！
-5. 若一份会议纪要或长文本中包含多个独立行动项，必须在 tasks 数组中逐条提取（支持一次提取多条任务）。
+5. 【一文拆多单核心规则】一份会议纪要或长文本通常包含多条不同责任人、不同事项或不同交付物的独立待办（Action Items）。请务必把每一项可执行的待办分别拆分为 tasks 数组中的独立条目（例如 2~10 条），严禁把多个行动项笼统合并为 1 条任务！同时过滤纯寒暄和背景介绍，并为每条任务在 sourceExcerpt 中摘录对应的会议原文短句。
 6. 结合现有信号与现有任务判断是否存在重复信息（duplicateOfSignalId）或应关联已有任务/项目（suggestedTargetWorkItemId / suggestedTargetProjectId）。`;
 
     const userPrompt = `【待解析信号】
@@ -245,6 +247,7 @@ ${recentSignalContext}`;
           priority: (t.priority || '') as Priority,
           acceptanceCriteria: t.acceptanceCriteria || '',
           projectId: resolveProjectId(t.projectId || raw.suggestedTargetProjectId, projects),
+          sourceExcerpt: t.sourceExcerpt || '',
         },
         { users, projects }
       )

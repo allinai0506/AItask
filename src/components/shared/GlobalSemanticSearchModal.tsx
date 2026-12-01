@@ -16,6 +16,7 @@ import { useEffect, useRef, useState } from 'react';
 import { apiRequest, isSessionUnauthorizedError } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
 import { GlobalSearchResponse, GlobalSearchResultItem } from '../../types/domain';
+import { NativeDialog } from './NativeDialog';
 
 type SearchMode = 'semantic' | 'keyword';
 type EntityFilter = 'all' | 'workitem' | 'signal' | 'evidence' | 'discovery' | 'project' | 'risk';
@@ -50,15 +51,10 @@ export function GlobalSemanticSearchModal({ open, onClose }: { open: boolean; on
   useEffect(() => {
     if (!open) return;
     const timer = setTimeout(() => inputRef.current?.focus(), 40);
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
     return () => {
       clearTimeout(timer);
-      window.removeEventListener('keydown', onKeyDown);
     };
-  }, [open, onClose]);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -122,14 +118,15 @@ export function GlobalSemanticSearchModal({ open, onClose }: { open: boolean; on
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-slate-950/45 flex items-start justify-center pt-[8vh] px-4"
-      onClick={onClose}
+    <NativeDialog
+      open={open}
+      onClose={onClose}
+      variant="top"
+      closedBy="any"
+      ariaLabel="全局 AI 语义检索"
+      className="max-w-3xl"
     >
-      <div
-        className="bg-white border border-slate-200 rounded-xl w-full max-w-3xl shadow-2xl overflow-hidden flex flex-col max-h-[82vh]"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <div className="bg-white border border-slate-200 rounded-xl w-full shadow-2xl overflow-hidden flex flex-col max-h-[82dvh]">
         {/* Search Bar */}
         <div className="px-4 py-3.5 border-b border-slate-200 flex items-center gap-3">
           {loading ? (
@@ -154,7 +151,7 @@ export function GlobalSemanticSearchModal({ open, onClose }: { open: boolean; on
             <button
               type="button"
               onClick={() => setQuery('')}
-              className="text-xs text-slate-500 hover:text-slate-800 px-1.5 py-0.5"
+              className="text-[13px] text-slate-500 hover:text-slate-800 px-1.5 py-0.5"
             >
               清空
             </button>
@@ -261,14 +258,15 @@ export function GlobalSemanticSearchModal({ open, onClose }: { open: boolean; on
                 <div className="flex items-start gap-3 min-w-0">
                   <div className="mt-0.5">{renderEntityIcon(item.entityType)}</div>
                   <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-[13px] font-semibold text-slate-900">{item.title}</span>
-                      <span className="text-[12px] text-slate-500 border border-slate-200 bg-slate-50 px-1.5 py-0.5 rounded">
+                      <span aria-hidden="true" className="text-slate-300">·</span>
+                      <span className="text-[13px] text-slate-500">
                         {item.entityLabel}
                       </span>
                     </div>
                     <p className="text-[13px] text-slate-600 line-clamp-2 leading-relaxed">{item.snippet}</p>
-                    <div className="flex flex-wrap items-center gap-2 text-[12px] text-slate-500 tabular-nums">
+                    <div className="flex flex-wrap items-center gap-2 text-[13px] text-slate-500 tabular-nums">
                       <span>{item.meta}</span>
                       {item.matchedConcepts.length > 0 && (
                         <>
@@ -299,7 +297,7 @@ export function GlobalSemanticSearchModal({ open, onClose }: { open: boolean; on
         </div>
 
         {/* Footer Architecture Provenance */}
-        <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[12px] text-slate-500 tabular-nums">
+        <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[13px] text-slate-500 tabular-nums">
           <div className="flex items-center gap-1.5">
             <Database className="w-3.5 h-3.5 text-slate-500" />
             <span>
@@ -312,6 +310,6 @@ export function GlobalSemanticSearchModal({ open, onClose }: { open: boolean; on
           </span>
         </div>
       </div>
-    </div>
+    </NativeDialog>
   );
 }

@@ -548,7 +548,7 @@ export function IntegrationsView() {
     };
     const nextNodes = [...wf.nodes, node];
     const nextEdges = [...(wf.edges || [])];
-    const prevMain = [...wf.nodes].reverse().find((n) => n.type !== 'exception');
+    const prevMain = wf.nodes.findLast((n) => n.type !== 'exception');
     if (prevMain) {
       nextEdges.push({
         id: `e-${Date.now().toString().slice(-5)}`,
@@ -890,7 +890,7 @@ export function IntegrationsView() {
                 <button
                   type="button"
                   onClick={() => setCreateConnectorOpen((v) => !v)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md transition-colors"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[13px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md transition-colors"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>{createConnectorOpen ? '收起新建' : '新增自定义连接器'}</span>
@@ -937,10 +937,10 @@ export function IntegrationsView() {
                   value={newConnEndpoint}
                   onChange={(e) => setNewConnEndpoint(e.target.value)}
                   placeholder="服务端点 URL（如 https://api.corp.com/v1/hook）"
-                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md bg-white font-mono text-[12px]"
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md bg-white tabular-nums text-[13px]"
                 />
                 <div className="flex items-center justify-between gap-2 pt-1">
-                  <label className="inline-flex items-center gap-1.5 text-[12px] text-slate-700">
+                  <label className="inline-flex items-center gap-1.5 text-[13px] text-slate-700">
                     <input
                       type="checkbox"
                       checked={newConnWriteback}
@@ -952,7 +952,7 @@ export function IntegrationsView() {
                     type="button"
                     disabled={busyAction === 'connector:create'}
                     onClick={() => void handleCreateCustomConnector()}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 text-[12px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 rounded-md"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 rounded-md"
                   >
                     <Save className="w-3.5 h-3.5" />
                     <span>{busyAction === 'connector:create' ? '创建中...' : '确认创建连接器'}</span>
@@ -984,8 +984,8 @@ export function IntegrationsView() {
                       <span className="font-semibold text-slate-900 truncate">
                         {src.name}
                         {src.isCustom && (
-                          <span className="ml-1.5 text-[11px] font-medium text-blue-700 bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded">
-                            自定义
+                          <span className="ml-1.5 text-[13px] font-medium text-blue-700">
+                            · 自定义
                           </span>
                         )}
                       </span>
@@ -1001,7 +1001,7 @@ export function IntegrationsView() {
                         {src.connectionStatus}
                       </span>
                     </div>
-                    <div className="text-[12px] text-slate-500 flex items-center justify-between gap-2">
+                    <div className="text-[13px] text-slate-500 flex items-center justify-between gap-2">
                       <span className="truncate">{src.protocol || 'REST API'} · {src.vendor}</span>
                       <span className="tabular-nums shrink-0">
                         {enabledDomains.length > 0 ? `同步域：${enabledDomains.join('/')}` : '全暂停'} · {src.syncSuccessRate}%
@@ -1020,8 +1020,8 @@ export function IntegrationsView() {
                   <h2 className="text-base font-semibold text-slate-900">
                     {selectedSource.name} · {selectedSource.vendor}
                     {selectedSource.isCustom && (
-                      <span className="ml-2 text-[12px] font-medium text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded">
-                        自定义连接器
+                      <span className="ml-2 text-[13px] font-medium text-blue-700">
+                        · 自定义连接器
                       </span>
                     )}
                   </h2>
@@ -1058,7 +1058,7 @@ export function IntegrationsView() {
                     <div className="font-semibold">外部环境依赖标注（严禁伪造外部真实连接成功）</div>
                     <div className="mt-0.5">
                       当前适配器协议、字段映射与本地入站 Webhook 已完全可测试；如需连接真实生产实例，请在服务端环境变量中配置：
-                      <span className="font-mono ml-1">{selectedSource.requiredEnvVars.join(', ')}</span>
+                      <span className="tabular-nums ml-1">{selectedSource.requiredEnvVars.join(', ')}</span>
                     </div>
                   </div>
                 </div>
@@ -1095,7 +1095,7 @@ export function IntegrationsView() {
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 text-[13px] bg-slate-50/90 rounded-md p-3.5">
                   <div>
                     <div className="text-slate-500 font-medium">厂商认证与验签机制</div>
-                    <div className="font-mono text-slate-800 mt-1 break-all">{selectedDiag.authScheme}</div>
+                    <div className="tabular-nums text-slate-800 mt-1 break-all">{selectedDiag.authScheme}</div>
                     <div className="text-[13px] text-slate-500 mt-1.5">
                       网络边界：{selectedDiag.isIntranetSystem ? '企业内网系统（支持 CONNECTOR_INTRANET_ALLOWLIST 白名单）' : '公网 SaaS 平台'} · 生产联调状态：
                       <span className={selectedDiag.credentialCheck.productionVerified ? 'text-emerald-700 font-semibold' : 'text-amber-700 font-semibold'}>
@@ -1131,7 +1131,7 @@ export function IntegrationsView() {
                 </div>
                 <div>
                   <label className="block text-slate-600 mb-1 font-medium">入站 Webhook 端点（支持厂商加密验签）</label>
-                  <div className="px-3 py-2 rounded-md bg-slate-50/90 font-mono text-[13px] text-slate-700 truncate">
+                  <div className="px-3 py-2 rounded-md bg-slate-50/90 tabular-nums text-[13px] text-slate-700 truncate">
                     POST /api/webhooks/{selectedSource.code || selectedSource.id}
                   </div>
                 </div>
@@ -1142,11 +1142,11 @@ export function IntegrationsView() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="text-sm font-semibold text-slate-900">分业务域双向同步与调度频率配置</h3>
-                    <p className="text-[12px] text-slate-500">
+                    <p className="text-[13px] text-slate-500">
                       按「组织架构 / 消息待办 / 审批流」独立启停双向同步方向与轮询周期，实时持久化至 SQLite
                     </p>
                   </div>
-                  <span className="text-[12px] text-slate-500 font-mono">
+                  <span className="text-[13px] text-slate-500 tabular-nums">
                     端点：{selectedSource.endpoint}
                   </span>
                 </div>
@@ -1180,7 +1180,7 @@ export function IntegrationsView() {
                             />
                             <span>{domain.label}</span>
                           </label>
-                          <div className="text-[12px] text-slate-500 pl-5">{domain.desc}</div>
+                          <div className="text-[13px] text-slate-500 pl-5">{domain.desc}</div>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
                           <select
@@ -1192,7 +1192,7 @@ export function IntegrationsView() {
                                 direction: e.target.value as DomainSyncDirection,
                               })
                             }
-                            className="px-2.5 py-1.5 text-[12px] border border-slate-300 rounded-md bg-white disabled:bg-slate-100 disabled:text-slate-400"
+                            className="px-2.5 py-1.5 text-[13px] border border-slate-300 rounded-md bg-white disabled:bg-slate-100 disabled:text-slate-400"
                           >
                             <option value="bidirectional">双向同步 (入站 + 回写)</option>
                             <option value="inbound">仅入站拉取</option>
@@ -1207,7 +1207,7 @@ export function IntegrationsView() {
                                 intervalMinutes: Number(e.target.value),
                               })
                             }
-                            className="px-2.5 py-1.5 text-[12px] border border-slate-300 rounded-md bg-white tabular-nums disabled:bg-slate-100 disabled:text-slate-400"
+                            className="px-2.5 py-1.5 text-[13px] border border-slate-300 rounded-md bg-white tabular-nums disabled:bg-slate-100 disabled:text-slate-400"
                           >
                             <option value={5}>每 5 分钟</option>
                             <option value={15}>每 15 分钟</option>
@@ -1280,11 +1280,11 @@ export function IntegrationsView() {
                         }`}
                       >
                         <span className="truncate max-w-[220px]">{wf.name}</span>
-                        <span className="tabular-nums text-[12px] text-slate-500">
+                        <span className="tabular-nums text-[13px] text-slate-500">
                           v{wf.version} · {wf.nodes.length}节点
                         </span>
                         <span
-                          className={`text-[12px] font-medium ${
+                          className={`text-[13px] font-medium ${
                             wf.status === '已发布'
                               ? 'text-emerald-700'
                               : wf.status === '已暂停'
@@ -1548,12 +1548,12 @@ export function IntegrationsView() {
                           value={String(node.config.field || '')}
                           onChange={(e) => handleUpdateNodeConfig(node.id, { field: e.target.value })}
                           placeholder="字段名 (如 priority)"
-                          className="border border-slate-300 rounded-md px-2.5 py-1.5 bg-white font-mono"
+                          className="border border-slate-300 rounded-md px-2.5 py-1.5 bg-white tabular-nums"
                         />
                         <select
                           value={String(node.config.operator || 'eq')}
                           onChange={(e) => handleUpdateNodeConfig(node.id, { operator: e.target.value })}
-                          className="border border-slate-300 rounded-md px-2.5 py-1.5 bg-white font-mono"
+                          className="border border-slate-300 rounded-md px-2.5 py-1.5 bg-white tabular-nums"
                         >
                           {['eq', 'neq', 'in', 'not_in', 'gt', 'gte', 'lt', 'lte', 'contains', 'exists'].map((op) => (
                             <option key={op} value={op}>
@@ -1577,7 +1577,7 @@ export function IntegrationsView() {
                             handleUpdateNodeConfig(node.id, { value: parsedVal });
                           }}
                           placeholder="比较值 (in 用逗号分隔)"
-                          className="border border-slate-300 rounded-md px-2.5 py-1.5 bg-white font-mono"
+                          className="border border-slate-300 rounded-md px-2.5 py-1.5 bg-white tabular-nums"
                         />
                       </div>
                     )}
@@ -1588,7 +1588,7 @@ export function IntegrationsView() {
                         <select
                           value={String(node.config.approverRole || 'DEPT_LEAD')}
                           onChange={(e) => handleUpdateNodeConfig(node.id, { approverRole: e.target.value })}
-                          className="border border-slate-300 rounded-md px-2.5 py-1.5 bg-white font-mono"
+                          className="border border-slate-300 rounded-md px-2.5 py-1.5 bg-white tabular-nums"
                         >
                           <option value="DEPT_LEAD">DEPT_LEAD (部门负责人)</option>
                           <option value="EXECUTIVE">EXECUTIVE (企业管理者)</option>
@@ -1604,7 +1604,7 @@ export function IntegrationsView() {
                         <select
                           value={String(node.config.actionType || 'create_signal')}
                           onChange={(e) => handleUpdateNodeConfig(node.id, { actionType: e.target.value })}
-                          className="border border-slate-300 rounded-md px-2.5 py-1.5 bg-white font-mono"
+                          className="border border-slate-300 rounded-md px-2.5 py-1.5 bg-white tabular-nums"
                         >
                           <option value="create_signal">create_signal (写入收件箱信号)</option>
                           <option value="send_message">send_message (调用连接器发消息)</option>
@@ -1631,7 +1631,7 @@ export function IntegrationsView() {
                           <select
                             value={String(node.config.compensationAction || 'rollback_all')}
                             onChange={(e) => handleUpdateNodeConfig(node.id, { compensationAction: e.target.value })}
-                            className="border border-slate-300 rounded-md px-2.5 py-1 bg-white font-mono"
+                            className="border border-slate-300 rounded-md px-2.5 py-1 bg-white tabular-nums"
                           >
                             <option value="rollback_all">rollback_all (回滚信号+记补偿事务)</option>
                             <option value="rollback_signal">rollback_signal (回滚本流程新建信号)</option>
@@ -1730,7 +1730,7 @@ export function IntegrationsView() {
                           <span className="font-semibold text-slate-800">
                             {srcNode?.label || edge.source}
                           </span>
-                          <span className="font-mono text-blue-700 font-semibold">
+                          <span className="tabular-nums text-blue-700 font-semibold">
                             -[{edge.branch}{edge.label ? `: ${edge.label}` : ''}]→
                           </span>
                           <span className="font-semibold text-slate-800">
@@ -1811,7 +1811,7 @@ export function IntegrationsView() {
                 rows={5}
                 value={wfTestPayload}
                 onChange={(e) => setWfTestPayload(e.target.value)}
-                className="w-full font-mono text-[13px] border border-slate-300 rounded-md p-3 bg-slate-50"
+                className="w-full tabular-nums text-[13px] border border-slate-300 rounded-md p-3 bg-slate-50"
               />
               <div className="flex flex-wrap gap-2">
                 <button
@@ -1857,7 +1857,7 @@ export function IntegrationsView() {
                 </button>
               </div>
               {currentWf && !currentWf.id && (
-                <div className="text-[12px] text-slate-500">
+                <div className="text-[13px] text-slate-500">
                   提示：草稿流程可直接点击「前端沙箱演练」验证路径；如需落库真实运行，请先点击上方「保存」。
                 </div>
               )}
@@ -1885,9 +1885,11 @@ export function IntegrationsView() {
                       <div className="flex flex-wrap items-center justify-between gap-2 tabular-nums">
                         <div className="flex items-center gap-2">
                           <span className="font-semibold text-blue-950">{sr.id}</span>
-                          <span className="px-1.5 py-0.5 text-[11px] font-semibold bg-blue-100 text-blue-800 rounded">
-                            前端沙箱演练 · 非真实外呼
+                          <span aria-hidden="true" className="text-slate-300">·</span>
+                          <span className="text-[13px] font-medium text-blue-700">
+                            前端沙箱演练（非真实外呼）
                           </span>
+                          <span aria-hidden="true" className="text-slate-300">·</span>
                           <span className="text-slate-600">{sr.workflowName}</span>
                         </div>
                         <div className="flex items-center gap-2">
@@ -1897,7 +1899,7 @@ export function IntegrationsView() {
                               setDesignerViewMode('canvas');
                               setSelectedTraceRunId(isTraced ? null : sr.id);
                             }}
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[12px] font-medium transition-colors ${
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[13px] font-medium transition-colors ${
                               isTraced
                                 ? 'bg-blue-700 text-white'
                                 : 'bg-white text-blue-700 border border-blue-200 hover:bg-blue-50'
@@ -1927,14 +1929,14 @@ export function IntegrationsView() {
                           <button
                             type="button"
                             onClick={() => handleDecideSandboxApproval(sr.id, true)}
-                            className="inline-flex items-center gap-1 px-3 py-1 text-[12px] font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded transition-colors"
+                            className="inline-flex items-center gap-1 px-3 py-1 text-[13px] font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded transition-colors"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" /> 沙箱批准并继续
                           </button>
                           <button
                             type="button"
                             onClick={() => handleDecideSandboxApproval(sr.id, false)}
-                            className="inline-flex items-center gap-1 px-3 py-1 text-[12px] font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded transition-colors"
+                            className="inline-flex items-center gap-1 px-3 py-1 text-[13px] font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded transition-colors"
                           >
                             <XCircle className="w-3.5 h-3.5" /> 沙箱驳回
                           </button>
@@ -1967,7 +1969,7 @@ export function IntegrationsView() {
                               setDesignerViewMode('canvas');
                               setSelectedTraceRunId(isTraced ? null : r.id);
                             }}
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[12px] font-medium transition-colors ${
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[13px] font-medium transition-colors ${
                               isTraced
                                 ? 'bg-blue-700 text-white'
                                 : 'bg-white text-slate-700 border border-slate-200 hover:border-blue-300 hover:text-blue-700'
@@ -2049,7 +2051,7 @@ export function IntegrationsView() {
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex bg-slate-100 rounded-md p-0.5 text-[12px]">
+              <div className="inline-flex bg-slate-100 rounded-md p-0.5 text-[13px]">
                 <button
                   type="button"
                   onClick={() => setMappingViewMode('table')}
@@ -2110,14 +2112,14 @@ export function IntegrationsView() {
           </div>
 
           {!canManageConnector && (
-            <div className="bg-amber-50 border border-amber-200 rounded-md px-3.5 py-2 text-[12px] text-amber-900">
+            <div className="bg-amber-50 border border-amber-200 rounded-md px-3.5 py-2 text-[13px] text-amber-900">
               当前角色无 <code>connector:manage</code> 权限，您仍可在下方增删改映射草稿并点击「执行映射校验」实时试算，但持久化落库需由集成管理员或企业高管保存。
             </div>
           )}
 
           {mappingViewMode === 'visual' && (
             <div className="border border-slate-200 rounded-lg p-4 bg-slate-50/60 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-slate-600">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] text-slate-600">
                 <span>
                   操作方式：先点击左侧「外部源字段」，再点击右侧「HAFlow 标准内部字段」即可快速连线绑定（同步更新下方映射表）。
                 </span>
@@ -2156,7 +2158,7 @@ export function IntegrationsView() {
                 return (
                   <div className="grid grid-cols-12 gap-2 items-start">
                     <div className="col-span-4 space-y-1.5">
-                      <div className="text-[12px] font-semibold text-slate-500 px-1">外部源系统字段</div>
+                      <div className="text-[13px] font-semibold text-slate-500 px-1">外部源系统字段</div>
                       {externalFields.map((ef) => {
                         const isPicked = selectedExtFieldForLink === ef;
                         const isLinked = mappingDrafts.some((m) => m.externalField === ef);
@@ -2165,7 +2167,7 @@ export function IntegrationsView() {
                             key={ef}
                             type="button"
                             onClick={() => setSelectedExtFieldForLink(isPicked ? null : ef)}
-                            className={`w-full text-left px-3 py-1.5 h-8.5 rounded border font-mono text-[12px] flex items-center justify-between transition-colors ${
+                            className={`w-full text-left px-3 py-1.5 h-8.5 rounded border tabular-nums text-[13px] flex items-center justify-between transition-colors ${
                               isPicked
                                 ? 'bg-blue-700 text-white border-blue-700 font-semibold'
                                 : isLinked
@@ -2211,7 +2213,7 @@ export function IntegrationsView() {
                     </div>
 
                     <div className="col-span-4 space-y-1.5">
-                      <div className="text-[12px] font-semibold text-slate-500 px-1">HAFlow 标准内部字段</div>
+                      <div className="text-[13px] font-semibold text-slate-500 px-1">HAFlow 标准内部字段</div>
                       {internalFields.map((inf) => {
                         const existingIdx = mappingDrafts.findIndex((m) => m.internalField === inf);
                         const isLinked = existingIdx >= 0;
@@ -2247,7 +2249,7 @@ export function IntegrationsView() {
                               showToast(`已连线绑定：${selectedExtFieldForLink} → ${inf}`, 'success');
                               setSelectedExtFieldForLink(null);
                             }}
-                            className={`w-full text-left px-3 py-1.5 h-8.5 rounded border font-mono text-[12px] flex items-center justify-between transition-colors ${
+                            className={`w-full text-left px-3 py-1.5 h-8.5 rounded border tabular-nums text-[13px] flex items-center justify-between transition-colors ${
                               selectedExtFieldForLink
                                 ? 'bg-blue-50/70 border-blue-400 text-blue-900 hover:bg-blue-100'
                                 : isLinked
@@ -2256,7 +2258,7 @@ export function IntegrationsView() {
                             }`}
                           >
                             <span className="truncate">{inf}</span>
-                            <span className="text-[11px] text-slate-500 truncate max-w-[90px]">
+                            <span className="text-[13px] text-slate-500 truncate max-w-[90px]">
                               {isLinked ? `← ${mappingDrafts[existingIdx].externalField}` : '未绑定'}
                             </span>
                           </button>
@@ -2299,7 +2301,7 @@ export function IntegrationsView() {
                           value={m.externalField}
                           onChange={(e) => handleUpdateMappingRow(idx, { externalField: e.target.value })}
                           placeholder="如 data.billNo"
-                          className="w-full font-mono text-[12px] px-2 py-1.5 border border-slate-300 rounded bg-white"
+                          className="w-full tabular-nums text-[13px] px-2 py-1.5 border border-slate-300 rounded bg-white"
                         />
                       </td>
                       <td className="px-2.5 py-2 min-w-[130px]">
@@ -2307,7 +2309,7 @@ export function IntegrationsView() {
                           value={m.internalField}
                           onChange={(e) => handleUpdateMappingRow(idx, { internalField: e.target.value })}
                           placeholder="如 priority / title"
-                          className="w-full font-mono text-[12px] text-blue-700 px-2 py-1.5 border border-slate-300 rounded bg-white"
+                          className="w-full tabular-nums text-[13px] text-blue-700 px-2 py-1.5 border border-slate-300 rounded bg-white"
                         />
                       </td>
                       <td className="px-2.5 py-2">
@@ -2318,7 +2320,7 @@ export function IntegrationsView() {
                               targetType: e.target.value as FieldMapping['targetType'],
                             })
                           }
-                          className="font-mono text-[12px] px-2 py-1.5 border border-slate-300 rounded bg-white"
+                          className="tabular-nums text-[13px] px-2 py-1.5 border border-slate-300 rounded bg-white"
                         >
                           <option value="string">string</option>
                           <option value="number">number</option>
@@ -2340,7 +2342,7 @@ export function IntegrationsView() {
                           value={m.defaultValue || ''}
                           onChange={(e) => handleUpdateMappingRow(idx, { defaultValue: e.target.value })}
                           placeholder="留空不补默认"
-                          className="w-full text-[12px] px-2 py-1.5 border border-slate-300 rounded bg-white"
+                          className="w-full text-[13px] px-2 py-1.5 border border-slate-300 rounded bg-white"
                         />
                       </td>
                       <td className="px-2.5 py-2 min-w-[120px]">
@@ -2348,7 +2350,7 @@ export function IntegrationsView() {
                           value={m.transformRule || ''}
                           onChange={(e) => handleUpdateMappingRow(idx, { transformRule: e.target.value })}
                           placeholder="转换规则说明"
-                          className="w-full text-[12px] px-2 py-1.5 border border-slate-300 rounded bg-white"
+                          className="w-full text-[13px] px-2 py-1.5 border border-slate-300 rounded bg-white"
                         />
                       </td>
                       <td className="px-2.5 py-2 min-w-[170px]">
@@ -2359,7 +2361,7 @@ export function IntegrationsView() {
                             setMappingDirty(true);
                           }}
                           placeholder='{"1":"P0","2":"P1"}'
-                          className="w-full font-mono text-[12px] px-2 py-1.5 border border-slate-300 rounded bg-white"
+                          className="w-full tabular-nums text-[13px] px-2 py-1.5 border border-slate-300 rounded bg-white"
                         />
                       </td>
                       <td className="px-2.5 py-2">
@@ -2368,7 +2370,7 @@ export function IntegrationsView() {
                           onChange={(e) =>
                             handleUpdateMappingRow(idx, { onError: e.target.value as FieldMapping['onError'] })
                           }
-                          className="font-mono text-[12px] px-2 py-1.5 border border-slate-300 rounded bg-white"
+                          className="tabular-nums text-[13px] px-2 py-1.5 border border-slate-300 rounded bg-white"
                         >
                           <option value="skip">skip (跳过告警)</option>
                           <option value="fail">fail (严格阻断)</option>
@@ -2399,7 +2401,7 @@ export function IntegrationsView() {
                 rows={7}
                 value={samplePayload}
                 onChange={(e) => setSamplePayload(e.target.value)}
-                className="w-full font-mono text-[13px] border border-slate-300 rounded-md p-3 bg-slate-50"
+                className="w-full tabular-nums text-[13px] border border-slate-300 rounded-md p-3 bg-slate-50"
               />
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -2421,7 +2423,7 @@ export function IntegrationsView() {
 
             <div className="space-y-2.5">
               <label className="block text-[13px] font-semibold text-slate-700">转换引擎输出结果</label>
-              <div className="rounded-md p-3.5 bg-slate-50/90 min-h-[180px] text-[13px] font-mono space-y-2">
+              <div className="rounded-md p-3.5 bg-slate-50/90 min-h-[180px] text-[13px] tabular-nums space-y-2">
                 {mappingResult ? (
                   <>
                     <div className={`font-sans ${mappingResult.success ? 'text-emerald-700 font-semibold' : 'text-red-600 font-semibold'}`}>
@@ -2574,7 +2576,7 @@ export function IntegrationsView() {
                     <tr key={tx.id}>
                       <td className="py-3">
                         <div className="tabular-nums font-semibold text-slate-900">{tx.id}</div>
-                        <div className="font-mono text-[13px] text-slate-500 break-all max-w-[220px]">{tx.idempotencyKey}</div>
+                        <div className="tabular-nums text-[13px] text-slate-500 break-all max-w-[220px]">{tx.idempotencyKey}</div>
                       </td>
                       <td className="py-3">
                         <div className="font-medium text-slate-800">{tx.operation}</div>

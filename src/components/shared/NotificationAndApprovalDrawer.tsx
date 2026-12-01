@@ -13,6 +13,7 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import { isOverdue } from '../../utils/metrics';
+import { NativeDialog } from './NativeDialog';
 
 export interface UnifiedNotificationItem {
   id: string;
@@ -444,11 +445,16 @@ export function NotificationAndApprovalDrawer({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/35" onClick={onClose}>
-      <div
-        className="w-full max-w-[480px] h-full bg-white shadow-2xl border-l border-slate-200 flex flex-col"
-        onClick={(e) => e.stopPropagation()}
-      >
+    <NativeDialog
+      open={open}
+      onClose={onClose}
+      variant="drawer-right"
+      closedBy="any"
+      backdropTone="subtle"
+      ariaLabel="统一审批与消息通知中心"
+      className="max-w-[480px]"
+    >
+      <div className="w-full h-full bg-white shadow-2xl border-l border-slate-200 flex flex-col">
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2">
@@ -493,7 +499,7 @@ export function NotificationAndApprovalDrawer({
             <button
               type="button"
               onClick={() => markAllRead(notifications.map((n) => n.id))}
-              className="inline-flex items-center gap-1 text-[12px] font-medium text-blue-700 hover:underline"
+              className="inline-flex items-center gap-1 text-[13px] font-medium text-blue-700 hover:underline"
             >
               <CheckCheck className="w-3.5 h-3.5" />
               <span>全部标为已读</span>
@@ -506,7 +512,7 @@ export function NotificationAndApprovalDrawer({
           {tab === 'approvals' ? (
             <>
               <div className="space-y-1.5">
-                <label className="block text-[12px] font-medium text-slate-600">
+                <label className="block text-[13px] font-medium text-slate-600">
                   快捷审批意见（可选，点击通过/驳回时一并写入审计日志）
                 </label>
                 <input
@@ -521,7 +527,7 @@ export function NotificationAndApprovalDrawer({
                 <div className="bg-slate-50 border border-slate-200 rounded-lg p-6 text-center space-y-1">
                   <ShieldCheck className="w-6 h-6 text-emerald-600 mx-auto" />
                   <div className="text-sm font-semibold text-slate-900">当前无待审批事项</div>
-                  <div className="text-[12px] text-slate-500">
+                  <div className="text-[13px] text-slate-500">
                     任务终审验收、Agent 高风险步骤、低代码流程审批与 AI 发现立项均已闭环
                   </div>
                 </div>
@@ -532,19 +538,19 @@ export function NotificationAndApprovalDrawer({
                       key={card.id}
                       className="border border-slate-200 rounded-lg p-3.5 space-y-2.5 bg-white hover:border-blue-300 transition-colors"
                     >
-                      <div className="flex items-center justify-between gap-2 text-[12px]">
+                      <div className="flex items-center justify-between gap-2 text-[13px]">
                         <span className="px-2 py-0.5 rounded font-semibold bg-amber-50 text-amber-800 border border-amber-200">
                           {card.badge}
                         </span>
                         <span className="text-slate-500 tabular-nums">{card.createdAt}</span>
                       </div>
                       <div className="text-sm font-semibold text-slate-900 leading-snug">{card.title}</div>
-                      <div className="text-[12px] text-slate-600 leading-relaxed">{card.subtitle}</div>
+                      <div className="text-[13px] text-slate-600 leading-relaxed">{card.subtitle}</div>
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
                         <button
                           type="button"
                           onClick={card.onOpenTarget}
-                          className="inline-flex items-center gap-1 text-[12px] font-medium text-blue-700 hover:underline"
+                          className="inline-flex items-center gap-1 text-[13px] font-medium text-blue-700 hover:underline"
                         >
                           <ExternalLink className="w-3.5 h-3.5" />
                           <span>查看详情</span>
@@ -555,7 +561,7 @@ export function NotificationAndApprovalDrawer({
                               type="button"
                               disabled={actingId === card.id || Boolean(busyAction)}
                               onClick={() => void card.onReject?.()}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 disabled:opacity-50 rounded"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[13px] font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 disabled:opacity-50 rounded"
                             >
                               <XCircle className="w-3.5 h-3.5" />
                               <span>驳回</span>
@@ -566,7 +572,7 @@ export function NotificationAndApprovalDrawer({
                               type="button"
                               disabled={actingId === card.id || Boolean(busyAction)}
                               onClick={() => void card.onApprove?.()}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[13px] font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded"
                             >
                               <CheckCircle2 className="w-3.5 h-3.5" />
                               <span>{actingId === card.id ? '处理中...' : '批准通过'}</span>
@@ -575,7 +581,7 @@ export function NotificationAndApprovalDrawer({
                             <button
                               type="button"
                               onClick={card.onOpenTarget}
-                              className="px-2.5 py-1 text-[12px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded"
+                              className="px-2.5 py-1 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded"
                             >
                               前往核验审批
                             </button>
@@ -589,10 +595,10 @@ export function NotificationAndApprovalDrawer({
 
               {recentDecidedApprovals.length > 0 && (
                 <div className="pt-3 border-t border-slate-200 space-y-2">
-                  <div className="text-[12px] font-semibold text-slate-500">近期已办审批记录</div>
+                  <div className="text-[13px] font-semibold text-slate-500">近期已办审批记录</div>
                   <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden">
                     {recentDecidedApprovals.map((ap) => (
-                      <div key={ap.id} className="px-3 py-2 text-[12px] flex items-center justify-between gap-2 bg-slate-50/50">
+                      <div key={ap.id} className="px-3 py-2 text-[13px] flex items-center justify-between gap-2 bg-slate-50/50">
                         <div className="min-w-0">
                           <div className="font-medium text-slate-800 truncate">{ap.title}</div>
                           <div className="text-slate-500 truncate">{ap.comment || ap.targetId}</div>
@@ -632,7 +638,7 @@ export function NotificationAndApprovalDrawer({
                         <div className="flex items-center gap-1.5 min-w-0">
                           {!isRead && <span className="w-2 h-2 rounded-full bg-blue-600 shrink-0" />}
                           <span
-                            className={`text-[11px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${
+                            className={`text-[13px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${
                               n.severity === '高'
                                 ? 'bg-red-50 text-red-700'
                                 : n.severity === '中'
@@ -644,26 +650,26 @@ export function NotificationAndApprovalDrawer({
                           </span>
                           <span className="text-[13px] font-semibold text-slate-900 truncate">{n.title}</span>
                         </div>
-                        <span className="text-[11px] text-slate-500 tabular-nums shrink-0">{n.timestamp}</span>
+                        <span className="text-[13px] text-slate-500 tabular-nums shrink-0">{n.timestamp}</span>
                       </div>
-                      <div className="text-[12px] text-slate-600 leading-relaxed">{n.detail}</div>
+                      <div className="text-[13px] text-slate-600 leading-relaxed">{n.detail}</div>
                       <div className="flex items-center justify-between pt-1.5 border-t border-slate-100">
                         {!isRead ? (
                           <button
                             type="button"
                             onClick={() => markRead(n.id)}
-                            className="inline-flex items-center gap-1 text-[12px] text-slate-600 hover:text-slate-900"
+                            className="inline-flex items-center gap-1 text-[13px] text-slate-600 hover:text-slate-900"
                           >
                             <Check className="w-3.5 h-3.5" />
                             <span>标为已读</span>
                           </button>
                         ) : (
-                          <span className="text-[12px] text-slate-400">已读</span>
+                          <span className="text-[13px] text-slate-400">已读</span>
                         )}
                         <button
                           type="button"
                           onClick={n.onNavigate}
-                          className="inline-flex items-center gap-1 text-[12px] font-medium text-blue-700 hover:underline"
+                          className="inline-flex items-center gap-1 text-[13px] font-medium text-blue-700 hover:underline"
                         >
                           <span>立即处置</span>
                           <ExternalLink className="w-3 h-3" />
@@ -677,6 +683,6 @@ export function NotificationAndApprovalDrawer({
           )}
         </div>
       </div>
-    </div>
+    </NativeDialog>
   );
 }

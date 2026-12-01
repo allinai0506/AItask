@@ -11,6 +11,7 @@ import {
   Role,
   RoleDataScope,
   SevenElementsDraft,
+  Signal,
   WorkItem,
   WorkItemStatus,
 } from '../src/types/domain';
@@ -2622,6 +2623,238 @@ export function createHAFlowApp(options?: {
         evidence,
         pendingConfirmation: !check.valid,
         validation: check,
+      });
+    } catch (err) {
+      handleRouteError(err, res);
+    }
+  });
+
+  api.post('/signals/:id/convert-batch', security.requireAuth, security.requirePermission('workitem:write'), (req, res) => {
+    try {
+      const sig = db.getSignals().find((s) => s.id === req.params.id);
+      if (!sig) {
+        res.status(404).json({ error: '未找到信号' });
+        return;
+      }
+
+      const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+      if (rawItems.length === 0) {
+        res.status(400).json({ error: '请至少勾选 1 条待办草案后再执行批量生成' });
+        return;
+      }
+      if (rawItems.length > 30) {
+        res.status(400).json({ error: '单次批量生成最多支持 30 条任务，请分批提交' });
+        return;
+      }
+
+      const users = db.getUsers();
+      const projects = db.getProjects();
+      if (!security.canReadSignal(req.auth!, sig, users, db.getWorkItems(), projects)) {
+        security.denyWithAudit(res, req.auth!, {
+          entityType: 'Signal',
+          entityId: sig.id,
+          action: '越权批量转化跨部门信号被拦截',
+          detail: `${req.auth!.user.name} 尝试将未授权信号 ${sig.id} 批量转化为任务，服务端返回 403。`,
+          message: '数据权限不足：无权批量转化其他部门的信号',
+        });
+        return;
+      }
+
+      const ts = nowTimestamp();
+      const validPriorities: Priority[] = ['P0', 'P1', 'P2', 'P3'];
+      let nextWorkItemSeq = 1015 + db.getWorkItems().length;
+      let nextEvidenceSeq = 300 + db.getEvidence().length + 1;
+
+      const created: WorkItem[] = [];
+      const createdDraftIndices: Array<{ draftIndex: number; workItemId: string; status: WorkItemStatus }> = [];
+      const skipped: Array<{ draftIndex: number; title: string; reason: string }> = [];
+      let formalCount = 0;
+      let pendingCount = 0;
+
+      for (let i = 0; i < rawItems.length; i += 1) {
+        const entry = rawItems[i] as {
+          draftIndex?: number;
+          draft?: Partial<SevenElementsDraft>;
+          allowPendingConfirmation?: boolean;
+        };
+        const draftIndex = typeof entry?.draftIndex === 'number' ? entry.draftIndex : i;
+        const draft = (entry?.draft || {}) as Partial<SevenElementsDraft>;
+        const title = String(draft?.title || '').trim();
+        const allowPendingConfirmation = Boolean(entry?.allowPendingConfirmation);
+
+        if (!title) {
+          skipped.push({ draftIndex, title: `待办 #${draftIndex + 1}`, reason: '任务标题为空' });
+          continue;
+        }
+
+        const projectId = draft?.projectId ? String(draft.projectId).trim() : null;
+        const check = validateSevenElements(
+          {
+            objective: draft?.objective,
+            ownerId: draft?.ownerId,
+            startDate: draft?.startDate,
+            dueDate: draft?.dueDate,
+            priority: draft?.priority,
+            acceptanceCriteria: draft?.acceptanceCriteria,
+            projectId,
+          },
+          { users, projects }
+        );
+
+        // Date conflict or invalid references are always rejected even for pending confirmation
+        if (check.validationErrors.length > 0) {
+          skipped.push({
+            draftIndex,
+            title,
+            reason: check.validationErrors.join('；'),
+          });
+          continue;
+        }
+
+        if (!check.valid && !allowPendingConfirmation) {
+          skipped.push({
+            draftIndex,
+            title,
+            reason: formatSevenElementsError(check, '七要素未齐全'),
+          });
+          continue;
+        }
+
+        const rawOwnerId = String(draft?.ownerId || '').trim();
+        const validOwner = users.find((u) => u.id === rawOwnerId && u.active);
+        const validProject = projectId ? projects.find((p) => p.id === projectId) : undefined;
+        const scopeDeptId = validOwner?.departmentId || validProject?.departmentId || req.auth!.user.departmentId;
+        const scopeCheck = security.canCreateWorkItemInScope(
+          req.auth!,
+          {
+            departmentId: scopeDeptId,
+            ownerId: validOwner?.id || req.auth!.user.id,
+            projectId: validProject ? validProject.id : null,
+          },
+          projects
+        );
+        if (!scopeCheck.allowed) {
+          skipped.push({
+            draftIndex,
+            title,
+            reason: scopeCheck.reason || '数据权限不足：无权在目标部门或项目下创建任务',
+          });
+          continue;
+        }
+
+        const wiId = `WI-${nextWorkItemSeq}`;
+        nextWorkItemSeq += 1;
+        const evId = `EV-${nextEvidenceSeq}`;
+        nextEvidenceSeq += 1;
+
+        const finalStatus: WorkItemStatus = check.valid ? '待开始' : '待确认';
+        const sanitizedPriority = validPriorities.includes(String(draft?.priority || '').trim() as Priority)
+          ? (String(draft?.priority).trim() as Priority)
+          : ('' as Priority);
+        const excerptNote = draft?.sourceExcerpt ? `\n\n会议原文摘录：${String(draft.sourceExcerpt).trim().slice(0, 220)}` : '';
+
+        const workItem: WorkItem = {
+          id: wiId,
+          title,
+          description: check.valid
+            ? `由同一会议/信号 ${sig.id}（${sig.title} · ${sig.sourceExternalId}）经 AI 批量拆解并核验七要素后创建。${excerptNote}`
+            : `由同一会议/信号 ${sig.id}（${sig.title} · ${sig.sourceExternalId}）批量暂存为「待确认」任务（七要素尚未齐全，禁止直接进入正式执行）。${excerptNote}`,
+          sourceSystem: sig.sourceSystem,
+          sourceExternalId: sig.sourceExternalId,
+          sourceSignalId: sig.id,
+          objective: String(draft?.objective || '').trim(),
+          ownerId: validOwner ? validOwner.id : '',
+          assigneeType: draft?.assigneeType === 'agent' ? 'agent' : 'human',
+          assigneeId: String(draft?.assigneeId || (validOwner ? validOwner.id : '')).trim(),
+          departmentId: scopeDeptId,
+          startDate: String(draft?.startDate || '').trim(),
+          dueDate: String(draft?.dueDate || '').trim(),
+          priority: sanitizedPriority,
+          acceptanceCriteria: String(draft?.acceptanceCriteria || '').trim(),
+          projectId: validProject ? validProject.id : null,
+          status: finalStatus,
+          complexity: sanitizedPriority === 'P0' ? '高' : '中',
+          effortPoints: sanitizedPriority === 'P0' ? 8 : 5,
+          businessValueCategory: '客户留存',
+          subtasks: [],
+          comments: [],
+          attachments: [],
+          evidenceIds: [evId],
+          lastUpdatedAt: ts,
+        };
+
+        const evidence: Evidence = {
+          id: evId,
+          type: sig.sourceSystem === '会议纪要' || sig.sourceSystem === '腾讯会议' ? '会议纪要' : '原始信号',
+          title: `会议纪要拆单留档：${sig.title} → ${title}`,
+          summary: draft?.sourceExcerpt ? String(draft.sourceExcerpt).trim().slice(0, 220) : sig.summary,
+          sourceSystem: sig.sourceSystem,
+          sourceExternalId: sig.sourceExternalId,
+          createdAt: ts,
+          createdBy: req.auth!.user.name,
+          relatedWorkItemId: wiId,
+          relatedProjectId: workItem.projectId || undefined,
+        };
+
+        db.upsertWorkItem(workItem);
+        db.upsertEvidence(evidence);
+        created.push(workItem);
+        createdDraftIndices.push({ draftIndex, workItemId: wiId, status: finalStatus });
+        if (check.valid) formalCount += 1;
+        else pendingCount += 1;
+      }
+
+      if (created.length === 0) {
+        res.status(400).json({
+          error:
+            skipped.length > 0
+              ? `未能生成任务：${skipped[0].title}（${skipped[0].reason}）`
+              : '没有可生成的有效待办草案',
+          skipped,
+        });
+        return;
+      }
+
+      const createdIdsLabel = created.map((w) => w.id).join('、');
+      const updatedSignal: Signal = {
+        ...sig,
+        status: formalCount > 0 ? '已转化为任务' : '待人工确认',
+        convertedWorkItemId: created[0].id,
+        processingHistory: [
+          ...sig.processingHistory,
+          {
+            id: `ph-${Date.now()}`,
+            timestamp: ts,
+            actor: req.auth!.user.name,
+            action: `会议纪要批量拆解生成 ${created.length} 条任务`,
+            detail: `共生成正式任务 ${formalCount} 条、待确认暂存 ${pendingCount} 条（任务编号：${createdIdsLabel}），均已关联至同一会议信号 ${sig.id}${
+              skipped.length > 0 ? `；跳过 ${skipped.length} 条未就绪项` : ''
+            }。`,
+          },
+        ],
+      };
+      db.upsertSignal(updatedSignal);
+
+      security.recordAudit({
+        actorType: 'human',
+        actorId: req.auth!.user.id,
+        actorName: req.auth!.user.name,
+        category: '任务创建',
+        entityType: 'Signal',
+        entityId: sig.id,
+        action: `会议纪要批量拆单创建 ${created.length} 条任务`,
+        result: '成功',
+        detail: `${req.auth!.user.name} 将会议/信号 ${sig.id}（「${sig.title}」）批量转化为 ${created.length} 条任务（正式 ${formalCount} 条，待确认 ${pendingCount} 条：${createdIdsLabel}）。`,
+        sourceRef: sig.sourceExternalId,
+      });
+
+      res.status(201).json({
+        created,
+        createdDraftIndices,
+        formalCount,
+        pendingCount,
+        skipped,
+        signal: updatedSignal,
       });
     } catch (err) {
       handleRouteError(err, res);

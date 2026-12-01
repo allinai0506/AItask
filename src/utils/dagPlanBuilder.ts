@@ -188,15 +188,21 @@ export function extractDraftsByLocalRules(
 
   const segments = candidateLines.length > 0 ? candidateLines : [rawContent.trim() || fallbackTitle];
 
-  return segments.slice(0, 6).map((seg, idx) => {
+  return segments.slice(0, 15).map((seg, idx) => {
     const matchedUser = users.find((u) => seg.includes(u.name));
     const matchedProject = projects.find(
       (p) => seg.toUpperCase().includes(p.code.toUpperCase()) || seg.includes(p.id) || seg.includes(p.name)
     );
     const priorityMatch = seg.match(/\b(P[0-3])\b/i);
-    const dateMatches = seg.match(/\b20\d{2}-\d{2}-\d{2}\b/g) || [];
-    const dueDate = (dateMatches.length >= 2 ? dateMatches[1] : dateMatches[0]) ?? '';
-    const startDate = (dateMatches.length >= 2 ? dateMatches[0] : '') ?? '';
+    const explicitStartMatch = seg.match(/(?:开始时间|起始日期|自)\s*[：:为]?\s*(20\d{2}-\d{2}-\d{2})/);
+    const explicitDueMatch = seg.match(/(?:截止时间|截止日期|于|在)\s*[：:为]?\s*(20\d{2}-\d{2}-\d{2})\s*(?:前|截止|完成)?/);
+    const dateMatches = (seg.match(/\b20\d{2}-\d{2}-\d{2}\b/g) || []).slice().sort();
+    const startDate =
+      explicitStartMatch?.[1] || (dateMatches.length >= 2 ? dateMatches[0] : '') || '';
+    const dueDate =
+      explicitDueMatch?.[1] && explicitDueMatch[1] !== startDate
+        ? explicitDueMatch[1]
+        : (dateMatches.length >= 2 ? dateMatches[dateMatches.length - 1] : dateMatches[0]) || '';
 
     const criteriaMatch = seg.match(/(?:交付标准|验收标准)(?:为|就定为|是|：|:)\s*([^，。；;\n]+)/);
     const acceptanceCriteria = criteriaMatch ? criteriaMatch[1].trim() : '';
@@ -227,6 +233,7 @@ export function extractDraftsByLocalRules(
       priority,
       acceptanceCriteria,
       projectId,
+      sourceExcerpt: seg.slice(0, 120),
       missingFields,
     };
   });

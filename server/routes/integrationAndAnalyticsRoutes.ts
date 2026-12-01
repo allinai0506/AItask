@@ -1013,6 +1013,36 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
     }
   });
 
+  router.post('/analytics/solar-weekly-insight', security.requireAuth, async (req, res) => {
+    try {
+      const projects = Array.isArray(req.body?.projects) ? req.body.projects : [];
+      if (projects.length === 0) {
+        res.status(400).json({ error: '请提供至少一个光伏项目的进度与里程碑数据' });
+        return;
+      }
+      const focusedProjectName =
+        typeof req.body?.focusedProjectName === 'string' ? req.body.focusedProjectName.trim() : undefined;
+      const report = await analytics.generateSolarWeeklyInsightWithLLM(req.auth!, {
+        focusedProjectName,
+        projects,
+      });
+      security.recordAudit({
+        actorType: 'human',
+        actorId: req.auth!.user.id,
+        actorName: req.auth!.user.name,
+        category: 'Agent执行',
+        entityType: 'Project',
+        entityId: 'solar-pv-portfolio-weekly-insight',
+        action: '生成光伏在建项目本周 AI 进度洞察与客户摘要',
+        result: '成功',
+        detail: `${req.auth!.user.name} 调用 ${report.llmModel} 分析 ${report.analyzedProjectCount} 个在建光伏项目（识别 ${report.laggingMilestoneCount} 处滞后节点），生成面向客户的周度沟通摘要。`,
+      });
+      res.json(report);
+    } catch (err) {
+      handleRouteError(err, res);
+    }
+  });
+
   // Audit log query, integrity verification, and append-only mutation guards are mounted canonically in server/app.ts.
 
   // ---- Discoveries (Real-DB Grounded Analysis + Mandatory Human Approval + Strict 7-Element Gate) ----
