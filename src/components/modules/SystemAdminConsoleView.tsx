@@ -1,23 +1,32 @@
 import {
   Activity,
+  ArrowRight,
   Bot,
   Building2,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Compass,
+  Database,
   Edit3,
-  Layers,
+  ExternalLink,
+  FileText,
   Lock,
   Play,
   Plug,
   Plus,
   RefreshCw,
   Save,
+  Search,
+  ShieldAlert,
   ShieldCheck,
-  SlidersHorizontal,
+  Sparkles,
   Trash2,
   Wrench,
   X,
 } from 'lucide-react';
-import { FormEvent, Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import { FormEvent, Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { ApiRequestError, apiRequest } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
 import {
@@ -46,7 +55,14 @@ const LazyAgentsView = lazy(() =>
   import('./AgentsView').then((m) => ({ default: m.AgentsView }))
 );
 
-type AdminConsoleTab = 'overview' | 'skills' | 'governance' | 'integrations' | 'organization';
+type AdminSection =
+  | 'setup'
+  | 'skills'
+  | 'governance'
+  | 'agents'
+  | 'action_templates'
+  | 'channels'
+  | 'organization';
 
 const KNOWLEDGE_BUCKETS: KnowledgeBucket[] = [
   '制度与红线',
@@ -76,33 +92,51 @@ const SKILL_CATEGORIES: EnterpriseCustomSkill['category'][] = [
 
 const EXECUTION_MODE_OPTIONS: Array<{
   value: CustomSkillExecutionMode;
+  shortLabel: string;
   label: string;
   desc: string;
+  tag: string;
+  icon: typeof Search;
 }> = [
   {
     value: 'knowledge_evidence_check',
-    label: '知识与档案联合核验（确定性检索）',
-    desc: '按绑定知识桶、业务档案与启用红线规则执行零幻觉证据检索与关联核对，无需大模型即可运行。',
+    shortLabel: '查知识与档案',
+    label: '查企业知识与档案（无需大模型）',
+    desc: '按绑定知识库、业务档案与红线规则做精准核对，零幻觉，不消耗大模型额度。',
+    tag: '最常用',
+    icon: Search,
   },
   {
     value: 'llm_grounded_analysis',
-    label: '挂载知识的大模型专项研判',
-    desc: '先拉取绑定档案、现行制度、审查规则与台账作为依据，再按管理员指令调用大模型深度研判（无密钥严格 503 Fail-Closed）。',
+    shortLabel: 'AI 结合知识研判',
+    label: 'AI 结合企业知识深度研判',
+    desc: '先拉取现行制度、档案与台账作为依据，再由大模型按您的要求做分析总结。',
+    tag: '需配置大模型',
+    icon: Sparkles,
   },
   {
     value: 'template_drafting',
-    label: '标准模板零幻觉文书起草',
-    desc: '调用指定现行文书模板与企业真实家底档案直填生成文书底稿并入库。',
+    shortLabel: '套模板起草文书',
+    label: '套公司标准模板起草文书',
+    desc: '读取企业现行模板和真实家底信息直填生成文书底稿并归档。',
+    tag: '合规零幻觉',
+    icon: FileText,
   },
   {
     value: 'connector_action_query',
-    label: '外部连接器实时取数与核验（零代码接 ERP/OA）',
-    desc: '直接调用已绑定的外部连接器只读查询模板获取实时单据/余额/审批状态，并关联知识库规则核验（无凭据严格 Fail-Closed，绝不伪造数据）。',
+    shortLabel: 'ERP/OA 实时查数',
+    label: '调 ERP / OA 实时查数并核验',
+    desc: '直接调用已配置的外部查询接口读取实时余额、审批状态或单据并对照规则核查。',
+    tag: '跨系统联动',
+    icon: Database,
   },
   {
     value: 'proposed_action_guard',
-    label: '高风险受控动作提案（强制人工审批）',
-    desc: '生成待人工审批的整改任务或外部预警提案，强制经过人工审批与七要素门禁。',
+    shortLabel: '发起高风险审批',
+    label: '发起高风险审批提案（强制人审）',
+    desc: '生成待人工审批的整改任务或冻结/预警提案，必须经人工确认与七要素校验。',
+    tag: '强管控',
+    icon: ShieldAlert,
   },
 ];
 
@@ -140,7 +174,9 @@ const EMPTY_SKILL_FORM: SkillFormState = {
   riskLevel: 'standard',
   requiresHumanApproval: false,
   enabled: true,
-  inputFields: [{ key: 'query', label: '核查关键词或业务对象', required: true, placeholder: '输入项目/客户/单据或条款摘要' }],
+  inputFields: [
+    { key: 'query', label: '要核查的对象或关键词', required: true, placeholder: '输入项目名、客户名、单据号或条款摘要' },
+  ],
   boundBuckets: ['制度与红线', '公司家底与业绩'],
   boundRuleScenarios: [],
   boundProfileKinds: [],
@@ -154,13 +190,18 @@ const EMPTY_SKILL_FORM: SkillFormState = {
   version: 'v1.0',
 };
 
-const STARTER_PRESETS: Array<{ label: string; state: Partial<SkillFormState> }> = [
+const QUICK_SKILL_TEMPLATES: Array<{
+  id: string;
+  title: string;
+  modeTag: string;
+  summary: string;
+  state: Partial<SkillFormState>;
+}> = [
   {
-    label: '空白自定义技能',
-    state: EMPTY_SKILL_FORM,
-  },
-  {
-    label: '样例：招标评分项与资质核验',
+    id: 'bid_score',
+    title: '招标评分与资质核验',
+    modeTag: '查知识与档案',
+    summary: '核对公司家底证照与历史业绩原件，自动标出废标缺项风险。',
     state: {
       slug: 'bid_score_evidence_verify',
       displayName: '招标评分项与资质原件核验',
@@ -182,7 +223,10 @@ const STARTER_PRESETS: Array<{ label: string; state: Partial<SkillFormState> }> 
     },
   },
   {
-    label: '样例：供应商交付与来料异常排查',
+    id: 'supplier_risk',
+    title: '供应商履约异常排查',
+    modeTag: '查知识与档案 · 联台账',
+    summary: '结合供应商历史踩坑记录、采购红线与在途延期任务评估履约风险。',
     state: {
       slug: 'supplier_delivery_risk_check',
       displayName: '供应商交付与履约异常排查',
@@ -203,7 +247,10 @@ const STARTER_PRESETS: Array<{ label: string; state: Partial<SkillFormState> }> 
     },
   },
   {
-    label: '样例：高风险财务付款前复核提案',
+    id: 'payment_guard',
+    title: '大额付款前合规复核',
+    modeTag: '高风险审批提案',
+    summary: '核查付款比例与质保金红线，自动生成强制人工审批提案。',
     state: {
       slug: 'payment_precheck_approval_guard',
       displayName: '大额付款前合规复核与审批提案',
@@ -224,11 +271,78 @@ const STARTER_PRESETS: Array<{ label: string; state: Partial<SkillFormState> }> 
       outputRequirements: '明确审批动作标题、红线冲突依据与人工复核要点。',
     },
   },
+  {
+    id: 'blank',
+    title: '从空白自定义技能',
+    modeTag: '自由搭配',
+    summary: '按贵司独特业务场景，3 步选定运行方式、数据来源和执行要求。',
+    state: EMPTY_SKILL_FORM,
+  },
 ];
 
-function executionModeLabel(mode?: CustomSkillExecutionMode): string {
+interface GovernancePreset {
+  id: string;
+  name: string;
+  tag: string;
+  desc: string;
+  values: {
+    maxAutonomousRounds: number;
+    maxSkillsPerMission: number;
+    approvalAmountThresholdWan: number;
+    requireHumanApprovalForHighRisk: boolean;
+    requireHumanApprovalForExternalWrite: boolean;
+    enforceStrictEvidenceGrounding: boolean;
+  };
+}
+
+const GOVERNANCE_PRESETS: GovernancePreset[] = [
+  {
+    id: 'balanced',
+    name: '稳健合规（推荐）',
+    tag: '多数企业适用',
+    desc: '兼顾效率与风控：最多 4 轮深挖，≥ 50 万元及外部写入强制人工把关。',
+    values: {
+      maxAutonomousRounds: 4,
+      maxSkillsPerMission: 6,
+      approvalAmountThresholdWan: 50,
+      requireHumanApprovalForHighRisk: true,
+      requireHumanApprovalForExternalWrite: true,
+      enforceStrictEvidenceGrounding: true,
+    },
+  },
+  {
+    id: 'strict',
+    name: '严格风控',
+    tag: '财务 / 法务 / 招投标优先',
+    desc: '最小自主探索范围：最多 3 轮深挖，≥ 10 万元即触发人工复核，严格溯源。',
+    values: {
+      maxAutonomousRounds: 3,
+      maxSkillsPerMission: 4,
+      approvalAmountThresholdWan: 10,
+      requireHumanApprovalForHighRisk: true,
+      requireHumanApprovalForExternalWrite: true,
+      enforceStrictEvidenceGrounding: true,
+    },
+  },
+  {
+    id: 'agile',
+    name: '高效协同',
+    tag: '内部高频排查提效',
+    desc: '允许智能体多轮深挖（最多 6 轮、8 技能），仅 ≥ 100 万元与外部写入需人审。',
+    values: {
+      maxAutonomousRounds: 6,
+      maxSkillsPerMission: 8,
+      approvalAmountThresholdWan: 100,
+      requireHumanApprovalForHighRisk: true,
+      requireHumanApprovalForExternalWrite: true,
+      enforceStrictEvidenceGrounding: true,
+    },
+  },
+];
+
+function executionModeShortLabel(mode?: CustomSkillExecutionMode): string {
   const found = EXECUTION_MODE_OPTIONS.find((m) => m.value === mode);
-  return found ? found.label : '系统内置执行器';
+  return found ? found.shortLabel : '平台内置能力';
 }
 
 interface SandboxTestResult {
@@ -241,6 +355,46 @@ interface SandboxTestResult {
   data: Record<string, unknown>;
 }
 
+interface PolicyDraftState {
+  maxAutonomousRounds: number;
+  maxSkillsPerMission: number;
+  approvalAmountThresholdWan: number;
+  requireHumanApprovalForHighRisk: boolean;
+  requireHumanApprovalForExternalWrite: boolean;
+  enforceStrictEvidenceGrounding: boolean;
+  disabledSkillNames: string[];
+  roleSkillAllowlist: Record<string, string[]>;
+  governanceNotes: string;
+}
+
+function arePolicyDraftsEqual(policy: AgentGovernancePolicy | null, draft: PolicyDraftState | null): boolean {
+  if (!policy || !draft) return true;
+  if (
+    policy.maxAutonomousRounds !== draft.maxAutonomousRounds ||
+    policy.maxSkillsPerMission !== draft.maxSkillsPerMission ||
+    policy.approvalAmountThresholdWan !== draft.approvalAmountThresholdWan ||
+    policy.requireHumanApprovalForHighRisk !== draft.requireHumanApprovalForHighRisk ||
+    policy.requireHumanApprovalForExternalWrite !== draft.requireHumanApprovalForExternalWrite ||
+    policy.enforceStrictEvidenceGrounding !== draft.enforceStrictEvidenceGrounding ||
+    policy.governanceNotes !== draft.governanceNotes
+  ) {
+    return false;
+  }
+  const aDisabled = [...policy.disabledSkillNames].sort().join(',');
+  const bDisabled = [...draft.disabledSkillNames].sort().join(',');
+  if (aDisabled !== bDisabled) return false;
+
+  const aKeys = Object.keys(policy.roleSkillAllowlist).sort();
+  const bKeys = Object.keys(draft.roleSkillAllowlist).sort();
+  if (aKeys.join(',') !== bKeys.join(',')) return false;
+  for (const k of aKeys) {
+    const aVal = [...(policy.roleSkillAllowlist[k] || [])].sort().join(',');
+    const bVal = [...(draft.roleSkillAllowlist[k] || [])].sort().join(',');
+    if (aVal !== bVal) return false;
+  }
+  return true;
+}
+
 export function SystemAdminConsoleView() {
   const navigate = useAppStore((s) => s.navigate);
   const currentPermissions = useAppStore((s) => s.permissions);
@@ -250,10 +404,7 @@ export function SystemAdminConsoleView() {
 
   const canManage = currentPermissions.includes('org:manage');
 
-  const [activeTab, setActiveTab] = useState<AdminConsoleTab>('overview');
-  const [governanceSubView, setGovernanceSubView] = useState<'policy' | 'runtime_agents'>('policy');
-  const [integrationsSubView, setIntegrationsSubView] = useState<'action_templates' | 'channels'>('action_templates');
-
+  const [activeSection, setActiveSection] = useState<AdminSection>('setup');
   const [loading, setLoading] = useState(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -265,27 +416,26 @@ export function SystemAdminConsoleView() {
   const [policy, setPolicy] = useState<AgentGovernancePolicy | null>(null);
   const [templates, setTemplates] = useState<KnowledgeDocTemplate[]>([]);
 
-  // Skill Studio editor modal state
+  // Skills filter & search
+  const [skillFilter, setSkillFilter] = useState<'all' | 'custom' | 'builtin'>('all');
+  const [skillQuery, setSkillQuery] = useState('');
+  const [confirmDeleteSkillId, setConfirmDeleteSkillId] = useState<string | null>(null);
+
+  // 3-Step Guided Skill Wizard state
   const [editorOpen, setEditorOpen] = useState(false);
+  const [skillWizardStep, setSkillWizardStep] = useState<1 | 2 | 3>(1);
+  const [showSkillAdvanced, setShowSkillAdvanced] = useState(false);
+  const [showOptionalConnectors, setShowOptionalConnectors] = useState(false);
   const [skillForm, setSkillForm] = useState<SkillFormState>(EMPTY_SKILL_FORM);
 
   // Sandbox dry-run drawer state
   const [sandboxSkill, setSandboxSkill] = useState<EnterpriseSkillInfo | null>(null);
   const [sandboxInputs, setSandboxInputs] = useState<Record<string, string>>({});
   const [sandboxResult, setSandboxResult] = useState<SandboxTestResult | null>(null);
+  const [showSandboxRawJson, setShowSandboxRawJson] = useState(false);
 
   // Governance policy editable draft
-  const [policyDraft, setPolicyDraft] = useState<{
-    maxAutonomousRounds: number;
-    maxSkillsPerMission: number;
-    approvalAmountThresholdWan: number;
-    requireHumanApprovalForHighRisk: boolean;
-    requireHumanApprovalForExternalWrite: boolean;
-    enforceStrictEvidenceGrounding: boolean;
-    disabledSkillNames: string[];
-    roleSkillAllowlist: Record<string, string[]>;
-    governanceNotes: string;
-  } | null>(null);
+  const [policyDraft, setPolicyDraft] = useState<PolicyDraftState | null>(null);
 
   const showSuccess = (text: string) => setNotice({ type: 'success', text });
   const showError = (err: unknown) => {
@@ -297,6 +447,20 @@ export function SystemAdminConsoleView() {
           : '操作失败，请稍后重试';
     setNotice({ type: 'error', text: msg });
   };
+
+  const buildDraftFromPolicy = (gov: AgentGovernancePolicy): PolicyDraftState => ({
+    maxAutonomousRounds: gov.maxAutonomousRounds,
+    maxSkillsPerMission: gov.maxSkillsPerMission,
+    approvalAmountThresholdWan: gov.approvalAmountThresholdWan,
+    requireHumanApprovalForHighRisk: gov.requireHumanApprovalForHighRisk,
+    requireHumanApprovalForExternalWrite: gov.requireHumanApprovalForExternalWrite,
+    enforceStrictEvidenceGrounding: gov.enforceStrictEvidenceGrounding,
+    disabledSkillNames: [...gov.disabledSkillNames],
+    roleSkillAllowlist: Object.fromEntries(
+      Object.entries(gov.roleSkillAllowlist).map(([k, v]) => [k, [...v]])
+    ),
+    governanceNotes: gov.governanceNotes,
+  });
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -310,9 +474,9 @@ export function SystemAdminConsoleView() {
         apiRequest<{ templates: KnowledgeDocTemplate[] }>('/knowledge/templates').catch(() => ({
           templates: [],
         })),
-        apiRequest<{ items: ConnectorActionTemplate[] }>('/admin/platform/action-templates').catch(() => ({
-          items: [],
-        })),
+        apiRequest<{ items: ConnectorActionTemplate[] }>('/admin/platform/action-templates').catch(
+          () => ({ items: [] })
+        ),
       ]);
       setOverview(ov);
       setCatalog(skillResp.catalog || []);
@@ -320,17 +484,7 @@ export function SystemAdminConsoleView() {
       setActionTemplates(actionResp.items || []);
       setPolicy(gov);
       setTemplates(tplResp.templates || []);
-      setPolicyDraft({
-        maxAutonomousRounds: gov.maxAutonomousRounds,
-        maxSkillsPerMission: gov.maxSkillsPerMission,
-        approvalAmountThresholdWan: gov.approvalAmountThresholdWan,
-        requireHumanApprovalForHighRisk: gov.requireHumanApprovalForHighRisk,
-        requireHumanApprovalForExternalWrite: gov.requireHumanApprovalForExternalWrite,
-        enforceStrictEvidenceGrounding: gov.enforceStrictEvidenceGrounding,
-        disabledSkillNames: [...gov.disabledSkillNames],
-        roleSkillAllowlist: { ...gov.roleSkillAllowlist },
-        governanceNotes: gov.governanceNotes,
-      });
+      setPolicyDraft(buildDraftFromPolicy(gov));
     } catch (err) {
       showError(err);
     } finally {
@@ -342,16 +496,32 @@ export function SystemAdminConsoleView() {
     void loadAll();
   }, [loadAll]);
 
-  const openCreateSkillModal = () => {
-    setSkillForm({
+  const isPolicyDirty = useMemo(
+    () => !arePolicyDraftsEqual(policy, policyDraft),
+    [policy, policyDraft]
+  );
+
+  // Skill wizard openers
+  const openCreateSkillWizard = (preset?: Partial<SkillFormState>) => {
+    const base: SkillFormState = {
       ...EMPTY_SKILL_FORM,
-      inputFields: [...EMPTY_SKILL_FORM.inputFields],
-      boundBuckets: [...EMPTY_SKILL_FORM.boundBuckets],
-    });
+      ...(preset || {}),
+      id: null,
+      inputFields: (preset?.inputFields || EMPTY_SKILL_FORM.inputFields).map((f) => ({ ...f })),
+      boundBuckets: [...(preset?.boundBuckets || EMPTY_SKILL_FORM.boundBuckets)],
+      boundRuleScenarios: [...(preset?.boundRuleScenarios || [])],
+      boundProfileKinds: [...(preset?.boundProfileKinds || [])],
+      boundActionTemplateIds: [...(preset?.boundActionTemplateIds || [])],
+      allowedRoleCodes: [...(preset?.allowedRoleCodes || [])],
+    };
+    setSkillForm(base);
+    setSkillWizardStep(1);
+    setShowSkillAdvanced(false);
+    setShowOptionalConnectors(base.boundActionTemplateIds.length > 0);
     setEditorOpen(true);
   };
 
-  const openEditSkillModal = (skill: EnterpriseCustomSkill) => {
+  const openEditSkillWizard = (skill: EnterpriseCustomSkill) => {
     setSkillForm({
       id: skill.id,
       slug: skill.slug,
@@ -378,29 +548,27 @@ export function SystemAdminConsoleView() {
       departmentId: skill.departmentId || '',
       version: skill.version,
     });
+    setSkillWizardStep(1);
+    setShowSkillAdvanced(false);
+    setShowOptionalConnectors((skill.boundActionTemplateIds || []).length > 0);
     setEditorOpen(true);
-  };
-
-  const applyStarterPreset = (preset: Partial<SkillFormState>) => {
-    setSkillForm((prev) => ({
-      ...EMPTY_SKILL_FORM,
-      ...preset,
-      id: prev.id,
-      inputFields: preset.inputFields ? preset.inputFields.map((f) => ({ ...f })) : EMPTY_SKILL_FORM.inputFields,
-      boundBuckets: preset.boundBuckets ? [...preset.boundBuckets] : [],
-      boundRuleScenarios: preset.boundRuleScenarios ? [...preset.boundRuleScenarios] : [],
-      boundProfileKinds: preset.boundProfileKinds ? [...preset.boundProfileKinds] : [],
-      boundActionTemplateIds: preset.boundActionTemplateIds ? [...preset.boundActionTemplateIds] : [],
-      allowedRoleCodes: preset.allowedRoleCodes ? [...preset.allowedRoleCodes] : [],
-    }));
   };
 
   const toggleArrayValue = <T,>(arr: T[], value: T): T[] =>
     arr.includes(value) ? arr.filter((v) => v !== value) : [...arr, value];
 
+  const canProceedSkillStep1 = Boolean(
+    skillForm.displayName.trim() && skillForm.description.trim()
+  );
+
   const handleSaveSkill = async (e: FormEvent) => {
     e.preventDefault();
     if (!canManage) return;
+    if (skillWizardStep < 3) {
+      if (skillWizardStep === 1 && !canProceedSkillStep1) return;
+      setSkillWizardStep((prev) => (prev === 1 ? 2 : 3));
+      return;
+    }
     setBusyKey('save-skill');
     setNotice(null);
     try {
@@ -428,17 +596,17 @@ export function SystemAdminConsoleView() {
       };
 
       if (skillForm.id) {
-        const updated = await apiRequest<EnterpriseCustomSkill>(`/admin/platform/skills/${skillForm.id}`, {
-          method: 'PATCH',
-          body: payload,
-        });
-        showSuccess(`已更新自定义技能「${updated.displayName}」，目标自主智能体将实时按新配置调用`);
+        const updated = await apiRequest<EnterpriseCustomSkill>(
+          `/admin/platform/skills/${skillForm.id}`,
+          { method: 'PATCH', body: payload }
+        );
+        showSuccess(`已更新技能「${updated.displayName}」，目标自主智能体将实时按新配置运行`);
       } else {
         const created = await apiRequest<EnterpriseCustomSkill>('/admin/platform/skills', {
           method: 'POST',
           body: payload,
         });
-        showSuccess(`已创建自定义技能「${created.displayName}」，目标自主智能体已自动发现并纳入技能池`);
+        showSuccess(`已上线技能「${created.displayName}」，目标自主智能体已自动纳入技能池`);
       }
       setEditorOpen(false);
       await loadAll();
@@ -459,7 +627,7 @@ export function SystemAdminConsoleView() {
         body: { enabled: !skill.enabled },
       });
       await loadAll();
-      showSuccess(`已${skill.enabled ? '停用' : '启用'}自定义技能「${skill.displayName}」`);
+      showSuccess(`已${skill.enabled ? '停用' : '启用'}技能「${skill.displayName}」`);
     } catch (err) {
       showError(err);
     } finally {
@@ -467,7 +635,11 @@ export function SystemAdminConsoleView() {
     }
   };
 
-  const handleToggleBuiltinSkillDisabled = async (skillName: string, displayName: string, currentlyEnabled: boolean) => {
+  const handleToggleBuiltinSkillDisabled = async (
+    skillName: string,
+    displayName: string,
+    currentlyEnabled: boolean
+  ) => {
     if (!canManage || !policyDraft) return;
     setBusyKey(`builtin-${skillName}`);
     setNotice(null);
@@ -480,7 +652,7 @@ export function SystemAdminConsoleView() {
         body: { disabledSkillNames: nextDisabled },
       });
       await loadAll();
-      showSuccess(`已在全局治理策略中${currentlyEnabled ? '停用' : '恢复启用'}系统技能「${displayName}」`);
+      showSuccess(`已${currentlyEnabled ? '停用' : '恢复启用'}平台技能「${displayName}」`);
     } catch (err) {
       showError(err);
     } finally {
@@ -494,8 +666,9 @@ export function SystemAdminConsoleView() {
     setNotice(null);
     try {
       await apiRequest(`/admin/platform/skills/${skill.id}`, { method: 'DELETE' });
+      setConfirmDeleteSkillId(null);
       await loadAll();
-      showSuccess(`已删除自定义技能「${skill.displayName}」`);
+      showSuccess(`已删除技能「${skill.displayName}」`);
     } catch (err) {
       showError(err);
     } finally {
@@ -506,6 +679,7 @@ export function SystemAdminConsoleView() {
   const openSandboxDrawer = (skill: EnterpriseSkillInfo) => {
     setSandboxSkill(skill);
     setSandboxResult(null);
+    setShowSandboxRawJson(false);
     const initial: Record<string, string> = {};
     if (skill.inputFields && skill.inputFields.length > 0) {
       for (const f of skill.inputFields) {
@@ -545,8 +719,8 @@ export function SystemAdminConsoleView() {
     }
   };
 
-  const handleSaveGovernancePolicy = async (e: FormEvent) => {
-    e.preventDefault();
+  const handleSaveGovernancePolicy = async (e?: FormEvent) => {
+    if (e) e.preventDefault();
     if (!canManage || !policyDraft) return;
     setBusyKey('save-policy');
     setNotice(null);
@@ -557,7 +731,7 @@ export function SystemAdminConsoleView() {
       });
       setPolicy(updated);
       await loadAll();
-      showSuccess('已保存智能体治理与审批策略，新的轮次上限、审批红线与角色技能白名单已实时生效');
+      showSuccess('已保存安全护栏与审批策略，新规则已实时生效');
     } catch (err) {
       showError(err);
     } finally {
@@ -565,12 +739,20 @@ export function SystemAdminConsoleView() {
     }
   };
 
+  const applyGovernancePreset = (preset: GovernancePreset) => {
+    if (!policyDraft || !canManage) return;
+    setPolicyDraft({
+      ...policyDraft,
+      ...preset.values,
+    });
+    showSuccess(`已套用「${preset.name}」参数，请点击底部「保存并立即生效」正式启用`);
+  };
+
   const toggleRoleSkillPermission = (roleCode: string, skillName: string) => {
     if (!policyDraft) return;
     const allSkillNames = catalog.map((s) => s.name);
     const current = policyDraft.roleSkillAllowlist[roleCode];
-    // If no allowlist is configured for this role yet, all skills were allowed by default
-    const baseSet = new Set<string>(current && current.length > 0 ? current : allSkillNames);
+    const baseSet = new Set<string>(current !== undefined ? current : allSkillNames);
     if (baseSet.has(skillName)) {
       baseSet.delete(skillName);
     } else {
@@ -589,933 +771,1161 @@ export function SystemAdminConsoleView() {
     });
   };
 
-  const builtinSkills = catalog.filter((s) => s.source === 'builtin');
+  const setRoleSkillsBatch = (roleCode: string, mode: 'all' | 'safe_only' | 'none') => {
+    if (!policyDraft) return;
+    const nextMap = { ...policyDraft.roleSkillAllowlist };
+    if (mode === 'all') {
+      delete nextMap[roleCode];
+    } else if (mode === 'safe_only') {
+      nextMap[roleCode] = catalog.filter((s) => s.riskLevel !== 'high').map((s) => s.name);
+    } else {
+      nextMap[roleCode] = [];
+    }
+    setPolicyDraft({
+      ...policyDraft,
+      roleSkillAllowlist: nextMap,
+    });
+  };
 
-  const TABS: Array<{ id: AdminConsoleTab; label: string; icon: typeof Layers }> = [
-    { id: 'overview', label: '配置总览与就绪度', icon: Layers },
-    { id: 'skills', label: '业务技能工厂', icon: Wrench },
-    { id: 'governance', label: '智能体治理与审批策略', icon: ShieldCheck },
-    { id: 'integrations', label: '连接器与流程', icon: Plug },
-    { id: 'organization', label: '组织权限与审计', icon: Building2 },
+  // Unified skill rows for easy scanning & filtering
+  const customSkillMap = useMemo(
+    () => new Map(customSkills.map((s) => [s.id, s])),
+    [customSkills]
+  );
+
+  const unifiedSkills = useMemo(() => {
+    const q = skillQuery.trim().toLowerCase();
+    return catalog.filter((item) => {
+      const isCustom = item.source === 'custom';
+      if (skillFilter === 'custom' && !isCustom) return false;
+      if (skillFilter === 'builtin' && isCustom) return false;
+      if (!q) return true;
+      return `${item.displayName} ${item.description} ${item.category}`.toLowerCase().includes(q);
+    });
+  }, [catalog, skillFilter, skillQuery]);
+
+  const builtinCount = useMemo(() => catalog.filter((s) => s.source !== 'custom').length, [catalog]);
+  const enabledTotalSkills = useMemo(() => {
+    const disabledSet = new Set(policy?.disabledSkillNames || []);
+    return catalog.filter((s) => {
+      if (s.source === 'custom') return s.enabled !== false;
+      return !disabledSet.has(s.name);
+    }).length;
+  }, [catalog, policy]);
+
+  // 5-Step Guided Setup Roadmap derived cleanly from real overview data
+  const setupSteps = useMemo(() => {
+    const checklistMap = new Map((overview?.onboardingChecklist || []).map((c) => [c.targetTab, c]));
+    const orgStatus = checklistMap.get('organization')?.status || '已就绪';
+    const knowledgeStatus = checklistMap.get('knowledge')?.status || '部分配置';
+    const connectorStatus = checklistMap.get('integrations')?.status || '待配置';
+    const skillStatus =
+      (overview?.skills.customEnabledCount || 0) > 0
+        ? '已就绪'
+        : checklistMap.get('skills')?.status || '部分配置';
+    const govStatus = checklistMap.get('governance')?.status || '已就绪';
+
+    return [
+      {
+        step: 1,
+        title: '确认组织架构与岗位角色',
+        why: '明确各部门成员和岗位权限，确保 AI 只在授权范围内读取与操作数据。',
+        status: orgStatus,
+        metric: overview
+          ? `${overview.organization.departmentCount} 个部门 · ${overview.organization.activeUserCount} 名成员 · ${overview.organization.roleCount} 个角色`
+          : '加载中...',
+        primaryAction: { label: '管理部门与角色', onClick: () => setActiveSection('organization') },
+      },
+      {
+        step: 2,
+        title: '导入企业制度、档案与审查红线',
+        why: '让 AI 审合同、核资质、写文书时只认公司现行有效文件，自动避开历史踩坑点。',
+        status: knowledgeStatus,
+        metric: overview
+          ? `${overview.knowledge.activeDocumentCount} 份现行制度 · ${overview.knowledge.profileCount} 份业务档案 · ${overview.knowledge.activeRuleCount} 条审查红线`
+          : '加载中...',
+        primaryAction: { label: '去维护知识库', onClick: () => navigate('knowledge') },
+      },
+      {
+        step: 3,
+        title: '接通 ERP / OA 通道与外部取数接口',
+        why: '配置外部系统的网关地址和取数模板，让 AI 能实时查余额、查合同审批进度。',
+        status: connectorStatus,
+        metric: overview
+          ? `已实连 ${overview.connectors.liveConfiguredCount}/${overview.connectors.totalCount} 个系统 · ${overview.connectors.actionTemplateTotalCount} 个取数模板`
+          : '加载中...',
+        primaryAction: { label: '配置取数模板', onClick: () => setActiveSection('action_templates') },
+        secondaryAction: { label: '管理连接器通道', onClick: () => setActiveSection('channels') },
+      },
+      {
+        step: 4,
+        title: '装配企业专属业务技能',
+        why: '把贵司高频的资质核验、供应商排查、付款复核打包成标准技能，一键开放给智能体。',
+        status: skillStatus,
+        metric: overview
+          ? `平台内置 ${overview.skills.builtinCount} 项 · 企业自建启用 ${overview.skills.customEnabledCount} 项`
+          : '加载中...',
+        primaryAction: {
+          label: '直接新建技能',
+          onClick: () => {
+            setActiveSection('skills');
+            if (canManage) openCreateSkillWizard();
+          },
+        },
+        secondaryAction: { label: '管理全部技能', onClick: () => setActiveSection('skills') },
+      },
+      {
+        step: 5,
+        title: '设定 AI 安全护栏与审批红线',
+        why: '规定大额审批金额门槛、高风险人工把关，以及不同岗位分别可以调用哪些技能。',
+        status: govStatus,
+        metric: overview
+          ? `审批门槛 ≥ ${overview.governance.approvalAmountThresholdWan} 万元 · 最多 ${overview.governance.maxAutonomousRounds} 轮自主深挖`
+          : '加载中...',
+        primaryAction: { label: '设置安全护栏', onClick: () => setActiveSection('governance') },
+      },
+    ];
+  }, [overview, canManage, navigate]);
+
+  const readyStepCount = setupSteps.filter((s) => s.status === '已就绪').length;
+  const nextStepIndex = setupSteps.findIndex((s) => s.status !== '已就绪');
+
+  // Navigation structure for the flat left rail
+  const navGroups: Array<{
+    groupLabel: string;
+    items: Array<{
+      id: AdminSection;
+      label: string;
+      icon: typeof Compass;
+      meta?: string;
+      metaTone?: 'default' | 'amber' | 'emerald';
+    }>;
+  }> = [
+    {
+      groupLabel: '开始上手',
+      items: [
+        {
+          id: 'setup',
+          label: '快速配置向导',
+          icon: Compass,
+          meta: `${readyStepCount}/5`,
+          metaTone: readyStepCount === 5 ? 'emerald' : 'default',
+        },
+      ],
+    },
+    {
+      groupLabel: 'AI 能力与安全',
+      items: [
+        {
+          id: 'skills',
+          label: '业务技能配置',
+          icon: Wrench,
+          meta: `${enabledTotalSkills} 启用`,
+        },
+        {
+          id: 'governance',
+          label: '安全护栏与审批',
+          icon: ShieldCheck,
+          meta: isPolicyDirty
+            ? '未保存'
+            : policy
+              ? `≥${policy.approvalAmountThresholdWan}万`
+              : undefined,
+          metaTone: isPolicyDirty ? 'amber' : 'default',
+        },
+        {
+          id: 'agents',
+          label: '智能体调度与规则',
+          icon: Bot,
+        },
+      ],
+    },
+    {
+      groupLabel: '外部系统接入',
+      items: [
+        {
+          id: 'action_templates',
+          label: '外部取数与动作',
+          icon: Database,
+          meta: actionTemplates.length > 0 ? `${actionTemplates.length}` : undefined,
+        },
+        {
+          id: 'channels',
+          label: '连接器与同步流程',
+          icon: Plug,
+          meta: overview
+            ? `${overview.connectors.liveConfiguredCount}/${overview.connectors.totalCount}`
+            : undefined,
+        },
+      ],
+    },
+    {
+      groupLabel: '组织与合规',
+      items: [
+        {
+          id: 'organization',
+          label: '部门、角色与审计',
+          icon: Building2,
+        },
+      ],
+    },
   ];
 
+  // Helper to check active governance preset match
+  const matchedPresetId = useMemo(() => {
+    if (!policyDraft) return null;
+    const found = GOVERNANCE_PRESETS.find(
+      (p) =>
+        p.values.maxAutonomousRounds === policyDraft.maxAutonomousRounds &&
+        p.values.maxSkillsPerMission === policyDraft.maxSkillsPerMission &&
+        p.values.approvalAmountThresholdWan === policyDraft.approvalAmountThresholdWan &&
+        p.values.requireHumanApprovalForHighRisk === policyDraft.requireHumanApprovalForHighRisk &&
+        p.values.requireHumanApprovalForExternalWrite ===
+          policyDraft.requireHumanApprovalForExternalWrite &&
+        p.values.enforceStrictEvidenceGrounding === policyDraft.enforceStrictEvidenceGrounding
+    );
+    return found?.id || null;
+  }, [policyDraft]);
+
   return (
-    <div className="space-y-5">
-      {/* Header & Unified Tab Bar */}
-      <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-1 min-w-0">
-            <h2 className="text-base font-semibold text-slate-900">
-              企业 AI 中枢 · 统一系统管理与配置中心
-            </h2>
-            <p className="text-[13px] text-slate-600">
-              企业专属能力不硬编码：在此按需配置自定义业务技能、审批红线、角色授权边界、外部连接器与组织权限，配置保存后实时生效。
-            </p>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
+    <div className="space-y-4">
+      {/* Global Feedback Banner */}
+      {notice && (
+        <div
+          role={notice.type === 'error' ? 'alert' : 'status'}
+          className={`flex items-center justify-between gap-3 px-4 py-3 rounded-lg border text-[13px] ${
+            notice.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-red-50 border-red-200 text-red-900'
+          }`}
+        >
+          <span>{notice.text}</span>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            aria-label="关闭提示"
+            className="p-1 rounded hover:bg-black/5 shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {!canManage && (
+        <div className="flex items-center gap-2.5 px-4 py-3 rounded-lg border border-amber-200 bg-amber-50 text-[13px] text-amber-900">
+          <Lock className="w-4 h-4 shrink-0 text-amber-700" />
+          <span>当前账号仅支持查看配置，如需修改请使用系统管理员账号登录。</span>
+        </div>
+      )}
+
+      {/* Mobile / Tablet Compact Horizontal Navigation */}
+      <div className="lg:hidden bg-white border border-slate-200 rounded-lg p-2 flex items-center gap-1 overflow-x-auto">
+        {navGroups.flatMap((g) => g.items).map((item) => {
+          const Icon = item.icon;
+          const active = activeSection === item.id;
+          return (
             <button
+              key={item.id}
               type="button"
-              onClick={() => navigate('goalagent')}
-              className="px-3.5 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+              onClick={() => setActiveSection(item.id)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                active ? 'bg-blue-700 text-white' : 'text-slate-700 hover:bg-slate-100'
+              }`}
             >
-              前往目标自主智能体
+              <Icon className="w-3.5 h-3.5" />
+              <span>{item.label}</span>
             </button>
+          );
+        })}
+      </div>
+
+      {/* Main 2-Column Configuration Studio */}
+      <div className="flex flex-col lg:flex-row items-start gap-5">
+        {/* Desktop Flat Left Navigation Rail */}
+        <aside
+          aria-label="配置中心导航"
+          className="hidden lg:block w-60 shrink-0 bg-white border border-slate-200 rounded-lg p-3 space-y-4 sticky top-4"
+        >
+          <div className="px-2 pt-1 pb-2 border-b border-slate-100 flex items-center justify-between gap-2">
+            <div>
+              <div className="text-sm font-semibold text-slate-900">配置中心</div>
+              <div className="text-[12px] text-slate-500 mt-0.5">保存后全平台实时生效</div>
+            </div>
             <button
               type="button"
               onClick={() => void loadAll()}
               disabled={loading}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+              title="刷新配置状态"
+              aria-label="刷新配置状态"
+              className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span>刷新状态</span>
             </button>
           </div>
-        </div>
 
-        <div
-          role="tablist"
-          aria-label="系统管理与配置中心模块切换"
-          className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto"
-        >
-          {TABS.map((t) => {
-            const Icon = t.icon;
-            const active = activeTab === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setActiveTab(t.id)}
-                className={`inline-flex items-center gap-2 px-3.5 py-2 text-[13px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                  active
-                    ? 'bg-white text-blue-700 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span>{t.label}</span>
-              </button>
-            );
-          })}
-        </div>
+          <nav className="space-y-4">
+            {navGroups.map((group) => (
+              <div key={group.groupLabel} className="space-y-1">
+                <div className="px-2 text-[12px] font-medium text-slate-400">
+                  {group.groupLabel}
+                </div>
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeSection === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setActiveSection(item.id)}
+                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-md text-[13px] font-medium transition-colors text-left ${
+                        active
+                          ? 'bg-blue-50 text-blue-700'
+                          : 'text-slate-700 hover:bg-slate-50 hover:text-slate-900'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-2 min-w-0">
+                        <Icon
+                          className={`w-4 h-4 shrink-0 ${
+                            active ? 'text-blue-700' : 'text-slate-400'
+                          }`}
+                        />
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                      {item.meta && (
+                        <span
+                          className={`text-[12px] tabular-nums shrink-0 ${
+                            item.metaTone === 'amber'
+                              ? 'text-amber-700 font-semibold'
+                              : item.metaTone === 'emerald'
+                                ? 'text-emerald-700 font-medium'
+                                : active
+                                  ? 'text-blue-700'
+                                  : 'text-slate-400'
+                          }`}
+                        >
+                          {item.meta}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+          </nav>
 
-        {!canManage && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="px-3.5 py-2.5 bg-amber-50 border border-amber-200 rounded-md text-[13px] text-amber-800"
-          >
-            当前账号为只读查看视图：新增/编辑自定义技能、调整智能体治理策略与权限变更需要具备「组织与系统管理（org:manage）」权限。
-          </div>
-        )}
-
-        {notice && (
-          <div
-            role={notice.type === 'error' ? 'alert' : 'status'}
-            aria-live={notice.type === 'error' ? 'assertive' : 'polite'}
-            className={`flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-md border text-[13px] ${
-              notice.type === 'error'
-                ? 'bg-red-50 border-red-200 text-red-800'
-                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
-            }`}
-          >
-            <span>{notice.text}</span>
+          {/* Direct Shortcuts */}
+          <div className="pt-3 border-t border-slate-100 space-y-1">
+            <div className="px-2 text-[12px] font-medium text-slate-400">快捷直达</div>
             <button
               type="button"
-              onClick={() => setNotice(null)}
-              aria-label="关闭提示"
-              className="p-1 hover:opacity-75 shrink-0"
+              onClick={() => navigate('knowledge')}
+              className="w-full flex items-center justify-between px-2.5 py-2 rounded-md text-[13px] font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition-colors"
             >
-              <X className="w-4 h-4" />
+              <span>知识库与审查红线</span>
+              <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('goalagent')}
+              className="w-full flex items-center justify-between px-2.5 py-2 rounded-md text-[13px] font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition-colors"
+            >
+              <span>前往目标自主智能体</span>
+              <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
             </button>
           </div>
-        )}
-      </div>
+        </aside>
 
-      {/* TAB 1: Overview & Enterprise Readiness */}
-      {activeTab === 'overview' && (
-        <div className="space-y-5">
-          {loading && !overview ? (
-            <div className="bg-white border border-slate-200 rounded-lg p-10 text-center text-[13px] text-slate-500">
-              正在读取系统底座实时就绪度...
-            </div>
-          ) : overview ? (
-            <>
-              {/* 5-item Readiness Grid */}
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-                <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col justify-between gap-4">
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-semibold text-slate-900">1. 业务技能工厂</span>
-                      <span className="text-[13px] font-medium text-blue-700 tabular-nums">
-                        {overview.skills.builtinCount + overview.skills.customEnabledCount} 项可用
-                      </span>
-                    </div>
+        {/* Right Focused Single-Level Workspace */}
+        <div className="flex-1 min-w-0 w-full space-y-5">
+          {/* ============================================================== */}
+          {/* SECTION 1: 快速配置向导                                         */}
+          {/* ============================================================== */}
+          {activeSection === 'setup' && (
+            <div className="space-y-5">
+              {/* Clean Progress Header + Single-line Runtime Health */}
+              <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div className="space-y-1 min-w-0">
+                    <h2 className="text-base font-semibold text-slate-900">
+                      企业初始化配置向导（已完成{' '}
+                      <span className="tabular-nums text-blue-700">{readyStepCount} / 5</span> 步）
+                    </h2>
                     <p className="text-[13px] text-slate-600">
-                      系统内置 {overview.skills.builtinCount} 项
-                      <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
-                      企业自建 {overview.skills.customTotalCount} 项（已启用 {overview.skills.customEnabledCount} 项）
-                      <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
-                      累计调用 <span className="tabular-nums">{overview.skills.totalCustomRuns}</span> 次
+                      按下方 5 个步骤逐项确认，就能让目标自主智能体结合贵司真实制度、业务数据和审批红线自动运转。
                     </p>
                   </div>
-                  <div className="flex items-center gap-3 pt-3 border-t border-slate-100">
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('skills')}
-                      className="text-[13px] font-medium text-blue-700 hover:text-blue-800 whitespace-nowrap"
-                    >
-                      进入技能工厂配置 →
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => navigate('goalagent')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <span>去体验目标自主智能体</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
                 </div>
 
-                <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col justify-between gap-4">
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-semibold text-slate-900">2. 智能体治理与审批护栏</span>
-                      <span className="text-[13px] font-medium text-emerald-700 tabular-nums">
-                        上限 {overview.governance.maxAutonomousRounds} 轮
-                      </span>
-                    </div>
-                    <p className="text-[13px] text-slate-600">
-                      金额审批红线 ≥ <span className="tabular-nums">{overview.governance.approvalAmountThresholdWan}</span> 万元
-                      <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
-                      已执行自主任务 <span className="tabular-nums">{overview.governance.missionCount}</span> 次
-                      <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
-                      待批动作 <span className="tabular-nums">{overview.governance.pendingApprovalActionCount}</span> 项
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-3 pt-3 border-t border-slate-100">
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('governance')}
-                      className="text-[13px] font-medium text-blue-700 hover:text-blue-800 whitespace-nowrap"
-                    >
-                      调整护栏与授权矩阵 →
-                    </button>
-                  </div>
+                {/* Progress Bar */}
+                <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-blue-700 rounded-full transition-all duration-300"
+                    style={{ width: `${Math.round((readyStepCount / 5) * 100)}%` }}
+                  />
                 </div>
 
-                <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col justify-between gap-4">
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-semibold text-slate-900">3. 企业知识与规则底座</span>
-                      <span className="text-[13px] font-medium text-slate-700 tabular-nums">
-                        {overview.knowledge.activeRuleCount} 条红线规则
-                      </span>
-                    </div>
-                    <p className="text-[13px] text-slate-600">
-                      现行文档 <span className="tabular-nums">{overview.knowledge.activeDocumentCount}</span> 份
-                      <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
-                      业务档案 <span className="tabular-nums">{overview.knowledge.profileCount}</span> 张
-                      <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
-                      标准模板 <span className="tabular-nums">{overview.knowledge.activeTemplateCount}</span> 套
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-3 pt-3 border-t border-slate-100">
-                    <button
-                      type="button"
-                      onClick={() => navigate('knowledge')}
-                      className="text-[13px] font-medium text-blue-700 hover:text-blue-800 whitespace-nowrap"
-                    >
-                      维护知识桶、档案与模板 →
-                    </button>
-                  </div>
-                </div>
-
-                <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col justify-between gap-4">
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-semibold text-slate-900">4. 外部系统连接器</span>
-                      <span
-                        className={`text-[13px] font-medium tabular-nums ${
-                          overview.connectors.liveConfiguredCount > 0 ? 'text-emerald-700' : 'text-amber-700'
+                {/* Concise Single-Line System Health Strip */}
+                {overview && (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-slate-600 pt-1">
+                    <span>
+                      大模型通道：
+                      <strong
+                        className={`font-medium ${
+                          overview.runtimeHealth.llmConfigured
+                            ? 'text-emerald-700'
+                            : 'text-amber-700'
                         }`}
                       >
-                        实连 {overview.connectors.liveConfiguredCount} / {overview.connectors.totalCount}
-                      </span>
-                    </div>
-                    <p className="text-[13px] text-slate-600">
-                      查询/动作模板 <span className="tabular-nums">{overview.connectors.actionTemplateTotalCount}</span> 个（只读 {overview.connectors.actionTemplateReadCount} · 写入 {overview.connectors.actionTemplateWriteCount}）
-                      <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
-                      待配置凭据 <span className="tabular-nums">{overview.connectors.pendingEnvCount}</span> 个
-                      <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
-                      流程 <span className="tabular-nums">{overview.connectors.workflowCount}</span> 条
-                    </p>
+                        {overview.runtimeHealth.llmConfigured
+                          ? `已就绪（${overview.runtimeHealth.llmModel}）`
+                          : '待配置服务端密钥（基础检索与规则可正常使用）'}
+                      </strong>
+                    </span>
+                    <span aria-hidden="true" className="text-slate-300">·</span>
+                    <span>
+                      数据库：
+                      <strong className="font-medium text-emerald-700">
+                        {overview.runtimeHealth.dbOk ? '运行正常' : '异常'}
+                      </strong>
+                    </span>
+                    <span aria-hidden="true" className="text-slate-300">·</span>
+                    <span className="tabular-nums">
+                      防篡改审计存证 {overview.runtimeHealth.auditCount} 条
+                    </span>
                   </div>
-                  <div className="flex items-center gap-3 pt-3 border-t border-slate-100">
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('integrations')}
-                      className="text-[13px] font-medium text-blue-700 hover:text-blue-800 whitespace-nowrap"
-                    >
-                      配置连接器与查询模板 →
-                    </button>
-                  </div>
-                </div>
-
-                <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col justify-between gap-4">
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-semibold text-slate-900">5. 组织架构与 RBAC 权限</span>
-                      <span className="text-[13px] font-medium text-slate-700 tabular-nums">
-                        {overview.organization.activeUserCount} 名活跃成员
-                      </span>
-                    </div>
-                    <p className="text-[13px] text-slate-600">
-                      部门 <span className="tabular-nums">{overview.organization.departmentCount}</span> 个
-                      <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
-                      权限角色 <span className="tabular-nums">{overview.organization.roleCount}</span> 个（含自建 {overview.organization.customRoleCount} 个）
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-3 pt-3 border-t border-slate-100">
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('organization')}
-                      className="text-[13px] font-medium text-blue-700 hover:text-blue-800 whitespace-nowrap"
-                    >
-                      管理组织、角色与审计链 →
-                    </button>
-                  </div>
-                </div>
-
-                <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col justify-between gap-4">
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-semibold text-slate-900">6. 模型通道与运行健康</span>
-                      <span
-                        className={`text-[13px] font-medium ${
-                          overview.runtimeHealth.llmConfigured ? 'text-emerald-700' : 'text-amber-700'
-                        }`}
-                      >
-                        {overview.runtimeHealth.llmConfigured ? '大模型已就绪' : '待配置大模型密钥'}
-                      </span>
-                    </div>
-                    <p className="text-[13px] text-slate-600">
-                      模型通道：{overview.runtimeHealth.llmProvider === 'openai_compatible' ? '私有化兼容接口' : 'Gemini 服务端通道'}（{overview.runtimeHealth.llmModel}）
-                      <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
-                      防篡改审计记录 <span className="tabular-nums">{overview.runtimeHealth.auditCount}</span> 条
-                    </p>
-                  </div>
-                  <div className="text-[13px] text-slate-500 pt-3 border-t border-slate-100 tabular-nums">
-                    数据库状态：{overview.runtimeHealth.dbOk ? '正常（WAL 持久化）' : '异常'} · 迁移 {overview.runtimeHealth.latestMigration || '—'}
-                  </div>
-                </div>
+                )}
               </div>
 
-              {/* Real-Time Onboarding Readiness Checklist */}
+              {/* 5-Step Guided Onboarding Checklist */}
               <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-                <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-semibold text-slate-900">
-                      企业 AI 中枢上线就绪度检查清单（基于当前真实库表与运行态计算）
-                    </h3>
-                    <p className="text-[13px] text-slate-600 mt-0.5">
-                      按以下 5 步完成组织权限、知识规则、外部接口取数、专属技能与治理护栏配置，零代码落地企业自主智能体。
-                    </p>
-                  </div>
-                  <span className="text-[13px] font-medium text-slate-700 tabular-nums">
-                    已完全就绪 {(overview.onboardingChecklist || []).filter((i) => i.status === '已就绪').length} / {(overview.onboardingChecklist || []).length} 项
-                  </span>
-                </div>
                 <div className="divide-y divide-slate-200">
-                  {(overview.onboardingChecklist || []).map((step) => {
-                    const actionLabel =
-                      step.targetTab === 'organization'
-                        ? '管理组织与角色'
-                        : step.targetTab === 'knowledge'
-                        ? '前往知识库中心'
-                        : step.targetTab === 'integrations'
-                        ? '配置连接器与查询模板'
-                        : step.targetTab === 'skills'
-                        ? '打开技能工厂'
-                        : '配置治理与审批护栏';
+                  {setupSteps.map((item, idx) => {
+                    const isReady = item.status === '已就绪';
+                    const isNext = idx === nextStepIndex;
                     return (
                       <div
-                        key={step.key}
-                        className="px-5 py-3.5 flex flex-col md:flex-row md:items-center md:justify-between gap-3 hover:bg-slate-50/70 transition-colors"
+                        key={item.step}
+                        className={`px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4 transition-colors ${
+                          isNext ? 'bg-blue-50/40' : 'hover:bg-slate-50/70'
+                        }`}
                       >
-                        <div className="space-y-1 min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
-                            <span className="text-sm font-semibold text-slate-900">{step.title}</span>
-                            <span
-                              className={`text-[13px] font-medium ${
-                                step.status === '已就绪'
-                                  ? 'text-emerald-700'
-                                  : step.status === '部分配置'
-                                  ? 'text-amber-700'
-                                  : 'text-slate-500'
-                              }`}
-                            >
-                              {step.status === '部分配置' ? '部分配置（可继续完善）' : step.status}
-                            </span>
+                        <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                          <div
+                            className={`w-7 h-7 rounded-full flex items-center justify-center text-[13px] font-semibold shrink-0 mt-0.5 tabular-nums ${
+                              isReady
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : isNext
+                                  ? 'bg-blue-700 text-white'
+                                  : 'bg-slate-100 text-slate-600 border border-slate-200'
+                            }`}
+                          >
+                            {isReady ? <Check className="w-4 h-4" /> : item.step}
                           </div>
-                          <p className="text-[13px] text-slate-600">{step.summary}</p>
+
+                          <div className="space-y-1 min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                              <span className="text-sm font-semibold text-slate-900">
+                                {item.title}
+                              </span>
+                              <span
+                                className={`text-[12px] font-medium ${
+                                  isReady
+                                    ? 'text-emerald-700'
+                                    : item.status === '部分配置'
+                                      ? 'text-amber-700'
+                                      : 'text-slate-500'
+                                }`}
+                              >
+                                {isReady ? '已就绪' : isNext ? '建议下一步配置' : item.status}
+                              </span>
+                            </div>
+                            <p className="text-[13px] text-slate-600">{item.why}</p>
+                            <div className="text-[12px] text-slate-500 tabular-nums">
+                              当前状态：{item.metric}
+                            </div>
+                          </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (step.targetTab === 'knowledge') {
-                              navigate('knowledge');
-                            } else {
-                              setActiveTab(step.targetTab);
-                            }
-                          }}
-                          className="px-3.5 py-1.5 text-[13px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md transition-colors whitespace-nowrap shrink-0 self-start md:self-center"
-                        >
-                          {actionLabel} →
-                        </button>
+
+                        <div className="flex flex-wrap items-center gap-2 shrink-0 pl-10 md:pl-0">
+                          {item.secondaryAction && (
+                            <button
+                              type="button"
+                              onClick={item.secondaryAction.onClick}
+                              className="px-3 py-1.5 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
+                            >
+                              {item.secondaryAction.label}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={item.primaryAction.onClick}
+                            className={`inline-flex items-center gap-1 px-3.5 py-1.5 text-[13px] font-medium rounded-md transition-colors whitespace-nowrap ${
+                              isNext
+                                ? 'bg-blue-700 text-white hover:bg-blue-800'
+                                : 'text-blue-700 bg-blue-50 hover:bg-blue-100'
+                            }`}
+                          >
+                            <span>{item.primaryAction.label}</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
                     );
                   })}
                 </div>
               </div>
-            </>
-          ) : null}
-        </div>
-      )}
-
-      {/* TAB 2: Declarative Enterprise Skill Studio */}
-      {activeTab === 'skills' && (
-        <div className="space-y-5">
-          {/* Custom Enterprise Skills List */}
-          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-900">
-                  企业自建业务技能（声明式零代码扩展）
-                </h3>
-                <p className="text-[13px] text-slate-600 mt-0.5">
-                  按本公司业务流程自由装配技能：绑定知识桶、审查规则、业务档案与执行指令；启用后「目标自主智能体」自动发现并按权限调用。
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={!canManage}
-                onClick={openCreateSkillModal}
-                aria-haspopup="dialog"
-                aria-expanded={editorOpen}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
-              >
-                <Plus className="w-4 h-4" />
-                <span>新建企业自定义技能</span>
-              </button>
             </div>
+          )}
 
-            {customSkills.length === 0 ? (
-              <div className="px-6 py-10 text-center space-y-3">
-                <div className="text-sm font-medium text-slate-800">
-                  暂未配置企业自建技能
+          {/* ============================================================== */}
+          {/* SECTION 2: 业务技能配置                                         */}
+          {/* ============================================================== */}
+          {activeSection === 'skills' && (
+            <div className="space-y-5">
+              {/* Header */}
+              <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-1 min-w-0">
+                  <h2 className="text-base font-semibold text-slate-900">业务技能配置</h2>
+                  <p className="text-[13px] text-slate-600">
+                    把企业高频核查、写文书、ERP 查数打包成标准技能；启用后，目标自主智能体会自动学会并在合适时机调用。
+                  </p>
                 </div>
-                <p className="text-[13px] text-slate-600 max-w-xl mx-auto">
-                  不同企业的业务场景各不相同——系统不硬编码具体行业技能。您可以点击下方按钮，3 分钟配置出适合贵公司的「招标评分项核验」「供应商履约排查」「大额付款前复核」等专属技能，并当场沙箱试跑。
-                </p>
-                {canManage && (
-                  <button
-                    type="button"
-                    onClick={openCreateSkillModal}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
-                  >
-                    <Plus className="w-4 h-4" />
-                    <span>立即创建第一个企业技能</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  disabled={!canManage}
+                  onClick={() => openCreateSkillWizard()}
+                  aria-haspopup="dialog"
+                  aria-expanded={editorOpen}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>新建业务技能</span>
+                </button>
               </div>
-            ) : (
-              <div className="divide-y divide-slate-200">
-                {customSkills.map((skill) => {
-                  const isGloballyDisabled = policy?.disabledSkillNames.includes(skill.skillName);
-                  const effectiveEnabled = skill.enabled && !isGloballyDisabled;
-                  const skillInfo = catalog.find((c) => c.name === skill.skillName);
-                  return (
-                    <div
-                      key={skill.id}
-                      className="px-5 py-4 flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4 hover:bg-slate-50/70 transition-colors"
-                    >
-                      <div className="space-y-1.5 min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                          <span className="text-sm font-semibold text-slate-900">{skill.displayName}</span>
-                          <span
-                            className={`text-[13px] font-medium ${
-                              effectiveEnabled ? 'text-emerald-700' : 'text-slate-500'
-                            }`}
-                          >
-                            {effectiveEnabled ? '已启用' : '已停用'}
-                          </span>
-                          <span aria-hidden="true" className="text-slate-300">·</span>
-                          <span className="text-[13px] text-slate-600">{skill.category}</span>
-                          <span aria-hidden="true" className="text-slate-300">·</span>
-                          <span
-                            className={`text-[13px] font-medium ${
-                              skill.riskLevel === 'high' ? 'text-red-700' : 'text-slate-600'
-                            }`}
-                          >
-                            {skill.riskLevel === 'high' ? '高风险（强制审批）' : '标准只读/研判'}
-                          </span>
-                          <span aria-hidden="true" className="text-slate-300">·</span>
-                          <span className="text-[13px] text-slate-500 tabular-nums">
-                            {skill.version} · 已调用 {skill.runCount} 次
-                          </span>
-                        </div>
-                        <p className="text-[13px] text-slate-700">{skill.description}</p>
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-slate-500">
-                          <span>执行模式：{executionModeLabel(skill.executionMode)}</span>
-                          <span aria-hidden="true" className="text-slate-300">·</span>
-                          <span>
-                            挂载知识：{skill.boundBuckets.length > 0 ? skill.boundBuckets.join('、') : '全部现行桶'}
-                          </span>
-                          {skill.boundProfileKinds.length > 0 && (
-                            <>
-                              <span aria-hidden="true" className="text-slate-300">·</span>
-                              <span>档案：{skill.boundProfileKinds.join('、')}</span>
-                            </>
-                          )}
-                          {skill.boundRuleScenarios.length > 0 && (
-                            <>
-                              <span aria-hidden="true" className="text-slate-300">·</span>
-                              <span>红线场景：{skill.boundRuleScenarios.join('、')}</span>
-                            </>
-                          )}
-                          {skill.boundActionTemplateIds && skill.boundActionTemplateIds.length > 0 && (
-                            <>
-                              <span aria-hidden="true" className="text-slate-300">·</span>
-                              <span className="text-blue-700 font-medium tabular-nums">
-                                绑定外部取数模板 {skill.boundActionTemplateIds.length} 个
-                              </span>
-                            </>
-                          )}
-                          {skill.allowedRoleCodes.length > 0 && (
-                            <>
-                              <span aria-hidden="true" className="text-slate-300">·</span>
-                              <span>限定角色：{skill.allowedRoleCodes.join('、')}</span>
-                            </>
-                          )}
-                        </div>
-                      </div>
 
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          disabled={!canManage}
-                          onClick={() =>
-                            openSandboxDrawer(
-                              skillInfo || {
-                                name: skill.skillName,
-                                displayName: skill.displayName,
-                                category: skill.category,
-                                description: skill.description,
-                                riskLevel: skill.riskLevel,
-                                requiresHumanApproval: skill.requiresHumanApproval,
-                                source: 'custom',
-                                inputFields: skill.inputFields,
-                              }
-                            )
-                          }
-                          aria-haspopup="dialog"
-                          className="inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
-                        >
-                          <Play className="w-3.5 h-3.5" />
-                          <span>沙箱试运行</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={!canManage}
-                          onClick={() => openEditSkillModal(skill)}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                          <span>编辑</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={!canManage || busyKey === `toggle-${skill.id}`}
-                          onClick={() => void handleToggleCustomSkillEnabled(skill)}
-                          className="px-3 py-1.5 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
-                        >
-                          {skill.enabled ? '停用' : '启用'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={!canManage || busyKey === `delete-${skill.id}`}
-                          onClick={() => void handleDeleteCustomSkill(skill)}
-                          aria-label={`删除技能 ${skill.displayName}`}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[13px] font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>删除</span>
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          {/* Built-in Platform Foundation Skills */}
-          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200">
-              <h3 className="text-sm font-semibold text-slate-900">
-                平台内置通用底座技能（可按企业策略启停与授权）
-              </h3>
-              <p className="text-[13px] text-slate-600 mt-0.5">
-                系统内置的通用跨系统核对、知识检索、合规审查与文书直填原子能力；可在下方直接试运行或按公司治理策略停用。
-              </p>
-            </div>
-            <div className="divide-y divide-slate-200">
-              {builtinSkills.map((skill) => {
-                const enabled = skill.enabled !== false;
-                return (
-                  <div
-                    key={skill.name}
-                    className="px-5 py-3.5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 hover:bg-slate-50/70 transition-colors"
-                  >
-                    <div className="space-y-1 min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                        <span className="text-sm font-semibold text-slate-900">{skill.displayName}</span>
-                        <span
-                          className={`text-[13px] font-medium ${
-                            enabled ? 'text-emerald-700' : 'text-amber-700'
-                          }`}
-                        >
-                          {enabled ? '已启用' : '已在治理策略停用'}
-                        </span>
-                        <span aria-hidden="true" className="text-slate-300">·</span>
-                        <span className="text-[13px] text-slate-600">{skill.category}</span>
-                        <span aria-hidden="true" className="text-slate-300">·</span>
-                        <span
-                          className={`text-[13px] ${
-                            skill.requiresHumanApproval ? 'text-red-700 font-medium' : 'text-slate-500'
-                          }`}
-                        >
-                          {skill.requiresHumanApproval ? '强制人工审批' : '自动只读/分析'}
-                        </span>
-                      </div>
-                      <p className="text-[13px] text-slate-600">{skill.description}</p>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        disabled={!canManage}
-                        onClick={() => openSandboxDrawer(skill)}
-                        aria-haspopup="dialog"
-                        className="inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
-                      >
-                        <Play className="w-3.5 h-3.5" />
-                        <span>试运行</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!canManage || busyKey === `builtin-${skill.name}`}
-                        onClick={() => void handleToggleBuiltinSkillDisabled(skill.name, skill.displayName, enabled)}
-                        className="px-3 py-1.5 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
-                      >
-                        {enabled ? '全局停用' : '恢复启用'}
-                      </button>
-                    </div>
+              {/* 1-Click Quick-Start Scenario Templates */}
+              {canManage && (
+                <div className="space-y-2.5">
+                  <div className="text-[13px] font-medium text-slate-700">
+                    一键套用常见场景（点选后直接进入 3 步向导，30 秒上线）
                   </div>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      )}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+                    {QUICK_SKILL_TEMPLATES.map((tpl) => (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => openCreateSkillWizard(tpl.state)}
+                        className="text-left bg-white border border-slate-200 hover:border-blue-500 rounded-lg p-4 transition-colors space-y-1.5 group"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[13px] font-semibold text-slate-900 group-hover:text-blue-700 transition-colors">
+                            {tpl.title}
+                          </span>
+                          <Plus className="w-4 h-4 text-slate-400 group-hover:text-blue-700 shrink-0" />
+                        </div>
+                        <div className="text-[12px] text-slate-500">{tpl.modeTag}</div>
+                        <p className="text-[12px] text-slate-600 leading-relaxed">{tpl.summary}</p>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
-      {/* TAB 3: Agent Governance & Approval Policy */}
-      {activeTab === 'governance' && (
-        <div className="space-y-5">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setGovernanceSubView('policy')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium rounded-md border transition-colors whitespace-nowrap ${
-                governanceSubView === 'policy'
-                  ? 'bg-blue-700 text-white border-blue-700'
-                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-              }`}
-            >
-              <SlidersHorizontal className="w-4 h-4" />
-              <span>自主边界、审批红线与角色技能矩阵</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setGovernanceSubView('runtime_agents')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium rounded-md border transition-colors whitespace-nowrap ${
-                governanceSubView === 'runtime_agents'
-                  ? 'bg-blue-700 text-white border-blue-700'
-                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-              }`}
-            >
-              <Bot className="w-4 h-4" />
-              <span>智能体执行调度与提炼规则库</span>
-            </button>
-          </div>
+              {/* Unified Searchable Skill Catalog */}
+              <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-md text-[13px]">
+                    {(
+                      [
+                        { id: 'all', label: `全部 (${catalog.length})` },
+                        { id: 'custom', label: `企业自建 (${customSkills.length})` },
+                        { id: 'builtin', label: `平台内置 (${builtinCount})` },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setSkillFilter(f.id)}
+                        className={`px-3 py-1 rounded font-medium transition-colors tabular-nums whitespace-nowrap ${
+                          skillFilter === f.id
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
 
-          {governanceSubView === 'policy' && policyDraft ? (
-            <form onSubmit={handleSaveGovernancePolicy} className="space-y-5">
-              {/* Execution Boundaries & Approval Redlines */}
-              <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-5">
-                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
-                  <div>
-                    <h3 className="text-sm font-semibold text-slate-900">
-                      目标自主智能体执行边界与人工审批门禁
-                    </h3>
-                    <p className="text-[13px] text-slate-600 mt-0.5">
-                      以下配置直接注入目标自主智能体的多轮规划引擎与工具沙箱，控制智能体的自主深度与风控底线。
+                  <div className="relative w-full sm:w-64">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={skillQuery}
+                      onChange={(e) => setSkillQuery(e.target.value)}
+                      placeholder="搜索技能名称或用途..."
+                      className="w-full pl-8 pr-3 py-1.5 text-[13px] border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                  </div>
+                </div>
+
+                {unifiedSkills.length === 0 ? (
+                  <div className="px-6 py-10 text-center space-y-2">
+                    <div className="text-sm font-medium text-slate-800">没有找到匹配的技能</div>
+                    <p className="text-[13px] text-slate-500">
+                      可清空筛选条件，或点上方场景卡片快速创建一个企业专属技能。
                     </p>
                   </div>
-                  <button
-                    type="submit"
-                    disabled={!canManage || busyKey === 'save-policy'}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
-                  >
-                    <Save className="w-4 h-4" />
-                    <span>{busyKey === 'save-policy' ? '保存中...' : '保存治理策略'}</span>
-                  </button>
+                ) : (
+                  <div className="divide-y divide-slate-200">
+                    {unifiedSkills.map((item) => {
+                      const isCustom = item.source === 'custom';
+                      const fullCustom = item.customSkillId
+                        ? customSkillMap.get(item.customSkillId)
+                        : undefined;
+                      const isEnabled = isCustom
+                        ? fullCustom
+                          ? fullCustom.enabled
+                          : item.enabled !== false
+                        : !(policy?.disabledSkillNames || []).includes(item.name);
+                      const isBusy = isCustom
+                        ? busyKey === `toggle-${fullCustom?.id}`
+                        : busyKey === `builtin-${item.name}`;
+                      const isConfirmingDelete =
+                        fullCustom && confirmDeleteSkillId === fullCustom.id;
+
+                      return (
+                        <div
+                          key={item.name}
+                          className="px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-slate-50/70 transition-colors"
+                        >
+                          <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                            {/* Inline Toggle Switch */}
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={isEnabled}
+                              aria-label={`${isEnabled ? '停用' : '启用'} ${item.displayName}`}
+                              disabled={!canManage || isBusy}
+                              onClick={() => {
+                                if (isCustom && fullCustom) {
+                                  void handleToggleCustomSkillEnabled(fullCustom);
+                                } else if (!isCustom) {
+                                  void handleToggleBuiltinSkillDisabled(
+                                    item.name,
+                                    item.displayName,
+                                    isEnabled
+                                  );
+                                }
+                              }}
+                              className={`mt-0.5 relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-1 disabled:opacity-50 ${
+                                isEnabled ? 'bg-blue-700' : 'bg-slate-300'
+                              }`}
+                            >
+                              <span
+                                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                                  isEnabled ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                                }`}
+                              />
+                            </button>
+
+                            <div className="space-y-1 min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                <span
+                                  className={`text-sm font-semibold ${
+                                    isEnabled ? 'text-slate-900' : 'text-slate-400'
+                                  }`}
+                                >
+                                  {item.displayName}
+                                </span>
+                                <span className="text-[12px] text-slate-500">
+                                  {isCustom ? '企业自建' : '平台内置'}
+                                </span>
+                                <span aria-hidden="true" className="text-slate-300">·</span>
+                                <span className="text-[12px] text-slate-600">
+                                  {isCustom
+                                    ? executionModeShortLabel(fullCustom?.executionMode || item.executionMode)
+                                    : item.category}
+                                </span>
+                                {item.riskLevel === 'high' && (
+                                  <>
+                                    <span aria-hidden="true" className="text-slate-300">·</span>
+                                    <span className="text-[12px] font-medium text-red-700">
+                                      高风险（强制人审）
+                                    </span>
+                                  </>
+                                )}
+                                {typeof item.runCount === 'number' && item.runCount > 0 && (
+                                  <>
+                                    <span aria-hidden="true" className="text-slate-300">·</span>
+                                    <span className="text-[12px] text-slate-500 tabular-nums">
+                                      已调用 {item.runCount} 次
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                              <p className="text-[13px] text-slate-600">{item.description}</p>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 shrink-0 pl-12 lg:pl-0">
+                            <button
+                              type="button"
+                              disabled={!canManage}
+                              onClick={() => openSandboxDrawer(item)}
+                              aria-haspopup="dialog"
+                              className="inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
+                            >
+                              <Play className="w-3.5 h-3.5" />
+                              <span>试运行</span>
+                            </button>
+                            {isCustom && fullCustom && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={!canManage}
+                                  onClick={() => openEditSkillWizard(fullCustom)}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                  <span>编辑</span>
+                                </button>
+                                {isConfirmingDelete ? (
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={busyKey === `delete-${fullCustom.id}`}
+                                      onClick={() => void handleDeleteCustomSkill(fullCustom)}
+                                      className="px-2.5 py-1.5 text-[13px] font-medium text-white bg-red-700 hover:bg-red-800 rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
+                                    >
+                                      确认删除
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteSkillId(null)}
+                                      className="px-2.5 py-1.5 text-[13px] font-medium text-slate-600 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
+                                    >
+                                      取消
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={!canManage}
+                                    onClick={() => setConfirmDeleteSkillId(fullCustom.id)}
+                                    aria-label={`删除技能 ${fullCustom.displayName}`}
+                                    className="p-1.5 text-slate-400 hover:text-red-700 rounded-md transition-colors disabled:opacity-50"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ============================================================== */}
+          {/* SECTION 3: 安全护栏与审批                                       */}
+          {/* ============================================================== */}
+          {activeSection === 'governance' && policyDraft && (
+            <form onSubmit={handleSaveGovernancePolicy} className="space-y-5 pb-16">
+              {/* Header + 3 One-Click Presets */}
+              <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div className="space-y-1 min-w-0">
+                    <h2 className="text-base font-semibold text-slate-900">安全护栏与审批策略</h2>
+                    <p className="text-[13px] text-slate-600">
+                      不知道怎么设？先选一套企业推荐方案一键填充，再按贵司实际情况微调并保存即可。
+                    </p>
+                  </div>
+                  {canManage && (
+                    <button
+                      type="submit"
+                      disabled={busyKey === 'save-policy' || !isPolicyDirty}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap shrink-0 disabled:opacity-45"
+                    >
+                      <Save className="w-4 h-4" />
+                      <span>
+                        {busyKey === 'save-policy'
+                          ? '保存中...'
+                          : isPolicyDirty
+                            ? '保存并立即生效'
+                            : '已同步生效'}
+                      </span>
+                    </button>
+                  )}
                 </div>
 
+                {/* 3 Governance Presets */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  {GOVERNANCE_PRESETS.map((preset) => {
+                    const selected = matchedPresetId === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        disabled={!canManage}
+                        onClick={() => applyGovernancePreset(preset)}
+                        className={`text-left p-4 rounded-lg border transition-colors space-y-1 disabled:opacity-60 ${
+                          selected
+                            ? 'border-blue-700 bg-blue-50/60'
+                            : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50/70'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[13px] font-semibold text-slate-900">
+                            {preset.name}
+                          </span>
+                          {selected && (
+                            <CheckCircle2 className="w-4 h-4 text-blue-700 shrink-0" />
+                          )}
+                        </div>
+                        <div className="text-[12px] text-slate-500">{preset.tag}</div>
+                        <p className="text-[12px] text-slate-600 leading-relaxed">{preset.desc}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Numeric Limits & Thresholds */}
+              <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+                <div className="text-sm font-semibold text-slate-900">自主探索边界与金额门槛</div>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <label className="block space-y-1.5">
                     <span className="text-[13px] font-medium text-slate-800">
-                      最大自主规划轮次（1 ~ 5 轮）
+                      AI 最多自主深挖几轮（1–8）
                     </span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={5}
-                      disabled={!canManage}
-                      value={policyDraft.maxAutonomousRounds}
-                      onChange={(e) =>
-                        setPolicyDraft({
-                          ...policyDraft,
-                          maxAutonomousRounds: Math.min(5, Math.max(1, Number(e.target.value) || 1)),
-                        })
-                      }
-                      className="w-full px-3 py-2 text-sm tabular-nums border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-50"
-                    />
-                    <span className="block text-[13px] text-slate-500">
-                      控制智能体在发现新线索后最多自动追加排查的轮数。
-                    </span>
-                  </label>
-
-                  <label className="block space-y-1.5">
-                    <span className="text-[13px] font-medium text-slate-800">
-                      单次任务最多调用技能数（1 ~ 8 次）
-                    </span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={8}
-                      disabled={!canManage}
-                      value={policyDraft.maxSkillsPerMission}
-                      onChange={(e) =>
-                        setPolicyDraft({
-                          ...policyDraft,
-                          maxSkillsPerMission: Math.min(8, Math.max(1, Number(e.target.value) || 1)),
-                        })
-                      }
-                      className="w-full px-3 py-2 text-sm tabular-nums border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-50"
-                    />
-                    <span className="block text-[13px] text-slate-500">
-                      防止复杂目标无限递归调用外部接口或模型。
-                    </span>
-                  </label>
-
-                  <label className="block space-y-1.5">
-                    <span className="text-[13px] font-medium text-slate-800">
-                      金额审批触发红线（万元）
-                    </span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={100000}
-                      step={5}
-                      disabled={!canManage}
-                      value={policyDraft.approvalAmountThresholdWan}
-                      onChange={(e) =>
-                        setPolicyDraft({
-                          ...policyDraft,
-                          approvalAmountThresholdWan: Math.max(0, Number(e.target.value) || 0),
-                        })
-                      }
-                      className="w-full px-3 py-2 text-sm tabular-nums border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-50"
-                    />
-                    <span className="block text-[13px] text-slate-500">
-                      涉及合同/付款/预算达此金额及以上一律转为人工审批动作。
-                    </span>
-                  </label>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2">
-                  <label className="flex items-start gap-3 p-3.5 rounded-md border border-slate-200 hover:bg-slate-50/70 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      disabled={!canManage}
-                      checked={policyDraft.requireHumanApprovalForHighRisk}
-                      onChange={(e) =>
-                        setPolicyDraft({
-                          ...policyDraft,
-                          requireHumanApprovalForHighRisk: e.target.checked,
-                        })
-                      }
-                      className="mt-1 h-4 w-4 accent-blue-700"
-                    />
-                    <span className="space-y-0.5">
-                      <span className="block text-[13px] font-semibold text-slate-900">
-                        高风险技能与整改落单强制人工审批
-                      </span>
-                      <span className="block text-[13px] text-slate-600">
-                        凡涉及建单整改、冻结付款或高风险标签技能，智能体仅生成提案等待人工点击批准。
-                      </span>
-                    </span>
-                  </label>
-
-                  <label className="flex items-start gap-3 p-3.5 rounded-md border border-slate-200 hover:bg-slate-50/70 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      disabled={!canManage}
-                      checked={policyDraft.requireHumanApprovalForExternalWrite}
-                      onChange={(e) =>
-                        setPolicyDraft({
-                          ...policyDraft,
-                          requireHumanApprovalForExternalWrite: e.target.checked,
-                        })
-                      }
-                      className="mt-1 h-4 w-4 accent-blue-700"
-                    />
-                    <span className="space-y-0.5">
-                      <span className="block text-[13px] font-semibold text-slate-900">
-                        外部系统消息与写回操作强制人工审批
-                      </span>
-                      <span className="block text-[13px] text-slate-600">
-                        向钉钉、飞书、企微、ERP/OA 发起外发或写回动作必须经人工复核，且无凭据绝不伪造成功。
-                      </span>
-                    </span>
-                  </label>
-
-                  <label className="flex items-start gap-3 p-3.5 rounded-md border border-slate-200 hover:bg-slate-50/70 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      disabled={!canManage}
-                      checked={policyDraft.enforceStrictEvidenceGrounding}
-                      onChange={(e) =>
-                        setPolicyDraft({
-                          ...policyDraft,
-                          enforceStrictEvidenceGrounding: e.target.checked,
-                        })
-                      }
-                      className="mt-1 h-4 w-4 accent-blue-700"
-                    />
-                    <span className="space-y-0.5">
-                      <span className="block text-[13px] font-semibold text-slate-900">
-                        严格证据溯源与反幻觉约束
-                      </span>
-                      <span className="block text-[13px] text-slate-600">
-                        要求每条结论必须注明对应知识库制度、档案卡或台账来源，自动屏蔽已废止制度版本。
-                      </span>
-                    </span>
-                  </label>
-
-                  <div className="flex items-start gap-3 p-3.5 rounded-md border border-emerald-200 bg-emerald-50/60">
-                    <Lock className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
-                    <div className="space-y-0.5">
-                      <div className="text-[13px] font-semibold text-emerald-900">
-                        七要素入库硬门禁（系统不可关闭红线）
-                      </div>
-                      <div className="text-[13px] text-emerald-800">
-                        任何经审批创建的任务若缺少责任人、日期、目标或验收标准，强制暂存「待确认」，严禁静默补默认值。
-                      </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={1}
+                        max={8}
+                        disabled={!canManage}
+                        value={policyDraft.maxAutonomousRounds}
+                        onChange={(e) =>
+                          setPolicyDraft({
+                            ...policyDraft,
+                            maxAutonomousRounds: Math.min(8, Math.max(1, Number(e.target.value) || 1)),
+                          })
+                        }
+                        className="w-24 px-3 py-2 text-sm font-medium tabular-nums border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-50"
+                      />
+                      <span className="text-[13px] text-slate-500">轮</span>
                     </div>
-                  </div>
-                </div>
+                    <span className="block text-[12px] text-slate-500">
+                      达到上限自动收口汇报，避免死循环。
+                    </span>
+                  </label>
 
-                <label className="block space-y-1.5">
-                  <span className="text-[13px] font-medium text-slate-800">
-                    企业 AI 治理补充章程（自动注入目标自主智能体系统指令）
-                  </span>
-                  <textarea
-                    rows={3}
-                    disabled={!canManage}
-                    value={policyDraft.governanceNotes}
-                    onChange={(e) =>
-                      setPolicyDraft({ ...policyDraft, governanceNotes: e.target.value })
-                    }
-                    placeholder="例如：涉及跨部门采购变更必须抄送法务与财务负责人；涉及国有单位投标资质缺失一律标记为高风险。"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-50"
-                  />
-                </label>
+                  <label className="block space-y-1.5">
+                    <span className="text-[13px] font-medium text-slate-800">
+                      单次任务最多调用几个技能（1–12）
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={1}
+                        max={12}
+                        disabled={!canManage}
+                        value={policyDraft.maxSkillsPerMission}
+                        onChange={(e) =>
+                          setPolicyDraft({
+                            ...policyDraft,
+                            maxSkillsPerMission: Math.min(12, Math.max(1, Number(e.target.value) || 1)),
+                          })
+                        }
+                        className="w-24 px-3 py-2 text-sm font-medium tabular-nums border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-50"
+                      />
+                      <span className="text-[13px] text-slate-500">个</span>
+                    </div>
+                    <span className="block text-[12px] text-slate-500">
+                      控制单次分析成本与等待时间。
+                    </span>
+                  </label>
+
+                  <label className="block space-y-1.5">
+                    <span className="text-[13px] font-medium text-slate-800">
+                      多少万元以上必须人工审批
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={0}
+                        step={5}
+                        disabled={!canManage}
+                        value={policyDraft.approvalAmountThresholdWan}
+                        onChange={(e) =>
+                          setPolicyDraft({
+                            ...policyDraft,
+                            approvalAmountThresholdWan: Math.max(0, Number(e.target.value) || 0),
+                          })
+                        }
+                        className="w-28 px-3 py-2 text-sm font-medium tabular-nums border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-50"
+                      />
+                      <span className="text-[13px] text-slate-500">万元</span>
+                    </div>
+                    <span className="block text-[12px] text-slate-500">
+                      涉及合同或付款超此金额，自动转人工把关。
+                    </span>
+                  </label>
+                </div>
               </div>
 
-              {/* Per-Role Skill Authorization Matrix */}
+              {/* 4 Safety Guardrail Switches */}
               <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-                <div className="px-5 py-4 border-b border-slate-200">
-                  <h3 className="text-sm font-semibold text-slate-900">
-                    角色 — 业务技能授权矩阵（按角色控制智能体可调技能白名单）
-                  </h3>
-                  <p className="text-[13px] text-slate-600 mt-0.5">
-                    勾选表示该角色在「目标自主智能体」中允许调度对应技能（企业高管默认拥有全部已启用技能权限）。修改后请点击上方「保存治理策略」。
+                <div className="px-5 py-3.5 border-b border-slate-200 text-sm font-semibold text-slate-900">
+                  四道核心安全红线
+                </div>
+                <div className="divide-y divide-slate-200">
+                  {[
+                    {
+                      key: 'requireHumanApprovalForHighRisk' as const,
+                      title: '高风险动作必须人工审批',
+                      desc: '建单、改状态、催办或标记为高风险的技能，只能先生成待审提案，经人工点击批准后才真正执行。',
+                      checked: policyDraft.requireHumanApprovalForHighRisk,
+                    },
+                    {
+                      key: 'requireHumanApprovalForExternalWrite' as const,
+                      title: '向 ERP / OA / 企微写入数据必须人工审批',
+                      desc: '防止 AI 自动向外部业务系统写回错误信息，所有写回类接口强制经过人工复核。',
+                      checked: policyDraft.requireHumanApprovalForExternalWrite,
+                    },
+                    {
+                      key: 'enforceStrictEvidenceGrounding' as const,
+                      title: '强证据溯源（无依据不乱编）',
+                      desc: '要求 AI 每一条结论都附上知识库制度、档案或台账来源，找不到依据时直接如实提示。',
+                      checked: policyDraft.enforceStrictEvidenceGrounding,
+                    },
+                  ].map((item) => (
+                    <div
+                      key={item.key}
+                      className="px-5 py-4 flex items-center justify-between gap-4"
+                    >
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="text-[13px] font-semibold text-slate-900">{item.title}</div>
+                        <div className="text-[13px] text-slate-600">{item.desc}</div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={item.checked}
+                        aria-label={item.title}
+                        disabled={!canManage}
+                        onClick={() =>
+                          setPolicyDraft({
+                            ...policyDraft,
+                            [item.key]: !item.checked,
+                          })
+                        }
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-1 disabled:opacity-50 ${
+                          item.checked ? 'bg-blue-700' : 'bg-slate-300'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                            item.checked ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  ))}
+
+                  {/* Locked System Invariant */}
+                  <div className="px-5 py-4 flex items-center justify-between gap-4 bg-slate-50/70">
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="flex items-center gap-2 text-[13px] font-semibold text-slate-900">
+                        <Lock className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                        <span>任务七要素强门禁（系统永久锁定）</span>
+                      </div>
+                      <div className="text-[13px] text-slate-600">
+                        任何 AI 建单或转单都必须具备目标、责任人、起止时间、优先级、交付标准与项目，缺项仅暂存待确认，不可关闭。
+                      </div>
+                    </div>
+                    <span className="text-[12px] font-medium text-emerald-700 whitespace-nowrap shrink-0">
+                      已强制开启
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Role × Skill Authorization Matrix with 1-click Batch Controls */}
+              <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+                <div className="px-5 py-4 border-b border-slate-200 space-y-0.5">
+                  <div className="text-sm font-semibold text-slate-900">
+                    各岗位可用的技能范围
+                  </div>
+                  <p className="text-[13px] text-slate-600">
+                    默认各岗位可使用全部已启用技能；可用每行右侧快捷按钮一键设为「仅只读」或逐项勾选。
                   </p>
                 </div>
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
+                  <table className="w-full text-left border-collapse text-[13px]">
                     <thead>
-                      <tr className="bg-slate-50 border-b border-slate-200 text-[13px] font-semibold text-slate-700">
-                        <th className="px-4 py-3 whitespace-nowrap">业务技能</th>
-                        {roles
-                          .filter((r) => r.code !== 'EXECUTIVE')
-                          .map((r) => (
-                            <th key={r.id} className="px-3 py-3 text-center whitespace-nowrap">
-                              {r.name}
-                            </th>
-                          ))}
+                      <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                        <th className="py-2.5 px-4 font-medium whitespace-nowrap">岗位角色</th>
+                        <th className="py-2.5 px-3 font-medium whitespace-nowrap">快捷设置</th>
+                        {catalog.map((s) => (
+                          <th
+                            key={s.name}
+                            className="py-2.5 px-3 font-medium text-center min-w-[104px]"
+                          >
+                            <div className="text-slate-800 leading-snug">{s.displayName}</div>
+                            {s.riskLevel === 'high' && (
+                              <div className="text-[11px] font-normal text-red-600">高风险</div>
+                            )}
+                          </th>
+                        ))}
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-200 text-[13px]">
-                      {catalog.map((skill) => (
-                        <tr key={skill.name} className="hover:bg-slate-50/70">
-                          <td className="px-4 py-2.5">
-                            <div className="font-medium text-slate-900">{skill.displayName}</div>
-                            <div className="text-[13px] text-slate-500">
-                              {skill.source === 'custom' ? '企业自建' : '系统内置'}
-                              <span aria-hidden="true" className="mx-1 text-slate-300">·</span>
-                              {skill.category}
-                            </div>
-                          </td>
-                          {roles
-                            .filter((r) => r.code !== 'EXECUTIVE')
-                            .map((role) => {
-                              const allowlist = policyDraft.roleSkillAllowlist[role.code];
-                              const checked =
-                                !allowlist || allowlist.length === 0
-                                  ? true
-                                  : allowlist.includes(skill.name);
+                    <tbody className="divide-y divide-slate-200">
+                      {roles.map((r) => {
+                        const allowlist = policyDraft.roleSkillAllowlist[r.code];
+                        const allowedCount =
+                          allowlist === undefined ? catalog.length : allowlist.length;
+                        return (
+                          <tr key={r.code} className="hover:bg-slate-50/70">
+                            <td className="py-3 px-4 whitespace-nowrap">
+                              <div className="font-medium text-slate-900">{r.name}</div>
+                              <div className="text-[12px] text-slate-500 tabular-nums">
+                                已开放 {allowedCount}/{catalog.length} 项
+                              </div>
+                            </td>
+                            <td className="py-3 px-3 whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5 text-[12px]">
+                                <button
+                                  type="button"
+                                  disabled={!canManage}
+                                  onClick={() => setRoleSkillsBatch(r.code, 'all')}
+                                  className="px-2 py-1 text-slate-700 bg-slate-100 hover:bg-slate-200 rounded disabled:opacity-40"
+                                >
+                                  全选
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={!canManage}
+                                  onClick={() => setRoleSkillsBatch(r.code, 'safe_only')}
+                                  className="px-2 py-1 text-slate-700 bg-slate-100 hover:bg-slate-200 rounded disabled:opacity-40"
+                                >
+                                  仅低风险
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={!canManage}
+                                  onClick={() => setRoleSkillsBatch(r.code, 'none')}
+                                  className="px-2 py-1 text-slate-500 hover:text-red-700 hover:bg-red-50 rounded disabled:opacity-40"
+                                >
+                                  清空
+                                </button>
+                              </div>
+                            </td>
+                            {catalog.map((s) => {
+                              const allowed =
+                                allowlist === undefined || allowlist.includes(s.name);
                               return (
-                                <td key={`${skill.name}-${role.id}`} className="px-3 py-2.5 text-center">
+                                <td key={s.name} className="py-3 px-3 text-center">
                                   <input
                                     type="checkbox"
                                     disabled={!canManage}
-                                    checked={checked}
-                                    aria-label={`授权 ${role.name} 使用 ${skill.displayName}`}
-                                    onChange={() => toggleRoleSkillPermission(role.code, skill.name)}
+                                    checked={allowed}
+                                    onChange={() => toggleRoleSkillPermission(r.code, s.name)}
+                                    aria-label={`允许角色 ${r.name} 调用技能 ${s.displayName}`}
                                     className="h-4 w-4 accent-blue-700 cursor-pointer disabled:cursor-not-allowed"
                                   />
                                 </td>
                               );
                             })}
-                        </tr>
-                      ))}
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
               </div>
+
+              {/* Governance Charter Notes */}
+              <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-2">
+                <label className="block space-y-1.5">
+                  <span className="text-[13px] font-semibold text-slate-900">
+                    企业补充治理说明（选填，将作为全局提示注入智能体）
+                  </span>
+                  <textarea
+                    rows={2}
+                    disabled={!canManage}
+                    value={policyDraft.governanceNotes}
+                    onChange={(e) =>
+                      setPolicyDraft({ ...policyDraft, governanceNotes: e.target.value })
+                    }
+                    placeholder="例如：所有涉及招投标与大额采购付款的结论，均需优先标明对应制度版本并提醒法务复核。"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-50"
+                  />
+                </label>
+              </div>
+
+              {/* Sticky Unsaved Changes Bar */}
+              {canManage && isPolicyDirty && (
+                <div className="sticky bottom-4 z-20 bg-slate-900 text-white rounded-lg px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 shadow-md">
+                  <div className="text-[13px] font-medium">
+                    您已修改安全护栏或岗位权限，保存后立即对全部智能体生效。
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (policy) setPolicyDraft(buildDraftFromPolicy(policy));
+                      }}
+                      className="px-3.5 py-1.5 text-[13px] font-medium text-slate-200 hover:text-white hover:bg-white/10 rounded-md transition-colors whitespace-nowrap"
+                    >
+                      放弃修改
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={busyKey === 'save-policy'}
+                      className="inline-flex items-center gap-1.5 px-4 py-1.5 text-[13px] font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{busyKey === 'save-policy' ? '保存中...' : '保存并立即生效'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
             </form>
-          ) : governanceSubView === 'runtime_agents' ? (
+          )}
+
+          {/* ============================================================== */}
+          {/* SECTION 4: 智能体调度与规则                                     */}
+          {/* ============================================================== */}
+          {activeSection === 'agents' && (
             <Suspense
               fallback={
                 <div className="bg-white border border-slate-200 rounded-lg p-8 text-center text-[13px] text-slate-500">
-                  正在加载智能体调度监控与提炼规则模块...
+                  正在加载智能体调度与规则库...
                 </div>
               }
             >
               <LazyAgentsView />
             </Suspense>
-          ) : null}
-        </div>
-      )}
+          )}
 
-      {/* TAB 4: Integrations, Declarative Action Templates & Workflows */}
-      {activeTab === 'integrations' && (
-        <div className="space-y-5">
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setIntegrationsSubView('action_templates')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium rounded-md border transition-colors whitespace-nowrap ${
-                integrationsSubView === 'action_templates'
-                  ? 'bg-blue-700 text-white border-blue-700'
-                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-              }`}
-            >
-              <Wrench className="w-4 h-4" />
-              <span>外部查询与动作模板（零代码取数 · {actionTemplates.length}）</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setIntegrationsSubView('channels')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium rounded-md border transition-colors whitespace-nowrap ${
-                integrationsSubView === 'channels'
-                  ? 'bg-blue-700 text-white border-blue-700'
-                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-              }`}
-            >
-              <Plug className="w-4 h-4" />
-              <span>连接器通道、Webhook 与同步工作流</span>
-            </button>
-          </div>
-
-          {integrationsSubView === 'action_templates' ? (
+          {/* ============================================================== */}
+          {/* SECTION 5: 外部取数与动作模板                                   */}
+          {/* ============================================================== */}
+          {activeSection === 'action_templates' && (
             <ConnectorActionTemplatesPanel
               canManage={canManage}
               sources={sources}
@@ -1523,540 +1933,769 @@ export function SystemAdminConsoleView() {
               onRefresh={loadAll}
               onSuccess={showSuccess}
               onError={showError}
+              onNavigateChannels={() => setActiveSection('channels')}
+              onNavigateSkills={() => setActiveSection('skills')}
             />
-          ) : (
+          )}
+
+          {/* ============================================================== */}
+          {/* SECTION 6: 连接器与同步流程                                     */}
+          {/* ============================================================== */}
+          {activeSection === 'channels' && (
             <Suspense
               fallback={
                 <div className="bg-white border border-slate-200 rounded-lg p-8 text-center text-[13px] text-slate-500">
-                  正在加载外部连接器与业务流程模块...
+                  正在加载连接器与同步工作流...
                 </div>
               }
             >
               <LazyIntegrationsView />
             </Suspense>
           )}
+
+          {/* ============================================================== */}
+          {/* SECTION 7: 部门、角色与审计                                     */}
+          {/* ============================================================== */}
+          {activeSection === 'organization' && (
+            <Suspense
+              fallback={
+                <div className="bg-white border border-slate-200 rounded-lg p-8 text-center text-[13px] text-slate-500">
+                  正在加载组织权限与防篡改审计...
+                </div>
+              }
+            >
+              <LazyOrganizationView />
+            </Suspense>
+          )}
         </div>
-      )}
+      </div>
 
-      {/* TAB 5: Organization, RBAC & Audit (Embedded Unified Entry) */}
-      {activeTab === 'organization' && (
-        <Suspense
-          fallback={
-            <div className="bg-white border border-slate-200 rounded-lg p-8 text-center text-[13px] text-slate-500">
-              正在加载组织架构、角色权限与审计模块...
-            </div>
-          }
-        >
-          <LazyOrganizationView />
-        </Suspense>
-      )}
-
-      {/* Custom Skill Studio Create / Edit Modal */}
+      {/* ==================================================================== */}
+      {/* 3-Step Guided Skill Creation / Edit Modal                            */}
+      {/* ==================================================================== */}
       <NativeDialog
         open={editorOpen}
         onClose={() => setEditorOpen(false)}
         variant="center"
         closedBy="closerequest"
-        ariaLabel={skillForm.id ? '编辑企业自定义业务技能' : '新建企业自定义业务技能'}
+        ariaLabel={skillForm.id ? '编辑业务技能' : '新建业务技能'}
         className="max-w-3xl max-h-[88dvh] overflow-y-auto rounded-lg bg-white border border-slate-200 p-0"
       >
         <form onSubmit={handleSaveSkill} className="divide-y divide-slate-200">
-          <div className="px-6 py-4 flex items-center justify-between gap-4 sticky top-0 bg-white z-10 border-b border-slate-200">
-            <div>
-              <h3 className="text-base font-semibold text-slate-900">
-                {skillForm.id ? '编辑企业自定义业务技能' : '新建企业自定义业务技能'}
-              </h3>
-              <p className="text-[13px] text-slate-600 mt-0.5">
-                通过声明式配置挂载知识库、规则与执行模式，保存后无需发版即可被目标自主智能体调用。
-              </p>
+          {/* Sticky Header + 3-Step Progress Bar */}
+          <div className="px-6 py-4 sticky top-0 bg-white z-10 border-b border-slate-200 space-y-3">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">
+                  {skillForm.id ? `编辑技能 · ${skillForm.displayName}` : '新建企业专属业务技能'}
+                </h3>
+                <p className="text-[13px] text-slate-600 mt-0.5">
+                  只需 3 步即可完成配置，保存后目标自主智能体会自动发现并调用。
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditorOpen(false)}
+                aria-label="关闭弹窗"
+                className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setEditorOpen(false)}
-              aria-label="关闭弹窗"
-              className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md"
-            >
-              <X className="w-4 h-4" />
-            </button>
+
+            <div className="flex flex-wrap items-center gap-2 text-[13px]">
+              {(
+                [
+                  { step: 1 as const, label: '定义用途' },
+                  { step: 2 as const, label: '绑定数据与输入' },
+                  { step: 3 as const, label: '要求、权限与上线' },
+                ]
+              ).map((s, i) => {
+                const active = skillWizardStep === s.step;
+                const done = skillWizardStep > s.step;
+                const clickable = s.step === 1 || canProceedSkillStep1 || Boolean(skillForm.id);
+                return (
+                  <div key={s.step} className="inline-flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={!clickable}
+                      onClick={() => setSkillWizardStep(s.step)}
+                      className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-md font-medium transition-colors disabled:opacity-40 ${
+                        active
+                          ? 'bg-blue-50 text-blue-700'
+                          : done
+                            ? 'text-emerald-700 hover:bg-slate-100'
+                            : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span
+                        className={`w-5 h-5 rounded-full text-[12px] flex items-center justify-center tabular-nums ${
+                          active
+                            ? 'bg-blue-700 text-white'
+                            : done
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {done ? <Check className="w-3 h-3" /> : s.step}
+                      </span>
+                      <span>{s.label}</span>
+                    </button>
+                    {i < 2 && <span className="text-slate-300">/</span>}
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           <div className="p-6 space-y-5">
-            {!skillForm.id && (
-              <div className="space-y-2">
-                <div className="text-[13px] font-medium text-slate-700">
-                  快速参考配置样例（一键预填表单，可按本公司实际情况任意修改）：
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {STARTER_PRESETS.map((p) => (
-                    <button
-                      key={p.label}
-                      type="button"
-                      onClick={() => applyStarterPreset(p.state)}
-                      className="px-3 py-1.5 text-[13px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors whitespace-nowrap"
-                    >
-                      {p.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Basic Metadata */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <label className="block space-y-1">
-                <span className="text-[13px] font-medium text-slate-800">技能名称 *</span>
-                <input
-                  type="text"
-                  required
-                  value={skillForm.displayName}
-                  onChange={(e) => setSkillForm({ ...skillForm, displayName: e.target.value })}
-                  placeholder="例如：招标评分项与资质原件核验"
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
-                />
-              </label>
-
-              <label className="block space-y-1">
-                <span className="text-[13px] font-medium text-slate-800">
-                  技能唯一标识（选填，留空自动生成）
-                </span>
-                <input
-                  type="text"
-                  disabled={Boolean(skillForm.id)}
-                  value={skillForm.slug}
-                  onChange={(e) => setSkillForm({ ...skillForm, slug: e.target.value })}
-                  placeholder="例如：bid_score_verify（小写字母与下划线）"
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-50"
-                />
-              </label>
-
-              <label className="block space-y-1">
-                <span className="text-[13px] font-medium text-slate-800">业务分类</span>
-                <select
-                  value={skillForm.category}
-                  onChange={(e) =>
-                    setSkillForm({
-                      ...skillForm,
-                      category: e.target.value as EnterpriseCustomSkill['category'],
-                    })
-                  }
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
-                >
-                  {SKILL_CATEGORIES.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="block space-y-1">
-                <span className="text-[13px] font-medium text-slate-800">归属部门范围</span>
-                <select
-                  value={skillForm.departmentId}
-                  onChange={(e) => setSkillForm({ ...skillForm, departmentId: e.target.value })}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
-                >
-                  <option value="">全企业通用</option>
-                  {departments.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      仅限 {d.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-
-            <label className="block space-y-1">
-              <span className="text-[13px] font-medium text-slate-800">
-                业务用途说明（目标自主智能体据此决定何时调用本技能）*
-              </span>
-              <textarea
-                rows={2}
-                required
-                value={skillForm.description}
-                onChange={(e) => setSkillForm({ ...skillForm, description: e.target.value })}
-                placeholder="用自然语言写清楚：这个技能解决什么业务问题、在什么场景下应该被调用。"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
-              />
-            </label>
-
-            {/* Execution Mode & Risk */}
-            <div className="space-y-2">
-              <span className="block text-[13px] font-medium text-slate-800">执行引擎模式 *</span>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                {EXECUTION_MODE_OPTIONS.map((opt) => {
-                  const selected = skillForm.executionMode === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() =>
-                        setSkillForm({
-                          ...skillForm,
-                          executionMode: opt.value,
-                          riskLevel: opt.value === 'proposed_action_guard' ? 'high' : skillForm.riskLevel,
-                          requiresHumanApproval:
-                            opt.value === 'proposed_action_guard' ? true : skillForm.requiresHumanApproval,
-                        })
-                      }
-                      className={`p-3 rounded-md border text-left transition-colors ${
-                        selected
-                          ? 'border-blue-700 bg-blue-50/70'
-                          : 'border-slate-200 hover:bg-slate-50'
-                      }`}
-                    >
-                      <div className="text-[13px] font-semibold text-slate-900">{opt.label}</div>
-                      <div className="text-[13px] text-slate-600 mt-1">{opt.desc}</div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Knowledge & Context Bindings */}
-            <div className="space-y-4 pt-2 border-t border-slate-100">
-              <div className="text-sm font-semibold text-slate-900">数据与知识库挂载范围</div>
-
-              <div className="space-y-1.5">
-                <span className="block text-[13px] font-medium text-slate-700">
-                  绑定知识库分类（不选则检索全部现行有效文档，自动屏蔽废止版）
-                </span>
-                <div className="flex flex-wrap gap-2">
-                  {KNOWLEDGE_BUCKETS.map((b) => {
-                    const active = skillForm.boundBuckets.includes(b);
-                    return (
-                      <button
-                        key={b}
-                        type="button"
-                        onClick={() =>
-                          setSkillForm({
-                            ...skillForm,
-                            boundBuckets: toggleArrayValue(skillForm.boundBuckets, b),
-                          })
-                        }
-                        className={`px-3 py-1.5 text-[13px] font-medium rounded-md border transition-colors ${
-                          active
-                            ? 'bg-blue-50 text-blue-700 border-blue-600'
-                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                        }`}
-                      >
-                        {b}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <span className="block text-[13px] font-medium text-slate-700">
-                  绑定审查红线场景（拉取该场景已启用的自然语言审查规则）
-                </span>
-                <div className="flex flex-wrap gap-2">
-                  {RULE_SCENARIOS.map((sc) => {
-                    const active = skillForm.boundRuleScenarios.includes(sc);
-                    return (
-                      <button
-                        key={sc}
-                        type="button"
-                        onClick={() =>
-                          setSkillForm({
-                            ...skillForm,
-                            boundRuleScenarios: toggleArrayValue(skillForm.boundRuleScenarios, sc),
-                          })
-                        }
-                        className={`px-3 py-1.5 text-[13px] font-medium rounded-md border transition-colors ${
-                          active
-                            ? 'bg-blue-50 text-blue-700 border-blue-600'
-                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                        }`}
-                      >
-                        {sc}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <span className="block text-[13px] font-medium text-slate-700">
-                  绑定企业业务档案类型（自动执行口头简称别名识别与历史踩坑预警）
-                </span>
-                <div className="flex flex-wrap gap-2">
-                  {PROFILE_KINDS.map((k) => {
-                    const active = skillForm.boundProfileKinds.includes(k);
-                    return (
-                      <button
-                        key={k}
-                        type="button"
-                        onClick={() =>
-                          setSkillForm({
-                            ...skillForm,
-                            boundProfileKinds: toggleArrayValue(skillForm.boundProfileKinds, k),
-                          })
-                        }
-                        className={`px-3 py-1.5 text-[13px] font-medium rounded-md border transition-colors ${
-                          active
-                            ? 'bg-blue-50 text-blue-700 border-blue-600'
-                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                        }`}
-                      >
-                        {k}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {skillForm.executionMode === 'template_drafting' && (
-                <label className="block space-y-1">
-                  <span className="text-[13px] font-medium text-slate-800">
-                    绑定标准文书模板
+            {/* STEP 1: 定义用途 */}
+            {skillWizardStep === 1 && (
+              <>
+                <div className="space-y-2">
+                  <span className="block text-[13px] font-semibold text-slate-900">
+                    1. 这个技能准备怎么干活？（选一种最贴近的方式）*
                   </span>
-                  <select
-                    value={skillForm.boundTemplateId}
-                    onChange={(e) => setSkillForm({ ...skillForm, boundTemplateId: e.target.value })}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
-                  >
-                    <option value="">自动选用知识库最新现行模板</option>
-                    {templates
-                      .filter((t) => t.status === '现行有效')
-                      .map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.name}（{t.docType} · {t.version}）
-                        </option>
-                      ))}
-                  </select>
-                </label>
-              )}
-
-              <div className="space-y-1.5">
-                <span className="block text-[13px] font-medium text-slate-700">
-                  绑定外部连接器查询 / 动作模板（执行本技能时自动按模板拉取外部系统实时数据；写入动作默认拦截待审批）
-                </span>
-                {actionTemplates.length === 0 ? (
-                  <p className="text-[13px] text-slate-500">
-                    暂无已配置的连接器查询模板。可前往「连接器与流程 → 外部查询与动作模板」零代码新建后再回来绑定。
-                  </p>
-                ) : (
-                  <div className="flex flex-wrap gap-2">
-                    {actionTemplates.map((tpl) => {
-                      const active = skillForm.boundActionTemplateIds.includes(tpl.id);
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {EXECUTION_MODE_OPTIONS.map((opt) => {
+                      const Icon = opt.icon;
+                      const selected = skillForm.executionMode === opt.value;
                       return (
                         <button
-                          key={tpl.id}
+                          key={opt.value}
                           type="button"
                           onClick={() =>
                             setSkillForm({
                               ...skillForm,
-                              boundActionTemplateIds: toggleArrayValue(
-                                skillForm.boundActionTemplateIds,
-                                tpl.id
-                              ),
+                              executionMode: opt.value,
+                              riskLevel:
+                                opt.value === 'proposed_action_guard'
+                                  ? 'high'
+                                  : skillForm.riskLevel,
+                              requiresHumanApproval:
+                                opt.value === 'proposed_action_guard'
+                                  ? true
+                                  : skillForm.requiresHumanApproval,
                             })
                           }
-                          className={`px-3 py-1.5 text-[13px] font-medium rounded-md border transition-colors text-left ${
-                            active
-                              ? 'bg-blue-50 text-blue-700 border-blue-600'
-                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                          className={`p-3.5 rounded-lg border text-left transition-colors space-y-1 ${
+                            selected
+                              ? 'border-blue-700 bg-blue-50/70'
+                              : 'border-slate-200 hover:bg-slate-50'
                           }`}
                         >
-                          {tpl.displayName}（{tpl.actionKind === 'write_action' ? '受控写入' : '只读查询'}）
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-slate-900">
+                              <Icon
+                                className={`w-4 h-4 shrink-0 ${
+                                  selected ? 'text-blue-700' : 'text-slate-400'
+                                }`}
+                              />
+                              <span>{opt.label}</span>
+                            </span>
+                            <span className="text-[11px] text-slate-500 shrink-0">{opt.tag}</span>
+                          </div>
+                          <p className="text-[12px] text-slate-600 leading-relaxed pl-5">
+                            {opt.desc}
+                          </p>
                         </button>
                       );
                     })}
                   </div>
-                )}
-              </div>
+                </div>
 
-              <label className="inline-flex items-center gap-2.5 text-[13px] text-slate-800 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={skillForm.includeLedgerContext}
-                  onChange={(e) =>
-                    setSkillForm({ ...skillForm, includeLedgerContext: e.target.checked })
-                  }
-                  className="h-4 w-4 accent-blue-700"
-                />
-                <span>同时挂载当前授权范围的在途项目与延期/阻塞任务台账</span>
-              </label>
-            </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2 border-t border-slate-100">
+                  <label className="block space-y-1 md:col-span-2">
+                    <span className="text-[13px] font-medium text-slate-800">技能名称 *</span>
+                    <input
+                      type="text"
+                      required
+                      value={skillForm.displayName}
+                      onChange={(e) => setSkillForm({ ...skillForm, displayName: e.target.value })}
+                      placeholder="例如：招标评分项与资质原件核验"
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                  </label>
 
-            {/* Dynamic Input Fields */}
-            <div className="space-y-2.5 pt-2 border-t border-slate-100">
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-semibold text-slate-900">技能输入参数定义</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setSkillForm({
-                      ...skillForm,
-                      inputFields: [
-                        ...skillForm.inputFields,
-                        { key: `param_${skillForm.inputFields.length + 1}`, label: '', required: false, placeholder: '' },
-                      ],
-                    })
-                  }
-                  className="text-[13px] font-medium text-blue-700 hover:text-blue-800"
-                >
-                  + 添加参数字段
-                </button>
-              </div>
-              <div className="space-y-2">
-                {skillForm.inputFields.map((field, idx) => (
-                  <div key={idx} className="grid grid-cols-12 gap-2 items-center">
-                    <input
-                      type="text"
-                      value={field.key}
-                      onChange={(e) => {
-                        const next = skillForm.inputFields.map((item, i) =>
-                          i === idx ? { ...item, key: e.target.value } : item
-                        );
-                        setSkillForm({ ...skillForm, inputFields: next });
-                      }}
-                      placeholder="参数键名"
-                      className="col-span-3 px-2.5 py-1.5 text-[13px] border border-slate-300 rounded-md"
-                    />
-                    <input
-                      type="text"
-                      value={field.label}
-                      onChange={(e) => {
-                        const next = skillForm.inputFields.map((item, i) =>
-                          i === idx ? { ...item, label: e.target.value } : item
-                        );
-                        setSkillForm({ ...skillForm, inputFields: next });
-                      }}
-                      placeholder="中文名称（如：供应商名称）"
-                      className="col-span-4 px-2.5 py-1.5 text-[13px] border border-slate-300 rounded-md"
-                    />
-                    <input
-                      type="text"
-                      value={field.placeholder || ''}
-                      onChange={(e) => {
-                        const next = skillForm.inputFields.map((item, i) =>
-                          i === idx ? { ...item, placeholder: e.target.value } : item
-                        );
-                        setSkillForm({ ...skillForm, inputFields: next });
-                      }}
-                      placeholder="填写提示"
-                      className="col-span-3 px-2.5 py-1.5 text-[13px] border border-slate-300 rounded-md"
-                    />
-                    <label className="col-span-1 inline-flex items-center justify-center gap-1 text-[13px] text-slate-600">
-                      <input
-                        type="checkbox"
-                        checked={field.required}
-                        onChange={(e) => {
-                          const next = skillForm.inputFields.map((item, i) =>
-                            i === idx ? { ...item, required: e.target.checked } : item
+                  <label className="block space-y-1">
+                    <span className="text-[13px] font-medium text-slate-800">业务分类</span>
+                    <select
+                      value={skillForm.category}
+                      onChange={(e) =>
+                        setSkillForm({
+                          ...skillForm,
+                          category: e.target.value as EnterpriseCustomSkill['category'],
+                        })
+                      }
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    >
+                      {SKILL_CATEGORIES.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <label className="block space-y-1">
+                  <span className="text-[13px] font-medium text-slate-800">
+                    什么时候应该用它？（用大白话写，AI 会据此自动挑选技能）*
+                  </span>
+                  <textarea
+                    rows={2}
+                    required
+                    value={skillForm.description}
+                    onChange={(e) => setSkillForm({ ...skillForm, description: e.target.value })}
+                    placeholder="例如：当员工需要检查招标文件资质要求是否满足、排查公司历史业绩缺项时调用本技能。"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </label>
+              </>
+            )}
+
+            {/* STEP 2: 绑定数据与输入（按第 1 步模式智能展示） */}
+            {skillWizardStep === 2 && (
+              <>
+                {/* Mode-Specific Primary Data Binding */}
+                {skillForm.executionMode === 'connector_action_query' && (
+                  <div className="p-4 rounded-lg border border-blue-200 bg-blue-50/40 space-y-2.5">
+                    <div className="text-[13px] font-semibold text-slate-900">
+                      选择要调用的外部取数接口（必选）
+                    </div>
+                    {actionTemplates.length === 0 ? (
+                      <div className="text-[13px] text-slate-600 space-y-2">
+                        <p>还没有配置外部取数模板。先去创建一个 ERP/OA 查询模板，就能在这里勾选。</p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditorOpen(false);
+                            setActiveSection('action_templates');
+                          }}
+                          className="inline-flex items-center gap-1 text-[13px] font-medium text-blue-700 hover:text-blue-800"
+                        >
+                          <span>前往「外部取数与动作」配置</span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap gap-2">
+                        {actionTemplates.map((tpl) => {
+                          const active = skillForm.boundActionTemplateIds.includes(tpl.id);
+                          return (
+                            <button
+                              key={tpl.id}
+                              type="button"
+                              onClick={() =>
+                                setSkillForm({
+                                  ...skillForm,
+                                  boundActionTemplateIds: toggleArrayValue(
+                                    skillForm.boundActionTemplateIds,
+                                    tpl.id
+                                  ),
+                                })
+                              }
+                              className={`px-3 py-1.5 text-[13px] font-medium rounded-md border transition-colors ${
+                                active
+                                  ? 'bg-blue-700 text-white border-blue-700'
+                                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                              }`}
+                            >
+                              {tpl.displayName}（{tpl.actionKind === 'write_action' ? '受控写入' : '只读查询'}）
+                            </button>
                           );
-                          setSkillForm({ ...skillForm, inputFields: next });
-                        }}
-                        className="h-3.5 w-3.5 accent-blue-700"
-                      />
-                      <span>必填</span>
-                    </label>
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {skillForm.executionMode === 'template_drafting' && (
+                  <label className="block p-4 rounded-lg border border-blue-200 bg-blue-50/40 space-y-1.5">
+                    <span className="text-[13px] font-semibold text-slate-900">
+                      选择要套用的标准文书模板
+                    </span>
+                    <select
+                      value={skillForm.boundTemplateId}
+                      onChange={(e) =>
+                        setSkillForm({ ...skillForm, boundTemplateId: e.target.value })
+                      }
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    >
+                      <option value="">自动选用知识库最新现行模板</option>
+                      {templates
+                        .filter((t) => t.status === '现行有效')
+                        .map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name}（{t.docType} · {t.version}）
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                )}
+
+                {/* Knowledge & Enterprise Context Scope */}
+                <div className="space-y-4">
+                  <div className="text-[13px] font-semibold text-slate-900">
+                    允许这个技能参考哪些企业知识与数据？（不勾选则默认查全部现行有效文档）
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <span className="block text-[12px] font-medium text-slate-600">
+                      企业知识库分类（自动屏蔽已废止版本）
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {KNOWLEDGE_BUCKETS.map((b) => {
+                        const active = skillForm.boundBuckets.includes(b);
+                        return (
+                          <button
+                            key={b}
+                            type="button"
+                            onClick={() =>
+                              setSkillForm({
+                                ...skillForm,
+                                boundBuckets: toggleArrayValue(skillForm.boundBuckets, b),
+                              })
+                            }
+                            className={`px-3 py-1.5 text-[13px] font-medium rounded-md border transition-colors ${
+                              active
+                                ? 'bg-blue-50 text-blue-700 border-blue-600'
+                                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                            }`}
+                          >
+                            {b}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <span className="block text-[12px] font-medium text-slate-600">
+                      拉取哪些场景的审查红线规则
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {RULE_SCENARIOS.map((sc) => {
+                        const active = skillForm.boundRuleScenarios.includes(sc);
+                        return (
+                          <button
+                            key={sc}
+                            type="button"
+                            onClick={() =>
+                              setSkillForm({
+                                ...skillForm,
+                                boundRuleScenarios: toggleArrayValue(
+                                  skillForm.boundRuleScenarios,
+                                  sc
+                                ),
+                              })
+                            }
+                            className={`px-3 py-1.5 text-[13px] font-medium rounded-md border transition-colors ${
+                              active
+                                ? 'bg-blue-50 text-blue-700 border-blue-600'
+                                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                            }`}
+                          >
+                            {sc}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <span className="block text-[12px] font-medium text-slate-600">
+                      关联企业业务档案（自动识别简称与历史踩坑提醒）
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {PROFILE_KINDS.map((k) => {
+                        const active = skillForm.boundProfileKinds.includes(k);
+                        return (
+                          <button
+                            key={k}
+                            type="button"
+                            onClick={() =>
+                              setSkillForm({
+                                ...skillForm,
+                                boundProfileKinds: toggleArrayValue(
+                                  skillForm.boundProfileKinds,
+                                  k
+                                ),
+                              })
+                            }
+                            className={`px-3 py-1.5 text-[13px] font-medium rounded-md border transition-colors ${
+                              active
+                                ? 'bg-blue-50 text-blue-700 border-blue-600'
+                                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                            }`}
+                          >
+                            {k}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <label className="inline-flex items-center gap-2.5 text-[13px] text-slate-800 cursor-pointer pt-1">
+                    <input
+                      type="checkbox"
+                      checked={skillForm.includeLedgerContext}
+                      onChange={(e) =>
+                        setSkillForm({ ...skillForm, includeLedgerContext: e.target.checked })
+                      }
+                      className="h-4 w-4 accent-blue-700"
+                    />
+                    <span>同时查看当前在途项目与延期/阻塞任务台账</span>
+                  </label>
+
+                  {/* Optional External Connector Binding for non-connector modes */}
+                  {skillForm.executionMode !== 'connector_action_query' &&
+                    actionTemplates.length > 0 && (
+                      <div className="pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setShowOptionalConnectors((v) => !v)}
+                          className="inline-flex items-center gap-1 text-[13px] font-medium text-slate-600 hover:text-slate-900"
+                        >
+                          {showOptionalConnectors ? (
+                            <ChevronUp className="w-4 h-4" />
+                          ) : (
+                            <ChevronDown className="w-4 h-4" />
+                          )}
+                          <span>
+                            附带调用外部 ERP / OA 取数接口（选填
+                            {skillForm.boundActionTemplateIds.length > 0
+                              ? `，已选 ${skillForm.boundActionTemplateIds.length} 项`
+                              : ''}
+                            ）
+                          </span>
+                        </button>
+                        {showOptionalConnectors && (
+                          <div className="mt-2.5 flex flex-wrap gap-2">
+                            {actionTemplates.map((tpl) => {
+                              const active = skillForm.boundActionTemplateIds.includes(tpl.id);
+                              return (
+                                <button
+                                  key={tpl.id}
+                                  type="button"
+                                  onClick={() =>
+                                    setSkillForm({
+                                      ...skillForm,
+                                      boundActionTemplateIds: toggleArrayValue(
+                                        skillForm.boundActionTemplateIds,
+                                        tpl.id
+                                      ),
+                                    })
+                                  }
+                                  className={`px-3 py-1.5 text-[13px] font-medium rounded-md border transition-colors ${
+                                    active
+                                      ? 'bg-blue-50 text-blue-700 border-blue-600'
+                                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                                  }`}
+                                >
+                                  {tpl.displayName}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                </div>
+
+                {/* Simplified Input Fields Editor */}
+                <div className="space-y-2.5 pt-4 border-t border-slate-200">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <span className="text-[13px] font-semibold text-slate-900">
+                        使用时需要填写什么信息？
+                      </span>
+                      <span className="ml-2 text-[12px] text-slate-500">
+                        默认已配好通用输入框，可按需增减
+                      </span>
+                    </div>
                     <button
                       type="button"
                       onClick={() =>
                         setSkillForm({
                           ...skillForm,
-                          inputFields: skillForm.inputFields.filter((_, i) => i !== idx),
+                          inputFields: [
+                            ...skillForm.inputFields,
+                            {
+                              key: `field_${skillForm.inputFields.length + 1}`,
+                              label: '',
+                              required: false,
+                              placeholder: '',
+                            },
+                          ],
                         })
                       }
-                      aria-label="移除该参数"
-                      className="col-span-1 p-1.5 text-slate-400 hover:text-red-700 justify-self-center"
+                      className="text-[13px] font-medium text-blue-700 hover:text-blue-800 whitespace-nowrap"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      + 添加一项
                     </button>
                   </div>
-                ))}
-              </div>
-            </div>
+                  <div className="space-y-2">
+                    {skillForm.inputFields.map((field, idx) => (
+                      <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                        <input
+                          type="text"
+                          value={field.label}
+                          onChange={(e) => {
+                            const next = skillForm.inputFields.map((item, i) =>
+                              i === idx ? { ...item, label: e.target.value } : item
+                            );
+                            setSkillForm({ ...skillForm, inputFields: next });
+                          }}
+                          placeholder="输入框名称（如：供应商名称）"
+                          className="col-span-5 px-2.5 py-1.5 text-[13px] border border-slate-300 rounded-md"
+                        />
+                        <input
+                          type="text"
+                          value={field.placeholder || ''}
+                          onChange={(e) => {
+                            const next = skillForm.inputFields.map((item, i) =>
+                              i === idx ? { ...item, placeholder: e.target.value } : item
+                            );
+                            setSkillForm({ ...skillForm, inputFields: next });
+                          }}
+                          placeholder="填写提示（选填）"
+                          className="col-span-4 px-2.5 py-1.5 text-[13px] border border-slate-300 rounded-md"
+                        />
+                        <label className="col-span-2 inline-flex items-center justify-center gap-1 text-[13px] text-slate-600">
+                          <input
+                            type="checkbox"
+                            checked={field.required}
+                            onChange={(e) => {
+                              const next = skillForm.inputFields.map((item, i) =>
+                                i === idx ? { ...item, required: e.target.checked } : item
+                              );
+                              setSkillForm({ ...skillForm, inputFields: next });
+                            }}
+                            className="h-3.5 w-3.5 accent-blue-700"
+                          />
+                          <span>必填</span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSkillForm({
+                              ...skillForm,
+                              inputFields: skillForm.inputFields.filter((_, i) => i !== idx),
+                            })
+                          }
+                          aria-label="移除该项"
+                          className="col-span-1 p-1.5 text-slate-400 hover:text-red-700 justify-self-center"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
 
-            {/* Business Instructions & Risk/Role Settings */}
-            <div className="space-y-3 pt-2 border-t border-slate-100">
-              <label className="block space-y-1">
-                <span className="text-[13px] font-medium text-slate-800">
-                  业务核查/分析指令（大白话写清判断标准与注意事项）
-                </span>
-                <textarea
-                  rows={3}
-                  value={skillForm.instructions}
-                  onChange={(e) => setSkillForm({ ...skillForm, instructions: e.target.value })}
-                  placeholder="例如：优先核对公司现行有效资质证照与近三年合同业绩原件，若出现缺失或废止文档立即标注高风险并给出补件动作建议。"
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
-                />
-              </label>
+            {/* STEP 3: 要求、权限与上线 */}
+            {skillWizardStep === 3 && (
+              <>
+                <label className="block space-y-1">
+                  <span className="text-[13px] font-medium text-slate-800">
+                    告诉 AI 具体的判断标准和注意事项（用大白话写即可）
+                  </span>
+                  <textarea
+                    rows={3}
+                    value={skillForm.instructions}
+                    onChange={(e) => setSkillForm({ ...skillForm, instructions: e.target.value })}
+                    placeholder="例如：优先核对公司现行有效资质证照与近三年合同业绩原件，若出现缺失或废止文档立即标红并给出补件建议。"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </label>
 
-              <label className="block space-y-1">
-                <span className="text-[13px] font-medium text-slate-800">
-                  输出结构与要点要求（选填）
-                </span>
-                <input
-                  type="text"
-                  value={skillForm.outputRequirements}
-                  onChange={(e) => setSkillForm({ ...skillForm, outputRequirements: e.target.value })}
-                  placeholder="例如：分条列出符合项、缺项清单、对应制度依据和整改责任人建议"
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
-                />
-              </label>
-
-              <div className="flex flex-wrap items-center gap-6 pt-1">
-                <label className="inline-flex items-center gap-2 text-[13px] text-slate-800 cursor-pointer">
+                <label className="block space-y-1">
+                  <span className="text-[13px] font-medium text-slate-800">
+                    希望 AI 按什么结构汇报结果？（选填）
+                  </span>
                   <input
-                    type="checkbox"
-                    checked={skillForm.riskLevel === 'high'}
-                    disabled={skillForm.executionMode === 'proposed_action_guard'}
+                    type="text"
+                    value={skillForm.outputRequirements}
                     onChange={(e) =>
-                      setSkillForm({
-                        ...skillForm,
-                        riskLevel: e.target.checked ? 'high' : 'standard',
-                        requiresHumanApproval: e.target.checked ? true : skillForm.requiresHumanApproval,
-                      })
+                      setSkillForm({ ...skillForm, outputRequirements: e.target.value })
                     }
-                    className="h-4 w-4 accent-blue-700"
+                    placeholder="例如：分条列出符合项、缺项清单、对应制度依据和整改责任人建议"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
-                  <span>标记为高风险技能（触发强制人工审批门禁）</span>
                 </label>
 
-                <label className="inline-flex items-center gap-2 text-[13px] text-slate-800 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={skillForm.enabled}
-                    onChange={(e) => setSkillForm({ ...skillForm, enabled: e.target.checked })}
-                    className="h-4 w-4 accent-blue-700"
-                  />
-                  <span>保存后立即启用并开放给目标自主智能体</span>
-                </label>
-              </div>
-            </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
+                  <label className="block space-y-1">
+                    <span className="text-[13px] font-medium text-slate-800">适用部门范围</span>
+                    <select
+                      value={skillForm.departmentId}
+                      onChange={(e) =>
+                        setSkillForm({ ...skillForm, departmentId: e.target.value })
+                      }
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    >
+                      <option value="">全企业通用</option>
+                      {departments.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          仅限 {d.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <div className="space-y-2.5 pt-1">
+                    <label className="flex items-center justify-between gap-3 text-[13px] text-slate-800 cursor-pointer">
+                      <span>高风险技能（强制人工审批后才执行）</span>
+                      <input
+                        type="checkbox"
+                        checked={skillForm.riskLevel === 'high'}
+                        disabled={skillForm.executionMode === 'proposed_action_guard'}
+                        onChange={(e) =>
+                          setSkillForm({
+                            ...skillForm,
+                            riskLevel: e.target.checked ? 'high' : 'standard',
+                            requiresHumanApproval: e.target.checked
+                              ? true
+                              : skillForm.requiresHumanApproval,
+                          })
+                        }
+                        className="h-4 w-4 accent-blue-700"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between gap-3 text-[13px] text-slate-800 cursor-pointer">
+                      <span>保存后立即启用并开放给智能体</span>
+                      <input
+                        type="checkbox"
+                        checked={skillForm.enabled}
+                        onChange={(e) => setSkillForm({ ...skillForm, enabled: e.target.checked })}
+                        className="h-4 w-4 accent-blue-700"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {/* Plain-language Live Summary Preview */}
+                <div className="p-4 rounded-lg border border-slate-200 bg-slate-50/70 space-y-1 text-[13px]">
+                  <div className="font-semibold text-slate-900">配置生效预览</div>
+                  <p className="text-slate-600 leading-relaxed">
+                    将上线「<strong className="text-slate-900">{skillForm.displayName || '未命名技能'}</strong>」，
+                    以「{executionModeShortLabel(skillForm.executionMode)}」方式运行，
+                    参考 {skillForm.boundBuckets.length > 0 ? skillForm.boundBuckets.join('、') : '全部现行知识'}
+                    {skillForm.includeLedgerContext ? ' 及在途项目台账' : ''}
+                    {skillForm.boundActionTemplateIds.length > 0
+                      ? `，并联动 ${skillForm.boundActionTemplateIds.length} 个外部查询接口`
+                      : ''}
+                    ；{skillForm.riskLevel === 'high' ? '触发时强制人工审批。' : '低风险可直接自动执行。'}
+                  </p>
+                </div>
+
+                {/* Collapsible Advanced Developer Parameters */}
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowSkillAdvanced((v) => !v)}
+                    className="inline-flex items-center gap-1.5 text-[13px] font-medium text-slate-600 hover:text-slate-900"
+                  >
+                    {showSkillAdvanced ? (
+                      <ChevronUp className="w-4 h-4" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4" />
+                    )}
+                    <span>高级参数（英文唯一标识与版本号，一般无需修改）</span>
+                  </button>
+
+                  {showSkillAdvanced && (
+                    <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <label className="block space-y-1">
+                        <span className="text-[12px] font-medium text-slate-700">
+                          唯一标识 slug（留空自动生成）
+                        </span>
+                        <input
+                          type="text"
+                          disabled={Boolean(skillForm.id)}
+                          value={skillForm.slug}
+                          onChange={(e) => setSkillForm({ ...skillForm, slug: e.target.value })}
+                          placeholder="例如：bid_score_verify"
+                          className="w-full px-3 py-1.5 text-[13px] border border-slate-300 rounded-md disabled:bg-slate-50"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="text-[12px] font-medium text-slate-700">版本号</span>
+                        <input
+                          type="text"
+                          value={skillForm.version}
+                          onChange={(e) => setSkillForm({ ...skillForm, version: e.target.value })}
+                          placeholder="v1.0"
+                          className="w-full px-3 py-1.5 text-[13px] border border-slate-300 rounded-md"
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
           </div>
 
-          <div className="px-6 py-4 bg-slate-50 flex items-center justify-end gap-2.5 sticky bottom-0 border-t border-slate-200">
-            <button
-              type="button"
-              onClick={() => setEditorOpen(false)}
-              className="px-4 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-md transition-colors"
-            >
-              取消
-            </button>
-            <button
-              type="submit"
-              disabled={busyKey === 'save-skill'}
-              className="px-4 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors disabled:opacity-50"
-            >
-              {busyKey === 'save-skill' ? '保存中...' : skillForm.id ? '保存技能配置' : '创建并注册技能'}
-            </button>
+          {/* Sticky Wizard Footer */}
+          <div className="px-6 py-4 bg-slate-50 flex items-center justify-between gap-2.5 sticky bottom-0 border-t border-slate-200">
+            <div>
+              {skillWizardStep > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setSkillWizardStep((prev) => (prev === 3 ? 2 : 1))}
+                  className="px-4 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-md transition-colors"
+                >
+                  上一步
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setEditorOpen(false)}
+                className="px-4 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-md transition-colors"
+              >
+                取消
+              </button>
+              {skillWizardStep < 3 ? (
+                <button
+                  type="button"
+                  disabled={skillWizardStep === 1 && !canProceedSkillStep1}
+                  onClick={() => setSkillWizardStep((prev) => (prev === 1 ? 2 : 3))}
+                  className="px-4 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors disabled:opacity-50"
+                >
+                  {skillWizardStep === 1 ? '下一步：绑定数据' : '下一步：要求与上线'}
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={busyKey === 'save-skill'}
+                  className="px-4 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors disabled:opacity-50"
+                >
+                  {busyKey === 'save-skill'
+                    ? '保存中...'
+                    : skillForm.id
+                      ? '保存技能修改'
+                      : '保存并立即上线'}
+                </button>
+              )}
+            </div>
           </div>
         </form>
       </NativeDialog>
 
-      {/* Sandbox Dry-Run Drawer */}
+      {/* ==================================================================== */}
+      {/* Sandbox Dry-Run Drawer                                               */}
+      {/* ==================================================================== */}
       <NativeDialog
         open={Boolean(sandboxSkill)}
         onClose={() => setSandboxSkill(null)}
         variant="drawer-right"
         closedBy="any"
-        ariaLabel="业务技能沙箱试运行"
+        ariaLabel="业务技能试运行"
         className="max-w-xl bg-white border-l border-slate-200 flex flex-col p-0"
       >
         {sandboxSkill && (
@@ -2064,10 +2703,10 @@ export function SystemAdminConsoleView() {
             <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-3 shrink-0">
               <div className="min-w-0">
                 <h3 className="text-base font-semibold text-slate-900 truncate">
-                  沙箱试运行 · {sandboxSkill.displayName}
+                  试运行 · {sandboxSkill.displayName}
                 </h3>
                 <p className="text-[13px] text-slate-600 mt-0.5">
-                  直接读取当前企业真实知识库、档案与台账执行验证，并记录审计轨迹。
+                  用真实企业知识库与台账马上测试效果，验证没问题再放心交给业务部门使用。
                 </p>
               </div>
               <button
@@ -2084,7 +2723,15 @@ export function SystemAdminConsoleView() {
               <form onSubmit={handleRunSandbox} className="space-y-4">
                 {Object.keys(sandboxInputs).map((key) => {
                   const fieldDef = sandboxSkill.inputFields?.find((f) => f.key === key);
-                  const label = fieldDef?.label || (key === 'query' ? '测试检索词或业务文本' : key === 'keyword' ? '项目/合同关键词' : key);
+                  const label =
+                    fieldDef?.label ||
+                    (key === 'query'
+                      ? '输入测试问题或关键词'
+                      : key === 'keyword'
+                        ? '项目 / 合同关键词'
+                        : key === 'sourceText'
+                          ? '待检查文本内容'
+                          : key);
                   return (
                     <label key={key} className="block space-y-1">
                       <span className="text-[13px] font-medium text-slate-800">
@@ -2097,7 +2744,7 @@ export function SystemAdminConsoleView() {
                         onChange={(e) =>
                           setSandboxInputs((prev) => ({ ...prev, [key]: e.target.value }))
                         }
-                        placeholder={fieldDef?.placeholder || '输入测试业务场景或关键词'}
+                        placeholder={fieldDef?.placeholder || '输入一个真实的业务问题或单据关键词'}
                         className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
                       />
                     </label>
@@ -2110,7 +2757,7 @@ export function SystemAdminConsoleView() {
                   className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors disabled:opacity-50"
                 >
                   <Play className="w-4 h-4" />
-                  <span>{busyKey === 'sandbox-run' ? '沙箱执行中...' : '立即试运行'}</span>
+                  <span>{busyKey === 'sandbox-run' ? '试运行中...' : '立即试运行'}</span>
                 </button>
               </form>
 
@@ -2127,20 +2774,20 @@ export function SystemAdminConsoleView() {
                       ) : (
                         <Activity className="w-4 h-4" />
                       )}
-                      <span>{sandboxResult.status === 'succeeded' ? '试运行成功' : '试运行失败'}</span>
+                      <span>{sandboxResult.status === 'succeeded' ? '试运行通过' : '试运行未通过'}</span>
                     </span>
                     <span className="text-slate-600 tabular-nums">
-                      耗时 {sandboxResult.durationMs}ms · 命中证据 {sandboxResult.evidenceCount} 条
+                      耗时 {sandboxResult.durationMs}ms · 命中依据 {sandboxResult.evidenceCount} 条
                     </span>
                   </div>
                   <div className="p-4 space-y-3 text-[13px]">
                     <div>
-                      <div className="font-semibold text-slate-800 mb-1">执行摘要</div>
+                      <div className="font-semibold text-slate-800 mb-1">执行结论</div>
                       <p className="text-slate-700 leading-relaxed">{sandboxResult.summary}</p>
                     </div>
                     {sandboxResult.evidenceRefs.length > 0 && (
                       <div>
-                        <div className="font-semibold text-slate-800 mb-1">命中依据来源</div>
+                        <div className="font-semibold text-slate-800 mb-1">引用依据来源</div>
                         <ul className="list-disc pl-5 space-y-1 text-slate-700">
                           {sandboxResult.evidenceRefs.map((ref, idx) => (
                             <li key={idx}>{ref}</li>
@@ -2149,10 +2796,23 @@ export function SystemAdminConsoleView() {
                       </div>
                     )}
                     <div>
-                      <div className="font-semibold text-slate-800 mb-1">结构化返回详情</div>
-                      <pre className="p-3 bg-slate-50 border border-slate-200 rounded-md text-[13px] text-slate-700 overflow-x-auto whitespace-pre-wrap break-words max-h-72 overflow-y-auto">
-                        {JSON.stringify(sandboxResult.data, null, 2)}
-                      </pre>
+                      <button
+                        type="button"
+                        onClick={() => setShowSandboxRawJson((v) => !v)}
+                        className="inline-flex items-center gap-1 text-[13px] font-medium text-slate-600 hover:text-slate-900"
+                      >
+                        {showSandboxRawJson ? (
+                          <ChevronUp className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        )}
+                        <span>{showSandboxRawJson ? '收起原始返回数据' : '查看原始返回数据 (JSON)'}</span>
+                      </button>
+                      {showSandboxRawJson && (
+                        <pre className="mt-2 p-3 bg-slate-50 border border-slate-200 rounded-md text-[12px] text-slate-700 overflow-x-auto whitespace-pre-wrap break-words max-h-72 overflow-y-auto">
+                          {JSON.stringify(sandboxResult.data, null, 2)}
+                        </pre>
+                      )}
                     </div>
                   </div>
                 </div>
