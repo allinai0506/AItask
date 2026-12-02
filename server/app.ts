@@ -29,6 +29,7 @@ import { hashPasswordWithSalt, nowTimestamp, todayIso } from './db/seedBootstrap
 import { DocStudioService } from './docstudio/docStudioService';
 import { KnowledgeHubService } from './knowledge/knowledgeService';
 import { defaultLLMClient, EnterpriseLLMClient } from './llm/llmClient';
+import { ConnectorActionService } from './platform/connectorActionService';
 import { PlatformAdminService } from './platform/platformAdminService';
 import { createDocStudioRouter } from './routes/docStudioRoutes';
 import { createGoalAgentRouter } from './routes/goalAgentRoutes';
@@ -94,14 +95,16 @@ export function createHAFlowApp(options?: {
   const analytics = new AnalyticsService(db, llm);
   const knowledge = new KnowledgeHubService(db, llm);
   const docStudio = new DocStudioService(db, knowledge, llm);
-  const platformAdmin = new PlatformAdminService(db, knowledge, llm);
+  const connectorActions = new ConnectorActionService(db, { fetchImpl: options?.fetchImpl });
+  const platformAdmin = new PlatformAdminService(db, knowledge, llm, connectorActions);
   const enterpriseSkills = new EnterpriseSkillRegistry(
     db,
     knowledge,
     docStudio,
     connectorManager,
     platformAdmin,
-    llm
+    llm,
+    connectorActions
   );
   enterpriseSkills.registerOntoToolExecutor(runtime.toolExecutor);
   const goalAgent = new GoalAgentEngine(db, llm, enterpriseSkills, connectorManager, platformAdmin);
@@ -4246,6 +4249,7 @@ export function createHAFlowApp(options?: {
       security,
       platformAdmin,
       skills: enterpriseSkills,
+      connectorActions,
     })
   );
 
@@ -4291,6 +4295,8 @@ export function createHAFlowApp(options?: {
     analytics,
     knowledge,
     docStudio,
+    connectorActions,
+    platformAdmin,
     enterpriseSkills,
     goalAgent,
     recoveryReport,

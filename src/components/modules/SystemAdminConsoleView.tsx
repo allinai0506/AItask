@@ -22,6 +22,7 @@ import { ApiRequestError, apiRequest } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
 import {
   AgentGovernancePolicy,
+  ConnectorActionTemplate,
   CustomSkillExecutionMode,
   CustomSkillInputField,
   EnterpriseCustomSkill,
@@ -33,6 +34,7 @@ import {
   PlatformAdminOverview,
 } from '../../types/domain';
 import { NativeDialog } from '../shared/NativeDialog';
+import { ConnectorActionTemplatesPanel } from './ConnectorActionTemplatesPanel';
 
 const LazyIntegrationsView = lazy(() =>
   import('./IntegrationsView').then((m) => ({ default: m.IntegrationsView }))
@@ -93,6 +95,11 @@ const EXECUTION_MODE_OPTIONS: Array<{
     desc: '调用指定现行文书模板与企业真实家底档案直填生成文书底稿并入库。',
   },
   {
+    value: 'connector_action_query',
+    label: '外部连接器实时取数与核验（零代码接 ERP/OA）',
+    desc: '直接调用已绑定的外部连接器只读查询模板获取实时单据/余额/审批状态，并关联知识库规则核验（无凭据严格 Fail-Closed，绝不伪造数据）。',
+  },
+  {
     value: 'proposed_action_guard',
     label: '高风险受控动作提案（强制人工审批）',
     desc: '生成待人工审批的整改任务或外部预警提案，强制经过人工审批与七要素门禁。',
@@ -114,6 +121,7 @@ interface SkillFormState {
   boundRuleScenarios: KnowledgeRuleScenario[];
   boundProfileKinds: KnowledgeProfileKind[];
   boundTemplateId: string;
+  boundActionTemplateIds: string[];
   includeLedgerContext: boolean;
   instructions: string;
   outputRequirements: string;
@@ -137,6 +145,7 @@ const EMPTY_SKILL_FORM: SkillFormState = {
   boundRuleScenarios: [],
   boundProfileKinds: [],
   boundTemplateId: '',
+  boundActionTemplateIds: [],
   includeLedgerContext: false,
   instructions: '',
   outputRequirements: '',
@@ -237,11 +246,13 @@ export function SystemAdminConsoleView() {
   const currentPermissions = useAppStore((s) => s.permissions);
   const roles = useAppStore((s) => s.roles);
   const departments = useAppStore((s) => s.departments);
+  const sources = useAppStore((s) => s.sources);
 
   const canManage = currentPermissions.includes('org:manage');
 
   const [activeTab, setActiveTab] = useState<AdminConsoleTab>('overview');
   const [governanceSubView, setGovernanceSubView] = useState<'policy' | 'runtime_agents'>('policy');
+  const [integrationsSubView, setIntegrationsSubView] = useState<'action_templates' | 'channels'>('action_templates');
 
   const [loading, setLoading] = useState(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -250,6 +261,7 @@ export function SystemAdminConsoleView() {
   const [overview, setOverview] = useState<PlatformAdminOverview | null>(null);
   const [catalog, setCatalog] = useState<EnterpriseSkillInfo[]>([]);
   const [customSkills, setCustomSkills] = useState<EnterpriseCustomSkill[]>([]);
+  const [actionTemplates, setActionTemplates] = useState<ConnectorActionTemplate[]>([]);
   const [policy, setPolicy] = useState<AgentGovernancePolicy | null>(null);
   const [templates, setTemplates] = useState<KnowledgeDocTemplate[]>([]);
 
@@ -289,7 +301,7 @@ export function SystemAdminConsoleView() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [ov, skillResp, gov, tplResp] = await Promise.all([
+      const [ov, skillResp, gov, tplResp, actionResp] = await Promise.all([
         apiRequest<PlatformAdminOverview>('/admin/platform/overview'),
         apiRequest<{ catalog: EnterpriseSkillInfo[]; customSkills: EnterpriseCustomSkill[] }>(
           '/admin/platform/skills'
@@ -298,10 +310,14 @@ export function SystemAdminConsoleView() {
         apiRequest<{ templates: KnowledgeDocTemplate[] }>('/knowledge/templates').catch(() => ({
           templates: [],
         })),
+        apiRequest<{ items: ConnectorActionTemplate[] }>('/admin/platform/action-templates').catch(() => ({
+          items: [],
+        })),
       ]);
       setOverview(ov);
       setCatalog(skillResp.catalog || []);
       setCustomSkills(skillResp.customSkills || []);
+      setActionTemplates(actionResp.items || []);
       setPolicy(gov);
       setTemplates(tplResp.templates || []);
       setPolicyDraft({
@@ -354,6 +370,7 @@ export function SystemAdminConsoleView() {
       boundRuleScenarios: [...skill.boundRuleScenarios],
       boundProfileKinds: [...skill.boundProfileKinds],
       boundTemplateId: skill.boundTemplateId || '',
+      boundActionTemplateIds: [...(skill.boundActionTemplateIds || [])],
       includeLedgerContext: skill.includeLedgerContext,
       instructions: skill.instructions,
       outputRequirements: skill.outputRequirements,
@@ -373,6 +390,7 @@ export function SystemAdminConsoleView() {
       boundBuckets: preset.boundBuckets ? [...preset.boundBuckets] : [],
       boundRuleScenarios: preset.boundRuleScenarios ? [...preset.boundRuleScenarios] : [],
       boundProfileKinds: preset.boundProfileKinds ? [...preset.boundProfileKinds] : [],
+      boundActionTemplateIds: preset.boundActionTemplateIds ? [...preset.boundActionTemplateIds] : [],
       allowedRoleCodes: preset.allowedRoleCodes ? [...preset.allowedRoleCodes] : [],
     }));
   };
@@ -400,6 +418,7 @@ export function SystemAdminConsoleView() {
         boundRuleScenarios: skillForm.boundRuleScenarios,
         boundProfileKinds: skillForm.boundProfileKinds,
         boundTemplateId: skillForm.boundTemplateId || null,
+        boundActionTemplateIds: skillForm.boundActionTemplateIds,
         includeLedgerContext: skillForm.includeLedgerContext,
         instructions: skillForm.instructions.trim(),
         outputRequirements: skillForm.outputRequirements.trim(),
@@ -779,9 +798,11 @@ export function SystemAdminConsoleView() {
                       </span>
                     </div>
                     <p className="text-[13px] text-slate-600">
-                      待配置外部凭据 <span className="tabular-nums">{overview.connectors.pendingEnvCount}</span> 个
+                      查询/动作模板 <span className="tabular-nums">{overview.connectors.actionTemplateTotalCount}</span> 个（只读 {overview.connectors.actionTemplateReadCount} · 写入 {overview.connectors.actionTemplateWriteCount}）
                       <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
-                      已编排自动化流程 <span className="tabular-nums">{overview.connectors.workflowCount}</span> 条
+                      待配置凭据 <span className="tabular-nums">{overview.connectors.pendingEnvCount}</span> 个
+                      <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
+                      流程 <span className="tabular-nums">{overview.connectors.workflowCount}</span> 条
                     </p>
                   </div>
                   <div className="flex items-center gap-3 pt-3 border-t border-slate-100">
@@ -790,7 +811,7 @@ export function SystemAdminConsoleView() {
                       onClick={() => setActiveTab('integrations')}
                       className="text-[13px] font-medium text-blue-700 hover:text-blue-800 whitespace-nowrap"
                     >
-                      配置连接器与业务流程 →
+                      配置连接器与查询模板 →
                     </button>
                   </div>
                 </div>
@@ -844,34 +865,71 @@ export function SystemAdminConsoleView() {
                 </div>
               </div>
 
-              {/* Enterprise Onboarding Playbook */}
-              <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
-                <h3 className="text-sm font-semibold text-slate-900">新企业落地配置主线（零代码四步上线）</h3>
-                <div className="grid grid-cols-1 md:grid-cols-4 gap-4 text-[13px]">
-                  <div className="space-y-1">
-                    <div className="font-semibold text-slate-900">第一步 · 导入家底与制度</div>
-                    <p className="text-slate-600">
-                      在「知识与规则库」上传公司现行制度、客户/供应商档案卡、合同红线规则与标准文书模板。
+              {/* Real-Time Onboarding Readiness Checklist */}
+              <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+                <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      企业 AI 中枢上线就绪度检查清单（基于当前真实库表与运行态计算）
+                    </h3>
+                    <p className="text-[13px] text-slate-600 mt-0.5">
+                      按以下 5 步完成组织权限、知识规则、外部接口取数、专属技能与治理护栏配置，零代码落地企业自主智能体。
                     </p>
                   </div>
-                  <div className="space-y-1">
-                    <div className="font-semibold text-slate-900">第二步 · 装配企业专属技能</div>
-                    <p className="text-slate-600">
-                      在「业务技能工厂」声明式配置本公司技能（绑定对应知识桶、规则、档案与执行指令），沙箱试跑验证后启用。
-                    </p>
-                  </div>
-                  <div className="space-y-1">
-                    <div className="font-semibold text-slate-900">第三步 · 设定审批与权限红线</div>
-                    <p className="text-slate-600">
-                      在「智能体治理与审批策略」配置最大规划轮次、金额审批阈值与各角色技能白名单。
-                    </p>
-                  </div>
-                  <div className="space-y-1">
-                    <div className="font-semibold text-slate-900">第四步 · 业务目标直出结果</div>
-                    <p className="text-slate-600">
-                      管理者在「目标自主智能体」下达一句话目标，系统自动组合调用内置及企业自建技能并等待人工审批。
-                    </p>
-                  </div>
+                  <span className="text-[13px] font-medium text-slate-700 tabular-nums">
+                    已完全就绪 {(overview.onboardingChecklist || []).filter((i) => i.status === '已就绪').length} / {(overview.onboardingChecklist || []).length} 项
+                  </span>
+                </div>
+                <div className="divide-y divide-slate-200">
+                  {(overview.onboardingChecklist || []).map((step) => {
+                    const actionLabel =
+                      step.targetTab === 'organization'
+                        ? '管理组织与角色'
+                        : step.targetTab === 'knowledge'
+                        ? '前往知识库中心'
+                        : step.targetTab === 'integrations'
+                        ? '配置连接器与查询模板'
+                        : step.targetTab === 'skills'
+                        ? '打开技能工厂'
+                        : '配置治理与审批护栏';
+                    return (
+                      <div
+                        key={step.key}
+                        className="px-5 py-3.5 flex flex-col md:flex-row md:items-center md:justify-between gap-3 hover:bg-slate-50/70 transition-colors"
+                      >
+                        <div className="space-y-1 min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                            <span className="text-sm font-semibold text-slate-900">{step.title}</span>
+                            <span
+                              className={`text-[13px] font-medium ${
+                                step.status === '已就绪'
+                                  ? 'text-emerald-700'
+                                  : step.status === '部分配置'
+                                  ? 'text-amber-700'
+                                  : 'text-slate-500'
+                              }`}
+                            >
+                              {step.status === '部分配置' ? '部分配置（可继续完善）' : step.status}
+                            </span>
+                          </div>
+                          <p className="text-[13px] text-slate-600">{step.summary}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (step.targetTab === 'knowledge') {
+                              navigate('knowledge');
+                            } else {
+                              setActiveTab(step.targetTab);
+                            }
+                          }}
+                          className="px-3.5 py-1.5 text-[13px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md transition-colors whitespace-nowrap shrink-0 self-start md:self-center"
+                        >
+                          {actionLabel} →
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             </>
@@ -978,6 +1036,14 @@ export function SystemAdminConsoleView() {
                             <>
                               <span aria-hidden="true" className="text-slate-300">·</span>
                               <span>红线场景：{skill.boundRuleScenarios.join('、')}</span>
+                            </>
+                          )}
+                          {skill.boundActionTemplateIds && skill.boundActionTemplateIds.length > 0 && (
+                            <>
+                              <span aria-hidden="true" className="text-slate-300">·</span>
+                              <span className="text-blue-700 font-medium tabular-nums">
+                                绑定外部取数模板 {skill.boundActionTemplateIds.length} 个
+                              </span>
                             </>
                           )}
                           {skill.allowedRoleCodes.length > 0 && (
@@ -1419,17 +1485,57 @@ export function SystemAdminConsoleView() {
         </div>
       )}
 
-      {/* TAB 4: Integrations & Workflows (Embedded Unified Entry) */}
+      {/* TAB 4: Integrations, Declarative Action Templates & Workflows */}
       {activeTab === 'integrations' && (
-        <Suspense
-          fallback={
-            <div className="bg-white border border-slate-200 rounded-lg p-8 text-center text-[13px] text-slate-500">
-              正在加载外部连接器与业务流程模块...
-            </div>
-          }
-        >
-          <LazyIntegrationsView />
-        </Suspense>
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIntegrationsSubView('action_templates')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium rounded-md border transition-colors whitespace-nowrap ${
+                integrationsSubView === 'action_templates'
+                  ? 'bg-blue-700 text-white border-blue-700'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+              }`}
+            >
+              <Wrench className="w-4 h-4" />
+              <span>外部查询与动作模板（零代码取数 · {actionTemplates.length}）</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIntegrationsSubView('channels')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium rounded-md border transition-colors whitespace-nowrap ${
+                integrationsSubView === 'channels'
+                  ? 'bg-blue-700 text-white border-blue-700'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+              }`}
+            >
+              <Plug className="w-4 h-4" />
+              <span>连接器通道、Webhook 与同步工作流</span>
+            </button>
+          </div>
+
+          {integrationsSubView === 'action_templates' ? (
+            <ConnectorActionTemplatesPanel
+              canManage={canManage}
+              sources={sources}
+              templates={actionTemplates}
+              onRefresh={loadAll}
+              onSuccess={showSuccess}
+              onError={showError}
+            />
+          ) : (
+            <Suspense
+              fallback={
+                <div className="bg-white border border-slate-200 rounded-lg p-8 text-center text-[13px] text-slate-500">
+                  正在加载外部连接器与业务流程模块...
+                </div>
+              }
+            >
+              <LazyIntegrationsView />
+            </Suspense>
+          )}
+        </div>
       )}
 
       {/* TAB 5: Organization, RBAC & Audit (Embedded Unified Entry) */}
@@ -1722,6 +1828,45 @@ export function SystemAdminConsoleView() {
                   </select>
                 </label>
               )}
+
+              <div className="space-y-1.5">
+                <span className="block text-[13px] font-medium text-slate-700">
+                  绑定外部连接器查询 / 动作模板（执行本技能时自动按模板拉取外部系统实时数据；写入动作默认拦截待审批）
+                </span>
+                {actionTemplates.length === 0 ? (
+                  <p className="text-[13px] text-slate-500">
+                    暂无已配置的连接器查询模板。可前往「连接器与流程 → 外部查询与动作模板」零代码新建后再回来绑定。
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    {actionTemplates.map((tpl) => {
+                      const active = skillForm.boundActionTemplateIds.includes(tpl.id);
+                      return (
+                        <button
+                          key={tpl.id}
+                          type="button"
+                          onClick={() =>
+                            setSkillForm({
+                              ...skillForm,
+                              boundActionTemplateIds: toggleArrayValue(
+                                skillForm.boundActionTemplateIds,
+                                tpl.id
+                              ),
+                            })
+                          }
+                          className={`px-3 py-1.5 text-[13px] font-medium rounded-md border transition-colors text-left ${
+                            active
+                              ? 'bg-blue-50 text-blue-700 border-blue-600'
+                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                          }`}
+                        >
+                          {tpl.displayName}（{tpl.actionKind === 'write_action' ? '受控写入' : '只读查询'}）
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
 
               <label className="inline-flex items-center gap-2.5 text-[13px] text-slate-800 cursor-pointer">
                 <input

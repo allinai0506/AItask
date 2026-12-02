@@ -18,12 +18,14 @@ import {
   VALID_RULE_SCENARIOS,
 } from '../knowledge/knowledgeService';
 import { EnterpriseLLMClient } from '../llm/llmClient';
+import { ConnectorActionService } from './connectorActionService';
 
 export const VALID_SKILL_EXECUTION_MODES: CustomSkillExecutionMode[] = [
   'knowledge_evidence_check',
   'llm_grounded_analysis',
   'template_drafting',
   'proposed_action_guard',
+  'connector_action_query',
 ];
 
 export const VALID_SKILL_CATEGORIES: EnterpriseCustomSkill['category'][] = [
@@ -63,6 +65,7 @@ export interface UpsertCustomSkillInput {
   boundRuleScenarios?: KnowledgeRuleScenario[];
   boundProfileKinds?: KnowledgeProfileKind[];
   boundTemplateId?: string | null;
+  boundActionTemplateIds?: string[];
   includeLedgerContext?: boolean;
   instructions?: string;
   outputRequirements?: string;
@@ -76,7 +79,8 @@ export class PlatformAdminService {
   constructor(
     private readonly db: HAFlowDatabase,
     private readonly knowledge: KnowledgeHubService,
-    private readonly llm: EnterpriseLLMClient
+    private readonly llm: EnterpriseLLMClient,
+    private readonly connectorActions?: ConnectorActionService
   ) {}
 
   // =========================================================================
@@ -256,6 +260,10 @@ export class PlatformAdminService {
         ts
       );
 
+    if (this.connectorActions && Array.isArray(input.boundActionTemplateIds)) {
+      this.connectorActions.setSkillActionBindings(id, input.boundActionTemplateIds);
+    }
+
     return this.getCustomSkillById(id)!;
   }
 
@@ -393,6 +401,10 @@ export class PlatformAdminService {
         id
       );
 
+    if (this.connectorActions && patch.boundActionTemplateIds !== undefined) {
+      this.connectorActions.setSkillActionBindings(id, patch.boundActionTemplateIds);
+    }
+
     return this.getCustomSkillById(id)!;
   }
 
@@ -401,6 +413,7 @@ export class PlatformAdminService {
     if (!existing) {
       throw Object.assign(new Error('未找到指定自定义业务技能'), { statusCode: 404 });
     }
+    this.db.db.prepare('DELETE FROM custom_skill_action_bindings WHERE skill_id = ?').run(id);
     this.db.db.prepare('DELETE FROM enterprise_custom_skills WHERE id = ?').run(id);
     return existing;
   }
@@ -611,12 +624,76 @@ export class PlatformAdminService {
     const liveConnectors = sources.filter(
       (s) => Boolean(s.endpoint && /^https?:\/\//i.test(s.endpoint.trim())) && s.connectionStatus === '已连接' && Boolean(s.externalEnvReady)
     );
+    const actionTemplates = this.connectorActions ? this.connectorActions.listActionTemplates() : [];
+    const actionTemplateReadCount = actionTemplates.filter((t) => t.actionKind === 'read_query').length;
+    const actionTemplateWriteCount = actionTemplates.filter((t) => t.actionKind === 'write_action').length;
+    const actionTemplateEnvReadyCount = actionTemplates.filter((t) => t.envVarConfigured).length;
+    const activeUsersCount = users.filter((u) => u.active).length;
+    const customEnabledCount = customSkills.filter((s) => s.enabled).length;
+
+    const onboardingChecklist: PlatformAdminOverview['onboardingChecklist'] = [
+      {
+        key: 'organization',
+        title: '1. 组织架构、部门隔离与 RBAC 角色授权',
+        status: departments.length > 0 && activeUsersCount > 0 && roles.length > 0 ? '已就绪' : '待配置',
+        summary: `已配置 ${departments.length} 个部门、${activeUsersCount} 名在职成员与 ${roles.length} 套权限角色（支持按部门隔离数据与细粒度审批权限）。`,
+        targetTab: 'organization',
+      },
+      {
+        key: 'knowledge',
+        title: '2. 企业知识库、业务档案卡与合规规则',
+        status:
+          knowledgeOverview.activeDocumentCount > 0 &&
+          knowledgeOverview.activeRuleCount > 0 &&
+          knowledgeOverview.profileCount > 0
+            ? '已就绪'
+            : knowledgeOverview.activeDocumentCount > 0 || knowledgeOverview.activeRuleCount > 0
+            ? '部分配置'
+            : '待配置',
+        summary: `现行制度/资料 ${knowledgeOverview.activeDocumentCount} 份、业务档案卡 ${knowledgeOverview.profileCount} 张、启用审查规则 ${knowledgeOverview.activeRuleCount} 条、标准文书模板 ${knowledgeOverview.activeTemplateCount} 套。`,
+        targetTab: 'knowledge',
+      },
+      {
+        key: 'integrations',
+        title: '3. 外部 ERP / OA 连接器与零代码查询/动作模板',
+        status:
+          liveConnectors.length > 0 || actionTemplateEnvReadyCount > 0
+            ? '已就绪'
+            : sources.length > 0 || actionTemplates.length > 0
+            ? '部分配置'
+            : '待配置',
+        summary:
+          liveConnectors.length > 0 || actionTemplateEnvReadyCount > 0
+            ? `实时通道就绪 ${liveConnectors.length}/${sources.length} 个；已编排 ${actionTemplates.length} 个外部查询/动作模板（凭据就绪 ${actionTemplateEnvReadyCount} 个）。`
+            : `已登记 ${sources.length} 个外部连接器与 ${actionTemplates.length} 个查询/动作模板，尚待配置服务端生产凭据（严格 Fail-Closed，绝不伪造外部数据）。`,
+        targetTab: 'integrations',
+      },
+      {
+        key: 'skills',
+        title: '4. 企业自定义业务技能编排（技能工厂）',
+        status: customEnabledCount > 0 ? '已就绪' : '部分配置',
+        summary:
+          customEnabledCount > 0
+            ? `已启用 ${builtinSkillCount} 项底座内置技能 + ${customEnabledCount} 项企业自定义技能，可由目标驱动智能体自主发现并调用。`
+            : `当前已就绪 ${builtinSkillCount} 项底座内置技能；可按本公司业务在技能工厂零代码编排专属核验/取数/起草技能。`,
+        targetTab: 'skills',
+      },
+      {
+        key: 'governance',
+        title: '5. 智能体治理护栏、审批阈值与大模型连通性',
+        status: llmStatus.configured && dbDiag.ok ? '已就绪' : '部分配置',
+        summary: llmStatus.configured
+          ? `大模型通道（${llmStatus.provider} / ${llmStatus.model}）已就绪；自主规划上限 ${policy.maxAutonomousRounds} 轮、高风险审批阈值 ${policy.approvalAmountThresholdWan} 万元、七要素与人工审批门禁生效中。`
+          : `安全护栏与审批策略已落库生效（高风险阈值 ${policy.approvalAmountThresholdWan} 万元），但服务端尚未配置大模型密钥（需配置后方可启用智能规划与研判）。`,
+        targetTab: 'governance',
+      },
+    ];
 
     return {
       checkedAt: nowTimestamp(),
       organization: {
         departmentCount: departments.length,
-        activeUserCount: users.filter((u) => u.active).length,
+        activeUserCount: activeUsersCount,
         roleCount: roles.length,
         customRoleCount: roles.filter((r) => !r.isSystem).length,
       },
@@ -625,6 +702,10 @@ export class PlatformAdminService {
         liveConfiguredCount: liveConnectors.length,
         pendingEnvCount: Math.max(0, sources.length - liveConnectors.length),
         workflowCount: workflows.length,
+        actionTemplateTotalCount: actionTemplates.length,
+        actionTemplateReadCount,
+        actionTemplateWriteCount,
+        actionTemplateEnvReadyCount,
       },
       knowledge: {
         activeDocumentCount: knowledgeOverview.activeDocumentCount,
@@ -635,7 +716,7 @@ export class PlatformAdminService {
       skills: {
         builtinCount: builtinSkillCount,
         customTotalCount: customSkills.length,
-        customEnabledCount: customSkills.filter((s) => s.enabled).length,
+        customEnabledCount,
         disabledCount: policy.disabledSkillNames.length + customSkills.filter((s) => !s.enabled).length,
         totalCustomRuns: customSkills.reduce((sum, s) => sum + s.runCount, 0),
       },
@@ -658,13 +739,15 @@ export class PlatformAdminService {
         latestMigration: dbDiag.latestMigration,
         auditCount: Number(auditCountRow?.cnt || 0),
       },
+      onboardingChecklist,
     };
   }
 
   private mapSkillRow(r: Record<string, unknown>): EnterpriseCustomSkill {
     const slug = String(r.slug || '');
+    const id = String(r.id);
     return {
-      id: String(r.id),
+      id,
       slug,
       skillName: `custom.${slug}`,
       displayName: String(r.display_name || ''),
@@ -685,6 +768,9 @@ export class PlatformAdminService {
       boundRuleScenarios: safeJsonParse<KnowledgeRuleScenario[]>(r.bound_rule_scenarios_json, []),
       boundProfileKinds: safeJsonParse<KnowledgeProfileKind[]>(r.bound_profile_kinds_json, []),
       boundTemplateId: r.bound_template_id ? String(r.bound_template_id) : null,
+      boundActionTemplateIds: this.connectorActions
+        ? this.connectorActions.getBoundActionTemplateIdsForSkill(id)
+        : [],
       includeLedgerContext: Number(r.include_ledger_context) === 1,
       instructions: String(r.instructions || ''),
       outputRequirements: String(r.output_requirements || ''),

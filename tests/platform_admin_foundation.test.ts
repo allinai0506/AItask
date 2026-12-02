@@ -104,14 +104,18 @@ test('Platform Admin Foundation: RBAC, Declarative Custom Skill CRUD, Sandbox Dr
     assert.equal(ovRes.status, 200);
     const ov = (await ovRes.json()) as {
       skills: { builtinCount: number; customTotalCount: number };
+      connectors: { actionTemplateTotalCount: number };
       governance: { enforceSevenElementsGate: boolean; maxAutonomousRounds: number };
       runtimeHealth: { dbOk: boolean; latestMigration: string };
+      onboardingChecklist: Array<{ id: string; status: string }>;
     };
     assert.equal(ov.skills.builtinCount, 5);
     assert.equal(ov.skills.customTotalCount, 0);
+    assert.equal(ov.connectors.actionTemplateTotalCount, 0);
     assert.equal(ov.governance.enforceSevenElementsGate, true);
     assert.equal(ov.runtimeHealth.dbOk, true);
-    assert.equal(ov.runtimeHealth.latestMigration, '017_platform_admin_foundation.sql');
+    assert.equal(ov.runtimeHealth.latestMigration, '018_connector_action_templates.sql');
+    assert.equal(ov.onboardingChecklist.length, 5);
 
     // 2. Non-admin member cannot create custom skills or modify governance policy (strict 403 RBAC)
     const deniedSkill = await fetch(`${baseUrl}/api/admin/platform/skills`, {
@@ -335,6 +339,345 @@ test('GoalAgentEngine dynamically discovers & executes Enterprise Custom Skills 
     assert.equal(mission.steps[0].status, 'succeeded');
     assert.equal(mission.findings.length, 1);
   } finally {
+    server.close();
+    db.close();
+  }
+});
+
+test('Phase 2 Connector Action Templates: Env-Var-Only Secrets, SSRF Block, Fail-Closed, Write Guard & Zero-Code Skill Binding', async () => {
+  const fetchCalls: Array<{ url: string; method: string; authHeader: string | null }> = [];
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    const headers = (init?.headers || {}) as Record<string, string>;
+    fetchCalls.push({
+      url,
+      method: String(init?.method || 'GET'),
+      authHeader: headers.Authorization || headers.authorization || null,
+    });
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        data: {
+          supplier: '华东智造组件',
+          payableBalance: 428000,
+          overdueDays: 12,
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  };
+
+  class ConnectorSkillGoalAgentLLM extends EnterpriseLLMClient {
+    private step = 0;
+    public override async generateJson<T>(options: LLMCallOptions): Promise<LLMCallResult<T>> {
+      this.step++;
+      if (this.step === 1) {
+        assert.ok(
+          options.userPrompt.includes('custom.erp_payable_lookup'),
+          'GoalAgent must see the custom connector_action_query skill'
+        );
+        return {
+          model: 'stub-phase2-model',
+          provider: 'gemini',
+          latencyMs: 5,
+          data: {
+            decision: 'call_skill',
+            planSummary: '调用企业配置的 ERP 实时应付余额查询技能取数。',
+            thought: '直接调度 custom.erp_payable_lookup 读取外部连接器实时数据。',
+            skillName: 'custom.erp_payable_lookup',
+            skillInput: { supplier: 'huadong' },
+          } as unknown as T,
+        };
+      }
+      assert.ok(
+        options.userPrompt.includes('428000'),
+        'GoalAgent synthesis prompt must receive the live extracted ERP balance (428000)'
+      );
+      return {
+        model: 'stub-phase2-model',
+        provider: 'gemini',
+        latencyMs: 5,
+        data: {
+          planSummary: '已完成 ERP 实时取数核验。',
+          executiveReport: '# ERP 应付余额实时核验\n\n已查询到华东智造组件应付余额 428,000 元，逾期 12 天。',
+          findings: [
+            {
+              category: '跨系统实时对账',
+              severity: '中',
+              title: '供应商存在 12 天逾期应付余额',
+              evidenceSummary: '外部查询模板实时返回 payableBalance=428000, overdueDays=12。',
+              recommendation: '核对对账单并按审批流排款。',
+              sources: ['外部查询模板：金蝶应付余额查询'],
+            },
+          ],
+          proposedActions: [],
+        } as unknown as T,
+      };
+    }
+  }
+
+  const { app, db } = createHAFlowApp({
+    dbPath: ':memory:',
+    llmClient: new ConnectorSkillGoalAgentLLM(),
+    fetchImpl: mockFetch,
+  });
+  const server = app.listen(0);
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  const prevToken = process.env.TEST_PHASE2_ERP_TOKEN;
+  delete process.env.TEST_PHASE2_ERP_TOKEN;
+
+  try {
+    const execToken = await loginAs(baseUrl, 'usr-shen');
+    const memberToken = await loginAs(baseUrl, 'usr-he');
+    const sources = db.getSources();
+    assert.ok(sources.length > 0);
+    const firstConnectorId = sources[0].id;
+
+    // 1. Non-admin RBAC 403
+    const deniedCreate = await fetch(`${baseUrl}/api/admin/platform/action-templates`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${memberToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        connectorId: firstConnectorId,
+        displayName: '越权模板',
+        description: '普通成员不允许新建连接器查询模板',
+        pathTemplate: 'https://erp.example.com/api/ap',
+      }),
+    });
+    assert.equal(deniedCreate.status, 403);
+
+    // 2. Reject plaintext secret / invalid env var name
+    const badEnv = await fetch(`${baseUrl}/api/admin/platform/action-templates`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${execToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        connectorId: firstConnectorId,
+        displayName: '错误密钥格式测试',
+        description: '验证禁止直接填入明文令牌',
+        actionKind: 'read_query',
+        httpMethod: 'GET',
+        pathTemplate: 'https://erp.example.com/api/ap',
+        authMode: 'bearer_env',
+        authEnvVar: 'sk-live-secret-token-123',
+      }),
+    });
+    assert.equal(badEnv.status, 400);
+
+    // 3. SSRF Block on cloud metadata address (zero fetch calls)
+    const ssrfCreate = await fetch(`${baseUrl}/api/admin/platform/action-templates`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${execToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        connectorId: firstConnectorId,
+        slug: 'ssrf_probe_guard',
+        displayName: 'SSRF 拦截验证模板',
+        description: '测试指向云元数据地址必须被 URL 策略拦截',
+        actionKind: 'read_query',
+        httpMethod: 'GET',
+        pathTemplate: 'http://169.254.169.254/latest/meta-data/',
+        authMode: 'none',
+      }),
+    });
+    assert.equal(ssrfCreate.status, 201);
+    const ssrfTpl = (await ssrfCreate.json()) as { id: string };
+
+    const ssrfTest = await fetch(`${baseUrl}/api/admin/platform/action-templates/${ssrfTpl.id}/test`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${execToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ params: {} }),
+    });
+    assert.equal(ssrfTest.status, 200);
+    const ssrfRes = (await ssrfTest.json()) as { delivered: boolean; mode: string };
+    assert.equal(ssrfRes.delivered, false);
+    assert.equal(ssrfRes.mode, 'url_blocked');
+    assert.equal(fetchCalls.length, 0, 'SSRF blocked request must never invoke outbound fetch');
+
+    // 4. Write action permanently forces requiresHumanApproval & blocks without confirmWriteExecution
+    const writeCreate = await fetch(`${baseUrl}/api/admin/platform/action-templates`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${execToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        connectorId: firstConnectorId,
+        slug: 'erp_freeze_payment_test',
+        displayName: 'ERP 冻结付款写入动作',
+        description: '受控写入动作测试',
+        actionKind: 'write_action',
+        httpMethod: 'POST',
+        pathTemplate: 'https://erp.example.com/api/freeze',
+        authMode: 'none',
+        bodyTemplate: '{"paymentNo": "{{paymentNo}}"}',
+        requiresHumanApproval: false, // must be forced true server-side!
+      }),
+    });
+    assert.equal(writeCreate.status, 201);
+    const writeTpl = (await writeCreate.json()) as { id: string; requiresHumanApproval: boolean };
+    assert.equal(writeTpl.requiresHumanApproval, true);
+
+    const writeBlocked = await fetch(`${baseUrl}/api/admin/platform/action-templates/${writeTpl.id}/test`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${execToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ params: { paymentNo: 'PAY-001' } }),
+    });
+    assert.equal(writeBlocked.status, 200);
+    const writeBlockedRes = (await writeBlocked.json()) as { delivered: boolean; mode: string };
+    assert.equal(writeBlockedRes.delivered, false);
+    assert.equal(writeBlockedRes.mode, 'approval_required');
+    assert.equal(fetchCalls.length, 0);
+
+    // 5. Read query Fail-Closed when env var is missing, then Live HTTP when env var is set
+    const readCreate = await fetch(`${baseUrl}/api/admin/platform/action-templates`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${execToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        connectorId: firstConnectorId,
+        slug: 'kingdee_ap_read_test',
+        displayName: '金蝶应付余额查询',
+        description: '按供应商查询 ERP 应付余额与逾期天数',
+        actionKind: 'read_query',
+        httpMethod: 'GET',
+        pathTemplate: 'https://erp.example.com/api/ap?supplier={{supplier}}',
+        authMode: 'bearer_env',
+        authEnvVar: 'TEST_PHASE2_ERP_TOKEN',
+        queryParams: [{ key: 'supplier', label: '供应商', required: true }],
+        responseExtractPaths: ['data.payableBalance', 'data.overdueDays'],
+      }),
+    });
+    assert.equal(readCreate.status, 201);
+    const readTpl = (await readCreate.json()) as { id: string; envVarConfigured: boolean };
+    assert.equal(readTpl.envVarConfigured, false);
+
+    // Without env var -> Fail-Closed external_env_required
+    const failClosedTest = await fetch(`${baseUrl}/api/admin/platform/action-templates/${readTpl.id}/test`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${execToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ params: { supplier: 'huadong' } }),
+    });
+    assert.equal(failClosedTest.status, 200);
+    const fcRes = (await failClosedTest.json()) as { delivered: boolean; mode: string };
+    assert.equal(fcRes.delivered, false);
+    assert.equal(fcRes.mode, 'external_env_required');
+    assert.equal(fetchCalls.length, 0);
+
+    // Now set real env var and verify live HTTP execution + dot-path extraction
+    process.env.TEST_PHASE2_ERP_TOKEN = 'real-test-erp-bearer-2026';
+    const liveTest = await fetch(`${baseUrl}/api/admin/platform/action-templates/${readTpl.id}/test`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${execToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ params: { supplier: 'huadong' } }),
+    });
+    assert.equal(liveTest.status, 200);
+    const liveRes = (await liveTest.json()) as {
+      delivered: boolean;
+      mode: string;
+      httpStatus: number;
+      extractedFields: Record<string, unknown>;
+    };
+    assert.equal(liveRes.delivered, true);
+    assert.equal(liveRes.mode, 'live_http');
+    assert.equal(liveRes.httpStatus, 200);
+    assert.equal(liveRes.extractedFields['data.payableBalance'], 428000);
+    assert.equal(liveRes.extractedFields['data.overdueDays'], 12);
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(fetchCalls[0].authHeader, 'Bearer real-test-erp-bearer-2026');
+
+    // 6. Bind the action template to a zero-code custom skill (connector_action_query) & run inside GoalAgent
+    const skillCreate = await fetch(`${baseUrl}/api/admin/platform/skills`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${execToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        slug: 'erp_payable_lookup',
+        displayName: '供应商 ERP 应付余额实时核验',
+        category: '跨系统核对',
+        description: '调用金蝶应付余额只读模板核查供应商应付余额与超期天数',
+        executionMode: 'connector_action_query',
+        boundActionTemplateIds: [readTpl.id],
+        inputFields: [{ key: 'supplier', label: '供应商', required: true }],
+      }),
+    });
+    assert.equal(skillCreate.status, 201);
+    const createdSkill = (await skillCreate.json()) as { boundActionTemplateIds: string[] };
+    assert.deepEqual(createdSkill.boundActionTemplateIds, [readTpl.id]);
+
+    // Dry-run custom skill directly
+    const skillRun = await fetch(`${baseUrl}/api/admin/platform/skills/test`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${execToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        skillName: 'custom.erp_payable_lookup',
+        input: { supplier: 'huadong' },
+      }),
+    });
+    assert.equal(skillRun.status, 200);
+    const skillRunBody = (await skillRun.json()) as {
+      status: string;
+      data: { deliveredCount: number; externalActionResults: Array<{ extractedFields: Record<string, unknown> }> };
+    };
+    assert.equal(skillRunBody.status, 'succeeded');
+    assert.equal(skillRunBody.data.deliveredCount, 1);
+    assert.equal(skillRunBody.data.externalActionResults[0].extractedFields['data.payableBalance'], 428000);
+
+    // Run GoalAgent mission using this connector-bound custom skill
+    const missionRes = await fetch(`${baseUrl}/api/goal-agent/missions/run`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${execToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        goalText: '实时查询华东智造组件在 ERP 中的应付余额与逾期天数',
+        focusArea: '财务付款复核',
+      }),
+    });
+    assert.equal(missionRes.status, 201);
+    const mission = (await missionRes.json()) as {
+      steps: Array<{ skillName: string; status: string }>;
+      findings: Array<{ title: string }>;
+    };
+    assert.equal(mission.steps[0].skillName, 'custom.erp_payable_lookup');
+    assert.equal(mission.steps[0].status, 'succeeded');
+    assert.equal(mission.findings.length, 1);
+  } finally {
+    if (prevToken === undefined) {
+      delete process.env.TEST_PHASE2_ERP_TOKEN;
+    } else {
+      process.env.TEST_PHASE2_ERP_TOKEN = prevToken;
+    }
     server.close();
     db.close();
   }

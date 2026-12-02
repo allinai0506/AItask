@@ -1,4 +1,5 @@
 import {
+  ConnectorActionTestResult,
   EnterpriseCustomSkill,
   EnterpriseSkillInfo,
   KnowledgeRuleScenario,
@@ -8,6 +9,7 @@ import { HAFlowDatabase } from '../db/database';
 import { DocStudioService } from '../docstudio/docStudioService';
 import { KnowledgeHubService, VALID_RULE_SCENARIOS } from '../knowledge/knowledgeService';
 import { EnterpriseLLMClient } from '../llm/llmClient';
+import { ConnectorActionService } from '../platform/connectorActionService';
 import { PlatformAdminService } from '../platform/platformAdminService';
 import { SandboxedToolExecutor } from './toolExecutor';
 
@@ -87,7 +89,8 @@ export class EnterpriseSkillRegistry {
     private readonly docStudio: DocStudioService,
     private readonly connectorManager?: ConnectorManager,
     private readonly platformAdmin?: PlatformAdminService,
-    private readonly llm?: EnterpriseLLMClient
+    private readonly llm?: EnterpriseLLMClient,
+    private readonly connectorActions?: ConnectorActionService
   ) {}
 
   private isSkillAllowedByPolicy(
@@ -848,7 +851,37 @@ export class EnterpriseSkillRegistry {
       };
     }
 
+    // Execute bound Connector Action Templates (strictly read-only during autonomous execution; write actions return approval_required)
+    const externalActionResults: ConnectorActionTestResult[] = [];
+    if (this.connectorActions && Array.isArray(skill.boundActionTemplateIds) && skill.boundActionTemplateIds.length > 0) {
+      for (const actionId of skill.boundActionTemplateIds.slice(0, 4)) {
+        try {
+          const actionRes = await this.connectorActions.executeActionTemplate(actionId, input, {
+            allowWriteExecution: false,
+          });
+          externalActionResults.push(actionRes);
+        } catch (err) {
+          externalActionResults.push({
+            actionTemplateId: actionId,
+            slug: actionId,
+            displayName: actionId,
+            actionKind: 'read_query',
+            delivered: false,
+            mode: 'error',
+            latencyMs: 1,
+            resolvedUrl: '',
+            extractedFields: {},
+            rawPreview: '',
+            message: err instanceof Error ? err.message : '连接器动作模板执行失败',
+          });
+        }
+      }
+    }
+
     const evidenceRefs: string[] = [
+      ...externalActionResults
+        .slice(0, 3)
+        .map((r) => `外部查询「${r.displayName}」(${r.delivered ? '实时返回' : r.mode})`),
       ...aliasMatches.slice(0, 3).map((m) => `业务档案「${m.profile.name}」(${m.profile.kind})`),
       ...allRules.slice(0, 3).map((r) => `启用规则《${r.title}》(${r.severity})`),
       ...searchHits.slice(0, 3).map((h) => `${h.bucketOrCategory}《${h.title}》`),
@@ -859,9 +892,70 @@ export class EnterpriseSkillRegistry {
 
     // 2. Dispatch by declarative executionMode
     switch (skill.executionMode) {
+      case 'connector_action_query': {
+        if (!this.connectorActions || skill.boundActionTemplateIds.length === 0) {
+          return {
+            status: 'failed',
+            summary: `企业技能「${skill.displayName}」尚未绑定任何连接器查询/动作模板，请先在「系统管理与配置后台 → 外部连接器」创建并绑定模板。`,
+            evidenceCount: 0,
+            evidenceRefs: [],
+            data: {
+              error: 'NO_BOUND_CONNECTOR_ACTIONS',
+              customSkillId: skill.id,
+              skillName: skill.skillName,
+            },
+          };
+        }
+        const deliveredCount = externalActionResults.filter((r) => r.delivered).length;
+        const pendingEnvCount = externalActionResults.filter((r) => r.mode === 'external_env_required').length;
+        const blockedCount = externalActionResults.filter((r) => r.mode === 'url_blocked').length;
+        const approvalCount = externalActionResults.filter((r) => r.mode === 'approval_required').length;
+        const failedCount = externalActionResults.filter((r) => r.mode === 'error').length;
+
+        const statusNotes: string[] = [];
+        if (deliveredCount > 0) statusNotes.push(`实时取数成功 ${deliveredCount} 项`);
+        if (pendingEnvCount > 0) statusNotes.push(`待配置外部环境变量 ${pendingEnvCount} 项`);
+        if (approvalCount > 0) statusNotes.push(`高风险写入拦截待人工审批 ${approvalCount} 项`);
+        if (blockedCount > 0) statusNotes.push(`目标地址受安全策略拦截 ${blockedCount} 项`);
+        if (failedCount > 0) statusNotes.push(`外部接口返回错误 ${failedCount} 项`);
+
+        const summary = `外部连接器取数技能「${skill.displayName}」执行完毕（共绑定 ${externalActionResults.length} 个模板）：${statusNotes.join('，')}。${deliveredCount === 0 ? '严格遵循 Fail-Closed 原则，未伪造任何外部系统数据。' : ''}`;
+
+        return {
+          status: 'succeeded',
+          summary,
+          evidenceCount: deliveredCount + aliasMatches.length + allRules.length,
+          evidenceRefs: evidenceRefs.length > 0 ? evidenceRefs : [`外部连接器取数「${skill.displayName}」`],
+          data: {
+            customSkillId: skill.id,
+            skillName: skill.skillName,
+            executionMode: skill.executionMode,
+            inputReceived: input,
+            deliveredCount,
+            pendingEnvCount,
+            blockedCount,
+            approvalCount,
+            externalActionResults,
+            matchedProfiles: aliasMatches.slice(0, 4).map((m) => ({
+              id: m.profile.id,
+              kind: m.profile.kind,
+              name: m.profile.name,
+              pitfalls: m.profile.pitfalls,
+            })),
+            applicableRules: allRules.slice(0, 6).map((r) => ({
+              id: r.id,
+              title: r.title,
+              severity: r.severity,
+            })),
+            ledgerSnapshot,
+          },
+        };
+      }
+
       case 'knowledge_evidence_check': {
-        const evidenceCount = aliasMatches.length + allRules.length + searchHits.length;
-        const summary = `企业技能「${skill.displayName}」核验完成：匹配 ${aliasMatches.length} 张业务档案卡、${allRules.length} 条适用审查规则、${searchHits.length} 条现行知识证据${skill.includeLedgerContext ? '（已关联项目与任务台账）' : ''}。`;
+        const deliveredExternal = externalActionResults.filter((r) => r.delivered).length;
+        const evidenceCount = aliasMatches.length + allRules.length + searchHits.length + deliveredExternal;
+        const summary = `企业技能「${skill.displayName}」核验完成：匹配 ${aliasMatches.length} 张业务档案卡、${allRules.length} 条适用审查规则、${searchHits.length} 条现行知识证据${externalActionResults.length > 0 ? `，并调用 ${externalActionResults.length} 个外部连接器查询（实时返回 ${deliveredExternal} 项）` : ''}${skill.includeLedgerContext ? '（已关联项目与任务台账）' : ''}。`;
         return {
           status: 'succeeded',
           summary,
@@ -873,6 +967,7 @@ export class EnterpriseSkillRegistry {
             executionMode: skill.executionMode,
             inputReceived: input,
             instructionsApplied: skill.instructions,
+            externalActionResults,
             matchedProfiles: aliasMatches.slice(0, 6).map((m) => ({
               id: m.profile.id,
               kind: m.profile.kind,
@@ -905,6 +1000,14 @@ export class EnterpriseSkillRegistry {
         }
         const groundedPayload = {
           input,
+          externalActionResults: externalActionResults.map((r) => ({
+            displayName: r.displayName,
+            slug: r.slug,
+            delivered: r.delivered,
+            mode: r.mode,
+            message: r.message,
+            extractedFields: r.extractedFields,
+          })),
           matchedProfiles: aliasMatches.slice(0, 6).map((m) => ({
             kind: m.profile.kind,
             name: m.profile.name,

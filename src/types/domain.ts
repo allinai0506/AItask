@@ -1233,8 +1233,65 @@ export type GoalAgentMissionStatus = '执行中' | '待人工批准动作' | '�
 export type CustomSkillExecutionMode =
   | 'knowledge_evidence_check'
   | 'llm_grounded_analysis'
+  | 'connector_action_query'
   | 'template_drafting'
   | 'proposed_action_guard';
+
+export type ConnectorActionKind = 'read_query' | 'write_action';
+export type ConnectorActionHttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH';
+export type ConnectorActionAuthMode = 'none' | 'bearer_env' | 'api_key_header_env' | 'basic_env';
+export type ConnectorActionLastStatus =
+  | '未测试'
+  | '联调成功'
+  | '待配置外部凭据'
+  | '地址受策略拦截'
+  | '调用失败';
+
+export interface ConnectorActionTemplate {
+  id: string;
+  connectorId: string;
+  connectorName: string;
+  connectorEndpoint: string;
+  slug: string;
+  displayName: string;
+  description: string;
+  actionKind: ConnectorActionKind;
+  httpMethod: ConnectorActionHttpMethod;
+  pathTemplate: string;
+  authMode: ConnectorActionAuthMode;
+  authEnvVar: string;
+  authHeaderName: string;
+  envVarConfigured: boolean;
+  queryParams: CustomSkillInputField[];
+  bodyTemplate: string;
+  responseExtractPaths: string[];
+  timeoutMs: number;
+  requiresHumanApproval: boolean;
+  enabled: boolean;
+  callCount: number;
+  lastCalledAt: string | null;
+  lastStatus: ConnectorActionLastStatus;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ConnectorActionTestResult {
+  actionTemplateId: string;
+  slug: string;
+  displayName: string;
+  actionKind: ConnectorActionKind;
+  delivered: boolean;
+  mode: 'live_http' | 'external_env_required' | 'url_blocked' | 'approval_required' | 'error';
+  httpStatus?: number;
+  latencyMs: number;
+  resolvedUrl: string;
+  missingEnvVars?: string[];
+  urlPolicyReason?: string;
+  extractedFields: Record<string, unknown>;
+  rawPreview?: string;
+  message: string;
+}
 
 export interface CustomSkillInputField {
   key: string;
@@ -1276,6 +1333,7 @@ export interface EnterpriseCustomSkill {
   boundRuleScenarios: KnowledgeRuleScenario[];
   boundProfileKinds: KnowledgeProfileKind[];
   boundTemplateId: string | null;
+  boundActionTemplateIds: string[];
   includeLedgerContext: boolean;
   instructions: string;
   outputRequirements: string;
@@ -1319,6 +1377,10 @@ export interface PlatformAdminOverview {
     liveConfiguredCount: number;
     pendingEnvCount: number;
     workflowCount: number;
+    actionTemplateTotalCount: number;
+    actionTemplateReadCount: number;
+    actionTemplateWriteCount: number;
+    actionTemplateEnvReadyCount: number;
   };
   knowledge: {
     activeDocumentCount: number;
@@ -1352,6 +1414,13 @@ export interface PlatformAdminOverview {
     latestMigration: string | null;
     auditCount: number;
   };
+  onboardingChecklist: Array<{
+    key: string;
+    title: string;
+    status: '已就绪' | '部分配置' | '待配置';
+    summary: string;
+    targetTab: 'organization' | 'integrations' | 'skills' | 'governance' | 'knowledge';
+  }>;
 }
 
 export interface GoalAgentStep {

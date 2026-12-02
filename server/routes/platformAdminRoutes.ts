@@ -1,5 +1,6 @@
 import express, { Router } from 'express';
 import { EnterpriseSkillRegistry } from '../agents/enterpriseSkills';
+import { ConnectorActionService } from '../platform/connectorActionService';
 import { PlatformAdminService } from '../platform/platformAdminService';
 import { SecurityService } from '../security/auditAndRbac';
 import { handleRouteError } from './integrationAndAnalyticsRoutes';
@@ -20,8 +21,9 @@ export function createPlatformAdminRouter(params: {
   security: SecurityService;
   platformAdmin: PlatformAdminService;
   skills: EnterpriseSkillRegistry;
+  connectorActions: ConnectorActionService;
 }): Router {
-  const { security, platformAdmin, skills } = params;
+  const { security, platformAdmin, skills, connectorActions } = params;
   const router = express.Router();
 
   // Unified Platform Admin Readiness Overview (zero fake metrics; real SQLite + runtime status)
@@ -80,6 +82,9 @@ export function createPlatformAdminRouter(params: {
           boundRuleScenarios: body.boundRuleScenarios,
           boundProfileKinds: body.boundProfileKinds,
           boundTemplateId: body.boundTemplateId ?? null,
+          boundActionTemplateIds: Array.isArray(body.boundActionTemplateIds)
+            ? body.boundActionTemplateIds
+            : [],
           includeLedgerContext: Boolean(body.includeLedgerContext),
           instructions: typeof body.instructions === 'string' ? body.instructions : '',
           outputRequirements: typeof body.outputRequirements === 'string' ? body.outputRequirements : '',
@@ -129,6 +134,7 @@ export function createPlatformAdminRouter(params: {
           boundRuleScenarios: body.boundRuleScenarios,
           boundProfileKinds: body.boundProfileKinds,
           boundTemplateId: body.boundTemplateId,
+          boundActionTemplateIds: body.boundActionTemplateIds,
           includeLedgerContext: body.includeLedgerContext,
           instructions: body.instructions,
           outputRequirements: body.outputRequirements,
@@ -282,6 +288,173 @@ export function createPlatformAdminRouter(params: {
         });
 
         res.json(updated);
+      } catch (err) {
+        handleRouteError(err, res);
+      }
+    }
+  );
+
+  // =========================================================================
+  // Connector Declarative Read/Write Action Templates CRUD + Live Probe
+  // =========================================================================
+
+  router.get('/admin/platform/action-templates', security.requireAuth, (req, res) => {
+    try {
+      const connectorId =
+        typeof req.query.connectorId === 'string' && req.query.connectorId.trim()
+          ? req.query.connectorId.trim()
+          : undefined;
+      const items = connectorActions.listActionTemplates({ connectorId });
+      res.json({ items });
+    } catch (err) {
+      handleRouteError(err, res);
+    }
+  });
+
+  router.post(
+    '/admin/platform/action-templates',
+    security.requireAuth,
+    security.requirePermission('org:manage'),
+    (req, res) => {
+      try {
+        const body = req.body || {};
+        const created = connectorActions.createActionTemplate({
+          connectorId: String(body.connectorId || ''),
+          slug: typeof body.slug === 'string' ? body.slug : undefined,
+          displayName: String(body.displayName || ''),
+          description: String(body.description || ''),
+          actionKind: body.actionKind,
+          httpMethod: body.httpMethod,
+          pathTemplate: String(body.pathTemplate || ''),
+          authMode: body.authMode,
+          authEnvVar: typeof body.authEnvVar === 'string' ? body.authEnvVar : '',
+          authHeaderName: typeof body.authHeaderName === 'string' ? body.authHeaderName : '',
+          queryParams: body.queryParams,
+          bodyTemplate: typeof body.bodyTemplate === 'string' ? body.bodyTemplate : '',
+          responseExtractPaths: body.responseExtractPaths,
+          timeoutMs: body.timeoutMs,
+          requiresHumanApproval: body.requiresHumanApproval,
+          enabled: body.enabled,
+          actorName: req.auth!.user.name,
+        });
+
+        security.recordAudit({
+          actorType: 'human',
+          actorId: req.auth!.user.id,
+          actorName: req.auth!.user.name,
+          category: '系统集成',
+          entityType: 'System',
+          entityId: created.id,
+          action: '新建连接器查询/动作模板',
+          result: '成功',
+          detail: `${req.auth!.user.name} 为连接器「${created.connectorName}」新建模板「${created.displayName}」(${created.slug}，类型：${created.actionKind === 'write_action' ? '受控写入·需审批' : '只读查询'}，方法：${created.httpMethod}，认证变量：${created.authEnvVar || '无'})`,
+        });
+
+        res.status(201).json(created);
+      } catch (err) {
+        handleRouteError(err, res);
+      }
+    }
+  );
+
+  router.patch(
+    '/admin/platform/action-templates/:id',
+    security.requireAuth,
+    security.requirePermission('org:manage'),
+    (req, res) => {
+      try {
+        const body = req.body || {};
+        const updated = connectorActions.updateActionTemplate(req.params.id, {
+          connectorId: body.connectorId,
+          displayName: body.displayName,
+          description: body.description,
+          actionKind: body.actionKind,
+          httpMethod: body.httpMethod,
+          pathTemplate: body.pathTemplate,
+          authMode: body.authMode,
+          authEnvVar: body.authEnvVar,
+          authHeaderName: body.authHeaderName,
+          queryParams: body.queryParams,
+          bodyTemplate: body.bodyTemplate,
+          responseExtractPaths: body.responseExtractPaths,
+          timeoutMs: body.timeoutMs,
+          requiresHumanApproval: body.requiresHumanApproval,
+          enabled: body.enabled,
+          actorName: req.auth!.user.name,
+        });
+
+        security.recordAudit({
+          actorType: 'human',
+          actorId: req.auth!.user.id,
+          actorName: req.auth!.user.name,
+          category: '系统集成',
+          entityType: 'System',
+          entityId: updated.id,
+          action: '更新连接器查询/动作模板',
+          result: '成功',
+          detail: `${req.auth!.user.name} 更新连接器模板「${updated.displayName}」(${updated.slug}，启用状态：${updated.enabled ? '已启用' : '已停用'})`,
+        });
+
+        res.json(updated);
+      } catch (err) {
+        handleRouteError(err, res);
+      }
+    }
+  );
+
+  router.delete(
+    '/admin/platform/action-templates/:id',
+    security.requireAuth,
+    security.requirePermission('org:manage'),
+    (req, res) => {
+      try {
+        const removed = connectorActions.deleteActionTemplate(req.params.id);
+        security.recordAudit({
+          actorType: 'human',
+          actorId: req.auth!.user.id,
+          actorName: req.auth!.user.name,
+          category: '系统集成',
+          entityType: 'System',
+          entityId: removed.id,
+          action: '删除连接器查询/动作模板',
+          result: '成功',
+          detail: `${req.auth!.user.name} 删除连接器模板「${removed.displayName}」(${removed.slug})`,
+        });
+        res.json({ ok: true, id: removed.id });
+      } catch (err) {
+        handleRouteError(err, res);
+      }
+    }
+  );
+
+  router.post(
+    '/admin/platform/action-templates/:id/test',
+    security.requireAuth,
+    security.requirePermission('org:manage'),
+    async (req, res) => {
+      try {
+        const paramsObj =
+          req.body?.params && typeof req.body.params === 'object'
+            ? (req.body.params as Record<string, unknown>)
+            : {};
+        const confirmWriteExecution = Boolean(req.body?.confirmWriteExecution);
+        const result = await connectorActions.executeActionTemplate(req.params.id, paramsObj, {
+          allowWriteExecution: confirmWriteExecution,
+        });
+
+        security.recordAudit({
+          actorType: 'human',
+          actorId: req.auth!.user.id,
+          actorName: req.auth!.user.name,
+          category: '系统集成',
+          entityType: 'System',
+          entityId: result.actionTemplateId,
+          action: '连接器查询/动作模板联调测试',
+          result: result.delivered ? '成功' : '拒绝',
+          detail: `${req.auth!.user.name} 联调模板「${result.displayName}」(${result.slug}，模式：${result.mode}，耗时 ${result.latencyMs}ms)：${result.message.slice(0, 140)}`,
+        });
+
+        res.json(result);
       } catch (err) {
         handleRouteError(err, res);
       }

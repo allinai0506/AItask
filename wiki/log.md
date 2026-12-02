@@ -87,3 +87,7 @@ PR #1 审核发现的 2 处失实表述，逐条对照代码验证后修正：
 ## [2026-12-01] update | 落地一期「企业 AI 底座与统一系统管理配置中心」
 
 新增迁移 `db/migrations/017_platform_admin_foundation.sql`（`enterprise_custom_skills`、`agent_governance_policies`）、`server/platform/platformAdminService.ts`、`server/routes/platformAdminRoutes.ts` 与前端 `src/components/modules/SystemAdminConsoleView.tsx`（统一收口配置总览、声明式业务技能工厂、智能体治理与审批策略、连接器与流程、组织权限与审计 5 大页签）：支持企业管理员零代码声明式创建/编辑/启停/沙箱试跑自定义企业技能（绑定知识桶、红线场景、档案类型、文书模板与业务指令，无动态代码执行），启用后实时注入 `EnterpriseSkillRegistry` 与 `GoalAgentEngine` 供自主智能体动态发现调用；智能体治理策略实时约束最大自主轮次、单次技能数、金额审批红线、角色技能白名单与全局技能启停（七要素门禁服务端永久锁定开启），全部写操作与沙箱测试严格要求 `org:manage` 权限并记录防篡改审计链，并通过 `tests/platform_admin_foundation.test.ts` 验证。
+
+## [2026-12-01] update | 落地二期「连接器零代码查询/动作模板、技能实时取数绑定与上线就绪度向导」
+
+新增迁移 `db/migrations/018_connector_action_templates.sql`（`connector_action_templates`、`custom_skill_action_bindings`）、`server/platform/connectorActionService.ts`、`/api/admin/platform/action-templates` CRUD 与联调探针路由及前端 `src/components/modules/ConnectorActionTemplatesPanel.tsx`：支持为任意外部连接器零代码声明只读 HTTP 查询与受控写入动作模板（仅引用服务端环境变量名、绝不明文存密钥；所有出站 URL 强制走 `evaluateOutboundUrlPolicy` 防 SSRF 与内网白名单校验；缺少环境变量严格 Fail-Closed `external_env_required`；`write_action` 永久强制人工审批并在自主只读执行时自动拦截）；自定义技能新增 `connector_action_query` 模式并支持绑定多个连接器模板直连取数供 `GoalAgentEngine` 使用；管理后台总览页升级为基于实时库表计算的 5 步上线就绪度检查清单，并通过 `tests/platform_admin_foundation.test.ts` 全量验证。
