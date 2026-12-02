@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Download,
   FileUp,
   Layers,
   ListChecks,
@@ -19,12 +20,21 @@ import {
   Sparkles,
   Trash2,
   Users,
+  Video,
   Volume2,
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { ApiRequestError, apiRequest } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
-import { AssigneeRecommendationResult, Priority, SevenElementsDraft, Signal } from '../../types/domain';
+import {
+  AssigneeRecommendationResult,
+  Priority,
+  SevenElementsDraft,
+  Signal,
+  TencentMeetingConfigResponse,
+  TencentMeetingPullResult,
+} from '../../types/domain';
 import { matchActiveAgentRules } from '../../utils/agentRulesMatcher';
 import { extractDraftsByLocalRules } from '../../utils/dagPlanBuilder';
 import { addDaysStr, getTodayStr } from '../../utils/metrics';
@@ -88,6 +98,7 @@ export function InboxView() {
     ignoreSignal,
     transferSignalToHuman,
     submitManualSignal,
+    refreshBootstrap,
   } = useAppStore();
 
   const [statusFilter, setStatusFilter] = useState<FilterGroup>('all');
@@ -128,9 +139,16 @@ export function InboxView() {
   const [reviewerId, setReviewerId] = useState(users[1]?.id || 'usr-lin');
   const [transferNote, setTransferNote] = useState('');
 
-  // Unified intake modal (Meeting minutes / Audio / Manual entry)
+  // Unified intake modal (Meeting minutes / Pull Tencent Meeting / Manual entry)
   const [manualOpen, setManualOpen] = useState(false);
-  const [intakeTab, setIntakeTab] = useState<'minutes' | 'manual'>('minutes');
+  const [intakeTab, setIntakeTab] = useState<'minutes' | 'tencent_pull' | 'manual'>('minutes');
+  const [tmConfigInfo, setTmConfigInfo] = useState<TencentMeetingConfigResponse | null>(null);
+  const [tmMeetingCode, setTmMeetingCode] = useState('');
+  const [tmOperatorId, setTmOperatorId] = useState('');
+  const [tmDaysBack, setTmDaysBack] = useState(14);
+  const [tmPulling, setTmPulling] = useState(false);
+  const [tmPullResult, setTmPullResult] = useState<TencentMeetingPullResult | null>(null);
+
   const [manualTitle, setManualTitle] = useState('');
   const [manualContent, setManualContent] = useState('');
   const [manualPriority, setManualPriority] = useState<Priority>('P1');
@@ -148,6 +166,60 @@ export function InboxView() {
   useEffect(() => {
     setAutoAnalyzeMinutes(Boolean(llmStatus?.configured));
   }, [llmStatus?.configured]);
+
+  useEffect(() => {
+    if (!manualOpen || intakeTab !== 'tencent_pull') return;
+    let active = true;
+    void apiRequest<TencentMeetingConfigResponse>('/connectors/tencent-meeting/config')
+      .then((resp) => {
+        if (!active) return;
+        setTmConfigInfo(resp);
+        setTmDaysBack(resp.config.defaultLookbackDays);
+      })
+      .catch(() => {
+        // non-blocking
+      });
+    return () => {
+      active = false;
+    };
+  }, [manualOpen, intakeTab]);
+
+  const handlePullTencentMeeting = async () => {
+    if (!tmMeetingCode.trim()) return;
+    setTmPulling(true);
+    setTmPullResult(null);
+    try {
+      const res = await apiRequest<TencentMeetingPullResult>(
+        '/connectors/tencent-meeting/pull-minutes',
+        {
+          method: 'POST',
+          body: {
+            meetingCode: tmMeetingCode.trim(),
+            operatorId: tmOperatorId.trim() || undefined,
+            daysBack: tmDaysBack,
+            autoAnalyze: autoAnalyzeMinutes,
+          },
+        }
+      );
+      setTmPullResult(res);
+      if (res.ok && res.signal) {
+        await refreshBootstrap();
+        showToast(res.message);
+        navigate('inbox', { signalId: res.signal.id });
+        setManualOpen(false);
+        setTmMeetingCode('');
+        setTmPullResult(null);
+      }
+    } catch (err) {
+      if (err instanceof ApiRequestError && err.payload) {
+        setTmPullResult(err.payload as unknown as TencentMeetingPullResult);
+      } else {
+        showToast(err instanceof Error ? err.message : '拉取腾讯会议纪要失败', 'warning');
+      }
+    } finally {
+      setTmPulling(false);
+    }
+  };
 
   // Audio upload & speech-to-text preview state
   const [audioTranscribing, setAudioTranscribing] = useState(false);
@@ -733,17 +805,31 @@ export function InboxView() {
             汇集各渠道会议纪要与工作消息，智能拆解行动项并核验七要素后一键下发执行
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setIntakeTab('minutes');
-            setManualOpen(true);
-          }}
-          className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors self-start sm:self-auto shrink-0"
-        >
-          <FileUp className="w-4 h-4" />
-          <span>上传纪要 / 新建录入</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setIntakeTab('tencent_pull');
+              setTmPullResult(null);
+              setManualOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md transition-colors whitespace-nowrap shrink-0"
+          >
+            <Video className="w-4 h-4" />
+            <span>按会议号拉取纪要</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setIntakeTab('minutes');
+              setManualOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap shrink-0"
+          >
+            <FileUp className="w-4 h-4" />
+            <span>上传纪要 / 新建录入</span>
+          </button>
+        </div>
       </div>
 
       {/* Streamlined Filter Strip (4 Executive Views + Source Channel) */}
@@ -2011,20 +2097,34 @@ export function InboxView() {
       >
         <div className="bg-white border border-slate-200 rounded-lg w-full shadow-xl overflow-hidden">
           <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setIntakeTab('minutes')}
-                className={`px-3 py-1.5 text-[13px] rounded-md font-medium transition-colors ${
+                className={`px-3 py-1.5 text-[13px] rounded-md font-medium transition-colors whitespace-nowrap ${
                   intakeTab === 'minutes' ? 'bg-blue-700 text-white' : 'text-slate-600 hover:bg-slate-100'
                 }`}
               >
-                上传纪要 / 会议录音
+                上传纪要 / 录音
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIntakeTab('tencent_pull');
+                  setTmPullResult(null);
+                }}
+                className={`px-3 py-1.5 text-[13px] rounded-md font-medium transition-colors whitespace-nowrap ${
+                  intakeTab === 'tencent_pull'
+                    ? 'bg-blue-700 text-white'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                按腾讯会议号拉取
               </button>
               <button
                 type="button"
                 onClick={() => setIntakeTab('manual')}
-                className={`px-3 py-1.5 text-[13px] rounded-md font-medium transition-colors ${
+                className={`px-3 py-1.5 text-[13px] rounded-md font-medium transition-colors whitespace-nowrap ${
                   intakeTab === 'manual' ? 'bg-blue-700 text-white' : 'text-slate-600 hover:bg-slate-100'
                 }`}
               >
@@ -2042,6 +2142,118 @@ export function InboxView() {
           </div>
 
           <div className="p-5 space-y-3.5 max-h-[82dvh] overflow-y-auto">
+            {intakeTab === 'tencent_pull' && (
+              <div className="space-y-4">
+                <div
+                  className={`p-3.5 rounded-md border text-[13px] flex flex-wrap items-center justify-between gap-2 ${
+                    tmConfigInfo?.envStatus.restApiReady
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : 'bg-amber-50 border-amber-200 text-amber-900'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    {tmConfigInfo?.envStatus.restApiReady
+                      ? `腾讯会议官方 API 已就绪（网关：${tmConfigInfo.effective.apiBaseUrl}）`
+                      : `尚未配齐腾讯会议服务端密钥（缺少：${(tmConfigInfo?.envStatus.missingForRestPull || ['TENCENT_MEETING_SECRET_ID', 'TENCENT_MEETING_SECRET_KEY']).join('、')}）`}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setManualOpen(false);
+                      navigate('admincenter');
+                    }}
+                    className="text-[12px] font-medium text-blue-700 hover:text-blue-800 underline whitespace-nowrap shrink-0"
+                  >
+                    去配置中心设置
+                  </button>
+                </div>
+
+                <div className="space-y-3">
+                  <label className="block space-y-1">
+                    <span className="text-[13px] font-medium text-slate-800">腾讯会议号（9 位数字）*</span>
+                    <input
+                      type="text"
+                      value={tmMeetingCode}
+                      onChange={(e) => setTmMeetingCode(e.target.value)}
+                      placeholder="例如：123-456-789 或 123456789"
+                      className="w-full px-3 py-2 text-sm tabular-nums border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                  </label>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="block space-y-1">
+                      <span className="text-[13px] font-medium text-slate-800">
+                        查询操作人 ID（留空用默认）
+                      </span>
+                      <input
+                        type="text"
+                        value={tmOperatorId}
+                        onChange={(e) => setTmOperatorId(e.target.value)}
+                        placeholder={tmConfigInfo?.effective.defaultOperatorId || '企业用户 userid'}
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-[13px] font-medium text-slate-800">回溯查询范围</span>
+                      <select
+                        value={tmDaysBack}
+                        onChange={(e) => setTmDaysBack(Number(e.target.value))}
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                      >
+                        <option value={7}>最近 7 天</option>
+                        <option value={14}>最近 14 天</option>
+                        <option value={31}>最近 31 天</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <label className="flex items-center gap-2 text-[13px] text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoAnalyzeMinutes}
+                      onChange={(e) => setAutoAnalyzeMinutes(e.target.checked)}
+                      className="h-4 w-4 accent-blue-700"
+                    />
+                    <span>拉取云端逐字稿后自动调用 AI 拆解任务并校验七要素</span>
+                  </label>
+                </div>
+
+                {tmPullResult && !tmPullResult.ok && (
+                  <div className="p-3.5 rounded-md border border-amber-200 bg-amber-50 text-[13px] text-amber-950 space-y-1.5">
+                    <div className="font-medium">{tmPullResult.message}</div>
+                    {tmPullResult.missingItems && tmPullResult.missingItems.length > 0 && (
+                      <ul className="list-disc pl-5 text-[12px] space-y-0.5">
+                        {tmPullResult.missingItems.map((m, idx) => (
+                          <li key={idx}>{m}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setManualOpen(false)}
+                    className="px-3.5 py-2 text-[13px] text-slate-600 border border-slate-200 hover:bg-slate-50 rounded-md"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    disabled={tmPulling || !tmMeetingCode.trim()}
+                    onClick={() => void handlePullTencentMeeting()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 rounded-md transition-colors"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>{tmPulling ? '正在拉取云端纪要...' : '立即拉取云端纪要'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {intakeTab !== 'tencent_pull' && (
+            <>
             {intakeTab === 'minutes' && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -2302,15 +2514,17 @@ export function InboxView() {
                 }}
                 className="px-4 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 rounded-md transition-colors"
               >
-                {busyAction === 'upload-minutes'
-                  ? '智能拆解中...'
-                  : audioTranscribing
-                    ? '录音转写中...'
-                    : busyAction === 'parse-document'
-                      ? '文档解析中...'
-                      : '提交入库'}
-              </button>
-            </div>
+                  {busyAction === 'upload-minutes'
+                    ? '智能拆解中...'
+                    : audioTranscribing
+                      ? '录音转写中...'
+                      : busyAction === 'parse-document'
+                        ? '文档解析中...'
+                        : '提交入库'}
+                </button>
+              </div>
+            </>
+            )}
           </div>
         </div>
       </NativeDialog>

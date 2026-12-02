@@ -119,7 +119,7 @@ LLM_API_KEY=""
 - **用友 YonBIP**：`YONYOU_API_URL`, `YONYOU_APP_KEY`, `YONYOU_APP_SECRET`
 - **金蝶云·苍穹**（通过 HTTP/K3Cloud API 网关对接，非原生二进制 JDBC 驱动）：`KINGDEE_API_URL`, `KINGDEE_ACCT_ID`, `KINGDEE_APP_SECRET`
 - **泛微 OA**（通过认证 HTTP 网关接口对接，非桌面 RPA UI 录制引擎）：`WEAVER_OA_URL`, `WEAVER_APP_ID`, `WEAVER_TOKEN`
-- **腾讯会议**：`TENCENT_MEETING_API_URL`, `TENCENT_MEETING_SECRET_ID`, `TENCENT_MEETING_SECRET_KEY`
+- **腾讯会议**（支持官方 REST API 签名拉取录制逐字稿/纪要与 Webhook GET 校验 + POST 回调）：`TENCENT_MEETING_API_URL`, `TENCENT_MEETING_APP_ID`, `TENCENT_MEETING_SDK_ID`, `TENCENT_MEETING_OPERATOR_ID`, `TENCENT_MEETING_SECRET_ID`, `TENCENT_MEETING_SECRET_KEY`, `TENCENT_MEETING_WEBHOOK_TOKEN`, `TENCENT_MEETING_WEBHOOK_AES_KEY`
 
 > **外部联调声明**：上述 8 个连接器未配置真实企业租户凭据时，出站回写与通知均诚实返回 `mode: 'external_env_required', delivered: false`（风险通知标记为 `待配置连接器`，Agent 工具节点标记为 `等待执行器`），严禁将本地模拟网关测试等同于真实外部系统生产联调通过。
 

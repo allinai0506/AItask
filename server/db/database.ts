@@ -28,6 +28,7 @@ import {
   Signal,
   Source,
   TaskDependency,
+  TencentMeetingConfig,
   TransactionRecord,
   User,
   WorkDiscovery,
@@ -1034,6 +1035,89 @@ export class HAFlowDatabase {
       )
       .run(key, JSON.stringify(config), updatedBy, updatedAt);
     return { configKey: key, config, updatedBy, updatedAt };
+  }
+
+  public getTencentMeetingConfig(): TencentMeetingConfig {
+    const r = this.db
+      .prepare(
+        `SELECT enabled, api_base_url, app_id, sdk_id, default_operator_id, operator_id_type,
+                default_lookback_days, auto_pull_on_webhook, auto_analyze_on_sync, updated_by, updated_at
+         FROM tencent_meeting_configs WHERE id = 'default'`
+      )
+      .get() as Record<string, unknown> | undefined;
+    if (!r) {
+      return {
+        enabled: true,
+        apiBaseUrl: 'https://api.meeting.qq.com',
+        appId: '',
+        sdkId: '',
+        defaultOperatorId: '',
+        operatorIdType: 1,
+        defaultLookbackDays: 14,
+        autoPullOnWebhook: true,
+        autoAnalyzeOnSync: true,
+        updatedBy: 'system',
+        updatedAt: nowTimestamp(),
+      };
+    }
+    const opType = Number(r.operator_id_type);
+    return {
+      enabled: Number(r.enabled) !== 0,
+      apiBaseUrl: String(r.api_base_url || 'https://api.meeting.qq.com'),
+      appId: String(r.app_id || ''),
+      sdkId: String(r.sdk_id || ''),
+      defaultOperatorId: String(r.default_operator_id || ''),
+      operatorIdType: opType === 2 ? 2 : opType === 3 ? 3 : 1,
+      defaultLookbackDays: Math.min(31, Math.max(1, Number(r.default_lookback_days) || 14)),
+      autoPullOnWebhook: Number(r.auto_pull_on_webhook) !== 0,
+      autoAnalyzeOnSync: Number(r.auto_analyze_on_sync) !== 0,
+      updatedBy: String(r.updated_by || 'system'),
+      updatedAt: String(r.updated_at || nowTimestamp()),
+    };
+  }
+
+  public upsertTencentMeetingConfig(
+    input: Omit<TencentMeetingConfig, 'updatedBy' | 'updatedAt'>,
+    updatedBy: string
+  ): TencentMeetingConfig {
+    const updatedAt = nowTimestamp();
+    const lookback = Math.min(31, Math.max(1, Math.round(Number(input.defaultLookbackDays) || 14)));
+    const opType: 1 | 2 | 3 = input.operatorIdType === 2 ? 2 : input.operatorIdType === 3 ? 3 : 1;
+    const apiBaseUrl = (input.apiBaseUrl || 'https://api.meeting.qq.com').trim().replace(/\/+$/, '');
+    this.db
+      .prepare(
+        `INSERT INTO tencent_meeting_configs (
+           id, enabled, api_base_url, app_id, sdk_id, default_operator_id,
+           operator_id_type, default_lookback_days, auto_pull_on_webhook,
+           auto_analyze_on_sync, updated_by, updated_at
+         ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           enabled = excluded.enabled,
+           api_base_url = excluded.api_base_url,
+           app_id = excluded.app_id,
+           sdk_id = excluded.sdk_id,
+           default_operator_id = excluded.default_operator_id,
+           operator_id_type = excluded.operator_id_type,
+           default_lookback_days = excluded.default_lookback_days,
+           auto_pull_on_webhook = excluded.auto_pull_on_webhook,
+           auto_analyze_on_sync = excluded.auto_analyze_on_sync,
+           updated_by = excluded.updated_by,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        input.enabled ? 1 : 0,
+        apiBaseUrl,
+        input.appId.trim(),
+        input.sdkId.trim(),
+        input.defaultOperatorId.trim(),
+        opType,
+        lookback,
+        input.autoPullOnWebhook ? 1 : 0,
+        input.autoAnalyzeOnSync ? 1 : 0,
+        updatedBy,
+        updatedAt
+      );
+    return this.getTencentMeetingConfig();
   }
 
   public getProjectMembers(projectId?: string): ProjectMember[] {

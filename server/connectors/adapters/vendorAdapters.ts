@@ -805,22 +805,40 @@ export class TencentMeetingAdapter implements EnterpriseConnectorAdapter {
   }
 
   public verifyWebhookSignature(ctx: WebhookVerificationContext): WebhookVerificationResult {
+    const webhookToken = process.env.TENCENT_MEETING_WEBHOOK_TOKEN;
     const secretKey = process.env[this.webhookSecretEnvVar];
-    const algorithm = 'TC3-HMAC-SHA256(timestamp + nonce + rawBody)';
-    if (!secretKey) return missingSecretResult(this.webhookSecretEnvVar, algorithm);
+    const algorithm = 'Tencent Meeting SHA1 / TC3-HMAC-SHA256';
+    if (!webhookToken && !secretKey) return missingSecretResult(this.webhookSecretEnvVar, algorithm);
 
     const sig = readHeader(ctx.headers, 'x-tc-signature') || readHeader(ctx.headers, 'signature');
     const ts = readHeader(ctx.headers, 'x-tc-timestamp') || readHeader(ctx.headers, 'timestamp');
     const nonce = readHeader(ctx.headers, 'x-tc-nonce') || readHeader(ctx.headers, 'nonce');
     if (!sig || !ts || !nonce) {
-      return { valid: false, mode: 'rejected', algorithm, reason: '腾讯会议回调缺少 X-TC-Signature/Timestamp/Nonce' };
+      return { valid: false, mode: 'rejected', algorithm, reason: '腾讯会议回调缺少 Signature/Timestamp/Nonce' };
     }
-    const stringToSign = `POST\nX-TC-Timestamp=${ts}&X-TC-Nonce=${nonce}\n${ctx.rawBody}`;
-    const expected = crypto.createHmac('sha256', secretKey).update(stringToSign).digest('base64');
-    if (!safeEqualString(sig, expected)) {
-      return { valid: false, mode: 'rejected', algorithm, reason: '腾讯会议 TC3-HMAC-SHA256 签名校验失败' };
+    // 1. Official Tencent Meeting Webhook SHA1(sort([token, timestamp, nonce, data]))
+    if (webhookToken) {
+      const payloadField = typeof ctx.payload?.payload === 'string' ? ctx.payload.payload : '';
+      const sha1Raw = crypto.createHash('sha1').update([webhookToken, ts, nonce, ctx.rawBody].sort().join(''), 'utf8').digest('hex');
+      const sha1Payload = payloadField
+        ? crypto.createHash('sha1').update([webhookToken, ts, nonce, payloadField].sort().join(''), 'utf8').digest('hex')
+        : '';
+      if (
+        safeEqualString(sig.toLowerCase(), sha1Raw.toLowerCase()) ||
+        (sha1Payload && safeEqualString(sig.toLowerCase(), sha1Payload.toLowerCase()))
+      ) {
+        return { valid: true, mode: 'verified', algorithm: 'SHA1(token,timestamp,nonce,data)', reason: '腾讯会议官方 Webhook SHA1 验签通过' };
+      }
     }
-    return { valid: true, mode: 'verified', algorithm, reason: '腾讯会议 Webhook TC3-HMAC-SHA256 验签通过' };
+    // 2. Compatible TC3-HMAC-SHA256 signature verification
+    if (secretKey) {
+      const stringToSign = `POST\nX-TC-Timestamp=${ts}&X-TC-Nonce=${nonce}\n${ctx.rawBody}`;
+      const expected = crypto.createHmac('sha256', secretKey).update(stringToSign).digest('base64');
+      if (safeEqualString(sig, expected)) {
+        return { valid: true, mode: 'verified', algorithm: 'TC3-HMAC-SHA256', reason: '腾讯会议 Webhook TC3-HMAC-SHA256 验签通过' };
+      }
+    }
+    return { valid: false, mode: 'rejected', algorithm, reason: '腾讯会议 Webhook 签名校验失败' };
   }
 
   public extractExternalPrimaryKey(payload: Record<string, unknown>, mapped: Record<string, unknown>): string | null {
@@ -832,26 +850,43 @@ export class TencentMeetingAdapter implements EnterpriseConnectorAdapter {
     const url = process.env.TENCENT_MEETING_API_URL || source.endpoint;
     const ts = String(Math.floor(Date.now() / 1000));
     const nonce = String(Math.floor(Math.random() * 1e9));
+    const secretId = process.env.TENCENT_MEETING_SECRET_ID || '';
     const secretKey = process.env.TENCENT_MEETING_SECRET_KEY || '';
+    const appId = process.env.TENCENT_MEETING_APP_ID || '';
+    const sdkId = process.env.TENCENT_MEETING_SDK_ID || '';
     const body = JSON.stringify({
       meeting_code: req.entityId,
       summary_status: req.status,
       action_summary: req.summary,
     });
-    const signStr = `POST\nX-TC-Timestamp=${ts}&X-TC-Nonce=${nonce}\n${body}`;
-    const sig = secretKey ? crypto.createHmac('sha256', secretKey).update(signStr).digest('base64') : '';
+    let requestUri = '/v1/meetings';
+    try {
+      const parsed = new URL(url);
+      requestUri = `${parsed.pathname}${parsed.search}`;
+    } catch {
+      // keep fallback path
+    }
+    const headerString = `X-TC-Key=${secretId}&X-TC-Nonce=${nonce}&X-TC-Timestamp=${ts}`;
+    const signStr = `POST\n${headerString}\n${requestUri}\n${body}`;
+    const sigHex = secretKey ? crypto.createHmac('sha256', secretKey).update(signStr, 'utf8').digest('hex') : '';
+    const sig = sigHex ? Buffer.from(sigHex, 'utf8').toString('base64') : '';
+
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-TC-Key': secretId,
+      'X-TC-Timestamp': ts,
+      'X-TC-Nonce': nonce,
+      'X-TC-Registered': '1',
+      'X-TC-Signature': sig,
+      'Idempotency-Key': req.idempotencyKey,
+    };
+    if (appId) headers.AppId = appId;
+    if (sdkId) headers.SdkId = sdkId;
 
     return {
       method: 'POST',
       url,
-      headers: {
-        'Content-Type': 'application/json',
-        'X-TC-Key': process.env.TENCENT_MEETING_SECRET_ID || '',
-        'X-TC-Timestamp': ts,
-        'X-TC-Nonce': nonce,
-        'X-TC-Signature': sig,
-        'Idempotency-Key': req.idempotencyKey,
-      },
+      headers,
       body,
       protocolUsed: source.protocol || this.defaultProtocol,
       authSchemeUsed: this.authScheme,

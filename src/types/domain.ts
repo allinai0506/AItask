@@ -1532,3 +1532,74 @@ export interface GlobalSearchResponse {
   results: GlobalSearchResultItem[];
 }
 
+export interface TencentMeetingConfig {
+  enabled: boolean;
+  apiBaseUrl: string;
+  appId: string;
+  sdkId: string;
+  defaultOperatorId: string;
+  operatorIdType: 1 | 2 | 3;
+  defaultLookbackDays: number;
+  autoPullOnWebhook: boolean;
+  autoAnalyzeOnSync: boolean;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface TencentMeetingEnvStatus {
+  secretIdConfigured: boolean;
+  secretKeyConfigured: boolean;
+  appIdConfigured: boolean;
+  sdkIdConfigured: boolean;
+  operatorIdConfigured: boolean;
+  webhookTokenConfigured: boolean;
+  webhookAesKeyConfigured: boolean;
+  apiBaseUrlEnvConfigured: boolean;
+  restApiReady: boolean;
+  webhookReady: boolean;
+  missingForRestPull: string[];
+  missingForWebhook: string[];
+}
+
+export interface TencentMeetingConfigResponse {
+  config: TencentMeetingConfig;
+  effective: {
+    apiBaseUrl: string;
+    appId: string;
+    sdkId: string;
+    defaultOperatorId: string;
+  };
+  envStatus: TencentMeetingEnvStatus;
+  webhookCallbackPath: string;
+}
+
+export interface TencentMeetingTestResult {
+  ok: boolean;
+  mode: 'live_http' | 'external_env_required' | 'url_blocked' | 'disabled' | 'remote_error';
+  httpStatus?: number;
+  latencyMs: number;
+  message: string;
+  missingItems?: string[];
+  recordsSampleCount?: number;
+}
+
+export interface TencentMeetingPullResult {
+  ok: boolean;
+  mode: 'live_http' | 'external_env_required' | 'url_blocked' | 'disabled' | 'not_found' | 'remote_error';
+  message: string;
+  missingItems?: string[];
+  meetingCode?: string;
+  meetingId?: string;
+  recordFileId?: string;
+  subject?: string;
+  deduplicated?: boolean;
+  transcriptChars?: number;
+  paragraphCount?: number;
+  signal?: Signal;
+  llmAnalyzed?: boolean;
+  llmMessage?: string;
+  extractedDraftCount?: number;
+  latencyMs: number;
+}
+
+

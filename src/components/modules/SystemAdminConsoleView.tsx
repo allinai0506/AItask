@@ -23,6 +23,7 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  Video,
   Wrench,
   X,
 } from 'lucide-react';
@@ -44,6 +45,7 @@ import {
 } from '../../types/domain';
 import { NativeDialog } from '../shared/NativeDialog';
 import { ConnectorActionTemplatesPanel } from './ConnectorActionTemplatesPanel';
+import { TencentMeetingConfigPanel } from './TencentMeetingConfigPanel';
 
 const LazyIntegrationsView = lazy(() =>
   import('./IntegrationsView').then((m) => ({ default: m.IntegrationsView }))
@@ -60,6 +62,7 @@ type AdminSection =
   | 'skills'
   | 'governance'
   | 'agents'
+  | 'tencent_meeting'
   | 'action_templates'
   | 'channels'
   | 'organization';
@@ -943,6 +946,11 @@ export function SystemAdminConsoleView() {
     {
       groupLabel: '外部系统接入',
       items: [
+        {
+          id: 'tencent_meeting',
+          label: '腾讯会议云纪要',
+          icon: Video,
+        },
         {
           id: 'action_templates',
           label: '外部取数与动作',
@@ -1920,6 +1928,17 @@ export function SystemAdminConsoleView() {
             >
               <LazyAgentsView />
             </Suspense>
+          )}
+
+          {/* ============================================================== */}
+          {/* SECTION 4.5: 腾讯会议云纪要对接（官方 Open API + Webhook）        */}
+          {/* ============================================================== */}
+          {activeSection === 'tencent_meeting' && (
+            <TencentMeetingConfigPanel
+              canManage={canManage}
+              onSuccess={showSuccess}
+              onError={showError}
+            />
           )}
 
           {/* ============================================================== */}

@@ -25,6 +25,7 @@ import {
   TransactionConcurrencyError,
   TransactionManager,
 } from '../connectors/mappingAndTransaction';
+import { TencentMeetingService } from '../connectors/tencentMeetingService';
 import { evaluateOutboundUrlPolicy } from '../connectors/urlPolicy';
 import { HAFlowDatabase, ProductionResetForbiddenError } from '../db/database';
 import { nowTimestamp, todayIso } from '../db/seedBootstrap';
@@ -116,7 +117,18 @@ export function handleRouteError(err: unknown, res: express.Response) {
 
 export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router {
   const router = Router();
-  const { db, security, discoveryEngine, riskMonitor, connectorManager, workflowEngine, txManager, analytics } = svc;
+  const {
+    db,
+    security,
+    fieldCollection,
+    discoveryEngine,
+    riskMonitor,
+    connectorManager,
+    workflowEngine,
+    txManager,
+    analytics,
+  } = svc;
+  const tencentMeetingService = new TencentMeetingService(db, security, fieldCollection);
 
   // ---- Risks & Automated Follow-up ----
   router.get('/risks/notifications', security.requireAuth, security.requirePermission('risk:read'), (req, res) => {
@@ -199,6 +211,98 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
       adapters: connectorManager.listSupportedAdapters(),
     });
   });
+
+  // ---- Official Tencent Meeting Cloud Minutes Integration (Configurable + Pull by Meeting Code) ----
+  router.get('/connectors/tencent-meeting/config', security.requireAuth, (_req, res) => {
+    res.json(tencentMeetingService.getPublicConfigResponse());
+  });
+
+  router.put('/connectors/tencent-meeting/config', security.requireAuth, (req, res) => {
+    try {
+      const allowed =
+        security.hasPermission(req.auth!, 'connector:manage') ||
+        security.hasPermission(req.auth!, 'org:manage');
+      if (!allowed) {
+        security.denyWithAudit(res, req.auth!, {
+          entityType: 'Source',
+          entityId: 'src-meeting',
+          action: '越权修改腾讯会议对接配置被拦截',
+          detail: `${req.auth!.user.name}（${req.auth!.role.name}）尝试修改腾讯会议对接配置，权限不足。`,
+          message: '权限不足：仅系统管理员或集成管理员可修改腾讯会议对接配置',
+        });
+        return;
+      }
+      const saved = tencentMeetingService.saveConfig(
+        (req.body || {}) as Record<string, unknown>,
+        req.auth!.user.id,
+        req.auth!.user.name
+      );
+      res.json(saved);
+    } catch (err) {
+      handleRouteError(err, res);
+    }
+  });
+
+  router.post('/connectors/tencent-meeting/test-connection', security.requireAuth, async (req, res) => {
+    try {
+      const allowed =
+        security.hasPermission(req.auth!, 'connector:manage') ||
+        security.hasPermission(req.auth!, 'org:manage');
+      if (!allowed) {
+        security.denyWithAudit(res, req.auth!, {
+          entityType: 'Source',
+          entityId: 'src-meeting',
+          action: '越权测试腾讯会议 API 连通性被拦截',
+          detail: `${req.auth!.user.name}（${req.auth!.role.name}）无权执行连接器连通性测试。`,
+          message: '权限不足：仅系统管理员或集成管理员可测试腾讯会议 API 连通性',
+        });
+        return;
+      }
+      const overrideOperatorId =
+        typeof req.body?.operatorId === 'string' ? req.body.operatorId.trim() : undefined;
+      const result = await tencentMeetingService.testConnection(
+        req.auth!.user.id,
+        req.auth!.user.name,
+        overrideOperatorId
+      );
+      res.status(result.ok ? 200 : result.mode === 'external_env_required' ? 503 : 400).json(result);
+    } catch (err) {
+      handleRouteError(err, res);
+    }
+  });
+
+  router.post(
+    '/connectors/tencent-meeting/pull-minutes',
+    security.requireAuth,
+    security.requirePermission('signal:write'),
+    async (req, res) => {
+      try {
+        const result = await tencentMeetingService.pullMinutesByMeetingCode({
+          meetingCode: typeof req.body?.meetingCode === 'string' ? req.body.meetingCode : '',
+          meetingId: typeof req.body?.meetingId === 'string' ? req.body.meetingId : undefined,
+          recordFileId: typeof req.body?.recordFileId === 'string' ? req.body.recordFileId : undefined,
+          operatorId: typeof req.body?.operatorId === 'string' ? req.body.operatorId : undefined,
+          daysBack: req.body?.daysBack !== undefined ? Number(req.body.daysBack) : undefined,
+          autoAnalyze:
+            req.body?.autoAnalyze !== undefined ? Boolean(req.body.autoAnalyze) : undefined,
+          actorId: req.auth!.user.id,
+          actorName: req.auth!.user.name,
+        });
+        const statusCode = result.ok
+          ? result.deduplicated
+            ? 200
+            : 201
+          : result.mode === 'external_env_required'
+            ? 503
+            : result.mode === 'not_found'
+              ? 404
+              : 400;
+        res.status(statusCode).json(result);
+      } catch (err) {
+        handleRouteError(err, res);
+      }
+    }
+  );
 
   router.post('/connectors/:id/test-mapping', security.requireAuth, security.requirePermission('connector:manage'), (req, res) => {
     try {
@@ -573,6 +677,20 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
     }
   );
 
+  // Official Tencent Meeting GET URL Validity Handshake (check_str SHA1 verification -> raw decoded plainText)
+  router.get('/webhooks/tencent-meeting', (req, res) => {
+    const checkStr = typeof req.query.check_str === 'string' ? req.query.check_str : '';
+    const check = tencentMeetingService.verifyWebhookGetHandshake({
+      headers: req.headers as Record<string, string | string[] | undefined>,
+      checkStr,
+    });
+    if (!check.ok) {
+      res.status(check.status).json({ error: check.error || 'Webhook 校验失败' });
+      return;
+    }
+    res.status(200).setHeader('Content-Type', 'text/plain; charset=utf-8').setHeader('X-Content-Type-Options', 'nosniff').send(check.plainText || '');
+  });
+
   router.post('/webhooks/:connectorCode', async (req, res) => {
     try {
       // Allow either authorized integration operator (connector:manage) OR external vendor webhook with verified cryptographic signature
@@ -590,6 +708,26 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
         return;
       }
       const rawBody = (req as express.Request & { rawBody?: string }).rawBody ?? JSON.stringify(req.body || {});
+
+      // Official Tencent Meeting two-stage Webhook (`recording.trans-completed` -> REST API pull transcript)
+      if (req.params.connectorCode === 'tencent-meeting' || req.params.connectorCode === 'src-meeting') {
+        const tmHandled = await tencentMeetingService.tryHandleOfficialRecordingWebhook({
+          headers: req.headers as Record<string, string | string[] | undefined>,
+          rawBody,
+          bodyObj: (req.body || {}) as Record<string, unknown>,
+          requireVerifiedSignature: !authCtx,
+          actorId: authCtx?.user.id || 'webhook:tencent-meeting',
+          actorName: authCtx?.user.name || 'Tencent Meeting Webhook',
+        });
+        if (tmHandled.handled) {
+          if (tmHandled.error) {
+            res.status(tmHandled.status).json({ error: tmHandled.error });
+            return;
+          }
+          res.status(tmHandled.status).json(tmHandled.result || { code: 0 });
+          return;
+        }
+      }
 
       const result = await connectorManager.ingestWebhook({
         connectorCode: req.params.connectorCode,
