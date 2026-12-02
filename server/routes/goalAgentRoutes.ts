@@ -25,11 +25,17 @@ export function createGoalAgentRouter(params: {
   const { security, skills, goalAgent } = params;
   const router = express.Router();
 
-  // List registered Enterprise Business Skills + honest connector boundary
-  router.get('/goal-agent/skills', security.requireAuth, (_req, res) => {
+  // List registered Enterprise Business Skills (built-in + enabled enterprise custom skills) + governance & connector boundary
+  router.get('/goal-agent/skills', security.requireAuth, (req, res) => {
     try {
+      const scope = resolveUserScope(req);
       res.json({
-        skills: skills.listSkills(),
+        skills: skills.listSkills({
+          roleCode: req.auth!.role.code,
+          departmentId: scope.userDepartmentId,
+          isEnterpriseScope: scope.isEnterpriseScope,
+          includeDisabled: false,
+        }),
         connectorBoundary: skills.getConnectorBoundaryStatus(),
       });
     } catch (err) {
@@ -76,6 +82,7 @@ export function createGoalAgentRouter(params: {
             ...scope,
             actorId: req.auth!.user.id,
             actorName: req.auth!.user.name,
+            roleCode: req.auth!.role.code,
           },
           departmentId: requestedDept || (scope.isEnterpriseScope ? null : scope.userDepartmentId),
         });

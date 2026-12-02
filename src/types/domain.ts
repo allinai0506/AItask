@@ -1011,7 +1011,8 @@ export type NavModule =
   | 'organization'
   | 'knowledge'
   | 'docstudio'
-  | 'goalagent';
+  | 'goalagent'
+  | 'admincenter';
 
 export type KnowledgeProfileKind = '客户' | '供应商' | '项目' | '合同' | '公司家底';
 
@@ -1229,13 +1230,128 @@ export type GoalAgentFocusArea =
 
 export type GoalAgentMissionStatus = '执行中' | '待人工批准动作' | '已完成' | '失败';
 
+export type CustomSkillExecutionMode =
+  | 'knowledge_evidence_check'
+  | 'llm_grounded_analysis'
+  | 'template_drafting'
+  | 'proposed_action_guard';
+
+export interface CustomSkillInputField {
+  key: string;
+  label: string;
+  required: boolean;
+  placeholder?: string;
+}
+
 export interface EnterpriseSkillInfo {
   name: string;
   displayName: string;
-  category: '知识与档案' | '跨系统核对' | '合规与文书' | '受控动作';
+  category: '知识与档案' | '跨系统核对' | '合规与文书' | '受控动作' | '企业自定义';
   description: string;
   riskLevel: 'standard' | 'high';
   requiresHumanApproval: boolean;
+  source?: 'builtin' | 'custom';
+  customSkillId?: string;
+  enabled?: boolean;
+  executionMode?: CustomSkillExecutionMode;
+  allowedRoleCodes?: string[];
+  inputFields?: CustomSkillInputField[];
+  runCount?: number;
+  version?: string;
+}
+
+export interface EnterpriseCustomSkill {
+  id: string;
+  slug: string;
+  skillName: string;
+  displayName: string;
+  category: '知识与档案' | '跨系统核对' | '合规与文书' | '受控动作' | '企业自定义';
+  description: string;
+  executionMode: CustomSkillExecutionMode;
+  riskLevel: 'standard' | 'high';
+  requiresHumanApproval: boolean;
+  enabled: boolean;
+  inputFields: CustomSkillInputField[];
+  boundBuckets: KnowledgeBucket[];
+  boundRuleScenarios: KnowledgeRuleScenario[];
+  boundProfileKinds: KnowledgeProfileKind[];
+  boundTemplateId: string | null;
+  includeLedgerContext: boolean;
+  instructions: string;
+  outputRequirements: string;
+  allowedRoleCodes: string[];
+  departmentId: string | null;
+  version: string;
+  runCount: number;
+  lastRunAt: string | null;
+  dataOrigin: 'live_business' | 'seed_demo';
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgentGovernancePolicy {
+  id: string;
+  maxAutonomousRounds: number;
+  maxSkillsPerMission: number;
+  requireHumanApprovalForHighRisk: boolean;
+  requireHumanApprovalForExternalWrite: boolean;
+  enforceStrictEvidenceGrounding: boolean;
+  enforceSevenElementsGate: true;
+  approvalAmountThresholdWan: number;
+  disabledSkillNames: string[];
+  roleSkillAllowlist: Record<string, string[]>;
+  governanceNotes: string;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface PlatformAdminOverview {
+  checkedAt: string;
+  organization: {
+    departmentCount: number;
+    activeUserCount: number;
+    roleCount: number;
+    customRoleCount: number;
+  };
+  connectors: {
+    totalCount: number;
+    liveConfiguredCount: number;
+    pendingEnvCount: number;
+    workflowCount: number;
+  };
+  knowledge: {
+    activeDocumentCount: number;
+    profileCount: number;
+    activeRuleCount: number;
+    activeTemplateCount: number;
+  };
+  skills: {
+    builtinCount: number;
+    customTotalCount: number;
+    customEnabledCount: number;
+    disabledCount: number;
+    totalCustomRuns: number;
+  };
+  governance: {
+    maxAutonomousRounds: number;
+    maxSkillsPerMission: number;
+    approvalAmountThresholdWan: number;
+    requireHumanApprovalForHighRisk: boolean;
+    requireHumanApprovalForExternalWrite: boolean;
+    enforceStrictEvidenceGrounding: boolean;
+    enforceSevenElementsGate: true;
+    missionCount: number;
+    pendingApprovalActionCount: number;
+  };
+  runtimeHealth: {
+    llmConfigured: boolean;
+    llmProvider: string;
+    llmModel: string;
+    dbOk: boolean;
+    latestMigration: string | null;
+    auditCount: number;
+  };
 }
 
 export interface GoalAgentStep {

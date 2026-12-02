@@ -44,6 +44,11 @@ const DocStudioView = lazy(() =>
 const GoalAgentView = lazy(() =>
   import('./components/modules/GoalAgentView').then((m) => ({ default: m.GoalAgentView }))
 );
+const SystemAdminConsoleView = lazy(() =>
+  import('./components/modules/SystemAdminConsoleView').then((m) => ({
+    default: m.SystemAdminConsoleView,
+  }))
+);
 
 export function hasValidSessionState(params: {
   isAuthenticated: boolean;
@@ -127,6 +132,8 @@ export default function App() {
         return <DocStudioView />;
       case 'goalagent':
         return <GoalAgentView />;
+      case 'admincenter':
+        return <SystemAdminConsoleView />;
       default:
         return <DashboardView />;
     }

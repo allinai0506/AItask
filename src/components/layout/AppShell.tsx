@@ -74,6 +74,7 @@ const NAV_GROUPS: {
   {
     label: '报表与系统治理',
     items: [
+      { id: 'admincenter', label: '系统管理与配置中心', icon: SlidersHorizontal },
       { id: 'docstudio', label: '合规审查与文书', icon: FileCheck2 },
       { id: 'knowledge', label: '知识与规则库', icon: BookOpen },
       { id: 'analytics', label: '经营复盘与报表', icon: BarChart3 },
@@ -150,6 +151,7 @@ const EXECUTIVE_MODULE_TITLES: Record<NavModule, string> = {
   docstudio: '智能合规审查与文书工作台',
   knowledge: '企业知识与规则模板中心',
   analytics: '经营复盘周报',
+  admincenter: '系统管理与配置中心',
   discovery: '系统后台 · 智能洞察立项',
   agents: '系统后台 · 智能执行与规则',
   risks: '系统后台 · 风险预警与催办',
@@ -169,6 +171,7 @@ const MODULE_TITLES: Record<NavModule, string> = {
   docstudio: '智能合规审查与文书工作台',
   knowledge: '企业知识与规则模板中心',
   analytics: '经营复盘与报表导出',
+  admincenter: '系统管理与配置中心',
   integrations: '系统集成与流程编排',
   organization: '组织权限与合规审计',
 };
@@ -951,12 +954,13 @@ export function AppShell({ children }: { children: ReactNode }) {
                 type="button"
                 onClick={() => {
                   setWorkspaceMode('full');
+                  navigate('admincenter');
                   setMobileNavOpen(false);
                 }}
-                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-md text-left text-[13px] text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors"
+                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-md text-left text-[13px] font-medium text-slate-700 hover:text-blue-700 hover:bg-blue-50/70 transition-colors"
               >
                 <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-                <span>系统管理与配置后台</span>
+                <span>系统管理与配置中心</span>
               </button>
             </div>
           </div>

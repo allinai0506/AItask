@@ -15,6 +15,7 @@ import { HAFlowDatabase } from '../db/database';
 import { nowTimestamp } from '../db/seedBootstrap';
 import { EnterpriseLLMClient } from '../llm/llmClient';
 import { validateSevenElements } from '../skills/sevenElements';
+import { PlatformAdminService } from '../platform/platformAdminService';
 import { EnterpriseSkillRegistry, EnterpriseSkillScope } from './enterpriseSkills';
 
 function safeJsonParse<T>(raw: unknown, fallback: T): T {
@@ -70,7 +71,8 @@ export class GoalAgentEngine {
     private readonly db: HAFlowDatabase,
     private readonly llm: EnterpriseLLMClient,
     private readonly skills: EnterpriseSkillRegistry,
-    private readonly connectorManager?: ConnectorManager
+    private readonly connectorManager?: ConnectorManager,
+    private readonly platformAdmin?: PlatformAdminService
   ) {}
 
   private canAccessDepartment(
@@ -100,10 +102,8 @@ export class GoalAgentEngine {
 
   /**
    * Executes a genuine multi-round Goal-Driven Autonomous Agent Mission:
-   * Round 1..3: LLM observes prior real evidence, chooses the next whitelisted Enterprise Skill
-   * (or dynamically replans when new anomalies surface), executes the skill against real SQLite/Knowledge/DocStudio data,
-   * and feeds real observations into the next round.
-   * Final Round: LLM synthesizes an evidence-backed Executive Report + Pending Human-Approval Actions.
+   * Respects live AgentGovernancePolicy (maxAutonomousRounds, maxSkillsPerMission, role/disabled allowlists,
+   * approvalAmountThresholdWan, strict grounding) and dynamically discovers enterprise-configured custom skills.
    * Strictly Fail-Closed: throws LLMConfigurationError (503) if no LLM key is configured.
    */
   public async runMission(params: {
@@ -112,28 +112,52 @@ export class GoalAgentEngine {
     scope: EnterpriseSkillScope;
     departmentId: string | null;
   }): Promise<GoalAgentMission> {
+    const policy = this.platformAdmin?.getGovernancePolicy();
+    const maxRounds = policy ? Math.min(5, Math.max(1, policy.maxAutonomousRounds)) : 3;
+    const maxSkillsPerMission = policy ? Math.min(8, Math.max(1, policy.maxSkillsPerMission)) : 5;
+
     const skillCatalog = this.skills
-      .listSkills()
+      .listSkills({
+        roleCode: params.scope.roleCode,
+        departmentId: params.scope.userDepartmentId,
+        isEnterpriseScope: params.scope.isEnterpriseScope,
+        includeDisabled: false,
+      })
       .filter((s) => s.name !== 'action.propose_rectification'); // high-risk actions emitted at finalize stage for human approval
 
-    const catalogPrompt = skillCatalog
-      .map(
-        (s) =>
-          `- skillName="${s.name}"（${s.displayName}）：${s.description}`
-      )
-      .join('\n');
+    const catalogPrompt =
+      skillCatalog.length > 0
+        ? skillCatalog
+            .map((s) => {
+              const fieldsHint =
+                s.inputFields && s.inputFields.length > 0
+                  ? ` | 参数字段：${s.inputFields.map((f) => `${f.key}(${f.label}${f.required ? ',必填' : ''})`).join('、')}`
+                  : '';
+              const sourceTag = s.source === 'custom' ? '【企业自建技能】' : '【系统技能】';
+              return `- skillName="${s.name}" ${sourceTag}（${s.displayName}）：${s.description}${fieldsHint}`;
+            })
+            .join('\n')
+        : '（当前角色无可用业务技能，请直接返回 decision="finalize" 并如实说明）';
+
+    const governanceConstraintBlock = policy
+      ? `【企业智能体治理策略红线】
+- 最大自主规划轮次：${maxRounds} 轮；单次任务最多调用技能：${maxSkillsPerMission} 次
+- 高风险动作强制人工审批：${policy.requireHumanApprovalForHighRisk ? '是' : '否'}；外部写入强制审批：${policy.requireHumanApprovalForExternalWrite ? '是' : '否'}
+- 金额审批触发阈值：涉及合同/付款/预算 >= ${policy.approvalAmountThresholdWan} 万元时必须列为待人工批准动作
+- 严格证据溯源：${policy.enforceStrictEvidenceGrounding ? '开启（每条结论必须注明真实证据来源，绝不编造）' : '标准'}
+- 治理补充章程：${policy.governanceNotes || '无'}`
+      : '';
 
     const steps: GoalAgentStep[] = [];
     const observations: Array<{ round: number; skillName: string; summary: string; data: Record<string, unknown> }> =
       [];
     let planSummary = '';
     let llmModel = '';
-    const maxRounds = 3;
 
-    for (let round = 1; round <= maxRounds; round++) {
+    for (let round = 1; round <= maxRounds && steps.length < maxSkillsPerMission; round++) {
       const obsContext =
         observations.length === 0
-          ? '尚未调用任何业务技能，请规划第一步最核心的信息采集与对账动作。'
+          ? '尚未调用任何业务技能，请规划第一步最核心的信息采集与对账动作（如有匹配的企业自建专属技能请优先考虑）。'
           : observations
               .map(
                 (o) =>
@@ -143,12 +167,13 @@ export class GoalAgentEngine {
 
       const stepRes = await this.llm.generateJson<AgentNextStepDecision>({
         systemInstruction: `你是 HAFlow 企业级目标驱动自主智能体（Master Goal Agent）。
-你的工作方式是「观察真实证据 -> 选择白名单企业技能 -> 根据新发现动态追加排查（Replan） -> 证据充分后汇总结论与待人工批准动作」。
+你的工作方式是「观察真实证据 -> 选择白名单企业技能（含系统内置与企业自建技能） -> 根据新发现动态追加排查（Replan） -> 证据充分后汇总结论与待人工批准动作」。
 严格要求：
-1. 只能从下方白名单 skillName 中选择技能；禁止调用任何未列出的技能。
-2. 如果第 1 轮发现具体高风险合同、客户/供应商简称或特定异常，下一轮应主动调用 knowledge.search_and_resolve 核验别名档案与现行制度，并在 replanReason 中说明动态追加排查的原因。
+1. 只能从下方白名单 skillName 中选择技能；禁止调用任何未列出或已停用的技能。
+2. 若企业已配置与当前业务高度相关的【企业自建技能】（custom.*），优先调用它并按其参数字段传参；若第 1 轮发现具体高风险合同、客户/供应商简称或特定异常，下一轮应主动调用 knowledge.search_and_resolve 或对应企业技能深挖，并在 replanReason 中说明动态追加排查的原因。
 3. 当证据已充分或已无需继续查询时，返回 decision="finalize"。
-4. 输出严格 JSON：{ "decision": "call_skill" | "finalize", "planSummary": "...", "thought": "...", "replanReason": "...", "skillName": "...", "skillInput": { ... } }。`,
+4. 输出严格 JSON：{ "decision": "call_skill" | "finalize", "planSummary": "...", "thought": "...", "replanReason": "...", "skillName": "...", "skillInput": { ... } }。
+${governanceConstraintBlock}`,
         userPrompt: `企业目标（第 ${round}/${maxRounds} 轮规划）：
 ${params.goalText}
 专项领域：${params.focusArea}
@@ -170,16 +195,19 @@ ${obsContext}`,
         break;
       }
 
-      const skillMeta = this.skills.getSkillMeta(decision.skillName);
+      const skillMeta = this.skills.getSkillMeta(decision.skillName, {
+        roleCode: params.scope.roleCode,
+        includeDisabled: false,
+      });
       if (!skillMeta) {
         steps.push({
           round,
           thought: String(decision.thought || '尝试调用业务技能').slice(0, 500),
           skillName: String(decision.skillName),
-          skillDisplayName: '未白名单技能（已拦截）',
+          skillDisplayName: '未白名单/已停用技能（已拦截）',
           skillInput: decision.skillInput && typeof decision.skillInput === 'object' ? decision.skillInput : {},
           status: 'failed',
-          observationSummary: `安全沙箱已拦截未注册技能：${decision.skillName}`,
+          observationSummary: `安全沙箱已拦截未授权或已停用技能：${decision.skillName}`,
           evidenceCount: 0,
           evidenceRefs: [],
           replanReason: decision.replanReason ? String(decision.replanReason).slice(0, 300) : undefined,
@@ -234,7 +262,8 @@ ${obsContext}`,
 3. proposedActions 中仅允许两种受控动作类型：
    - "create_workitem_todo"（建议创建整改/督办待办；payload 可含 title, objective, priority, acceptanceCriteria）
    - "send_external_reminder"（建议发送风险预警通知；payload 可含 title, summary）
-4. 输出严格 JSON：{ "planSummary": "...", "executiveReport": "Markdown报告...", "findings": [...], "proposedActions": [...] }。`,
+4. 输出严格 JSON：{ "planSummary": "...", "executiveReport": "Markdown报告...", "findings": [...], "proposedActions": [...] }。
+${governanceConstraintBlock}`,
       userPrompt: `企业业务目标：${params.goalText}
 专项领域：${params.focusArea}
 

@@ -266,23 +266,38 @@ export function GoalAgentView() {
           <div className="bg-slate-50 border border-slate-200 rounded-md p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-[13px] font-semibold text-slate-900">
-                服务端受控白名单业务技能（严格遵循角色权限与部门数据隔离）
+                服务端受控白名单业务技能（含系统内置与企业自建技能，严格遵循角色权限与治理策略）
               </div>
-              <div className="text-[13px] text-slate-600">待人工批准动作合计：{pendingActionCount} 项</div>
+              <div className="flex items-center gap-3 text-[13px]">
+                <span className="text-slate-600 tabular-nums">待人工批准动作合计：{pendingActionCount} 项</span>
+                <button
+                  type="button"
+                  onClick={() => navigate('admincenter')}
+                  className="font-medium text-blue-700 hover:text-blue-800 whitespace-nowrap cursor-pointer"
+                >
+                  前往技能工厂配置 →
+                </button>
+              </div>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
               {skills.map((sk) => (
                 <div key={sk.name} className="bg-white border border-slate-200 rounded-md p-3 space-y-1">
                   <div className="flex items-center justify-between gap-2 text-[13px]">
-                    <span className="font-semibold text-slate-900">{sk.displayName}</span>
+                    <span className="font-semibold text-slate-900 truncate">{sk.displayName}</span>
                     <span
                       className={
                         sk.requiresHumanApproval
-                          ? 'text-rose-700 font-medium'
-                          : 'text-emerald-700 font-medium'
+                          ? 'text-rose-700 font-medium shrink-0'
+                          : sk.source === 'custom'
+                            ? 'text-blue-700 font-medium shrink-0'
+                            : 'text-emerald-700 font-medium shrink-0'
                       }
                     >
-                      {sk.requiresHumanApproval ? '高风险·批后执行' : sk.category}
+                      {sk.requiresHumanApproval
+                        ? '高风险 · 批后执行'
+                        : sk.source === 'custom'
+                          ? '企业自建'
+                          : sk.category}
                     </span>
                   </div>
                   <p className="text-[13px] text-slate-600 leading-relaxed">{sk.description}</p>

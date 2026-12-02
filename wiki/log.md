@@ -84,6 +84,6 @@ PR #1 审核发现的 2 处失实表述，逐条对照代码验证后修正：
 
 新增迁移 `db/migrations/016_goal_agent_missions.sql`（`agent_goal_missions`）、`server/agents/enterpriseSkills.ts`、`server/agents/goalAgentEngine.ts`、`server/routes/goalAgentRoutes.ts` 与前端 `src/components/modules/GoalAgentView.tsx`（置于领导视角与全量导航首位）：将 5 项企业业务技能（跨系统对账、知识库与别名核验、合同标书合规审查、零幻觉直填起草、高风险动作提案）统一注册进 `SandboxedToolExecutor` 白名单（白名单工具扩充至 12 项），实现「输入业务目标 → 多轮自主调用技能 → 观察真实证据 → 动态重规划追加排查 → 输出证据链专报 → 人工一键批准/驳回执行动作」完整闭环；未配置大模型密钥严格 `503 LLM_NOT_CONFIGURED`，批准任务严格走七要素门禁，未配置外部连接器严格标为「待配置外部连接器」，并通过 `tests/goal_agent.test.ts` 验证。
 
+## [2026-12-01] update | 落地一期「企业 AI 底座与统一系统管理配置中心」
 
-
-
+新增迁移 `db/migrations/017_platform_admin_foundation.sql`（`enterprise_custom_skills`、`agent_governance_policies`）、`server/platform/platformAdminService.ts`、`server/routes/platformAdminRoutes.ts` 与前端 `src/components/modules/SystemAdminConsoleView.tsx`（统一收口配置总览、声明式业务技能工厂、智能体治理与审批策略、连接器与流程、组织权限与审计 5 大页签）：支持企业管理员零代码声明式创建/编辑/启停/沙箱试跑自定义企业技能（绑定知识桶、红线场景、档案类型、文书模板与业务指令，无动态代码执行），启用后实时注入 `EnterpriseSkillRegistry` 与 `GoalAgentEngine` 供自主智能体动态发现调用；智能体治理策略实时约束最大自主轮次、单次技能数、金额审批红线、角色技能白名单与全局技能启停（七要素门禁服务端永久锁定开启），全部写操作与沙箱测试严格要求 `org:manage` 权限并记录防篡改审计链，并通过 `tests/platform_admin_foundation.test.ts` 验证。
