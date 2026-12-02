@@ -15,7 +15,9 @@ import {
   WorkItem,
   WorkItemStatus,
 } from '../src/types/domain';
+import { EnterpriseSkillRegistry } from './agents/enterpriseSkills';
 import { ExecutionRuntimeAndMasterAgent } from './agents/executionRuntime';
+import { GoalAgentEngine } from './agents/goalAgentEngine';
 import { AutomatedRiskMonitor } from './agents/riskMonitor';
 import { WorkDiscoveryEngine } from './agents/workDiscoveryEngine';
 import { AnalyticsService } from './analytics/analyticsService';
@@ -24,8 +26,11 @@ import { TransactionManager } from './connectors/mappingAndTransaction';
 import { HAFlowDatabase } from './db/database';
 import { deployEnterpriseDemoPack, isValidDemoPackId, type DemoPackId } from './db/demoPack';
 import { hashPasswordWithSalt, nowTimestamp, todayIso } from './db/seedBootstrap';
+import { DocStudioService } from './docstudio/docStudioService';
 import { KnowledgeHubService } from './knowledge/knowledgeService';
 import { defaultLLMClient, EnterpriseLLMClient } from './llm/llmClient';
+import { createDocStudioRouter } from './routes/docStudioRoutes';
+import { createGoalAgentRouter } from './routes/goalAgentRoutes';
 import { createIntegrationAndAnalyticsRouter, handleRouteError } from './routes/integrationAndAnalyticsRoutes';
 import { createKnowledgeHubRouter } from './routes/knowledgeRoutes';
 import {
@@ -86,6 +91,10 @@ export function createHAFlowApp(options?: {
   const workflowEngine = new WorkflowEngine(db, connectorManager, security);
   const analytics = new AnalyticsService(db, llm);
   const knowledge = new KnowledgeHubService(db, llm);
+  const docStudio = new DocStudioService(db, knowledge, llm);
+  const enterpriseSkills = new EnterpriseSkillRegistry(db, knowledge, docStudio, connectorManager);
+  enterpriseSkills.registerOntoToolExecutor(runtime.toolExecutor);
+  const goalAgent = new GoalAgentEngine(db, llm, enterpriseSkills, connectorManager);
   const acceptanceReviewer = new DeliverableAcceptanceReviewer(db, llm, security);
   const wecomOAuth = new WeComOAuthService(db, security, { fetchImpl: options?.fetchImpl });
 
@@ -4206,6 +4215,22 @@ export function createHAFlowApp(options?: {
     })
   );
 
+  api.use(
+    createDocStudioRouter({
+      db,
+      security,
+      docStudio,
+    })
+  );
+
+  api.use(
+    createGoalAgentRouter({
+      security,
+      skills: enterpriseSkills,
+      goalAgent,
+    })
+  );
+
   app.use('/api', api);
 
   // Global Express fault-tolerance middleware: handle malformed JSON and unexpected errors without crashing process
@@ -4247,6 +4272,9 @@ export function createHAFlowApp(options?: {
     txManager,
     analytics,
     knowledge,
+    docStudio,
+    enterpriseSkills,
+    goalAgent,
     recoveryReport,
   };
 }

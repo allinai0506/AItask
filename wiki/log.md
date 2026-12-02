@@ -76,4 +76,14 @@ PR #1 审核发现的 2 处失实表述，逐条对照代码验证后修正：
 
 新增迁移 `db/migrations/014_enterprise_knowledge_hub.sql`（`knowledge_business_profiles`、`knowledge_documents`、`knowledge_review_rules`、`knowledge_doc_templates`）、`server/knowledge/knowledgeService.ts`、`server/routes/knowledgeRoutes.ts` 与前端 `src/components/modules/KnowledgeHubView.tsx`（接入侧边栏与领导视角入口）：落地 5 类业务档案与别名表（支持 CSV 台账导入）、4 桶知识文档（支持 `.docx`/`.pdf`/`.txt`/`.md`/`.csv` 条款/行级切块与 `现行有效`/`已废止` 硬开关）、自然语言审查规则（支持从历史批注反推规则草稿，未配置 LLM 密钥严格 `503 LLM_NOT_CONFIGURED`）及零幻觉填槽模板预览；全部写操作均走部门范围 RBAC 与哈希链只追加审计，并通过 `tests/knowledge_hub.test.ts` 验证。
 
+## [2026-12-01] update | 落地二期「智能合规审查与文书生成工作台」
+
+新增迁移 `db/migrations/015_smart_doc_studio.sql`（`doc_compliance_reviews`、`doc_generated_drafts`）、`server/docstudio/docStudioService.ts`、`server/routes/docStudioRoutes.ts` 与前端 `src/components/modules/DocStudioView.tsx`（接入侧边栏与领导视角「合规审查与文书」入口）：打通合同/招标/标书上传审查（自动联动知识库已启用规则、现行制度与业务档案别名踩坑提醒；条款采纳/忽略处置；导出意见书；遵循七要素门禁一键转交整改待办）及标书/合同文书生成（支持纯零幻觉台账直填与 AI 定向起草双模式、在线编辑定稿、一键送审合规闭环），未配置大模型密钥严格 `503 LLM_NOT_CONFIGURED`，并通过 `tests/doc_studio.test.ts` 验证。
+
+## [2026-12-01] update | 落地企业 Skills 工具池与「目标驱动自主智能体指挥台」
+
+新增迁移 `db/migrations/016_goal_agent_missions.sql`（`agent_goal_missions`）、`server/agents/enterpriseSkills.ts`、`server/agents/goalAgentEngine.ts`、`server/routes/goalAgentRoutes.ts` 与前端 `src/components/modules/GoalAgentView.tsx`（置于领导视角与全量导航首位）：将 5 项企业业务技能（跨系统对账、知识库与别名核验、合同标书合规审查、零幻觉直填起草、高风险动作提案）统一注册进 `SandboxedToolExecutor` 白名单（白名单工具扩充至 12 项），实现「输入业务目标 → 多轮自主调用技能 → 观察真实证据 → 动态重规划追加排查 → 输出证据链专报 → 人工一键批准/驳回执行动作」完整闭环；未配置大模型密钥严格 `503 LLM_NOT_CONFIGURED`，批准任务严格走七要素门禁，未配置外部连接器严格标为「待配置外部连接器」，并通过 `tests/goal_agent.test.ts` 验证。
+
+
+
 

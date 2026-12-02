@@ -12,6 +12,7 @@ import {
   ChevronDown,
   ChevronUp,
   Compass,
+  FileCheck2,
   Inbox,
   KeyRound,
   LayoutDashboard,
@@ -30,6 +31,7 @@ import {
   Search,
   SlidersHorizontal,
   Smartphone,
+  Sparkles,
   Sun,
   Upload,
   X,
@@ -54,6 +56,7 @@ const NAV_GROUPS: {
   {
     label: '工作与消息入口',
     items: [
+      { id: 'goalagent', label: '目标自主智能体', icon: Sparkles },
       { id: 'dashboard', label: '经营管理看板', icon: LayoutDashboard },
       { id: 'inbox', label: '会议与消息待办', icon: Inbox },
       { id: 'discovery', label: '智能洞察立项', icon: Compass },
@@ -71,6 +74,7 @@ const NAV_GROUPS: {
   {
     label: '报表与系统治理',
     items: [
+      { id: 'docstudio', label: '合规审查与文书', icon: FileCheck2 },
       { id: 'knowledge', label: '知识与规则库', icon: BookOpen },
       { id: 'analytics', label: '经营复盘与报表', icon: BarChart3 },
       { id: 'integrations', label: '系统集成与流程', icon: Plug },
@@ -86,6 +90,13 @@ const EXECUTIVE_NAV_ITEMS: {
   icon: typeof LayoutDashboard;
   matches?: NavModule[];
 }[] = [
+  {
+    id: 'goalagent',
+    label: '目标自主智能体',
+    desc: '一句目标 · 自主排查 · 批后执行',
+    icon: Sparkles,
+    matches: ['goalagent'],
+  },
   {
     id: 'dashboard',
     label: '今日工作台',
@@ -108,6 +119,13 @@ const EXECUTIVE_NAV_ITEMS: {
     matches: ['workitems', 'projects'],
   },
   {
+    id: 'docstudio',
+    label: '合规审查与文书',
+    desc: '查合同 · 写标书 · 红线拦截',
+    icon: FileCheck2,
+    matches: ['docstudio'],
+  },
+  {
     id: 'knowledge',
     label: '知识与规则库',
     desc: '家底档案 · 审查红线 · 模板',
@@ -124,10 +142,12 @@ const EXECUTIVE_NAV_ITEMS: {
 ];
 
 const EXECUTIVE_MODULE_TITLES: Record<NavModule, string> = {
+  goalagent: '目标驱动自主智能体指挥台',
   dashboard: '今日工作台',
   inbox: '会议与消息待办中心',
   workitems: '项目与任务追踪',
   projects: '项目与任务追踪 · 项目视图',
+  docstudio: '智能合规审查与文书工作台',
   knowledge: '企业知识与规则模板中心',
   analytics: '经营复盘周报',
   discovery: '系统后台 · 智能洞察立项',
@@ -138,6 +158,7 @@ const EXECUTIVE_MODULE_TITLES: Record<NavModule, string> = {
 };
 
 const MODULE_TITLES: Record<NavModule, string> = {
+  goalagent: '目标驱动自主智能体指挥台',
   dashboard: '经营管理看板',
   inbox: '会议与消息待办中心',
   discovery: '智能洞察立项',
@@ -145,6 +166,7 @@ const MODULE_TITLES: Record<NavModule, string> = {
   workitems: '任务管理',
   agents: '智能执行与规则调度',
   risks: '风险预警与督办闭环',
+  docstudio: '智能合规审查与文书工作台',
   knowledge: '企业知识与规则模板中心',
   analytics: '经营复盘与报表导出',
   integrations: '系统集成与流程编排',

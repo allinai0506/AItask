@@ -1009,7 +1009,9 @@ export type NavModule =
   | 'analytics'
   | 'integrations'
   | 'organization'
-  | 'knowledge';
+  | 'knowledge'
+  | 'docstudio'
+  | 'goalagent';
 
 export type KnowledgeProfileKind = '客户' | '供应商' | '项目' | '合同' | '公司家底';
 
@@ -1140,6 +1142,162 @@ export interface KnowledgeOverview {
   activeTemplateCount: number;
   bucketCounts: Record<KnowledgeBucket, number>;
   profileKindCounts: Record<KnowledgeProfileKind, number>;
+}
+
+export type DocRiskLevel = '高风险' | '中风险' | '低风险' | '合规通过';
+export type DocFindingDisposition = '待处理' | '已采纳改写' | '已忽略说明';
+
+export interface DocMatchedProfileAlert {
+  profileId: string;
+  name: string;
+  kind: KnowledgeProfileKind;
+  matchedAlias: string;
+  pitfalls: string;
+}
+
+export interface DocComplianceFinding {
+  id: string;
+  ruleId?: string;
+  ruleTitle: string;
+  severity: KnowledgeRuleSeverity;
+  quote: string;
+  riskAnalysis: string;
+  suggestedRewrite: string;
+  policyRef: string;
+  disposition: DocFindingDisposition;
+}
+
+export interface DocComplianceReview {
+  id: string;
+  title: string;
+  scenario: KnowledgeRuleScenario;
+  fileName: string;
+  sourceText: string;
+  matchedProfiles: DocMatchedProfileAlert[];
+  appliedRuleIds: string[];
+  riskLevel: DocRiskLevel;
+  summary: string;
+  findings: DocComplianceFinding[];
+  llmModel: string;
+  linkedWorkItemId: string | null;
+  departmentId: string | null;
+  dataOrigin: 'live_business' | 'seed_demo';
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type DocDraftGenerationMode = 'zero_hallucination_only' | 'ai_assisted';
+export type DocDraftStatus = '草稿编辑中' | '已送审' | '已定稿';
+
+export interface DocGeneratedDraft {
+  id: string;
+  title: string;
+  docType: KnowledgeTemplateDocType;
+  templateId: string;
+  templateName: string;
+  projectTitle: string;
+  targetProfileId: string | null;
+  targetProfileName: string;
+  requirementsText: string;
+  generationMode: DocDraftGenerationMode;
+  slots: KnowledgeTemplateSlotPreview[];
+  renderedContent: string;
+  llmModel: string;
+  status: DocDraftStatus;
+  linkedReviewId: string | null;
+  departmentId: string | null;
+  dataOrigin: 'live_business' | 'seed_demo';
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DocStudioOverview {
+  totalReviews: number;
+  highRiskReviews: number;
+  pendingRedlineFindings: number;
+  totalDrafts: number;
+  finalizedDrafts: number;
+}
+
+export type GoalAgentFocusArea =
+  | '采购与合同体检'
+  | '跨系统异常排查'
+  | '招投标合规筹备'
+  | '综合经营专项';
+
+export type GoalAgentMissionStatus = '执行中' | '待人工批准动作' | '已完成' | '失败';
+
+export interface EnterpriseSkillInfo {
+  name: string;
+  displayName: string;
+  category: '知识与档案' | '跨系统核对' | '合规与文书' | '受控动作';
+  description: string;
+  riskLevel: 'standard' | 'high';
+  requiresHumanApproval: boolean;
+}
+
+export interface GoalAgentStep {
+  round: number;
+  thought: string;
+  skillName: string;
+  skillDisplayName: string;
+  skillInput: Record<string, unknown>;
+  status: 'succeeded' | 'failed';
+  observationSummary: string;
+  evidenceCount: number;
+  evidenceRefs: string[];
+  replanReason?: string;
+  durationMs: number;
+  executedAt: string;
+}
+
+export interface GoalAgentFinding {
+  id: string;
+  category: string;
+  severity: '高' | '中' | '低';
+  title: string;
+  evidenceSummary: string;
+  recommendation: string;
+  sources: string[];
+}
+
+export type GoalAgentProposedActionType =
+  | 'create_workitem_todo'
+  | 'send_external_reminder';
+
+export interface GoalAgentProposedAction {
+  id: string;
+  actionType: GoalAgentProposedActionType;
+  title: string;
+  detail: string;
+  riskLevel: 'standard' | 'high';
+  status: '待批准' | '已批准执行' | '已驳回' | '待配置外部连接器';
+  payload: Record<string, unknown>;
+  executionNote?: string;
+  linkedWorkItemId?: string;
+  decidedBy?: string;
+  decidedAt?: string;
+}
+
+export interface GoalAgentMission {
+  id: string;
+  goalText: string;
+  focusArea: GoalAgentFocusArea;
+  status: GoalAgentMissionStatus;
+  planSummary: string;
+  steps: GoalAgentStep[];
+  findings: GoalAgentFinding[];
+  executiveReport: string;
+  proposedActions: GoalAgentProposedAction[];
+  connectorBoundaryNote: string;
+  llmModel: string;
+  departmentId: string | null;
+  dataOrigin: 'live_business' | 'seed_demo';
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface AgentDistilledRule {

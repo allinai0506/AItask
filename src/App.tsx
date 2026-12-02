@@ -38,6 +38,12 @@ const OrganizationView = lazy(() =>
 const KnowledgeHubView = lazy(() =>
   import('./components/modules/KnowledgeHubView').then((m) => ({ default: m.KnowledgeHubView }))
 );
+const DocStudioView = lazy(() =>
+  import('./components/modules/DocStudioView').then((m) => ({ default: m.DocStudioView }))
+);
+const GoalAgentView = lazy(() =>
+  import('./components/modules/GoalAgentView').then((m) => ({ default: m.GoalAgentView }))
+);
 
 export function hasValidSessionState(params: {
   isAuthenticated: boolean;
@@ -117,6 +123,10 @@ export default function App() {
         return <OrganizationView />;
       case 'knowledge':
         return <KnowledgeHubView />;
+      case 'docstudio':
+        return <DocStudioView />;
+      case 'goalagent':
+        return <GoalAgentView />;
       default:
         return <DashboardView />;
     }
