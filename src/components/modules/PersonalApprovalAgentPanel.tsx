@@ -950,7 +950,7 @@ export function PersonalApprovalAgentPanel({
                 type="button"
                 onClick={() => setBucketFilter('all')}
                 className={`px-2.5 py-1 rounded-md transition-colors whitespace-nowrap ${
-                  bucketFilter === 'all' ? 'bg-slate-900 text-white font-medium' : 'text-slate-600 hover:bg-slate-200/70'
+                  bucketFilter === 'all' ? 'bg-[#21569E] text-white font-medium shadow-xs' : 'text-slate-600 hover:bg-[#E8EFF8] hover:text-[#0D306F]'
                 }`}
               >
                 全部分组 ({items.length})
@@ -1657,7 +1657,7 @@ export function PersonalApprovalAgentPanel({
                       }
                       className={`px-3 py-1.5 rounded-md border text-xs font-medium transition-colors ${
                         active
-                          ? 'bg-slate-900 text-white border-slate-900'
+                          ? 'bg-[#21569E] text-white border-[#21569E]'
                           : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                       }`}
                     >

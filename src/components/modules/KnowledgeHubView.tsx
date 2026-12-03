@@ -861,7 +861,7 @@ export function KnowledgeHubView() {
                     onClick={() => setSelectedBucket('全部')}
                     className={`px-3 py-1.5 text-[13px] rounded-md border transition-colors cursor-pointer ${
                       selectedBucket === '全部'
-                        ? 'bg-slate-900 text-white border-slate-900'
+                        ? 'bg-[#21569E] text-white border-[#21569E]'
                         : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
                     }`}
                   >
@@ -1025,7 +1025,7 @@ export function KnowledgeHubView() {
                     type="button"
                     onClick={() => void runAliasTest()}
                     disabled={busyKey === 'alias'}
-                    className="px-3.5 py-1.5 text-[13px] font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-50"
+                    className="px-3.5 py-1.5 text-[13px] font-medium text-white bg-[#21569E] rounded-md hover:bg-[#174A8D] transition-colors cursor-pointer disabled:opacity-50"
                   >
                     {busyKey === 'alias' ? '识别中...' : '识别标准对象'}
                   </button>
@@ -1064,7 +1064,7 @@ export function KnowledgeHubView() {
                     onClick={() => setSelectedProfileKind('全部')}
                     className={`px-3 py-1.5 text-[13px] rounded-md border transition-colors cursor-pointer ${
                       selectedProfileKind === '全部'
-                        ? 'bg-slate-900 text-white border-slate-900'
+                        ? 'bg-[#21569E] text-white border-[#21569E]'
                         : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
                     }`}
                   >
@@ -1165,7 +1165,7 @@ export function KnowledgeHubView() {
                     onClick={() => setSelectedScenario('全部')}
                     className={`px-3 py-1.5 text-[13px] rounded-md border transition-colors cursor-pointer ${
                       selectedScenario === '全部'
-                        ? 'bg-slate-900 text-white border-slate-900'
+                        ? 'bg-[#21569E] text-white border-[#21569E]'
                         : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
                     }`}
                   >
@@ -1297,7 +1297,7 @@ export function KnowledgeHubView() {
                     onClick={() => setSelectedTemplateType('全部')}
                     className={`px-3 py-1.5 text-[13px] rounded-md border transition-colors cursor-pointer ${
                       selectedTemplateType === '全部'
-                        ? 'bg-slate-900 text-white border-slate-900'
+                        ? 'bg-[#21569E] text-white border-[#21569E]'
                         : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
                     }`}
                   >

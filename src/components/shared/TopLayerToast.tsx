@@ -53,7 +53,7 @@ export function TopLayerToast({
   const positionAndThemeClass =
     variant === 'pda'
       ? 'haflow-toast--pda bg-amber-400 text-slate-950 font-semibold border border-amber-500/40 shadow-lg'
-      : 'haflow-toast--desktop bg-slate-900 text-white border border-slate-700 shadow-lg';
+      : 'haflow-toast--desktop bg-[#0D306F] text-white border border-[#21569E]/60 shadow-lg';
 
   return (
     <div

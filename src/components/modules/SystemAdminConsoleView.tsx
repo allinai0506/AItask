@@ -1887,7 +1887,7 @@ export function SystemAdminConsoleView() {
 
               {/* Sticky Unsaved Changes Bar */}
               {canManage && isPolicyDirty && (
-                <div className="sticky bottom-4 z-20 bg-slate-900 text-white rounded-lg px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 shadow-md">
+                <div className="sticky bottom-4 z-20 bg-gradient-to-r from-[#174A8D] to-[#0D306F] text-white rounded-lg px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 shadow-md">
                   <div className="text-[13px] font-medium">
                     您已修改安全护栏或岗位权限，保存后立即对全部智能体生效。
                   </div>

@@ -951,11 +951,11 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const renderNav = () => (
     <div className="flex flex-col h-full bg-white border-r border-slate-200">
-      <div className="h-14 px-5 flex items-center justify-between border-b border-slate-200 shrink-0">
+      <div className="h-14 px-5 flex items-center justify-between border-b border-border-hairline shrink-0">
         <button
           type="button"
           onClick={() => navigate('dashboard')}
-          className="text-[21px] font-bold tracking-[-0.035em] text-slate-900 whitespace-nowrap shrink-0"
+          className="text-[21px] font-bold tracking-[-0.035em] text-[#0D306F] hover:text-[#174A8D] transition-colors whitespace-nowrap shrink-0"
         >
           HAFlow
         </button>
@@ -1268,19 +1268,19 @@ export function AppShell({ children }: { children: ReactNode }) {
           aria-haspopup="menu"
           aria-expanded={accountMenuOpen}
           title="账号信息与设置"
-          className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
-            accountMenuOpen ? 'bg-slate-200/70' : 'hover:bg-slate-200/50'
+          className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-left transition-colors cursor-pointer ${
+            accountMenuOpen ? 'bg-blue-50/90' : 'hover:bg-blue-50/60'
           }`}
         >
-          <div className="w-8 h-8 rounded-full bg-slate-900 text-white text-[13px] font-semibold flex items-center justify-center shrink-0">
+          <div className="w-8 h-8 rounded-full bg-gradient-to-b from-[#21569E] via-[#174A8D] to-[#0D306F] text-white text-[13px] font-semibold flex items-center justify-center shrink-0 shadow-xs">
             {(currentUser?.name || '用').slice(0, 1)}
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
-              <span className="text-[13px] font-semibold text-slate-900 truncate">
+              <span className="text-[13px] font-semibold text-[#0D306F] truncate">
                 {currentUser?.name || '已认证用户'}
               </span>
-              <span className="text-[12px] text-blue-700 font-medium shrink-0">
+              <span className="text-[12px] text-[#21569E] font-medium shrink-0">
                 {currentRole?.name || '成员'}
               </span>
             </div>
@@ -1290,7 +1290,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
           <ChevronUp
             className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
-              accountMenuOpen ? 'rotate-180 text-slate-600' : ''
+              accountMenuOpen ? 'rotate-180 text-[#21569E]' : ''
             }`}
           />
         </button>
@@ -1299,7 +1299,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   );
 
   return (
-    <div className="min-h-dvh flex bg-[#F7F8FA] text-slate-900">
+    <div className="min-h-dvh flex bg-canvas text-ink">
       <aside className={`${viewportMode === 'mobile' ? 'hidden' : 'hidden lg:block'} w-[248px] shrink-0 sticky top-0 h-dvh`}>
         {renderNav()}
       </aside>
@@ -1318,7 +1318,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       <div
         className={`flex-1 min-w-0 flex flex-col ${
-          viewportMode === 'mobile' ? 'max-w-[430px] mx-auto border-x border-slate-200 bg-[#F7F8FA] shadow-sm' : ''
+          viewportMode === 'mobile' ? 'max-w-[430px] mx-auto border-x border-border-hairline bg-canvas shadow-sm' : ''
         }`}
       >
         <header className="h-14 bg-white border-b border-slate-200 px-4 lg:px-6 flex items-center justify-between gap-3 sticky top-0 z-20 shrink-0">
@@ -1458,7 +1458,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               <nav
                 role="tablist"
                 aria-label="工作台视图切换"
-                className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-200/70 border border-slate-200/80 overflow-x-auto max-w-full"
+                className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#E8EFF8] border border-[#D4E1F2] overflow-x-auto max-w-full"
               >
                 {(
                   [
@@ -1469,7 +1469,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                       icon: LayoutDashboard,
                       active: activeModule === 'dashboard',
                       signalText: focusUrgentCount > 0 ? String(focusUrgentCount) : null,
-                      signalTone: 'text-slate-500',
+                      signalTone: 'text-[#526B8F]',
                     },
                     {
                       id: 'approvalagent' as NavModule,
@@ -1481,7 +1481,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                         notifSummary.pendingApprovalCount > 0
                           ? String(notifSummary.pendingApprovalCount)
                           : null,
-                      signalTone: 'text-blue-700 font-semibold',
+                      signalTone: 'text-[#21569E] font-semibold',
                     },
                     {
                       id: 'inbox' as NavModule,
@@ -1505,7 +1505,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                             ? String(activeWorkItemsCount)
                             : null,
                       signalTone:
-                        riskyWorkItemsCount > 0 ? 'text-red-700 font-semibold' : 'text-slate-500',
+                        riskyWorkItemsCount > 0 ? 'text-red-700 font-semibold' : 'text-[#526B8F]',
                     },
                   ] as const
                 ).map((tab) => {
@@ -1525,13 +1525,13 @@ export function AppShell({ children }: { children: ReactNode }) {
                       }
                       className={`group h-8 inline-flex items-center gap-2 px-3.5 text-sm rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                         tab.active
-                          ? 'bg-white text-slate-950 font-semibold shadow-[0_1px_2px_rgba(15,23,42,0.08)] ring-1 ring-slate-900/5'
-                          : 'text-slate-600 hover:text-slate-900 hover:bg-white/60 font-medium'
+                          ? 'bg-white text-[#0D306F] font-semibold shadow-[0_1px_2px_rgba(13,48,111,0.10)] ring-1 ring-[#21569E]/12'
+                          : 'text-[#465B78] hover:text-[#0D306F] hover:bg-white/65 font-medium'
                       }`}
                     >
                       <Icon
                         className={`w-4 h-4 shrink-0 ${
-                          tab.active ? 'text-blue-700' : 'text-slate-400 group-hover:text-slate-600'
+                          tab.active ? 'text-[#21569E]' : 'text-[#697D9B] group-hover:text-[#174A8D]'
                         }`}
                       />
                       <span>{tab.label}</span>
@@ -1549,7 +1549,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <div
                   role="tablist"
                   aria-label="项目与任务视角切换"
-                  className="inline-flex items-center gap-0.5 p-1 rounded-xl bg-slate-200/70 border border-slate-200/80 text-[13px]"
+                  className="inline-flex items-center gap-0.5 p-1 rounded-xl bg-[#E8EFF8] border border-[#D4E1F2] text-[13px]"
                 >
                   <button
                     type="button"
@@ -1558,8 +1558,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                     onClick={() => navigate('workitems', { workItemId: null })}
                     className={`h-8 inline-flex items-center px-3 rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                       activeModule === 'workitems'
-                        ? 'bg-white text-slate-950 font-semibold shadow-[0_1px_2px_rgba(15,23,42,0.08)] ring-1 ring-slate-900/5'
-                        : 'text-slate-600 hover:text-slate-900 font-medium'
+                        ? 'bg-white text-[#0D306F] font-semibold shadow-[0_1px_2px_rgba(13,48,111,0.10)] ring-1 ring-[#21569E]/12'
+                        : 'text-[#465B78] hover:text-[#0D306F] font-medium'
                     }`}
                   >
                     任务台账
@@ -1571,15 +1571,15 @@ export function AppShell({ children }: { children: ReactNode }) {
                     onClick={() => navigate('projects', { projectId: null })}
                     className={`h-8 inline-flex items-center px-3 rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                       activeModule === 'projects'
-                        ? 'bg-white text-slate-950 font-semibold shadow-[0_1px_2px_rgba(15,23,42,0.08)] ring-1 ring-slate-900/5'
-                        : 'text-slate-600 hover:text-slate-900 font-medium'
+                        ? 'bg-white text-[#0D306F] font-semibold shadow-[0_1px_2px_rgba(13,48,111,0.10)] ring-1 ring-[#21569E]/12'
+                        : 'text-[#465B78] hover:text-[#0D306F] font-medium'
                     }`}
                   >
                     项目进度
                   </button>
                 </div>
               ) : (
-                <span className="hidden xl:inline text-[13px] text-slate-400 tabular-nums select-none">
+                <span className="hidden xl:inline text-[13px] text-[#7A8FA9] tabular-nums select-none">
                   快捷键 Alt + 1~4 快速切换
                 </span>
               )}

@@ -696,7 +696,7 @@ export function DocStudioView() {
                       <button
                         type="button"
                         onClick={() => setTodoModalOpen(true)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[13px] font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[13px] font-medium text-white bg-[#21569E] rounded-md hover:bg-[#174A8D] transition-colors cursor-pointer"
                       >
                         <ClipboardCheck className="w-4 h-4" />
                         转交整改待办
@@ -1221,7 +1221,7 @@ export function DocStudioView() {
             <button
               type="submit"
               disabled={busyKey === 'create-todo'}
-              className="px-4 py-2 text-[13px] font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+              className="px-4 py-2 text-[13px] font-medium text-white bg-[#21569E] rounded-md hover:bg-[#174A8D] cursor-pointer disabled:opacity-50"
             >
               {busyKey === 'create-todo' ? '创建中...' : '确认转交整改待办'}
             </button>

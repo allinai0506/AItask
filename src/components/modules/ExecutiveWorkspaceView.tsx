@@ -738,7 +738,7 @@ export function ExecutiveWorkspaceView({
       {/* 1. Calm Executive Header (Single-Row, Zero Clutter) */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div className="space-y-1">
-          <h1 className="text-[22px] font-bold tracking-[-0.025em] text-slate-900">
+          <h1 className="text-[22px] font-bold tracking-[-0.025em] text-[#0D306F]">
             {getTimeGreeting()}，{currentUser?.name || '管理者'}
           </h1>
           <p className="text-[13px] text-slate-500 tabular-nums">
@@ -871,9 +871,9 @@ export function ExecutiveWorkspaceView({
               {portfolioStats.completionPct}%
             </span>
             <div className="flex-1 min-w-0 space-y-1">
-              <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+              <div className="h-1.5 w-full bg-[#E8EFF8] rounded-full overflow-hidden">
                 <div
-                  className="h-full bg-blue-700 rounded-full transition-[width]"
+                  className="h-full bg-gradient-to-r from-[#21569E] to-[#123E82] rounded-full transition-[width]"
                   style={{ width: `${Math.max(portfolioStats.completionPct > 0 ? 6 : 0, portfolioStats.completionPct)}%` }}
                 />
               </div>
@@ -1305,8 +1305,8 @@ export function ExecutiveWorkspaceView({
                       }}
                       className={`px-3 py-1.5 text-[13px] rounded-md transition-colors whitespace-nowrap tabular-nums ${
                         active
-                          ? 'bg-slate-900 text-white font-semibold'
-                          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 font-medium'
+                          ? 'bg-[#21569E] text-white font-semibold shadow-xs'
+                          : 'text-slate-600 hover:bg-[#E8EFF8] hover:text-[#0D306F] font-medium'
                       }`}
                     >
                       {f.label} {f.count}
@@ -1482,8 +1482,8 @@ export function ExecutiveWorkspaceView({
                       : p.overdue > 0
                         ? 'bg-amber-500'
                         : p.pct >= 100
-                          ? 'bg-emerald-600'
-                          : 'bg-blue-700';
+                          ? 'bg-[#0D9478]'
+                          : 'bg-gradient-to-r from-[#21569E] to-[#123E82]';
                   const healthText =
                     p.blocked > 0
                       ? `阻塞 ${p.blocked} 项`
@@ -1576,9 +1576,11 @@ export function ExecutiveWorkspaceView({
                           {m.risk > 0 && <span className="text-red-700 font-semibold ml-1.5">· {m.risk} 异常</span>}
                         </span>
                       </div>
-                      <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+                      <div className="h-1.5 w-full bg-[#E8EFF8] rounded-full overflow-hidden">
                         <div
-                          className={`h-full rounded-full ${m.risk > 0 ? 'bg-amber-500' : 'bg-slate-700'}`}
+                          className={`h-full rounded-full ${
+                            m.risk > 0 ? 'bg-amber-500' : 'bg-gradient-to-r from-[#21569E] to-[#0D306F]'
+                          }`}
                           style={{ width: `${Math.max(12, pct)}%` }}
                         />
                       </div>

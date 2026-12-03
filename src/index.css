@@ -3,15 +3,36 @@
 @theme {
   --font-sans: "Plus Jakarta Sans", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 
-  --color-canvas: #F7F8FA;
+  /* Kármán Line (--altitude-100km) Enterprise Color System */
+  --color-karman-0: #21569E;
+  --color-karman-33: #174A8D;
+  --color-karman-67: #123E82;
+  --color-karman-100: #0D306F;
+  --color-aurora: #0D9478;
+
+  /* Remap primary blue scale to Kármán Line spectrum for system-wide visual unity */
+  --color-blue-50: #EEF4FB;
+  --color-blue-100: #DCE8F6;
+  --color-blue-200: #B8D0EC;
+  --color-blue-300: #87B0DF;
+  --color-blue-400: #5589CB;
+  --color-blue-500: #336BB3;
+  --color-blue-600: #21569E;
+  --color-blue-700: #174A8D;
+  --color-blue-800: #123E82;
+  --color-blue-900: #0D306F;
+  --color-blue-950: #08204D;
+
+  /* Atmospheric Neutral Surfaces & Blue-Tinted Ink Hierarchy */
+  --color-canvas: #F4F7FB;
   --color-surface: #FFFFFF;
-  --color-surface-subtle: #F1F5F9;
-  --color-ink: #0F172A;
-  --color-ink-muted: #475569;
-  --color-ink-subtle: #64748B;
-  --color-accent: #1D4ED8;
-  --color-accent-hover: #1E40AF;
-  --color-border-hairline: #E2E8F0;
+  --color-surface-subtle: #E8EFF8;
+  --color-ink: #0F2544;
+  --color-ink-muted: #465B78;
+  --color-ink-subtle: #697D9B;
+  --color-accent: #21569E;
+  --color-accent-hover: #174A8D;
+  --color-border-hairline: #DCE5F2;
 }
 
 @layer base {
@@ -19,8 +40,8 @@
     font-family: var(--font-sans);
     color: var(--color-ink);
     background-color: var(--color-canvas);
-    --scrollbar-thumb: #64748B;
-    --scrollbar-thumb-hover: #475569;
+    --scrollbar-thumb: #8EA3C0;
+    --scrollbar-thumb-hover: #5D779B;
     --scrollbar-track: transparent;
     scrollbar-width: thin;
     scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
