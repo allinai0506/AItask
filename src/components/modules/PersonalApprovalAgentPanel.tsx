@@ -15,6 +15,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { ApiRequestError, apiRequest } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
 import {
@@ -432,7 +433,13 @@ export function PersonalApprovalAgentPanel({
   onInspectTarget: (targetKey: string, targetKind: ApprovalTargetKind, targetId: string) => void;
   onPreReviewUpdated?: (data: PersonalApprovalPreReviewResponse) => void;
 }) {
-  const { llmStatus, showToast, refreshBootstrap } = useAppStore();
+  const { llmStatus, showToast, refreshBootstrap } = useAppStore(
+    useShallow((s) => ({
+      llmStatus: s.llmStatus,
+      showToast: s.showToast,
+      refreshBootstrap: s.refreshBootstrap,
+    }))
+  );
 
   const [subTab, setSubTab] = useState<'triage' | 'rules'>('triage');
   const [bucketFilter, setBucketFilter] = useState<'all' | PersonalApprovalDecision>('all');

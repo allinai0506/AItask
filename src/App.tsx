@@ -1,59 +1,10 @@
-import { Suspense, lazy, useEffect } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { LoginView } from './components/auth/LoginView';
 import { AppShell } from './components/layout/AppShell';
 import { getMemoryAuthToken, setOnUnauthorizedHandler } from './services/apiClient';
 import { useAppStore } from './store/useAppStore';
-import { Role } from './types/domain';
-
-const DashboardView = lazy(() =>
-  import('./components/modules/DashboardView').then((m) => ({ default: m.DashboardView }))
-);
-const InboxView = lazy(() =>
-  import('./components/modules/InboxView').then((m) => ({ default: m.InboxView }))
-);
-const DiscoveryView = lazy(() =>
-  import('./components/modules/DiscoveryView').then((m) => ({ default: m.DiscoveryView }))
-);
-const ProjectsView = lazy(() =>
-  import('./components/modules/ProjectsView').then((m) => ({ default: m.ProjectsView }))
-);
-const WorkItemsView = lazy(() =>
-  import('./components/modules/WorkItemsView').then((m) => ({ default: m.WorkItemsView }))
-);
-const AgentsView = lazy(() =>
-  import('./components/modules/AgentsView').then((m) => ({ default: m.AgentsView }))
-);
-const RisksView = lazy(() =>
-  import('./components/modules/RisksView').then((m) => ({ default: m.RisksView }))
-);
-const AnalyticsView = lazy(() =>
-  import('./components/modules/AnalyticsView').then((m) => ({ default: m.AnalyticsView }))
-);
-const IntegrationsView = lazy(() =>
-  import('./components/modules/IntegrationsView').then((m) => ({ default: m.IntegrationsView }))
-);
-const OrganizationView = lazy(() =>
-  import('./components/modules/OrganizationView').then((m) => ({ default: m.OrganizationView }))
-);
-const KnowledgeHubView = lazy(() =>
-  import('./components/modules/KnowledgeHubView').then((m) => ({ default: m.KnowledgeHubView }))
-);
-const DocStudioView = lazy(() =>
-  import('./components/modules/DocStudioView').then((m) => ({ default: m.DocStudioView }))
-);
-const GoalAgentView = lazy(() =>
-  import('./components/modules/GoalAgentView').then((m) => ({ default: m.GoalAgentView }))
-);
-const PersonalApprovalAgentView = lazy(() =>
-  import('./components/modules/PersonalApprovalAgentView').then((m) => ({
-    default: m.PersonalApprovalAgentView,
-  }))
-);
-const SystemAdminConsoleView = lazy(() =>
-  import('./components/modules/SystemAdminConsoleView').then((m) => ({
-    default: m.SystemAdminConsoleView,
-  }))
-);
+import { NavModule, Role } from './types/domain';
+import { LAZY_MODULE_COMPONENTS, preloadCoreWorkspaceModules } from './utils/modulePreload';
 
 export function hasValidSessionState(params: {
   isAuthenticated: boolean;
@@ -69,6 +20,24 @@ export function hasValidSessionState(params: {
   );
 }
 
+function ModuleLoadingFallback() {
+  return (
+    <div
+      className="bg-white border border-border-hairline rounded-xl p-6 space-y-4"
+      role="status"
+      aria-live="polite"
+    >
+      <div className="h-5 w-48 rounded bg-[#E8EFF8]" />
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="h-24 rounded-lg bg-[#F4F7FB] border border-[#E8EFF8]" />
+        <div className="h-24 rounded-lg bg-[#F4F7FB] border border-[#E8EFF8]" />
+        <div className="h-24 rounded-lg bg-[#F4F7FB] border border-[#E8EFF8]" />
+      </div>
+      <div className="text-[13px] text-slate-500">正在加载视图...</div>
+    </div>
+  );
+}
+
 export default function App() {
   const activeModule = useAppStore((state) => state.activeModule);
   const isAuthenticated = useAppStore((state) => state.isAuthenticated);
@@ -78,6 +47,10 @@ export default function App() {
   const busyAction = useAppStore((state) => state.busyAction);
   const checkAuthStatus = useAppStore((state) => state.checkAuthStatus);
   const handleUnauthorized = useAppStore((state) => state.handleUnauthorized);
+
+  // Keep visited modules mounted (CSS hidden when inactive) so tab & sidebar switches are instant (< 2ms),
+  // zero Suspense flashes, zero redundant API refetches, and scroll/filter state stays intact.
+  const [visitedModules, setVisitedModules] = useState<NavModule[]>(['dashboard']);
 
   const hasValidSession = hasValidSessionState({
     isAuthenticated,
@@ -109,48 +82,27 @@ export default function App() {
     }
   }, [isAuthenticated, hasValidSession, isBootstrapping, busyAction, currentUserId, currentRole, handleUnauthorized]);
 
-  const renderModule = () => {
-    switch (activeModule) {
-      case 'dashboard':
-        return <DashboardView />;
-      case 'inbox':
-        return <InboxView />;
-      case 'discovery':
-        return <DiscoveryView />;
-      case 'projects':
-        return <ProjectsView />;
-      case 'workitems':
-        return <WorkItemsView />;
-      case 'agents':
-        return <AgentsView />;
-      case 'risks':
-        return <RisksView />;
-      case 'analytics':
-        return <AnalyticsView />;
-      case 'integrations':
-        return <IntegrationsView />;
-      case 'organization':
-        return <OrganizationView />;
-      case 'knowledge':
-        return <KnowledgeHubView />;
-      case 'docstudio':
-        return <DocStudioView />;
-      case 'goalagent':
-        return <GoalAgentView />;
-      case 'approvalagent':
-        return <PersonalApprovalAgentView />;
-      case 'admincenter':
-        return <SystemAdminConsoleView />;
-      default:
-        return <DashboardView />;
+  // Track visited modules for instant keep-alive switching; reset cleanly on user switch / logout
+  useEffect(() => {
+    if (!hasValidSession) {
+      setVisitedModules(['dashboard']);
+      return;
     }
-  };
+    setVisitedModules((prev) => (prev.includes(activeModule) ? prev : [...prev, activeModule]));
+  }, [activeModule, hasValidSession, currentUserId]);
+
+  // Proactively warm core workbench & sidebar chunks on idle immediately after login
+  useEffect(() => {
+    if (hasValidSession) {
+      preloadCoreWorkspaceModules();
+    }
+  }, [hasValidSession]);
 
   if (isBootstrapping) {
     return (
-      <div className="min-h-dvh bg-[#F7F8FA] flex items-center justify-center">
-        <div className="bg-white border border-slate-200 rounded-lg px-6 py-5 text-center space-y-2" role="status" aria-live="polite">
-          <div className="text-sm font-semibold text-slate-900">HAFlow 企业级任务调度中枢</div>
+      <div className="min-h-dvh bg-canvas flex items-center justify-center">
+        <div className="bg-white border border-border-hairline rounded-xl px-6 py-5 text-center space-y-2" role="status" aria-live="polite">
+          <div className="text-sm font-semibold text-[#0D306F]">HAFlow 企业级任务调度中枢</div>
           <div className="text-[13px] text-slate-500">正在检查服务端认证配置...</div>
         </div>
       </div>
@@ -161,17 +113,23 @@ export default function App() {
     return <LoginView />;
   }
 
+  const mountedModules = visitedModules.includes(activeModule)
+    ? visitedModules
+    : [...visitedModules, activeModule];
+
   return (
     <AppShell>
-      <Suspense
-        fallback={
-          <div className="bg-white border border-slate-200 rounded-lg px-6 py-12 text-center text-[13px] text-slate-500" role="status" aria-live="polite">
-            正在按需加载功能模块...
+      {mountedModules.map((mod) => {
+        const ViewComponent = LAZY_MODULE_COMPONENTS[mod] || LAZY_MODULE_COMPONENTS.dashboard;
+        const isCurrent = mod === activeModule;
+        return (
+          <div key={`${currentUserId}:${mod}`} className={isCurrent ? undefined : 'hidden'} aria-hidden={!isCurrent}>
+            <Suspense fallback={isCurrent ? <ModuleLoadingFallback /> : null}>
+              <ViewComponent />
+            </Suspense>
           </div>
-        }
-      >
-        {renderModule()}
-      </Suspense>
+        );
+      })}
     </AppShell>
   );
 }

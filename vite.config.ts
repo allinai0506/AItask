@@ -39,6 +39,22 @@ export default defineConfig(() => {
       hmr: process.env.DISABLE_HMR !== 'true',
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      // Pre-transform core workspace views on dev startup so clicking tabs never waits on cold compiles
+      warmup: {
+        clientFiles: [
+          './src/App.tsx',
+          './src/components/layout/AppShell.tsx',
+          './src/components/modules/DashboardView.tsx',
+          './src/components/modules/ExecutiveWorkspaceView.tsx',
+          './src/components/modules/PersonalApprovalAgentView.tsx',
+          './src/components/modules/PersonalApprovalAgentPanel.tsx',
+          './src/components/modules/InboxView.tsx',
+          './src/components/modules/WorkItemsView.tsx',
+          './src/components/modules/ProjectsView.tsx',
+          './src/components/modules/GoalAgentView.tsx',
+          './src/components/modules/SystemAdminConsoleView.tsx',
+        ],
+      },
     },
   };
 });

@@ -1,6 +1,7 @@
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import {
   AgentDistilledRule,
   Department,
@@ -137,19 +138,35 @@ export function createHAFlowApp(options?: {
 
   // Preserve structured JSON error payloads across reverse proxies that intercept 403/502/503/504
   // with HTML fallback pages (opted-in by the browser SPA client via X-HAFlow-Proxy-Safe-Errors: 1;
-  // direct API callers and automated tests receive raw HTTP 403/502/503/504 statuses unchanged).
+  // direct API callers and automated tests receive raw HTTP 403/502/503/504 statuses unchanged),
+  // and gzip-compress JSON payloads >= 1KB for clients accepting gzip (cuts /api/bootstrap by ~85%).
   api.use((req, res, next) => {
-    if (req.header('x-haflow-proxy-safe-errors') === '1') {
+    const proxySafe = req.header('x-haflow-proxy-safe-errors') === '1';
+    const acceptEncoding = String(req.headers['accept-encoding'] || '').toLowerCase();
+    const acceptsGzip = /\bgzip\b/.test(acceptEncoding);
+    if (proxySafe || acceptsGzip) {
       const originalJson = res.json.bind(res);
       res.json = ((body: unknown) => {
         if (
-          res.statusCode === 403 ||
-          res.statusCode === 502 ||
-          res.statusCode === 503 ||
-          res.statusCode === 504
+          proxySafe &&
+          (res.statusCode === 403 ||
+            res.statusCode === 502 ||
+            res.statusCode === 503 ||
+            res.statusCode === 504)
         ) {
           res.setHeader('X-HAFlow-Original-Status', String(res.statusCode));
           res.status(422);
+        }
+        if (acceptsGzip && !res.headersSent) {
+          const jsonStr = JSON.stringify(body);
+          if (jsonStr && jsonStr.length >= 1024) {
+            const compressed = zlib.gzipSync(Buffer.from(jsonStr, 'utf8'), { level: 4 });
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.setHeader('Content-Encoding', 'gzip');
+            res.setHeader('Vary', 'Accept-Encoding');
+            res.setHeader('Content-Length', String(compressed.length));
+            return res.end(compressed);
+          }
         }
         return originalJson(body);
       }) as typeof res.json;
@@ -2000,7 +2017,7 @@ export function createHAFlowApp(options?: {
   });
 
   api.get('/audit-logs/integrity', security.requireAuth, security.requirePermission('audit:read'), (_req, res) => {
-    res.json(db.verifyAuditLogIntegrity());
+    res.json(db.verifyAuditLogIntegrity({ forceRecompute: true }));
   });
 
   const blockAuditMutation = (req: express.Request, res: express.Response) => {

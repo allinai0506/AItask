@@ -37,9 +37,11 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { ChangeEvent, FormEvent, ReactNode, useEffect, useState } from 'react';
+import { ChangeEvent, FormEvent, ReactNode, startTransition, useEffect, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../../store/useAppStore';
 import { NavModule, ViewportMode } from '../../types/domain';
+import { preloadModule } from '../../utils/modulePreload';
 import { CreateWorkItemModal } from '../shared/CreateWorkItemModal';
 import { GlobalSemanticSearchModal } from '../shared/GlobalSemanticSearchModal';
 import { NativeDialog } from '../shared/NativeDialog';
@@ -222,7 +224,49 @@ export function AppShell({ children }: { children: ReactNode }) {
     acceptWorkItem,
     showToast,
     permissions,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      activeModule: s.activeModule,
+      viewportMode: s.viewportMode,
+      setViewportMode: s.setViewportMode,
+      workspaceMode: s.workspaceMode,
+      setWorkspaceMode: s.setWorkspaceMode,
+      navigate: s.navigate,
+      signals: s.signals,
+      discoveries: s.discoveries,
+      riskAlerts: s.riskAlerts,
+      workItems: s.workItems,
+      projects: s.projects,
+      users: s.users,
+      currentUserId: s.currentUserId,
+      currentRole: s.currentRole,
+      authStatus: s.authStatus,
+      logout: s.logout,
+      changePassword: s.changePassword,
+      busyAction: s.busyAction,
+      selectedWorkItemId: s.selectedWorkItemId,
+      selectedProjectId: s.selectedProjectId,
+      toastMessage: s.toastMessage,
+      clearToast: s.clearToast,
+      deployDemoPack: s.deployDemoPack,
+      lastDemoPackDeploy: s.lastDemoPackDeploy,
+      resetDemoData: s.resetDemoData,
+      updateWorkItem: s.updateWorkItem,
+      submitManualSignal: s.submitManualSignal,
+      uploadWorkItemDeliverable: s.uploadWorkItemDeliverable,
+      addWorkItemComment: s.addWorkItemComment,
+      acceptWorkItem: s.acceptWorkItem,
+      showToast: s.showToast,
+      permissions: s.permissions,
+    }))
+  );
+
+  const fastNavigate: typeof navigate = (module, opts) => {
+    preloadModule(module);
+    startTransition(() => {
+      navigate(module, opts);
+    });
+  };
 
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [demoPackMenuOpen, setDemoPackMenuOpen] = useState(false);
@@ -991,8 +1035,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                         <button
                           key={item.id}
                           type="button"
+                          onMouseEnter={() => preloadModule(item.id)}
+                          onFocus={() => preloadModule(item.id)}
                           onClick={() => {
-                            navigate(item.id, {
+                            fastNavigate(item.id, {
                               workItemId: item.id === 'workitems' ? null : undefined,
                               projectId: item.id === 'projects' ? null : undefined,
                             });
@@ -1030,9 +1076,13 @@ export function AppShell({ children }: { children: ReactNode }) {
             <div className="pt-3 border-t border-slate-100 mt-4">
               <button
                 type="button"
+                onMouseEnter={() => preloadModule('admincenter')}
+                onFocus={() => preloadModule('admincenter')}
                 onClick={() => {
-                  setWorkspaceMode('full');
-                  navigate('admincenter');
+                  startTransition(() => {
+                    setWorkspaceMode('full');
+                    navigate('admincenter');
+                  });
                   setMobileNavOpen(false);
                 }}
                 className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left text-[13px] font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors whitespace-nowrap"
@@ -1070,8 +1120,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                       <button
                         key={item.id}
                         type="button"
+                        onMouseEnter={() => preloadModule(item.id)}
+                        onFocus={() => preloadModule(item.id)}
                         onClick={() => {
-                          navigate(item.id, {
+                          fastNavigate(item.id, {
                             workItemId: item.id === 'workitems' ? null : undefined,
                             projectId: item.id === 'projects' ? null : undefined,
                           });
@@ -1517,8 +1569,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                       role="tab"
                       aria-selected={tab.active}
                       title={`${tab.label}（快捷键 ${tab.shortcut}）`}
+                      onMouseEnter={() => preloadModule(tab.id)}
+                      onFocus={() => preloadModule(tab.id)}
                       onClick={() =>
-                        navigate(tab.id, {
+                        fastNavigate(tab.id, {
                           workItemId: tab.id === 'workitems' ? null : undefined,
                           projectId: undefined,
                         })
@@ -1555,7 +1609,9 @@ export function AppShell({ children }: { children: ReactNode }) {
                     type="button"
                     role="tab"
                     aria-selected={activeModule === 'workitems'}
-                    onClick={() => navigate('workitems', { workItemId: null })}
+                    onMouseEnter={() => preloadModule('workitems')}
+                    onFocus={() => preloadModule('workitems')}
+                    onClick={() => fastNavigate('workitems', { workItemId: null })}
                     className={`h-8 inline-flex items-center px-3 rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                       activeModule === 'workitems'
                         ? 'bg-white text-[#0D306F] font-semibold shadow-[0_1px_2px_rgba(13,48,111,0.10)] ring-1 ring-[#21569E]/12'
@@ -1568,7 +1624,9 @@ export function AppShell({ children }: { children: ReactNode }) {
                     type="button"
                     role="tab"
                     aria-selected={activeModule === 'projects'}
-                    onClick={() => navigate('projects', { projectId: null })}
+                    onMouseEnter={() => preloadModule('projects')}
+                    onFocus={() => preloadModule('projects')}
+                    onClick={() => fastNavigate('projects', { projectId: null })}
                     className={`h-8 inline-flex items-center px-3 rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                       activeModule === 'projects'
                         ? 'bg-white text-[#0D306F] font-semibold shadow-[0_1px_2px_rgba(13,48,111,0.10)] ring-1 ring-[#21569E]/12'

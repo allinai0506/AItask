@@ -288,6 +288,7 @@ export class HAFlowDatabase {
   public db!: DatabaseSync;
   public readonly dbPath: string;
   private closed = false;
+  private auditIntegrityCache: { key: string; value: AuditIntegrityStatus } | null = null;
 
   constructor(dbPath?: string) {
     this.dbPath = resolveDbPath(dbPath);
@@ -300,7 +301,7 @@ export class HAFlowDatabase {
   private openAndBootstrapDatabase() {
     this.db = new DatabaseSync(this.dbPath);
     this.db.exec(
-      'PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = FULL; PRAGMA wal_autocheckpoint = 100; PRAGMA temp_store = MEMORY;'
+      'PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = FULL; PRAGMA wal_autocheckpoint = 100; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000; PRAGMA mmap_size = 134217728;'
     );
     if (this.dbPath !== ':memory:') {
       const checkRow = this.db.prepare('PRAGMA quick_check(1)').get() as { quick_check?: string } | undefined;
@@ -2089,7 +2090,27 @@ export class HAFlowDatabase {
     }));
   }
 
-  public verifyAuditLogIntegrity(): AuditIntegrityStatus {
+  public verifyAuditLogIntegrity(options?: { forceRecompute?: boolean }): AuditIntegrityStatus {
+    const statRow = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt, COALESCE(MAX(rowid), 0) AS maxRowId FROM audit_logs`
+      )
+      .get() as { cnt: number; maxRowId: number };
+    const tailRow = this.db
+      .prepare('SELECT id, entry_hash FROM audit_logs ORDER BY rowid DESC LIMIT 1')
+      .get() as { id?: string; entry_hash?: string | null } | undefined;
+    const cacheKey = `${statRow.cnt}:${statRow.maxRowId}:${tailRow?.id || ''}:${tailRow?.entry_hash || ''}:${
+      isProductionRuntime() ? 'prod' : 'dev'
+    }`;
+
+    if (!options?.forceRecompute && this.auditIntegrityCache && this.auditIntegrityCache.key === cacheKey) {
+      return {
+        ...this.auditIntegrityCache.value,
+        triggers: [...this.auditIntegrityCache.value.triggers],
+        brokenIds: [...this.auditIntegrityCache.value.brokenIds],
+      };
+    }
+
     const triggerRows = this.db
       .prepare(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'audit_logs' ORDER BY name`)
       .all() as { name: string }[];
@@ -2134,7 +2155,7 @@ export class HAFlowDatabase {
       expectedPrevHash = entryHash;
     }
 
-    return {
+    const result: AuditIntegrityStatus = {
       appendOnlyProtected: hasNoUpdate && hasNoDelete,
       triggers,
       totalCount: rows.length,
@@ -2143,6 +2164,15 @@ export class HAFlowDatabase {
       brokenIds,
       demoResetAllowed: !isProductionRuntime(),
     };
+    this.auditIntegrityCache = {
+      key: cacheKey,
+      value: {
+        ...result,
+        triggers: [...result.triggers],
+        brokenIds: [...result.brokenIds],
+      },
+    };
+    return result;
   }
 
   public getWorkflows(): WorkflowDefinition[] {
@@ -2715,6 +2745,7 @@ export class HAFlowDatabase {
         entryHash
       );
 
+    this.auditIntegrityCache = null;
     return normalized;
   }
 

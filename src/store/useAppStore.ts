@@ -656,6 +656,7 @@ const INITIAL_DIRECTORY_SSO_STATE: DirectorySsoPanelState = {
 
 // Monotonic session epoch invalidates in-flight async responses after 401/logout/re-login.
 let sessionEpoch = 0;
+let inFlightBootstrap: { epoch: number; token: string | null; promise: Promise<void> } | null = null;
 
 function readInitialWorkspaceMode(): WorkspaceMode {
   try {
@@ -1040,11 +1041,20 @@ export const useAppStore = create<AppState>()((set, get) => {
     refreshBootstrap: async () => {
       const epochAtStart = sessionEpoch;
       const tokenAtStart = getMemoryAuthToken();
-      const data = await apiRequest<BootstrapPayload>('/bootstrap');
-      if (epochAtStart !== sessionEpoch || !getMemoryAuthToken() || getMemoryAuthToken() !== tokenAtStart) {
-        return;
+      if (
+        inFlightBootstrap &&
+        inFlightBootstrap.epoch === epochAtStart &&
+        inFlightBootstrap.token === tokenAtStart
+      ) {
+        return inFlightBootstrap.promise;
       }
-      set((state) => {
+
+      const run = (async () => {
+        const data = await apiRequest<BootstrapPayload>('/bootstrap');
+        if (epochAtStart !== sessionEpoch || !getMemoryAuthToken() || getMemoryAuthToken() !== tokenAtStart) {
+          return;
+        }
+        set((state) => {
         const liveWorkCount = data.workItems.filter((w) => w.dataOrigin !== 'seed_demo').length;
         const allowPreview = Boolean(state.authStatus?.allowTestAccounts);
         const autoIncludeDemo = !state.dashboardDemoToggledByUser
@@ -1108,7 +1118,15 @@ export const useAppStore = create<AppState>()((set, get) => {
               ? state.selectedRiskId
               : data.riskAlerts[0]?.id || null,
         };
+        });
+      })().finally(() => {
+        if (inFlightBootstrap?.promise === run) {
+          inFlightBootstrap = null;
+        }
       });
+
+      inFlightBootstrap = { epoch: epochAtStart, token: tokenAtStart, promise: run };
+      return run;
     },
 
   setViewportMode: (mode) => set({ viewportMode: mode }),
