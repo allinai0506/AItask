@@ -1,4 +1,5 @@
 import { ReactNode, useEffect, useRef } from 'react';
+import { useIsModuleActive } from '../../utils/moduleVisibility';
 
 export type NativeDialogVariant = 'center' | 'top' | 'drawer-right' | 'drawer-left' | 'bottom-sheet';
 
@@ -42,10 +43,20 @@ export function NativeDialog({
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const isModuleActive = useIsModuleActive();
+  const effectiveOpen = open && isModuleActive;
+
+  // If a kept-alive module becomes hidden while a local modal/drawer is open, close it cleanly
+  // so Top-Layer <dialog> never leaks across tab switches (I4c).
+  useEffect(() => {
+    if (open && !isModuleActive) {
+      onCloseRef.current();
+    }
+  }, [open, isModuleActive]);
 
   useEffect(() => {
     const el = dialogRef.current;
-    if (!open || !el) return;
+    if (!effectiveOpen || !el) return;
 
     if (!el.open) {
       el.showModal();
@@ -56,9 +67,9 @@ export function NativeDialog({
         el.close();
       }
     };
-  }, [open]);
+  }, [effectiveOpen]);
 
-  if (!open) return null;
+  if (!effectiveOpen) return null;
 
   return (
     <dialog

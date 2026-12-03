@@ -20,6 +20,7 @@ import {
 import { ChangeEvent, FormEvent, useCallback, useEffect, useState } from 'react';
 import { ApiRequestError, apiRequest } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
+import { useRefreshOnModuleReactivated } from '../../utils/moduleVisibility';
 import {
   DocComplianceReview,
   DocDraftGenerationMode,
@@ -136,8 +137,8 @@ export function DocStudioView() {
     setNotice({ type: 'error', text: msg });
   };
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
+  const loadAll = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!opts?.silent) setLoading(true);
     try {
       const [ov, revResp, drfResp, ruleResp, tplResp, profResp] = await Promise.all([
         apiRequest<DocStudioOverview>('/doc-studio/overview'),
@@ -162,15 +163,19 @@ export function DocStudioView() {
       setSelectedReviewId((prev) => (prev && revList.some((r) => r.id === prev) ? prev : revList[0]?.id || null));
       setSelectedDraftId((prev) => (prev && drfList.some((d) => d.id === prev) ? prev : drfList[0]?.id || null));
     } catch (err) {
-      showError(err);
+      if (!opts?.silent) showError(err);
     } finally {
-      setLoading(false);
+      if (!opts?.silent) setLoading(false);
     }
   }, [genTemplateId]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useRefreshOnModuleReactivated(() => {
+    void loadAll({ silent: true });
+  });
 
   const activeReview = reviews.find((r) => r.id === selectedReviewId) || null;
   const activeDraft = drafts.find((d) => d.id === selectedDraftId) || null;

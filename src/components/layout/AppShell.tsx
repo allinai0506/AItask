@@ -262,7 +262,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   );
 
   const fastNavigate: typeof navigate = (module, opts) => {
-    preloadModule(module);
+    preloadModule(module, { permissions });
     startTransition(() => {
       navigate(module, opts);
     });
@@ -1035,8 +1035,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                         <button
                           key={item.id}
                           type="button"
-                          onMouseEnter={() => preloadModule(item.id)}
-                          onFocus={() => preloadModule(item.id)}
+                          onMouseEnter={() => preloadModule(item.id, { permissions })}
+                          onFocus={() => preloadModule(item.id, { permissions })}
                           onClick={() => {
                             fastNavigate(item.id, {
                               workItemId: item.id === 'workitems' ? null : undefined,
@@ -1076,8 +1076,8 @@ export function AppShell({ children }: { children: ReactNode }) {
             <div className="pt-3 border-t border-slate-100 mt-4">
               <button
                 type="button"
-                onMouseEnter={() => preloadModule('admincenter')}
-                onFocus={() => preloadModule('admincenter')}
+                onMouseEnter={() => preloadModule('admincenter', { permissions })}
+                onFocus={() => preloadModule('admincenter', { permissions })}
                 onClick={() => {
                   startTransition(() => {
                     setWorkspaceMode('full');
@@ -1120,8 +1120,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                       <button
                         key={item.id}
                         type="button"
-                        onMouseEnter={() => preloadModule(item.id)}
-                        onFocus={() => preloadModule(item.id)}
+                        onMouseEnter={() => preloadModule(item.id, { permissions })}
+                        onFocus={() => preloadModule(item.id, { permissions })}
                         onClick={() => {
                           fastNavigate(item.id, {
                             workItemId: item.id === 'workitems' ? null : undefined,
@@ -1569,8 +1569,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                       role="tab"
                       aria-selected={tab.active}
                       title={`${tab.label}（快捷键 ${tab.shortcut}）`}
-                      onMouseEnter={() => preloadModule(tab.id)}
-                      onFocus={() => preloadModule(tab.id)}
+                      onMouseEnter={() => preloadModule(tab.id, { permissions })}
+                      onFocus={() => preloadModule(tab.id, { permissions })}
                       onClick={() =>
                         fastNavigate(tab.id, {
                           workItemId: tab.id === 'workitems' ? null : undefined,
@@ -1609,8 +1609,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                     type="button"
                     role="tab"
                     aria-selected={activeModule === 'workitems'}
-                    onMouseEnter={() => preloadModule('workitems')}
-                    onFocus={() => preloadModule('workitems')}
+                    onMouseEnter={() => preloadModule('workitems', { permissions })}
+                    onFocus={() => preloadModule('workitems', { permissions })}
                     onClick={() => fastNavigate('workitems', { workItemId: null })}
                     className={`h-8 inline-flex items-center px-3 rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                       activeModule === 'workitems'
@@ -1624,8 +1624,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                     type="button"
                     role="tab"
                     aria-selected={activeModule === 'projects'}
-                    onMouseEnter={() => preloadModule('projects')}
-                    onFocus={() => preloadModule('projects')}
+                    onMouseEnter={() => preloadModule('projects', { permissions })}
+                    onFocus={() => preloadModule('projects', { permissions })}
                     onClick={() => fastNavigate('projects', { projectId: null })}
                     className={`h-8 inline-flex items-center px-3 rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                       activeModule === 'projects'

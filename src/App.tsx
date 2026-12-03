@@ -5,6 +5,7 @@ import { getMemoryAuthToken, setOnUnauthorizedHandler } from './services/apiClie
 import { useAppStore } from './store/useAppStore';
 import { NavModule, Role } from './types/domain';
 import { LAZY_MODULE_COMPONENTS, preloadCoreWorkspaceModules } from './utils/modulePreload';
+import { ModuleVisibilityProvider } from './utils/moduleVisibility';
 
 export function hasValidSessionState(params: {
   isAuthenticated: boolean;
@@ -43,13 +44,14 @@ export default function App() {
   const isAuthenticated = useAppStore((state) => state.isAuthenticated);
   const currentUserId = useAppStore((state) => state.currentUserId);
   const currentRole = useAppStore((state) => state.currentRole);
+  const permissions = useAppStore((state) => state.permissions);
   const isBootstrapping = useAppStore((state) => state.isBootstrapping);
   const busyAction = useAppStore((state) => state.busyAction);
   const checkAuthStatus = useAppStore((state) => state.checkAuthStatus);
   const handleUnauthorized = useAppStore((state) => state.handleUnauthorized);
 
   // Keep visited modules mounted (CSS hidden when inactive) so tab & sidebar switches are instant (< 2ms),
-  // zero Suspense flashes, zero redundant API refetches, and scroll/filter state stays intact.
+  // zero Suspense flashes, and scroll/filter state stays intact. Visibility context keeps data fresh & pauses timers.
   const [visitedModules, setVisitedModules] = useState<NavModule[]>(['dashboard']);
 
   const hasValidSession = hasValidSessionState({
@@ -91,12 +93,12 @@ export default function App() {
     setVisitedModules((prev) => (prev.includes(activeModule) ? prev : [...prev, activeModule]));
   }, [activeModule, hasValidSession, currentUserId]);
 
-  // Proactively warm core workbench & sidebar chunks on idle immediately after login
+  // Proactively warm core workbench & sidebar chunks on idle immediately after login (RBAC-gated)
   useEffect(() => {
     if (hasValidSession) {
-      preloadCoreWorkspaceModules();
+      preloadCoreWorkspaceModules(permissions);
     }
-  }, [hasValidSession]);
+  }, [hasValidSession, permissions]);
 
   if (isBootstrapping) {
     return (
@@ -124,9 +126,11 @@ export default function App() {
         const isCurrent = mod === activeModule;
         return (
           <div key={`${currentUserId}:${mod}`} className={isCurrent ? undefined : 'hidden'} aria-hidden={!isCurrent}>
-            <Suspense fallback={isCurrent ? <ModuleLoadingFallback /> : null}>
-              <ViewComponent />
-            </Suspense>
+            <ModuleVisibilityProvider active={isCurrent}>
+              <Suspense fallback={isCurrent ? <ModuleLoadingFallback /> : null}>
+                <ViewComponent />
+              </Suspense>
+            </ModuleVisibilityProvider>
           </div>
         );
       })}

@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { ChangeEvent, FormEvent, useCallback, useEffect, useState } from 'react';
 import { ApiRequestError, apiRequest } from '../../services/apiClient';
+import { useRefreshOnModuleReactivated } from '../../utils/moduleVisibility';
 import {
   KnowledgeBucket,
   KnowledgeBusinessProfile,
@@ -198,8 +199,8 @@ export function KnowledgeHubView() {
     setNotice({ type: 'error', text: msg });
   };
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
+  const loadAll = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!opts?.silent) setLoading(true);
     try {
       const [ov, docResp, profResp, ruleResp, tplResp] = await Promise.all([
         apiRequest<KnowledgeOverview>('/knowledge/overview'),
@@ -214,15 +215,19 @@ export function KnowledgeHubView() {
       setRules(ruleResp.rules || []);
       setTemplates(tplResp.templates || []);
     } catch (err) {
-      showError(err);
+      if (!opts?.silent) showError(err);
     } finally {
-      setLoading(false);
+      if (!opts?.silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useRefreshOnModuleReactivated(() => {
+    void loadAll({ silent: true });
+  });
 
   const runSearch = async () => {
     const q = searchQuery.trim();

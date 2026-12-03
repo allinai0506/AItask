@@ -30,6 +30,7 @@ import {
 import { FormEvent, Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { ApiRequestError, apiRequest } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
+import { useRefreshOnModuleReactivated } from '../../utils/moduleVisibility';
 import {
   AgentGovernancePolicy,
   ConnectorActionTemplate,
@@ -465,8 +466,8 @@ export function SystemAdminConsoleView() {
     governanceNotes: gov.governanceNotes,
   });
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
+  const loadAll = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!opts?.silent) setLoading(true);
     try {
       const [ov, skillResp, gov, tplResp, actionResp] = await Promise.all([
         apiRequest<PlatformAdminOverview>('/admin/platform/overview'),
@@ -489,15 +490,19 @@ export function SystemAdminConsoleView() {
       setTemplates(tplResp.templates || []);
       setPolicyDraft(buildDraftFromPolicy(gov));
     } catch (err) {
-      showError(err);
+      if (!opts?.silent) showError(err);
     } finally {
-      setLoading(false);
+      if (!opts?.silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useRefreshOnModuleReactivated(() => {
+    void loadAll({ silent: true });
+  });
 
   const isPolicyDirty = useMemo(
     () => !arePolicyDraftsEqual(policy, policyDraft),

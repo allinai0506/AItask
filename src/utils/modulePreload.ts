@@ -4,6 +4,12 @@ import { NavModule } from '../types/domain';
 
 type ModuleImporter = () => Promise<{ default: ComponentType }>;
 
+export interface PrefetchEndpointSpec {
+  path: string;
+  /** If set, prefetch is skipped unless the current user holds this RBAC permission (fixes I8). */
+  requiredPermission?: string;
+}
+
 const MODULE_IMPORTERS: Record<NavModule, ModuleImporter> = {
   dashboard: () => import('../components/modules/DashboardView').then((m) => ({ default: m.DashboardView })),
   inbox: () => import('../components/modules/InboxView').then((m) => ({ default: m.InboxView })),
@@ -28,16 +34,42 @@ const MODULE_IMPORTERS: Record<NavModule, ModuleImporter> = {
     })),
 };
 
-// Primary read-only GET endpoints warmed alongside module hover/focus
-const MODULE_API_PREFETCH: Partial<Record<NavModule, string[]>> = {
-  approvalagent: ['/approval-agent/profile'],
-  inbox: ['/connectors/tencent-meeting/config'],
-  goalagent: ['/goal-agent/skills', '/goal-agent/missions'],
-  docstudio: ['/doc-studio/overview', '/doc-studio/reviews', '/doc-studio/drafts'],
-  knowledge: ['/knowledge/overview', '/knowledge/documents', '/knowledge/profiles', '/knowledge/rules'],
-  admincenter: ['/admin/platform/overview', '/admin/platform/skills', '/admin/platform/governance'],
-  integrations: ['/connectors/catalog', '/connectors/diagnostics'],
+// Primary read-only GET endpoints warmed alongside module hover/focus, strictly gated by RBAC permissions
+// so hovering a higher-privilege menu NEVER triggers 403 responses or pollutes append-only audit_logs (I8).
+export const MODULE_API_PREFETCH: Partial<Record<NavModule, PrefetchEndpointSpec[]>> = {
+  approvalagent: [{ path: '/approval-agent/profile' }],
+  inbox: [{ path: '/connectors/tencent-meeting/config' }],
+  goalagent: [{ path: '/goal-agent/skills' }, { path: '/goal-agent/missions' }],
+  docstudio: [
+    { path: '/doc-studio/overview' },
+    { path: '/doc-studio/reviews' },
+    { path: '/doc-studio/drafts' },
+  ],
+  knowledge: [
+    { path: '/knowledge/overview' },
+    { path: '/knowledge/documents' },
+    { path: '/knowledge/profiles' },
+    { path: '/knowledge/rules' },
+  ],
+  admincenter: [
+    { path: '/admin/platform/overview', requiredPermission: 'org:manage' },
+    { path: '/admin/platform/skills', requiredPermission: 'org:manage' },
+    { path: '/admin/platform/governance', requiredPermission: 'org:manage' },
+  ],
+  integrations: [
+    { path: '/connectors/catalog', requiredPermission: 'connector:read' },
+    { path: '/connectors/diagnostics', requiredPermission: 'connector:read' },
+  ],
 };
+
+export function resolveAllowedPrefetchPaths(mod: NavModule, permissions: readonly string[] = []): string[] {
+  const specs = MODULE_API_PREFETCH[mod];
+  if (!specs || specs.length === 0) return [];
+  const permSet = new Set(permissions);
+  return specs
+    .filter((spec) => !spec.requiredPermission || permSet.has(spec.requiredPermission))
+    .map((spec) => spec.path);
+}
 
 const loadedPromises = new Map<NavModule, Promise<{ default: ComponentType }>>();
 
@@ -71,19 +103,22 @@ export const LAZY_MODULE_COMPONENTS: Record<NavModule, LazyExoticComponent<Compo
 };
 
 /**
- * Warms a module's JS bundle and (optionally) its primary GET endpoints on hover/focus
- * so clicking transitions instantaneously with zero Suspense flash or network stall.
+ * Warms a module's JS bundle and (optionally) its authorized GET endpoints on hover/focus.
+ * RBAC-protected API endpoints are only prefetched when `permissions` includes their required permission.
  */
-export function preloadModule(mod: NavModule, opts?: { prefetchData?: boolean }): void {
-  void loadModuleOnce(mod).catch(() => {
-    // Non-blocking background chunk warm
-  });
+export function preloadModule(
+  mod: NavModule,
+  opts?: { prefetchData?: boolean; permissions?: readonly string[]; skipChunk?: boolean }
+): void {
+  if (!opts?.skipChunk) {
+    void loadModuleOnce(mod).catch(() => {
+      // Non-blocking background chunk warm
+    });
+  }
   if (opts?.prefetchData !== false) {
-    const endpoints = MODULE_API_PREFETCH[mod];
-    if (endpoints) {
-      for (const path of endpoints) {
-        prefetchApiGet(path);
-      }
+    const allowedPaths = resolveAllowedPrefetchPaths(mod, opts?.permissions || []);
+    for (const path of allowedPaths) {
+      prefetchApiGet(path);
     }
   }
 }
@@ -93,7 +128,7 @@ let coreWarmupScheduled = false;
 /**
  * Staggered idle warmup of core executive workbench + primary capability modules right after login.
  */
-export function preloadCoreWorkspaceModules(): void {
+export function preloadCoreWorkspaceModules(permissions: readonly string[] = []): void {
   if (coreWarmupScheduled || typeof window === 'undefined') return;
   coreWarmupScheduled = true;
 
@@ -110,20 +145,20 @@ export function preloadCoreWorkspaceModules(): void {
 
   // Tier 1: Workbench tabs (most frequently clicked immediately after login)
   scheduleIdle(() => {
-    preloadModule('approvalagent', { prefetchData: true });
-    preloadModule('inbox', { prefetchData: true });
-    preloadModule('workitems', { prefetchData: false });
-    preloadModule('projects', { prefetchData: false });
+    preloadModule('approvalagent', { prefetchData: true, permissions });
+    preloadModule('inbox', { prefetchData: true, permissions });
+    preloadModule('workitems', { prefetchData: false, permissions });
+    preloadModule('projects', { prefetchData: false, permissions });
   }, 180);
 
   // Tier 2: Primary sidebar capabilities
   window.setTimeout(() => {
     scheduleIdle(() => {
-      preloadModule('goalagent', { prefetchData: true });
-      preloadModule('docstudio', { prefetchData: false });
-      preloadModule('knowledge', { prefetchData: false });
-      preloadModule('analytics', { prefetchData: false });
-      preloadModule('admincenter', { prefetchData: false });
+      preloadModule('goalagent', { prefetchData: true, permissions });
+      preloadModule('docstudio', { prefetchData: false, permissions });
+      preloadModule('knowledge', { prefetchData: false, permissions });
+      preloadModule('analytics', { prefetchData: false, permissions });
+      preloadModule('admincenter', { prefetchData: false, permissions });
     }, 600);
   }, 650);
 }

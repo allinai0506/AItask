@@ -657,6 +657,7 @@ const INITIAL_DIRECTORY_SSO_STATE: DirectorySsoPanelState = {
 // Monotonic session epoch invalidates in-flight async responses after 401/logout/re-login.
 let sessionEpoch = 0;
 let inFlightBootstrap: { epoch: number; token: string | null; promise: Promise<void> } | null = null;
+let trailingBootstrap: { epoch: number; token: string | null; promise: Promise<void> } | null = null;
 
 function readInitialWorkspaceMode(): WorkspaceMode {
   try {
@@ -1041,20 +1042,14 @@ export const useAppStore = create<AppState>()((set, get) => {
     refreshBootstrap: async () => {
       const epochAtStart = sessionEpoch;
       const tokenAtStart = getMemoryAuthToken();
-      if (
-        inFlightBootstrap &&
-        inFlightBootstrap.epoch === epochAtStart &&
-        inFlightBootstrap.token === tokenAtStart
-      ) {
-        return inFlightBootstrap.promise;
-      }
 
-      const run = (async () => {
-        const data = await apiRequest<BootstrapPayload>('/bootstrap');
-        if (epochAtStart !== sessionEpoch || !getMemoryAuthToken() || getMemoryAuthToken() !== tokenAtStart) {
-          return;
-        }
-        set((state) => {
+      const executeFetch = (): Promise<void> => {
+        const run = (async () => {
+          const data = await apiRequest<BootstrapPayload>('/bootstrap');
+          if (epochAtStart !== sessionEpoch || !getMemoryAuthToken() || getMemoryAuthToken() !== tokenAtStart) {
+            return;
+          }
+          set((state) => {
         const liveWorkCount = data.workItems.filter((w) => w.dataOrigin !== 'seed_demo').length;
         const allowPreview = Boolean(state.authStatus?.allowTestAccounts);
         const autoIncludeDemo = !state.dashboardDemoToggledByUser
@@ -1117,16 +1112,53 @@ export const useAppStore = create<AppState>()((set, get) => {
             state.selectedRiskId && data.riskAlerts.some((r) => r.id === state.selectedRiskId)
               ? state.selectedRiskId
               : data.riskAlerts[0]?.id || null,
-        };
+          };
+          });
+        })().finally(() => {
+          if (inFlightBootstrap?.promise === run) {
+            inFlightBootstrap = null;
+          }
         });
-      })().finally(() => {
-        if (inFlightBootstrap?.promise === run) {
-          inFlightBootstrap = null;
-        }
-      });
 
-      inFlightBootstrap = { epoch: epochAtStart, token: tokenAtStart, promise: run };
-      return run;
+        inFlightBootstrap = { epoch: epochAtStart, token: tokenAtStart, promise: run };
+        return run;
+      };
+
+      // Single-flight + trailing refresh (fixes I3 Happens-Before):
+      // If a fetch B1 is already in flight, callers arriving after a new mutation M2 MUST NOT
+      // settle on B1's pre-M2 snapshot. Coalesce all trailing callers onto one fresh fetch B2
+      // that starts strictly AFTER B1 completes.
+      if (
+        inFlightBootstrap &&
+        inFlightBootstrap.epoch === epochAtStart &&
+        inFlightBootstrap.token === tokenAtStart
+      ) {
+        if (
+          trailingBootstrap &&
+          trailingBootstrap.epoch === epochAtStart &&
+          trailingBootstrap.token === tokenAtStart
+        ) {
+          return trailingBootstrap.promise;
+        }
+        const leader = inFlightBootstrap.promise;
+        const trailingPromise = leader
+          .catch(() => {
+            // Still run trailing refresh even if leader failed
+          })
+          .then(() => {
+            if (trailingBootstrap?.promise === trailingPromise) {
+              trailingBootstrap = null;
+            }
+            if (epochAtStart !== sessionEpoch || !getMemoryAuthToken() || getMemoryAuthToken() !== tokenAtStart) {
+              return;
+            }
+            return executeFetch();
+          });
+        trailingBootstrap = { epoch: epochAtStart, token: tokenAtStart, promise: trailingPromise };
+        return trailingPromise;
+      }
+
+      return executeFetch();
     },
 
   setViewportMode: (mode) => set({ viewportMode: mode }),

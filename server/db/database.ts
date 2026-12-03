@@ -2091,6 +2091,14 @@ export class HAFlowDatabase {
   }
 
   public verifyAuditLogIntegrity(options?: { forceRecompute?: boolean }): AuditIntegrityStatus {
+    const dataVersionRow = this.db.prepare('PRAGMA data_version').get() as { data_version?: number } | undefined;
+    const schemaVersionRow = this.db.prepare('PRAGMA schema_version').get() as { schema_version?: number } | undefined;
+    const triggerRows = this.db
+      .prepare(`SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'audit_logs' ORDER BY name`)
+      .all() as { name: string; sql: string | null }[];
+    const triggers = triggerRows.map((r) => String(r.name));
+    const triggerSig = triggerRows.map((r) => `${r.name}:${r.sql || ''}`).join('|');
+
     const statRow = this.db
       .prepare(
         `SELECT COUNT(*) AS cnt, COALESCE(MAX(rowid), 0) AS maxRowId FROM audit_logs`
@@ -2099,7 +2107,7 @@ export class HAFlowDatabase {
     const tailRow = this.db
       .prepare('SELECT id, entry_hash FROM audit_logs ORDER BY rowid DESC LIMIT 1')
       .get() as { id?: string; entry_hash?: string | null } | undefined;
-    const cacheKey = `${statRow.cnt}:${statRow.maxRowId}:${tailRow?.id || ''}:${tailRow?.entry_hash || ''}:${
+    const cacheKey = `${dataVersionRow?.data_version ?? 0}:${schemaVersionRow?.schema_version ?? 0}:${statRow.cnt}:${statRow.maxRowId}:${tailRow?.id || ''}:${tailRow?.entry_hash || ''}:${triggerSig}:${
       isProductionRuntime() ? 'prod' : 'dev'
     }`;
 
@@ -2111,10 +2119,6 @@ export class HAFlowDatabase {
       };
     }
 
-    const triggerRows = this.db
-      .prepare(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'audit_logs' ORDER BY name`)
-      .all() as { name: string }[];
-    const triggers = triggerRows.map((r) => String(r.name));
     const hasNoUpdate = triggers.includes('trg_audit_logs_prevent_update');
     const hasNoDelete = triggers.includes('trg_audit_logs_prevent_delete');
 

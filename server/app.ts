@@ -66,6 +66,36 @@ import {
 import { TaskSchedulingSkill } from './skills/taskSchedulingSkill';
 import { runScopedHybridSearch, SearchEntityFilter, SearchMode } from './search/hybridSearch';
 
+/**
+ * RFC 9110 §12.5.3 compliant Accept-Encoding parser for gzip negotiation (fixes I6b).
+ * Explicit `gzip;q=0` / `x-gzip;q=0` is strictly respected as refusal.
+ */
+export function acceptsGzipEncoding(header: string | undefined): boolean {
+  if (!header) return false;
+  let explicitGzipQ: number | null = null;
+  let wildcardQ: number | null = null;
+  for (const rawPart of header.split(',')) {
+    const part = rawPart.trim().toLowerCase();
+    if (!part) continue;
+    const [encodingRaw, ...params] = part.split(';').map((s) => s.trim());
+    let q = 1;
+    for (const p of params) {
+      const m = /^q\s*=\s*([0-9.]+)$/.exec(p);
+      if (m) {
+        const parsed = Number(m[1]);
+        if (Number.isFinite(parsed)) q = parsed;
+      }
+    }
+    if (encodingRaw === 'gzip' || encodingRaw === 'x-gzip') {
+      explicitGzipQ = explicitGzipQ === null ? q : Math.max(explicitGzipQ, q);
+    } else if (encodingRaw === '*') {
+      wildcardQ = wildcardQ === null ? q : Math.max(wildcardQ, q);
+    }
+  }
+  if (explicitGzipQ !== null) return explicitGzipQ > 0;
+  return wildcardQ !== null && wildcardQ > 0;
+}
+
 export function createHAFlowApp(options?: {
   dbPath?: string;
   llmClient?: EnterpriseLLMClient;
@@ -139,38 +169,42 @@ export function createHAFlowApp(options?: {
   // Preserve structured JSON error payloads across reverse proxies that intercept 403/502/503/504
   // with HTML fallback pages (opted-in by the browser SPA client via X-HAFlow-Proxy-Safe-Errors: 1;
   // direct API callers and automated tests receive raw HTTP 403/502/503/504 statuses unchanged),
-  // and gzip-compress JSON payloads >= 1KB for clients accepting gzip (cuts /api/bootstrap by ~85%).
+  // and gzip-compress JSON payloads >= 1024 UTF-8 bytes when negotiated per RFC 9110 (fixes I6a/I6b).
   api.use((req, res, next) => {
     const proxySafe = req.header('x-haflow-proxy-safe-errors') === '1';
-    const acceptEncoding = String(req.headers['accept-encoding'] || '').toLowerCase();
-    const acceptsGzip = /\bgzip\b/.test(acceptEncoding);
-    if (proxySafe || acceptsGzip) {
-      const originalJson = res.json.bind(res);
-      res.json = ((body: unknown) => {
-        if (
-          proxySafe &&
-          (res.statusCode === 403 ||
-            res.statusCode === 502 ||
-            res.statusCode === 503 ||
-            res.statusCode === 504)
-        ) {
-          res.setHeader('X-HAFlow-Original-Status', String(res.statusCode));
-          res.status(422);
-        }
-        if (acceptsGzip && !res.headersSent) {
-          const jsonStr = JSON.stringify(body);
-          if (jsonStr && jsonStr.length >= 1024) {
-            const compressed = zlib.gzipSync(Buffer.from(jsonStr, 'utf8'), { level: 4 });
-            res.setHeader('Content-Type', 'application/json; charset=utf-8');
-            res.setHeader('Content-Encoding', 'gzip');
-            res.setHeader('Vary', 'Accept-Encoding');
-            res.setHeader('Content-Length', String(compressed.length));
-            return res.end(compressed);
+    const isBodylessMethod = req.method === 'HEAD';
+    const acceptsGzip = !isBodylessMethod && acceptsGzipEncoding(req.header('accept-encoding'));
+    const originalJson = res.json.bind(res);
+    res.json = ((body: unknown) => {
+      if (
+        proxySafe &&
+        (res.statusCode === 403 ||
+          res.statusCode === 502 ||
+          res.statusCode === 503 ||
+          res.statusCode === 504)
+      ) {
+        res.setHeader('X-HAFlow-Original-Status', String(res.statusCode));
+        res.status(422);
+      }
+      const isNoBodyStatus = res.statusCode < 200 || res.statusCode === 204 || res.statusCode === 304;
+      if (!isBodylessMethod && !isNoBodyStatus && !res.headersSent) {
+        const jsonStr = JSON.stringify(body);
+        if (jsonStr) {
+          const rawBuf = Buffer.from(jsonStr, 'utf8');
+          if (rawBuf.length >= 1024) {
+            res.vary('Accept-Encoding');
+            if (acceptsGzip) {
+              const compressed = zlib.gzipSync(rawBuf, { level: 4 });
+              res.setHeader('Content-Type', 'application/json; charset=utf-8');
+              res.setHeader('Content-Encoding', 'gzip');
+              res.setHeader('Content-Length', String(compressed.length));
+              return res.end(compressed);
+            }
           }
         }
-        return originalJson(body);
-      }) as typeof res.json;
-    }
+      }
+      return originalJson(body);
+    }) as typeof res.json;
     next();
   });
 

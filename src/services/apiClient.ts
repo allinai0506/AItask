@@ -4,22 +4,42 @@ let onUnauthorizedHandler: ((message: string) => void) | null = null;
 const unauthorizedListeners = new Set<(message: string) => void>();
 
 // Short-TTL in-memory response cache + in-flight request deduplication
-// Automatically cleared on any mutating request (POST/PUT/PATCH/DELETE) or auth token switch.
+// Protected by a monotonic cacheGeneration counter to eliminate Read-Write-Read cache poisoning (I2a)
+// and structuredClone isolation to eliminate shared-reference mutation (I2b).
 interface CacheEntry {
   data: unknown;
   expiresAt: number;
 }
 const responseCache = new Map<string, CacheEntry>();
 const inFlightRequests = new Map<string, Promise<unknown>>();
+let cacheGeneration = 0;
+
 const DEFAULT_GET_CACHE_TTL_MS = 15_000;
 const READONLY_PREREVIEW_TTL_MS = 10_000;
 
+function clonePayload<T>(value: T): T {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (typeof structuredClone === 'function') {
+    return structuredClone(value);
+  }
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+export function getApiCacheGeneration(): number {
+  return cacheGeneration;
+}
+
 export function invalidateApiCache() {
+  cacheGeneration += 1;
   responseCache.clear();
+  inFlightRequests.clear();
 }
 
 export function setMemoryAuthToken(token: string | null) {
   if (memoryAuthToken !== token) {
+    cacheGeneration += 1;
     responseCache.clear();
     inFlightRequests.clear();
   }
@@ -109,6 +129,7 @@ export async function apiRequest<T>(
   const method = options?.method || 'GET';
   const requestToken = memoryAuthToken;
   const readOnlyPreReview = isReadOnlyPreReviewPost(path, method, options?.body);
+  const isMutating = method !== 'GET' && !readOnlyPreReview;
   const canCache =
     !options?.skipCache &&
     !options?.headers?.Authorization &&
@@ -119,16 +140,18 @@ export async function apiRequest<T>(
   if (cacheKey) {
     const cached = responseCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
-      return cached.data as T;
+      return clonePayload(cached.data) as T;
     }
     const existing = inFlightRequests.get(cacheKey);
     if (existing) {
-      return existing as Promise<T>;
+      return existing.then((res) => clonePayload(res) as T);
     }
-  } else if (method !== 'GET') {
-    // Any state-changing mutation immediately invalidates read cache so subsequent reads are 100% fresh
-    responseCache.clear();
+  } else if (isMutating) {
+    // Advance generation and drop cached & in-flight pre-mutation reads immediately (fixes I2a)
+    invalidateApiCache();
   }
+
+  const genAtStart = cacheGeneration;
 
   const executeFetch = async (): Promise<T> => {
     const headers: Record<string, string> = {
@@ -190,8 +213,7 @@ export async function apiRequest<T>(
         const isStaleSessionRequest = memoryAuthToken !== null && memoryAuthToken !== requestToken;
         if (!isStaleSessionRequest) {
           memoryAuthToken = null;
-          responseCache.clear();
-          inFlightRequests.clear();
+          invalidateApiCache();
           notifyUnauthorized(errMsg);
         }
       }
@@ -208,17 +230,17 @@ export async function apiRequest<T>(
       );
     }
 
-    if (cacheKey && memoryAuthToken === requestToken) {
+    if (cacheKey && memoryAuthToken === requestToken && genAtStart === cacheGeneration) {
       responseCache.set(cacheKey, {
-        data: parsed,
+        data: clonePayload(parsed),
         expiresAt: Date.now() + cacheTtlMs,
       });
-    } else if (method !== 'GET' && !readOnlyPreReview) {
-      // Clear again after mutation settles in case concurrent reads populated cache during the write
-      responseCache.clear();
+    } else if (isMutating) {
+      // Advance generation again after mutation commits so any concurrent read started mid-write cannot populate cache
+      invalidateApiCache();
     }
 
-    return parsed as unknown as T;
+    return clonePayload(parsed) as unknown as T;
   };
 
   if (cacheKey) {
@@ -228,7 +250,7 @@ export async function apiRequest<T>(
       }
     });
     inFlightRequests.set(cacheKey, promise);
-    return promise;
+    return promise.then((res) => clonePayload(res) as T);
   }
 
   return executeFetch();

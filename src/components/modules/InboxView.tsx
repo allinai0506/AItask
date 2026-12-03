@@ -27,6 +27,7 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { ApiRequestError, apiRequest } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
+import { useIsModuleActive } from '../../utils/moduleVisibility';
 import {
   AssigneeRecommendationResult,
   Priority,
@@ -231,13 +232,21 @@ export function InboxView() {
     { time: string; speaker: string; role: string; text: string; pct: number }[]
   >([]);
 
+  const isModuleActive = useIsModuleActive();
+
   useEffect(() => {
-    if (!audioPlaying || audioPreviewUrl) return;
+    if (!isModuleActive && audioPlaying) {
+      setAudioPlaying(false);
+    }
+  }, [isModuleActive, audioPlaying]);
+
+  useEffect(() => {
+    if (!isModuleActive || !audioPlaying || audioPreviewUrl) return;
     const timer = setInterval(() => {
       setAudioProgressPct((prev) => (prev >= 100 ? 0 : prev + 4));
     }, 500);
     return () => clearInterval(timer);
-  }, [audioPlaying, audioPreviewUrl]);
+  }, [isModuleActive, audioPlaying, audioPreviewUrl]);
 
   useEffect(() => {
     return () => {

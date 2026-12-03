@@ -28,6 +28,7 @@ import {
   WorkflowNode,
   WorkflowNodeType,
 } from '../../types/domain';
+import { useIsModuleActive } from '../../utils/moduleVisibility';
 
 export interface ConnectorOption {
   id: string;
@@ -250,15 +251,23 @@ export function WorkflowCanvas({
     curY: number;
   } | null>(null);
 
-  // Exit fullscreen on Escape
+  const isModuleActive = useIsModuleActive();
+
+  // Exit fullscreen if module becomes hidden while kept alive, and only bind Escape when visible (I4c)
   useEffect(() => {
-    if (!isFullscreen) return;
+    if (!isModuleActive && isFullscreen) {
+      setIsFullscreen(false);
+    }
+  }, [isModuleActive, isFullscreen]);
+
+  useEffect(() => {
+    if (!isFullscreen || !isModuleActive) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (!e.isComposing && e.key === 'Escape') setIsFullscreen(false);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isFullscreen]);
+  }, [isFullscreen, isModuleActive]);
 
   // Sync selectedNodeId if workflow switches
   useEffect(() => {

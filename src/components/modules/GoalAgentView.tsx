@@ -17,6 +17,7 @@ import {
 import { FormEvent, useCallback, useEffect, useState } from 'react';
 import { ApiRequestError, apiRequest } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
+import { useRefreshOnModuleReactivated } from '../../utils/moduleVisibility';
 import {
   EnterpriseSkillInfo,
   GoalAgentFocusArea,
@@ -114,8 +115,8 @@ export function GoalAgentView() {
     setNotice({ type: 'error', text: msg });
   };
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
+  const loadAll = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!opts?.silent) setLoading(true);
     try {
       const [skillResp, missionResp] = await Promise.all([
         apiRequest<{
@@ -130,15 +131,19 @@ export function GoalAgentView() {
       setMissions(list);
       setSelectedMissionId((prev) => (prev && list.some((m) => m.id === prev) ? prev : list[0]?.id || null));
     } catch (err) {
-      showError(err);
+      if (!opts?.silent) showError(err);
     } finally {
-      setLoading(false);
+      if (!opts?.silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useRefreshOnModuleReactivated(() => {
+    void loadAll({ silent: true });
+  });
 
   const activeMission = missions.find((m) => m.id === selectedMissionId) || null;
 

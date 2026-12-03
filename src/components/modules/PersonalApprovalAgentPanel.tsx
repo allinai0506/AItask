@@ -18,6 +18,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { ApiRequestError, apiRequest } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
+import { useRefreshOnModuleReactivated } from '../../utils/moduleVisibility';
 import {
   ApprovalTargetKind,
   PersonalApprovalBatchDecideResult,
@@ -433,11 +434,12 @@ export function PersonalApprovalAgentPanel({
   onInspectTarget: (targetKey: string, targetKind: ApprovalTargetKind, targetId: string) => void;
   onPreReviewUpdated?: (data: PersonalApprovalPreReviewResponse) => void;
 }) {
-  const { llmStatus, showToast, refreshBootstrap } = useAppStore(
+  const { llmStatus, showToast, refreshBootstrap, pendingSignature } = useAppStore(
     useShallow((s) => ({
       llmStatus: s.llmStatus,
       showToast: s.showToast,
       refreshBootstrap: s.refreshBootstrap,
+      pendingSignature: `${s.workItems.filter((w) => w.status === '待验收').length}:${s.executions.length}:${s.workflowRuns.length}`,
     }))
   );
 
@@ -524,6 +526,10 @@ export function PersonalApprovalAgentPanel({
   useEffect(() => {
     void runPreReview({ useAi: false, silent: true });
   }, [runPreReview]);
+
+  useRefreshOnModuleReactivated(() => {
+    void runPreReview({ useAi: false, silent: true });
+  }, pendingSignature);
 
   const items = Array.isArray(data?.items) ? data.items : [];
   const rules = Array.isArray(data?.rules) ? data.rules : [];
