@@ -20,22 +20,40 @@
 
 样式真源位于 `src/index.css`（Tailwind CSS v4 `@theme`），禁止随意在组件内发明零散色值或独立 CSS 文件。
 
-### 2.1 色彩体系
+### 2.1 色彩体系：卡门线（Kármán Line · `--altitude-100km`）
+
+全站桌面端与管理端统一采用「卡门线」大气层深蓝色彩体系，彻底消除生硬的纯黑/重灰按钮（`bg-slate-900` / `bg-slate-800`），以清晰的深蓝纵深与冷雾中性面构建克制、沉稳的 2026 企业指挥台视觉秩序（工业 PDA 现场暗黑模式除外）。
+
+#### A. 品牌主梯度与核心色标（Kármán Line 四段主色）
+| 梯度节点 | Token / Tailwind 映射 | 色值（HEX / RGB） | 使用规范 |
+| :--- | :--- | :--- | :--- |
+| `0%` 品牌主蓝 | `--color-karman-0` / `--color-accent` / `bg-blue-600` | `#21569E` (`33, 86, 158`) | 主 CTA、选中态按钮、焦点筛选激活态、核心强调图标 |
+| `33%` 悬停/交互蓝 | `--color-karman-33` / `--color-accent-hover` / `bg-blue-700` | `#174A8D` (`23, 74, 141`) | 主按钮悬停态、链接强调、二级高亮控制 |
+| `67%` 深交互蓝 | `--color-karman-67` / `bg-blue-800` | `#123E82` (`18, 62, 130`) | 按下态（Active）、进度条渐变尾色、强对比文字链接 |
+| `100%` 深空墨蓝 | `--color-karman-100` / `bg-blue-900` | `#0D306F` (`13, 48, 111`) | 品牌字标、页面主标题、用户头像深蓝渐变终点、桌面 Toast 底色 |
+| 极光翡翠绿 | `--color-aurora` | `#0D9478` (`13, 148, 120`) | 100% 完工进度条、健康放行与系统就绪点缀 |
+
+> **全局蓝色标重映射**：`src/index.css` 已在 `@theme` 中将 Tailwind `blue-50` 至 `blue-950` 全量重映射为卡门线同源色阶（`#EEF4FB` → `#DCE8F6` → `#B8D0EC` → `#87B0DF` → `#5589CB` → `#336BB3` → `#21569E` → `#174A8D` → `#123E82` → `#0D306F` → `#08204D`），业务组件直接使用标准 `blue-*` 类即可自动保持全站一致。
+
+#### B. 大气中性画布与蓝调墨色层级
 | 语义角色 | Token / Tailwind 推荐 | 色值 | 使用规范 |
 | :--- | :--- | :--- | :--- |
-| 页面画布 | `--color-canvas` / `bg-[#F7F8FA]` | `#F7F8FA` | 主工作区背景 |
-| 卡片 / 面板表面 | `--color-surface` / `bg-white` | `#FFFFFF` | 内容容器、抽屉、弹窗底色 |
-| 次级底色 | `--color-surface-subtle` / `bg-slate-50` | `#F1F5F9` | 表头、工具条、分组底带 |
-| 主文字 | `--color-ink` / `text-slate-900` | `#0F172A` | 标题、核心正文、关键指标 |
-| 次级文字 | `--color-ink-muted` / `text-slate-600` | `#475569` | 说明文案、元信息（满足 WCAG AA 4.5:1） |
-| 弱辅助文字 | `--color-ink-subtle` / `text-slate-500` | `#64748B` | 时间戳、占位说明 |
-| 品牌主强调色 | `--color-accent` / `bg-blue-700` | `#1D4ED8` | 主 CTA、当前选中态、关键链接（悬停 `#1E40AF`） |
-| 细分隔线 | `--color-border-hairline` / `border-slate-200` | `#E2E8F0` | 1px 区块分隔与列表 `divide-y` |
+| 页面画布 | `--color-canvas` / `bg-canvas` | `#F4F7FB` | 主工作区极浅冷雾蓝背景 |
+| 卡片 / 面板表面 | `--color-surface` / `bg-white` | `#FFFFFF` | 内容容器、抽屉、弹窗底色、分段标签激活滑块 |
+| 次级底槽 / 轨道 | `--color-surface-subtle` / `bg-[#E8EFF8]` | `#E8EFF8` | 分段标签凹槽底色、进度条底轨、次级分组底带 |
+| 主文字（深蓝墨色） | `--color-ink` / `text-ink` | `#0F2544` | 核心正文、数据指标、高优先级标题 |
+| 次级文字 | `--color-ink-muted` | `#465B78` | 说明文案、元信息（满足 WCAG AA 4.5:1） |
+| 弱辅助文字 | `--color-ink-subtle` | `#697D9B` | 时间戳、占位说明、辅助提示 |
+| 蓝调细分隔线 | `--color-border-hairline` | `#DCE5F2` | 1px 区块边界、分段标签槽位边框（`#D4E1F2`）与列表分隔 |
+| 滚动条滑块 | `--scrollbar-thumb` / `--scrollbar-thumb-hover` | `#8EA3C0` / `#5D779B` | 与冷雾画布协调的低噪滚动条 |
 
-**语义状态色（仅用于真实状态，禁止作纯装饰）**：
+#### C. 语义状态色与禁用红线
 - **紧急 / 阻塞 / 错误**：`text-red-700`、`bg-red-50`、`border-red-200`（如 P0、逾期、日期冲突、认证失败）
-- **警告 / 待确认 / 缺项**：`text-amber-700`、`bg-amber-50`、`border-amber-200`（如 P1、七要素缺失、外部凭据待配置）
-- **通过 / 完成 / 正常**：`text-emerald-700`、`bg-emerald-50`、`border-emerald-200`（如七要素齐全、已完成、已转化）
+- **警告 / 待确认 / 缺项**：`text-amber-700`、`bg-amber-50`、`border-amber-200`（如 P1、七要素缺失、外部凭据待配置、成员异常负荷）
+- **通过 / 完成 / 正常**：`#0D9478`（进度完成）、`text-emerald-700`、`bg-emerald-50`、`border-emerald-200`（如七要素齐全、已通过、已转化）
+- **品牌渐变规范**：仅允许在头像徽章（`from-[#21569E] via-[#174A8D] to-[#0D306F]`）、正常进度条（`from-[#21569E] to-[#123E82]` 或 `to-[#0D306F]`）与吸底保存条（`from-[#174A8D] to-[#0D306F]`）三类克制场景使用，禁止大面积营销式渐变。
+- **禁用生硬纯黑**：桌面管理端禁止使用 `bg-slate-900` / `bg-slate-800` / `bg-black` 作为按钮、筛选激活态或常规进度条底色（工业 PDA 暗色高对比模式除外）。
+
 
 ### 2.2 字体与排版纪律
 - **双字体栈**：`"Plus Jakarta Sans", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`（定义于 `src/index.css` 与 `index.html` `preconnect`）。
