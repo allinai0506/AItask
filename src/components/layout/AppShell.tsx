@@ -349,11 +349,37 @@ export function AppShell({ children }: { children: ReactNode }) {
       if (!e.isComposing && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setSearchOpen((prev) => !prev);
+        return;
+      }
+      if (
+        !e.isComposing &&
+        e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        workspaceMode === 'executive' &&
+        WORKBENCH_MODULES.includes(activeModule)
+      ) {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        const tabMap: Record<string, NavModule> = {
+          '1': 'dashboard',
+          '2': 'approvalagent',
+          '3': 'inbox',
+          '4': 'workitems',
+        };
+        const target = tabMap[e.key];
+        if (target) {
+          e.preventDefault();
+          navigate(target, {
+            workItemId: target === 'workitems' ? null : undefined,
+            projectId: undefined,
+          });
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [workspaceMode, activeModule, navigate]);
 
   const pendingInboxCount = signals.filter(
     (s) => s.status === '待 AI 处理' || s.status === '待人工确认'
@@ -372,9 +398,17 @@ export function AppShell({ children }: { children: ReactNode }) {
     return () => clearTimeout(timer);
   }, [toastMessage, toastPaused, clearToast]);
 
+  const todayIso = new Date().toISOString().slice(0, 10);
   const activeWorkItemsCount = workItems.filter(
     (w) => w.status !== '已完成' && w.status !== '已取消'
   ).length;
+  const riskyWorkItemsCount = workItems.filter(
+    (w) =>
+      w.status !== '已完成' &&
+      w.status !== '已取消' &&
+      (w.status === '阻塞' || (Boolean(w.dueDate) && w.dueDate < todayIso))
+  ).length;
+  const focusUrgentCount = notifSummary.pendingApprovalCount + riskyWorkItemsCount;
   const workbenchTotalPending = notifSummary.pendingApprovalCount + pendingInboxCount;
 
   const getCounter = (id: NavModule): number | null => {
@@ -935,16 +969,18 @@ export function AppShell({ children }: { children: ReactNode }) {
         </button>
       </div>
 
-      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
+      <nav className="flex-1 overflow-y-auto px-3 pt-4 pb-4 lg:pt-6 space-y-5">
         {workspaceMode === 'executive' ? (
           <div className="flex flex-col h-full justify-between">
             <div className="space-y-6">
-              {EXECUTIVE_NAV_GROUPS.map((group) => (
+              {EXECUTIVE_NAV_GROUPS.map((group, groupIndex) => (
                 <div key={group.label}>
-                  <div className="px-3 mb-1.5 text-[13px] font-medium text-slate-400">
-                    {group.label}
-                  </div>
-                  <div className="space-y-0.5">
+                  {groupIndex > 0 && (
+                    <div className="px-3 mb-1.5 text-[13px] font-medium text-slate-400">
+                      {group.label}
+                    </div>
+                  )}
+                  <div className="space-y-1">
                     {group.items.map((item) => {
                       const Icon = item.icon;
                       const active = item.matches
@@ -962,7 +998,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                             });
                             setMobileNavOpen(false);
                           }}
-                          className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-left transition-colors whitespace-nowrap ${
+                          className={`w-full h-[42px] flex items-center justify-between gap-2 px-3 rounded-xl text-left transition-colors whitespace-nowrap ${
                             active
                               ? 'bg-blue-50 text-blue-700 font-semibold'
                               : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 font-medium'
@@ -1416,39 +1452,60 @@ export function AppShell({ children }: { children: ReactNode }) {
         </header>
 
         <main className={`flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto ${viewportMode === 'mobile' ? 'pb-24' : ''}`}>
-          {/* Unified Executive Workbench Switcher: 工作台 = 今日焦点 + 审批处理 + 会议与消息 + 项目与任务 */}
+          {/* Unified Executive Workbench Switcher: 2026 Tactile Segmented Dock + Signal-First Counters + Alt+1~4 */}
           {workspaceMode === 'executive' && WORKBENCH_MODULES.includes(activeModule) && (
-            <div className="mb-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-              <nav aria-label="工作台视图切换" className="flex items-center gap-1 -mb-px overflow-x-auto">
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+              <nav
+                role="tablist"
+                aria-label="工作台视图切换"
+                className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-200/70 border border-slate-200/80 overflow-x-auto max-w-full"
+              >
                 {(
                   [
                     {
                       id: 'dashboard' as NavModule,
                       label: '今日焦点',
+                      shortcut: 'Alt+1',
                       icon: LayoutDashboard,
                       active: activeModule === 'dashboard',
-                      count: null,
+                      signalText: focusUrgentCount > 0 ? String(focusUrgentCount) : null,
+                      signalTone: 'text-slate-500',
                     },
                     {
                       id: 'approvalagent' as NavModule,
                       label: '审批处理',
+                      shortcut: 'Alt+2',
                       icon: Bot,
                       active: activeModule === 'approvalagent',
-                      count: notifSummary.pendingApprovalCount > 0 ? notifSummary.pendingApprovalCount : null,
+                      signalText:
+                        notifSummary.pendingApprovalCount > 0
+                          ? String(notifSummary.pendingApprovalCount)
+                          : null,
+                      signalTone: 'text-blue-700 font-semibold',
                     },
                     {
                       id: 'inbox' as NavModule,
                       label: '会议与消息',
+                      shortcut: 'Alt+3',
                       icon: Inbox,
                       active: activeModule === 'inbox',
-                      count: pendingInboxCount > 0 ? pendingInboxCount : null,
+                      signalText: pendingInboxCount > 0 ? String(pendingInboxCount) : null,
+                      signalTone: 'text-amber-700 font-semibold',
                     },
                     {
                       id: 'workitems' as NavModule,
                       label: '项目与任务',
+                      shortcut: 'Alt+4',
                       icon: CheckSquare,
                       active: activeModule === 'workitems' || activeModule === 'projects',
-                      count: activeWorkItemsCount > 0 ? activeWorkItemsCount : null,
+                      signalText:
+                        riskyWorkItemsCount > 0
+                          ? `${riskyWorkItemsCount} 异常`
+                          : activeWorkItemsCount > 0
+                            ? String(activeWorkItemsCount)
+                            : null,
+                      signalTone:
+                        riskyWorkItemsCount > 0 ? 'text-red-700 font-semibold' : 'text-slate-500',
                     },
                   ] as const
                 ).map((tab) => {
@@ -1457,27 +1514,30 @@ export function AppShell({ children }: { children: ReactNode }) {
                     <button
                       key={tab.id}
                       type="button"
+                      role="tab"
+                      aria-selected={tab.active}
+                      title={`${tab.label}（快捷键 ${tab.shortcut}）`}
                       onClick={() =>
                         navigate(tab.id, {
                           workItemId: tab.id === 'workitems' ? null : undefined,
                           projectId: undefined,
                         })
                       }
-                      className={`inline-flex items-center gap-2 px-3.5 py-2.5 text-sm border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                      className={`group h-8 inline-flex items-center gap-2 px-3.5 text-sm rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                         tab.active
-                          ? 'border-blue-700 text-blue-700 font-semibold'
-                          : 'border-transparent text-slate-600 hover:text-slate-900 hover:border-slate-300 font-medium'
+                          ? 'bg-white text-slate-950 font-semibold shadow-[0_1px_2px_rgba(15,23,42,0.08)] ring-1 ring-slate-900/5'
+                          : 'text-slate-600 hover:text-slate-900 hover:bg-white/60 font-medium'
                       }`}
                     >
-                      <Icon className="w-4 h-4 shrink-0" />
+                      <Icon
+                        className={`w-4 h-4 shrink-0 ${
+                          tab.active ? 'text-blue-700' : 'text-slate-400 group-hover:text-slate-600'
+                        }`}
+                      />
                       <span>{tab.label}</span>
-                      {tab.count !== null && (
-                        <span
-                          className={`text-[13px] tabular-nums ${
-                            tab.active ? 'text-blue-700 font-semibold' : 'text-slate-500'
-                          }`}
-                        >
-                          {tab.count}
+                      {tab.signalText !== null && (
+                        <span className={`text-[13px] tabular-nums ${tab.signalTone}`}>
+                          {tab.signalText}
                         </span>
                       )}
                     </button>
@@ -1485,31 +1545,43 @@ export function AppShell({ children }: { children: ReactNode }) {
                 })}
               </nav>
 
-              {(activeModule === 'workitems' || activeModule === 'projects') && (
-                <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-md text-[13px] mb-2">
+              {activeModule === 'workitems' || activeModule === 'projects' ? (
+                <div
+                  role="tablist"
+                  aria-label="项目与任务视角切换"
+                  className="inline-flex items-center gap-0.5 p-1 rounded-xl bg-slate-200/70 border border-slate-200/80 text-[13px]"
+                >
                   <button
                     type="button"
+                    role="tab"
+                    aria-selected={activeModule === 'workitems'}
                     onClick={() => navigate('workitems', { workItemId: null })}
-                    className={`px-3 py-1 rounded font-medium transition-colors whitespace-nowrap ${
+                    className={`h-8 inline-flex items-center px-3 rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                       activeModule === 'workitems'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white text-slate-950 font-semibold shadow-[0_1px_2px_rgba(15,23,42,0.08)] ring-1 ring-slate-900/5'
+                        : 'text-slate-600 hover:text-slate-900 font-medium'
                     }`}
                   >
                     任务台账
                   </button>
                   <button
                     type="button"
+                    role="tab"
+                    aria-selected={activeModule === 'projects'}
                     onClick={() => navigate('projects', { projectId: null })}
-                    className={`px-3 py-1 rounded font-medium transition-colors whitespace-nowrap ${
+                    className={`h-8 inline-flex items-center px-3 rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                       activeModule === 'projects'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white text-slate-950 font-semibold shadow-[0_1px_2px_rgba(15,23,42,0.08)] ring-1 ring-slate-900/5'
+                        : 'text-slate-600 hover:text-slate-900 font-medium'
                     }`}
                   >
                     项目进度
                   </button>
                 </div>
+              ) : (
+                <span className="hidden xl:inline text-[13px] text-slate-400 tabular-nums select-none">
+                  快捷键 Alt + 1~4 快速切换
+                </span>
               )}
             </div>
           )}
