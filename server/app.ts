@@ -18,6 +18,7 @@ import {
 import { EnterpriseSkillRegistry } from './agents/enterpriseSkills';
 import { ExecutionRuntimeAndMasterAgent } from './agents/executionRuntime';
 import { GoalAgentEngine } from './agents/goalAgentEngine';
+import { PersonalApprovalAgentService } from './agents/personalApprovalAgent';
 import { AutomatedRiskMonitor } from './agents/riskMonitor';
 import { WorkDiscoveryEngine } from './agents/workDiscoveryEngine';
 import { AnalyticsService } from './analytics/analyticsService';
@@ -35,6 +36,7 @@ import { createDocStudioRouter } from './routes/docStudioRoutes';
 import { createGoalAgentRouter } from './routes/goalAgentRoutes';
 import { createIntegrationAndAnalyticsRouter, handleRouteError } from './routes/integrationAndAnalyticsRoutes';
 import { createKnowledgeHubRouter } from './routes/knowledgeRoutes';
+import { createPersonalApprovalRouter } from './routes/personalApprovalRoutes';
 import { createPlatformAdminRouter } from './routes/platformAdminRoutes';
 import {
   ALL_PERMISSION_ACTIONS,
@@ -108,6 +110,7 @@ export function createHAFlowApp(options?: {
   );
   enterpriseSkills.registerOntoToolExecutor(runtime.toolExecutor);
   const goalAgent = new GoalAgentEngine(db, llm, enterpriseSkills, connectorManager, platformAdmin);
+  const approvalAgent = new PersonalApprovalAgentService(db, llm, security, runtime, workflowEngine);
   const acceptanceReviewer = new DeliverableAcceptanceReviewer(db, llm, security);
   const wecomOAuth = new WeComOAuthService(db, security, { fetchImpl: options?.fetchImpl });
 
@@ -4253,6 +4256,13 @@ export function createHAFlowApp(options?: {
     })
   );
 
+  api.use(
+    createPersonalApprovalRouter({
+      security,
+      approvalAgent,
+    })
+  );
+
   app.use('/api', api);
 
   // Global Express fault-tolerance middleware: handle malformed JSON and unexpected errors without crashing process
@@ -4299,6 +4309,7 @@ export function createHAFlowApp(options?: {
     platformAdmin,
     enterpriseSkills,
     goalAgent,
+    approvalAgent,
     recoveryReport,
   };
 }

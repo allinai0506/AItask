@@ -58,6 +58,7 @@ const NAV_GROUPS: {
     items: [
       { id: 'goalagent', label: '目标自主智能体', icon: Sparkles },
       { id: 'dashboard', label: '经营管理看板', icon: LayoutDashboard },
+      { id: 'approvalagent', label: '我的审批代理', icon: Bot },
       { id: 'inbox', label: '会议与消息待办', icon: Inbox },
       { id: 'discovery', label: '智能洞察立项', icon: Compass },
     ],
@@ -106,6 +107,13 @@ const EXECUTIVE_NAV_ITEMS: {
     matches: ['dashboard'],
   },
   {
+    id: 'approvalagent',
+    label: '我的审批代理',
+    desc: '按习惯预审 · 建议通过/退回 · 批量签批',
+    icon: Bot,
+    matches: ['approvalagent'],
+  },
+  {
     id: 'inbox',
     label: '会议与消息待办',
     desc: '纪要拆解 · 跨系统汇总',
@@ -145,6 +153,7 @@ const EXECUTIVE_NAV_ITEMS: {
 const EXECUTIVE_MODULE_TITLES: Record<NavModule, string> = {
   goalagent: '目标驱动自主智能体指挥台',
   dashboard: '今日工作台',
+  approvalagent: '我的审批代理',
   inbox: '会议与消息待办中心',
   workitems: '项目与任务追踪',
   projects: '项目与任务追踪 · 项目视图',
@@ -162,6 +171,7 @@ const EXECUTIVE_MODULE_TITLES: Record<NavModule, string> = {
 const MODULE_TITLES: Record<NavModule, string> = {
   goalagent: '目标驱动自主智能体指挥台',
   dashboard: '经营管理看板',
+  approvalagent: '我的审批代理',
   inbox: '会议与消息待办中心',
   discovery: '智能洞察立项',
   projects: '企业项目管理',
@@ -366,6 +376,9 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, [toastMessage, toastPaused, clearToast]);
 
   const getCounter = (id: NavModule): number | null => {
+    if (id === 'approvalagent' && notifSummary.pendingApprovalCount > 0) {
+      return notifSummary.pendingApprovalCount;
+    }
     if (id === 'inbox' && pendingInboxCount > 0) return pendingInboxCount;
     if (id === 'discovery' && pendingDiscoveryCount > 0) return pendingDiscoveryCount;
     if (id === 'risks' && activeRiskCount > 0) return activeRiskCount;

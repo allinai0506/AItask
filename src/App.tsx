@@ -44,6 +44,11 @@ const DocStudioView = lazy(() =>
 const GoalAgentView = lazy(() =>
   import('./components/modules/GoalAgentView').then((m) => ({ default: m.GoalAgentView }))
 );
+const PersonalApprovalAgentView = lazy(() =>
+  import('./components/modules/PersonalApprovalAgentView').then((m) => ({
+    default: m.PersonalApprovalAgentView,
+  }))
+);
 const SystemAdminConsoleView = lazy(() =>
   import('./components/modules/SystemAdminConsoleView').then((m) => ({
     default: m.SystemAdminConsoleView,
@@ -132,6 +137,8 @@ export default function App() {
         return <DocStudioView />;
       case 'goalagent':
         return <GoalAgentView />;
+      case 'approvalagent':
+        return <PersonalApprovalAgentView />;
       case 'admincenter':
         return <SystemAdminConsoleView />;
       default:

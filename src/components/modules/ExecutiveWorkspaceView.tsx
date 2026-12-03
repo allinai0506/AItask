@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   ArrowRight,
   BellRing,
+  Bot,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -13,17 +14,31 @@ import {
   Inbox,
   Send,
   UserCheck,
+  Wand2,
   X,
   XCircle,
 } from 'lucide-react';
-import { ReactNode, useMemo, useState } from 'react';
+import { ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
+import { apiRequest } from '../../services/apiClient';
 import { DemoPackId, useAppStore } from '../../store/useAppStore';
-import { Priority, Signal, WorkItem } from '../../types/domain';
+import {
+  ApprovalTargetKind,
+  PersonalApprovalPreReviewItem,
+  PersonalApprovalPreReviewResponse,
+  Priority,
+  Signal,
+  WorkItem,
+} from '../../types/domain';
 import { getTodayStr, isOverdue } from '../../utils/metrics';
 import { NativeDialog } from '../shared/NativeDialog';
 import { PriorityBadge, StatusBadge } from '../shared/StatusLabels';
+import {
+  DistillApprovalRuleDialog,
+  DistillSeedItem,
+  PersonalApprovalAgentPanel,
+} from './PersonalApprovalAgentPanel';
 
-type MainViewTab = 'actions' | 'projects';
+type MainViewTab = 'actions' | 'approval_agent' | 'projects';
 type ActionCategory = 'all' | 'approval' | 'alert' | 'decision';
 
 interface ExecutiveActionItem {
@@ -130,6 +145,32 @@ export function ExecutiveWorkspaceView({
   const [noteInput, setNoteInput] = useState('');
   const [actingKey, setActingKey] = useState<string | null>(null);
   const [transferReviewerId, setTransferReviewerId] = useState<string>('');
+  const [preReviewMap, setPreReviewMap] = useState<Record<string, PersonalApprovalPreReviewItem>>({});
+  const [drawerDistillSeed, setDrawerDistillSeed] = useState<DistillSeedItem | null>(null);
+
+  const syncPreReviewMap = useCallback((resp: PersonalApprovalPreReviewResponse) => {
+    const next: Record<string, PersonalApprovalPreReviewItem> = {};
+    for (const it of resp.items) {
+      next[it.targetKey] = it;
+    }
+    setPreReviewMap(next);
+  }, []);
+
+  const refreshPreReviewSilent = useCallback(async () => {
+    try {
+      const resp = await apiRequest<PersonalApprovalPreReviewResponse>('/approval-agent/pre-review', {
+        method: 'POST',
+        body: { useAi: false, persistHits: false },
+      });
+      syncPreReviewMap(resp);
+    } catch {
+      // non-blocking
+    }
+  }, [syncPreReviewMap]);
+
+  useEffect(() => {
+    void refreshPreReviewSilent();
+  }, [refreshPreReviewSilent, workItems.length, executions.length, workflowRuns.length]);
 
   const today = serverDate || getTodayStr();
   const currentUser = useMemo(
@@ -625,6 +666,18 @@ export function ExecutiveWorkspaceView({
           )}
           <button
             type="button"
+            onClick={() => setMainTab('approval_agent')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+              mainTab === 'approval_agent'
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-50'
+            }`}
+          >
+            <Bot className="w-4 h-4 shrink-0" />
+            <span>我的审批代理</span>
+          </button>
+          <button
+            type="button"
             onClick={() => navigate('inbox')}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-[13px] font-medium transition-colors whitespace-nowrap shrink-0"
           >
@@ -818,6 +871,17 @@ export function ExecutiveWorkspaceView({
               </button>
               <button
                 type="button"
+                onClick={() => setMainTab('approval_agent')}
+                className={`px-3 py-1.5 rounded font-medium transition-colors whitespace-nowrap tabular-nums ${
+                  mainTab === 'approval_agent'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                我的审批代理 ({approvalCount})
+              </button>
+              <button
+                type="button"
                 onClick={() => setMainTab('projects')}
                 className={`px-3 py-1.5 rounded font-medium transition-colors whitespace-nowrap tabular-nums ${
                   mainTab === 'projects'
@@ -875,6 +939,10 @@ export function ExecutiveWorkspaceView({
                 ))}
               </select>
             </div>
+          ) : mainTab === 'approval_agent' ? (
+            <div className="text-[13px] text-slate-500 whitespace-nowrap">
+              按您的审批习惯自动分组预审 · 敏感与大额事项绝不越权放行
+            </div>
           ) : (
             <button
               type="button"
@@ -886,8 +954,30 @@ export function ExecutiveWorkspaceView({
           )}
         </div>
 
-        {/* Tab 1: Unified Prioritized Action Stream */}
-        {mainTab === 'actions' ? (
+        {/* Tab 1: Unified Prioritized Action Stream / Tab 2: Personal Approval Agent / Tab 3: Projects */}
+        {mainTab === 'approval_agent' ? (
+          <div className="p-5">
+            <PersonalApprovalAgentPanel
+              onPreReviewUpdated={syncPreReviewMap}
+              onInspectTarget={(targetKey: string, targetKind: ApprovalTargetKind, targetId: string) => {
+                const matched =
+                  allActionItems.find((a) => a.id === `approval:${targetKey}`) ||
+                  allActionItems.find((a) => a.id === `approval:${targetId}`);
+                if (matched) {
+                  openItemDrawer(matched);
+                } else if (targetKind === 'work_acceptance') {
+                  navigate('workitems', { workItemId: targetId });
+                } else if (targetKind === 'discovery') {
+                  navigate('discovery', { discoveryId: targetId });
+                } else if (targetKind === 'agent_step') {
+                  navigate('agents', { executionId: targetId });
+                } else {
+                  navigate('integrations');
+                }
+              }}
+            />
+          </div>
+        ) : mainTab === 'actions' ? (
           visibleActionItems.length === 0 ? (
             <div className="px-6 py-14 text-center space-y-2">
               <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" />
@@ -1202,8 +1292,63 @@ export function ExecutiveWorkspaceView({
               </div>
 
               {/* A. Approval Context */}
-              {activeItem.category === 'approval' && activeItem.approvalMeta && (
+              {activeItem.category === 'approval' && activeItem.approvalMeta && (() => {
+                const targetKey = activeItem.id.replace(/^approval:/, '');
+                const agentVerdict = preReviewMap[targetKey];
+                return (
                 <div className="space-y-4">
+                  {agentVerdict && (
+                    <div
+                      className={`rounded-md border p-3.5 text-[13px] space-y-1 ${
+                        agentVerdict.decision === 'suggest_approve'
+                          ? 'bg-emerald-50/60 border-emerald-200'
+                          : agentVerdict.decision === 'suggest_reject'
+                            ? 'bg-red-50/60 border-red-200'
+                            : 'bg-amber-50/60 border-amber-200'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-900">
+                          我的审批代理预审：
+                          <span
+                            className={
+                              agentVerdict.decision === 'suggest_approve'
+                                ? 'text-emerald-700'
+                                : agentVerdict.decision === 'suggest_reject'
+                                  ? 'text-red-700'
+                                  : 'text-amber-700'
+                            }
+                          >
+                            {agentVerdict.decision === 'suggest_approve'
+                              ? '建议通过'
+                              : agentVerdict.decision === 'suggest_reject'
+                                ? '建议退回'
+                                : '必须亲审'}
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDrawerDistillSeed({
+                              title: activeItem.title,
+                              targetKind: activeItem.approvalMeta!.kind,
+                              sourceSystem: activeItem.sourceSystem,
+                              priority: activeItem.priority,
+                              evidenceCount: activeWorkItemEvidence.length,
+                              suggestedDecision: agentVerdict.decision,
+                              suggestedNote: noteInput.trim() || agentVerdict.suggestedNote,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:underline shrink-0"
+                        >
+                          <Wand2 className="w-3.5 h-3.5" />
+                          <span>沉淀新规则</span>
+                        </button>
+                      </div>
+                      <p className="text-slate-700 leading-relaxed">{agentVerdict.reason}</p>
+                    </div>
+                  )}
+
                   <div className="space-y-1.5">
                     <div className="text-[13px] font-semibold text-slate-800">审批核验要点</div>
                     <div className="rounded-md border border-slate-200 bg-white p-3.5 text-sm text-slate-700 leading-relaxed whitespace-pre-wrap">
@@ -1243,7 +1388,8 @@ export function ExecutiveWorkspaceView({
                     </div>
                   )}
                 </div>
-              )}
+                );
+              })()}
 
               {/* B. Red-Light Supervision Context */}
               {activeItem.category === 'alert' && activeItem.workItem && (
@@ -1408,14 +1554,34 @@ export function ExecutiveWorkspaceView({
             <div className="px-6 py-3.5 border-t border-slate-200 bg-slate-50/90 shrink-0 flex flex-wrap items-center justify-between gap-2">
               {activeItem.category === 'approval' && activeItem.approvalMeta && (
                 <>
-                  <button
-                    type="button"
-                    onClick={activeItem.approvalMeta.onOpenTarget}
-                    className="text-[13px] font-medium text-slate-600 hover:text-blue-700 inline-flex items-center gap-1"
-                  >
-                    <span>查看完整详情</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={activeItem.approvalMeta.onOpenTarget}
+                      className="text-[13px] font-medium text-slate-600 hover:text-blue-700 inline-flex items-center gap-1"
+                    >
+                      <span>查看完整详情</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDrawerDistillSeed({
+                          title: activeItem.title,
+                          targetKind: activeItem.approvalMeta!.kind,
+                          sourceSystem: activeItem.sourceSystem,
+                          priority: activeItem.priority,
+                          evidenceCount: activeWorkItemEvidence.length,
+                          suggestedDecision: 'suggest_approve',
+                          suggestedNote: noteInput.trim() || undefined,
+                        })
+                      }
+                      className="text-[13px] font-medium text-slate-600 hover:text-blue-700 inline-flex items-center gap-1"
+                    >
+                      <Wand2 className="w-3.5 h-3.5" />
+                      <span>沉淀为规则</span>
+                    </button>
+                  </div>
                   {activeItem.approvalMeta.canDirectDecide ? (
                     <div className="flex items-center gap-2">
                       <button
@@ -1528,6 +1694,15 @@ export function ExecutiveWorkspaceView({
           </div>
         )}
       </NativeDialog>
+
+      <DistillApprovalRuleDialog
+        open={Boolean(drawerDistillSeed)}
+        seed={drawerDistillSeed}
+        onClose={() => setDrawerDistillSeed(null)}
+        onSaved={() => {
+          void refreshPreReviewSilent();
+        }}
+      />
     </div>
   );
 }

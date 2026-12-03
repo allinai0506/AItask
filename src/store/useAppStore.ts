@@ -1116,7 +1116,7 @@ export const useAppStore = create<AppState>()((set, get) => {
       } catch {
         // Ignore storage restriction
       }
-      const executiveCoreModules: NavModule[] = ['dashboard', 'inbox', 'workitems', 'projects'];
+      const executiveCoreModules: NavModule[] = ['dashboard', 'approvalagent', 'inbox', 'workitems', 'projects'];
       const nextModule =
         mode === 'executive' && !executiveCoreModules.includes(state.activeModule)
           ? 'dashboard'

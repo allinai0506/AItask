@@ -1012,6 +1012,7 @@ export type NavModule =
   | 'knowledge'
   | 'docstudio'
   | 'goalagent'
+  | 'approvalagent'
   | 'admincenter';
 
 export type KnowledgeProfileKind = '客户' | '供应商' | '项目' | '合同' | '公司家底';
@@ -1601,5 +1602,136 @@ export interface TencentMeetingPullResult {
   extractedDraftCount?: number;
   latencyMs: number;
 }
+
+// ---- Leader Personal Approval Agent ----
+export type PersonalApprovalDecision = 'suggest_approve' | 'suggest_reject' | 'must_review';
+export type PersonalApprovalAutonomyMode = 'suggest_only' | 'batch_confirm';
+export type ApprovalTargetKind =
+  | 'work_acceptance'
+  | 'agent_step'
+  | 'workflow_approval'
+  | 'discovery'
+  | 'standalone';
+export type PersonalApprovalRuleOrigin = 'default_template' | 'manual' | 'distilled' | 'ai_compiled';
+
+export interface PersonalApprovalRuleConditions {
+  approvalKinds?: ApprovalTargetKind[];
+  sourceSystems?: string[];
+  priorities?: Priority[];
+  titleKeywords?: string[];
+  excludeKeywords?: string[];
+  amountMinWan?: number | null;
+  amountMaxWan?: number | null;
+  requireEvidence?: boolean | null;
+  missingEvidenceOnly?: boolean | null;
+  overdueOnly?: boolean | null;
+}
+
+export interface PersonalApprovalProfile {
+  userId: string;
+  enabled: boolean;
+  agentName: string;
+  autonomyMode: PersonalApprovalAutonomyMode;
+  plainLanguagePreferences: string;
+  fallbackDecision: PersonalApprovalDecision;
+  autoApproveMaxAmountWan: number;
+  requireEvidenceForAcceptance: boolean;
+  defaultApproveNote: string;
+  defaultRejectNote: string;
+  updatedAt: string;
+}
+
+export interface PersonalApprovalRule {
+  id: string;
+  userId: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  priority: number;
+  decision: PersonalApprovalDecision;
+  conditions: PersonalApprovalRuleConditions;
+  suggestedNote: string;
+  hitCount: number;
+  lastHitAt: string | null;
+  sourceOrigin: PersonalApprovalRuleOrigin;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PersonalApprovalPreReviewItem {
+  targetKey: string;
+  targetKind: ApprovalTargetKind;
+  targetId: string;
+  stepId?: string;
+  title: string;
+  subtitle: string;
+  sourceSystem: string;
+  ownerName: string;
+  projectName: string;
+  dateLabel: string;
+  priority?: Priority;
+  evidenceCount: number;
+  canDirectDecide: boolean;
+  decision: PersonalApprovalDecision;
+  engineSource: 'rule' | 'llm_preference' | 'fallback';
+  matchedRuleId: string | null;
+  matchedRuleName: string | null;
+  reason: string;
+  suggestedNote: string;
+  confidence: number;
+  riskFlags: string[];
+  extractedAmountWan: number | null;
+  reviewedAt: string;
+}
+
+export interface PersonalApprovalPreReviewSummary {
+  totalPending: number;
+  suggestApproveCount: number;
+  suggestRejectCount: number;
+  mustReviewCount: number;
+  ruleMatchedCount: number;
+  aiEvaluatedCount: number;
+  aiStatus: 'completed' | 'skipped' | 'not_configured' | 'failed';
+  aiMessage: string;
+  reviewedAt: string;
+}
+
+export interface PersonalApprovalPreReviewResponse {
+  profile: PersonalApprovalProfile;
+  rules: PersonalApprovalRule[];
+  summary: PersonalApprovalPreReviewSummary;
+  items: PersonalApprovalPreReviewItem[];
+}
+
+export interface PersonalApprovalRuleDraft {
+  name: string;
+  description: string;
+  priority: number;
+  decision: PersonalApprovalDecision;
+  conditions: PersonalApprovalRuleConditions;
+  suggestedNote: string;
+}
+
+export interface PersonalApprovalBatchDecideItemInput {
+  targetKind: ApprovalTargetKind;
+  targetId: string;
+  stepId?: string;
+  note?: string;
+}
+
+export interface PersonalApprovalBatchDecideResult {
+  action: 'approve' | 'reject';
+  totalRequested: number;
+  succeededCount: number;
+  failedCount: number;
+  results: Array<{
+    targetKey: string;
+    targetKind: ApprovalTargetKind;
+    targetId: string;
+    ok: boolean;
+    message: string;
+  }>;
+}
+
 
 

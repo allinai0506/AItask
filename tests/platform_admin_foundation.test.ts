@@ -114,7 +114,7 @@ test('Platform Admin Foundation: RBAC, Declarative Custom Skill CRUD, Sandbox Dr
     assert.equal(ov.connectors.actionTemplateTotalCount, 0);
     assert.equal(ov.governance.enforceSevenElementsGate, true);
     assert.equal(ov.runtimeHealth.dbOk, true);
-    assert.equal(ov.runtimeHealth.latestMigration, '019_tencent_meeting_config.sql');
+    assert.equal(ov.runtimeHealth.latestMigration, '020_personal_approval_agent.sql');
     assert.equal(ov.onboardingChecklist.length, 5);
 
     // 2. Non-admin member cannot create custom skills or modify governance policy (strict 403 RBAC)

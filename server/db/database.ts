@@ -18,6 +18,11 @@ import {
   ExtensionConfigKey,
   MetricDefinition,
   Organization,
+  PersonalApprovalDecision,
+  PersonalApprovalProfile,
+  PersonalApprovalRule,
+  PersonalApprovalRuleConditions,
+  PersonalApprovalRuleOrigin,
   Project,
   ProjectMember,
   ProjectMemberRole,
@@ -1118,6 +1123,302 @@ export class HAFlowDatabase {
         updatedAt
       );
     return this.getTencentMeetingConfig();
+  }
+
+  // ---- Leader Personal Approval Agent Persistence ----
+  public getPersonalApprovalProfile(userId: string): PersonalApprovalProfile | null {
+    const r = this.db
+      .prepare('SELECT * FROM personal_approval_profiles WHERE user_id = ?')
+      .get(userId) as Record<string, unknown> | undefined;
+    if (!r) return null;
+    const mode = String(r.autonomy_mode || 'batch_confirm');
+    const fallback = String(r.fallback_decision || 'must_review');
+    return {
+      userId: String(r.user_id),
+      enabled: Number(r.enabled) !== 0,
+      agentName: String(r.agent_name || '我的审批代理'),
+      autonomyMode: mode === 'suggest_only' ? 'suggest_only' : 'batch_confirm',
+      plainLanguagePreferences: String(r.plain_language_preferences || ''),
+      fallbackDecision:
+        fallback === 'suggest_approve' || fallback === 'suggest_reject' ? fallback : 'must_review',
+      autoApproveMaxAmountWan: Number.isFinite(Number(r.auto_approve_max_amount_wan))
+        ? Number(r.auto_approve_max_amount_wan)
+        : 5,
+      requireEvidenceForAcceptance: Number(r.require_evidence_for_acceptance) !== 0,
+      defaultApproveNote: String(r.default_approve_note || '已按个人审批标准复核通过'),
+      defaultRejectNote: String(r.default_reject_note || '暂不符合审批要求，请补充材料后重新提交'),
+      updatedAt: String(r.updated_at || nowTimestamp()),
+    };
+  }
+
+  public upsertPersonalApprovalProfile(profile: PersonalApprovalProfile): PersonalApprovalProfile {
+    const updatedAt = profile.updatedAt || nowTimestamp();
+    this.db
+      .prepare(
+        `INSERT INTO personal_approval_profiles (
+           user_id, enabled, agent_name, autonomy_mode, plain_language_preferences,
+           fallback_decision, auto_approve_max_amount_wan, require_evidence_for_acceptance,
+           default_approve_note, default_reject_note, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           enabled = excluded.enabled,
+           agent_name = excluded.agent_name,
+           autonomy_mode = excluded.autonomy_mode,
+           plain_language_preferences = excluded.plain_language_preferences,
+           fallback_decision = excluded.fallback_decision,
+           auto_approve_max_amount_wan = excluded.auto_approve_max_amount_wan,
+           require_evidence_for_acceptance = excluded.require_evidence_for_acceptance,
+           default_approve_note = excluded.default_approve_note,
+           default_reject_note = excluded.default_reject_note,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        profile.userId,
+        profile.enabled ? 1 : 0,
+        profile.agentName,
+        profile.autonomyMode,
+        profile.plainLanguagePreferences,
+        profile.fallbackDecision,
+        profile.autoApproveMaxAmountWan,
+        profile.requireEvidenceForAcceptance ? 1 : 0,
+        profile.defaultApproveNote,
+        profile.defaultRejectNote,
+        updatedAt
+      );
+    return this.getPersonalApprovalProfile(profile.userId)!;
+  }
+
+  public getPersonalApprovalRules(userId: string): PersonalApprovalRule[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM personal_approval_rules
+         WHERE user_id = ?
+         ORDER BY priority ASC, created_at ASC, id ASC`
+      )
+      .all(userId) as Record<string, unknown>[];
+    return rows.map((r) => this.mapPersonalApprovalRuleRow(r));
+  }
+
+  public getPersonalApprovalRuleById(id: string): PersonalApprovalRule | null {
+    const r = this.db
+      .prepare('SELECT * FROM personal_approval_rules WHERE id = ?')
+      .get(id) as Record<string, unknown> | undefined;
+    return r ? this.mapPersonalApprovalRuleRow(r) : null;
+  }
+
+  private mapPersonalApprovalRuleRow(r: Record<string, unknown>): PersonalApprovalRule {
+    let conditions: PersonalApprovalRuleConditions = {};
+    try {
+      const parsed = JSON.parse(String(r.conditions_json || '{}'));
+      if (parsed && typeof parsed === 'object') {
+        conditions = parsed as PersonalApprovalRuleConditions;
+      }
+    } catch {
+      conditions = {};
+    }
+    const rawDecision = String(r.decision || 'must_review');
+    const decision: PersonalApprovalDecision =
+      rawDecision === 'suggest_approve' || rawDecision === 'suggest_reject'
+        ? rawDecision
+        : 'must_review';
+    const rawOrigin = String(r.source_origin || 'manual');
+    const sourceOrigin: PersonalApprovalRuleOrigin =
+      rawOrigin === 'default_template' || rawOrigin === 'distilled' || rawOrigin === 'ai_compiled'
+        ? rawOrigin
+        : 'manual';
+    return {
+      id: String(r.id),
+      userId: String(r.user_id),
+      name: String(r.name || ''),
+      description: String(r.description || ''),
+      enabled: Number(r.enabled) !== 0,
+      priority: Number(r.priority) || 50,
+      decision,
+      conditions,
+      suggestedNote: String(r.suggested_note || ''),
+      hitCount: Number(r.hit_count) || 0,
+      lastHitAt: r.last_hit_at ? String(r.last_hit_at) : null,
+      sourceOrigin,
+      createdAt: String(r.created_at || nowTimestamp()),
+      updatedAt: String(r.updated_at || nowTimestamp()),
+    };
+  }
+
+  public upsertPersonalApprovalRule(rule: PersonalApprovalRule): PersonalApprovalRule {
+    this.db
+      .prepare(
+        `INSERT INTO personal_approval_rules (
+           id, user_id, name, description, enabled, priority, decision,
+           conditions_json, suggested_note, hit_count, last_hit_at, source_origin,
+           created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           description = excluded.description,
+           enabled = excluded.enabled,
+           priority = excluded.priority,
+           decision = excluded.decision,
+           conditions_json = excluded.conditions_json,
+           suggested_note = excluded.suggested_note,
+           hit_count = excluded.hit_count,
+           last_hit_at = excluded.last_hit_at,
+           source_origin = excluded.source_origin,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        rule.id,
+        rule.userId,
+        rule.name,
+        rule.description,
+        rule.enabled ? 1 : 0,
+        rule.priority,
+        rule.decision,
+        JSON.stringify(rule.conditions || {}),
+        rule.suggestedNote,
+        rule.hitCount,
+        rule.lastHitAt,
+        rule.sourceOrigin,
+        rule.createdAt,
+        rule.updatedAt
+      );
+    return this.getPersonalApprovalRuleById(rule.id)!;
+  }
+
+  public incrementPersonalApprovalRuleHit(ruleId: string, hitAt: string): void {
+    this.db
+      .prepare(
+        `UPDATE personal_approval_rules
+         SET hit_count = hit_count + 1, last_hit_at = ?
+         WHERE id = ?`
+      )
+      .run(hitAt, ruleId);
+  }
+
+  public deletePersonalApprovalRule(id: string): boolean {
+    const info = this.db.prepare('DELETE FROM personal_approval_rules WHERE id = ?').run(id);
+    return Number(info.changes) > 0;
+  }
+
+  public savePersonalApprovalReviews(
+    userId: string,
+    reviews: Array<{
+      targetKey: string;
+      targetKind: string;
+      targetId: string;
+      decision: PersonalApprovalDecision;
+      engineSource: 'rule' | 'llm_preference' | 'fallback';
+      matchedRuleId: string | null;
+      matchedRuleName: string | null;
+      reason: string;
+      suggestedNote: string;
+      confidence: number;
+      riskFlags: string[];
+      extractedAmountWan: number | null;
+      reviewedAt: string;
+    }>
+  ): void {
+    const stmt = this.db.prepare(
+      `INSERT INTO personal_approval_reviews (
+         user_id, target_key, target_kind, target_id, decision, engine_source,
+         matched_rule_id, matched_rule_name, reason, suggested_note, confidence,
+         risk_flags_json, extracted_amount_wan, reviewed_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id, target_key) DO UPDATE SET
+         target_kind = excluded.target_kind,
+         target_id = excluded.target_id,
+         decision = excluded.decision,
+         engine_source = excluded.engine_source,
+         matched_rule_id = excluded.matched_rule_id,
+         matched_rule_name = excluded.matched_rule_name,
+         reason = excluded.reason,
+         suggested_note = excluded.suggested_note,
+         confidence = excluded.confidence,
+         risk_flags_json = excluded.risk_flags_json,
+         extracted_amount_wan = excluded.extracted_amount_wan,
+         reviewed_at = excluded.reviewed_at`
+    );
+    for (const rv of reviews) {
+      stmt.run(
+        userId,
+        rv.targetKey,
+        rv.targetKind,
+        rv.targetId,
+        rv.decision,
+        rv.engineSource,
+        rv.matchedRuleId,
+        rv.matchedRuleName,
+        rv.reason,
+        rv.suggestedNote,
+        rv.confidence,
+        JSON.stringify(rv.riskFlags || []),
+        rv.extractedAmountWan,
+        rv.reviewedAt
+      );
+    }
+  }
+
+  public getPersonalApprovalReviews(userId: string): Map<
+    string,
+    {
+      decision: PersonalApprovalDecision;
+      engineSource: 'rule' | 'llm_preference' | 'fallback';
+      matchedRuleId: string | null;
+      matchedRuleName: string | null;
+      reason: string;
+      suggestedNote: string;
+      confidence: number;
+      riskFlags: string[];
+      extractedAmountWan: number | null;
+      reviewedAt: string;
+    }
+  > {
+    const rows = this.db
+      .prepare('SELECT * FROM personal_approval_reviews WHERE user_id = ?')
+      .all(userId) as Record<string, unknown>[];
+    const map = new Map<
+      string,
+      {
+        decision: PersonalApprovalDecision;
+        engineSource: 'rule' | 'llm_preference' | 'fallback';
+        matchedRuleId: string | null;
+        matchedRuleName: string | null;
+        reason: string;
+        suggestedNote: string;
+        confidence: number;
+        riskFlags: string[];
+        extractedAmountWan: number | null;
+        reviewedAt: string;
+      }
+    >();
+    for (const r of rows) {
+      const dec = String(r.decision || 'must_review');
+      const src = String(r.engine_source || 'fallback');
+      let riskFlags: string[] = [];
+      try {
+        const parsed = JSON.parse(String(r.risk_flags_json || '[]'));
+        if (Array.isArray(parsed)) riskFlags = parsed.map((v) => String(v));
+      } catch {
+        riskFlags = [];
+      }
+      map.set(String(r.target_key), {
+        decision:
+          dec === 'suggest_approve' || dec === 'suggest_reject' ? dec : 'must_review',
+        engineSource:
+          src === 'rule' || src === 'llm_preference' ? src : 'fallback',
+        matchedRuleId: r.matched_rule_id ? String(r.matched_rule_id) : null,
+        matchedRuleName: r.matched_rule_name ? String(r.matched_rule_name) : null,
+        reason: String(r.reason || ''),
+        suggestedNote: String(r.suggested_note || ''),
+        confidence: Number(r.confidence) || 0.85,
+        riskFlags,
+        extractedAmountWan:
+          r.extracted_amount_wan !== null && r.extracted_amount_wan !== undefined
+            ? Number(r.extracted_amount_wan)
+            : null,
+        reviewedAt: String(r.reviewed_at || ''),
+      });
+    }
+    return map;
   }
 
   public getProjectMembers(projectId?: string): ProjectMember[] {
