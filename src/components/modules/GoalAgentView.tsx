@@ -69,6 +69,8 @@ export function GoalAgentView() {
   const navigate = useAppStore((s) => s.navigate);
   const users = useAppStore((s) => s.users);
   const projects = useAppStore((s) => s.projects);
+  const pendingGoalPrompt = useAppStore((s) => s.pendingGoalPrompt);
+  const setPendingGoalPrompt = useAppStore((s) => s.setPendingGoalPrompt);
 
   const [loading, setLoading] = useState(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -83,6 +85,13 @@ export function GoalAgentView() {
   // Command composer
   const [goalText, setGoalText] = useState('');
   const [focusArea, setFocusArea] = useState<GoalAgentFocusArea>('采购与合同体检');
+
+  useEffect(() => {
+    if (pendingGoalPrompt && pendingGoalPrompt.trim()) {
+      setGoalText(pendingGoalPrompt.trim());
+      setPendingGoalPrompt(null);
+    }
+  }, [pendingGoalPrompt, setPendingGoalPrompt]);
 
   // Human-in-the-loop approval modal for create_workitem_todo actions
   const [approveModal, setApproveModal] = useState<{

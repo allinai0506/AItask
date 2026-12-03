@@ -85,82 +85,78 @@ const NAV_GROUPS: {
   },
 ];
 
-const EXECUTIVE_NAV_ITEMS: {
-  id: NavModule;
+const WORKBENCH_MODULES: NavModule[] = [
+  'dashboard',
+  'approvalagent',
+  'inbox',
+  'workitems',
+  'projects',
+];
+
+const EXECUTIVE_NAV_GROUPS: {
   label: string;
-  desc: string;
-  icon: typeof LayoutDashboard;
-  matches?: NavModule[];
+  items: {
+    id: NavModule;
+    label: string;
+    icon: typeof LayoutDashboard;
+    matches?: NavModule[];
+  }[];
 }[] = [
   {
-    id: 'goalagent',
-    label: '目标自主智能体',
-    desc: '一句目标 · 自主排查 · 批后执行',
-    icon: Sparkles,
-    matches: ['goalagent'],
+    label: '日常工作',
+    items: [
+      {
+        id: 'dashboard',
+        label: '工作台',
+        icon: LayoutDashboard,
+        matches: WORKBENCH_MODULES,
+      },
+      {
+        id: 'goalagent',
+        label: 'AI 智能体',
+        icon: Sparkles,
+        matches: ['goalagent'],
+      },
+    ],
   },
   {
-    id: 'dashboard',
-    label: '今日工作台',
-    desc: '待审批 · 红灯督办 · 简报',
-    icon: LayoutDashboard,
-    matches: ['dashboard'],
-  },
-  {
-    id: 'approvalagent',
-    label: '我的审批代理',
-    desc: '按习惯预审 · 建议通过/退回 · 批量签批',
-    icon: Bot,
-    matches: ['approvalagent'],
-  },
-  {
-    id: 'inbox',
-    label: '会议与消息待办',
-    desc: '纪要拆解 · 跨系统汇总',
-    icon: Inbox,
-    matches: ['inbox'],
-  },
-  {
-    id: 'workitems',
-    label: '项目与任务追踪',
-    desc: '按项目 / 责任人盯进度',
-    icon: CheckSquare,
-    matches: ['workitems', 'projects'],
-  },
-  {
-    id: 'docstudio',
-    label: '合规审查与文书',
-    desc: '查合同 · 写标书 · 红线拦截',
-    icon: FileCheck2,
-    matches: ['docstudio'],
-  },
-  {
-    id: 'knowledge',
-    label: '知识与规则库',
-    desc: '家底档案 · 审查红线 · 模板',
-    icon: BookOpen,
-    matches: ['knowledge'],
-  },
-  {
-    id: 'analytics',
-    label: '经营复盘周报',
-    desc: '进展复盘 · 报表导出',
-    icon: BarChart3,
-    matches: ['analytics'],
+    label: '专业能力',
+    items: [
+      {
+        id: 'docstudio',
+        label: '合规与文书',
+        icon: FileCheck2,
+        matches: ['docstudio'],
+      },
+      {
+        id: 'knowledge',
+        label: '知识与规则',
+        icon: BookOpen,
+        matches: ['knowledge'],
+      },
+      {
+        id: 'analytics',
+        label: '经营复盘',
+        icon: BarChart3,
+        matches: ['analytics'],
+      },
+    ],
   },
 ];
 
+const EXECUTIVE_NAV_ITEMS = EXECUTIVE_NAV_GROUPS.flatMap((g) => g.items);
+
 const EXECUTIVE_MODULE_TITLES: Record<NavModule, string> = {
-  goalagent: '目标驱动自主智能体指挥台',
-  dashboard: '今日工作台',
-  approvalagent: '我的审批代理',
-  inbox: '会议与消息待办中心',
-  workitems: '项目与任务追踪',
-  projects: '项目与任务追踪 · 项目视图',
-  docstudio: '智能合规审查与文书工作台',
-  knowledge: '企业知识与规则模板中心',
-  analytics: '经营复盘周报',
-  admincenter: '系统管理与配置中心',
+  goalagent: 'AI 智能体指挥台',
+  dashboard: '今日焦点',
+  approvalagent: '审批处理',
+  inbox: '会议与消息',
+  workitems: '任务台账',
+  projects: '项目进度',
+  docstudio: '合规与文书',
+  knowledge: '知识与规则',
+  analytics: '经营复盘',
+  admincenter: '系统管理与配置',
   discovery: '系统后台 · 智能洞察立项',
   agents: '系统后台 · 智能执行与规则',
   risks: '系统后台 · 风险预警与催办',
@@ -376,7 +372,15 @@ export function AppShell({ children }: { children: ReactNode }) {
     return () => clearTimeout(timer);
   }, [toastMessage, toastPaused, clearToast]);
 
+  const activeWorkItemsCount = workItems.filter(
+    (w) => w.status !== '已完成' && w.status !== '已取消'
+  ).length;
+  const workbenchTotalPending = notifSummary.pendingApprovalCount + pendingInboxCount;
+
   const getCounter = (id: NavModule): number | null => {
+    if (workspaceMode === 'executive' && id === 'dashboard' && workbenchTotalPending > 0) {
+      return workbenchTotalPending;
+    }
     if (id === 'approvalagent' && notifSummary.pendingApprovalCount > 0) {
       return notifSummary.pendingApprovalCount;
     }
@@ -387,8 +391,25 @@ export function AppShell({ children }: { children: ReactNode }) {
   };
 
   const breadcrumbTrail = () => {
-    const titleMap = workspaceMode === 'executive' ? EXECUTIVE_MODULE_TITLES : MODULE_TITLES;
-    const parts = [titleMap[activeModule]];
+    if (workspaceMode === 'executive') {
+      const parts: string[] = [];
+      if (WORKBENCH_MODULES.includes(activeModule)) {
+        parts.push('工作台');
+        parts.push(EXECUTIVE_MODULE_TITLES[activeModule]);
+      } else {
+        parts.push(EXECUTIVE_MODULE_TITLES[activeModule]);
+      }
+      if (activeModule === 'workitems' && selectedWorkItemId) {
+        const wi = workItems.find((w) => w.id === selectedWorkItemId);
+        parts.push(wi ? wi.title : '任务详情');
+      }
+      if (activeModule === 'projects' && selectedProjectId) {
+        const prj = projects.find((p) => p.id === selectedProjectId);
+        parts.push(prj ? prj.name : '项目详情');
+      }
+      return parts;
+    }
+    const parts = [MODULE_TITLES[activeModule]];
     if (activeModule === 'workitems' && selectedWorkItemId) {
       const wi = workItems.find((w) => w.id === selectedWorkItemId);
       parts.push(wi ? wi.title : '任务详情');
@@ -917,50 +938,57 @@ export function AppShell({ children }: { children: ReactNode }) {
       <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
         {workspaceMode === 'executive' ? (
           <div className="flex flex-col h-full justify-between">
-            <div>
-              <div className="px-2.5 mb-2 text-[13px] font-medium text-slate-500">核心工作区</div>
-              <div className="space-y-1">
-                {EXECUTIVE_NAV_ITEMS.map((item) => {
-                  const Icon = item.icon;
-                  const active = item.matches ? item.matches.includes(activeModule) : activeModule === item.id;
-                  const count = getCounter(item.id);
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => {
-                        navigate(item.id, {
-                          workItemId: item.id === 'workitems' ? null : undefined,
-                          projectId: item.id === 'projects' ? null : undefined,
-                        });
-                        setMobileNavOpen(false);
-                      }}
-                      className={`w-full flex items-start justify-between gap-2 px-2.5 py-2.5 rounded-md text-left transition-colors ${
-                        active
-                          ? 'bg-blue-50 text-blue-700'
-                          : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
-                      }`}
-                    >
-                      <span className="flex items-start gap-2.5 min-w-0">
-                        <Icon
-                          className={`w-4 h-4 shrink-0 mt-0.5 ${active ? 'text-blue-700' : 'text-slate-500'}`}
-                        />
-                        <span className="min-w-0">
-                          <span className={`block text-sm leading-tight truncate ${active ? 'font-semibold' : 'font-medium'}`}>
-                            {item.label}
+            <div className="space-y-6">
+              {EXECUTIVE_NAV_GROUPS.map((group) => (
+                <div key={group.label}>
+                  <div className="px-3 mb-1.5 text-[13px] font-medium text-slate-400">
+                    {group.label}
+                  </div>
+                  <div className="space-y-0.5">
+                    {group.items.map((item) => {
+                      const Icon = item.icon;
+                      const active = item.matches
+                        ? item.matches.includes(activeModule)
+                        : activeModule === item.id;
+                      const count = getCounter(item.id);
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            navigate(item.id, {
+                              workItemId: item.id === 'workitems' ? null : undefined,
+                              projectId: item.id === 'projects' ? null : undefined,
+                            });
+                            setMobileNavOpen(false);
+                          }}
+                          className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-left transition-colors whitespace-nowrap ${
+                            active
+                              ? 'bg-blue-50 text-blue-700 font-semibold'
+                              : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 font-medium'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <Icon
+                              className={`w-4 h-4 shrink-0 ${active ? 'text-blue-700' : 'text-slate-500'}`}
+                            />
+                            <span className="text-sm truncate">{item.label}</span>
                           </span>
-                          <span className="block text-[13px] text-slate-500 mt-0.5 truncate">{item.desc}</span>
-                        </span>
-                      </span>
-                      {count !== null && (
-                        <span className="text-[13px] font-semibold tabular-nums text-blue-700 shrink-0 mt-0.5">
-                          {count}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
+                          {count !== null && (
+                            <span
+                              className={`text-[13px] font-semibold tabular-nums shrink-0 ${
+                                active ? 'text-blue-700' : 'text-slate-500'
+                              }`}
+                            >
+                              {count}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
             </div>
 
             <div className="pt-3 border-t border-slate-100 mt-4">
@@ -971,10 +999,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                   navigate('admincenter');
                   setMobileNavOpen(false);
                 }}
-                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-md text-left text-[13px] font-medium text-slate-700 hover:text-blue-700 hover:bg-blue-50/70 transition-colors"
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left text-[13px] font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors whitespace-nowrap"
               >
-                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-                <span>系统管理与配置中心</span>
+                <SlidersHorizontal className="w-4 h-4 text-slate-500 shrink-0" />
+                <span>系统管理与配置</span>
               </button>
             </div>
           </div>
@@ -1281,7 +1309,11 @@ export function AppShell({ children }: { children: ReactNode }) {
                     }
                     onClick={() => {
                       if (idx === 0 && arr.length > 1) {
-                        navigate(activeModule, { workItemId: null, projectId: null });
+                        if (workspaceMode === 'executive' && WORKBENCH_MODULES.includes(activeModule)) {
+                          navigate('dashboard', { workItemId: null, projectId: null });
+                        } else {
+                          navigate(activeModule, { workItemId: null, projectId: null });
+                        }
                       }
                     }}
                   >
@@ -1384,36 +1416,101 @@ export function AppShell({ children }: { children: ReactNode }) {
         </header>
 
         <main className={`flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto ${viewportMode === 'mobile' ? 'pb-24' : ''}`}>
-          {/* Executive Sub-Switcher between Tasks & Projects under the 3rd core entry */}
-          {workspaceMode === 'executive' && (activeModule === 'workitems' || activeModule === 'projects') && (
-            <div className="mb-4 pb-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-              <div className="inline-flex items-center bg-slate-100 p-1 rounded-md text-[13px]">
-                <button
-                  type="button"
-                  onClick={() => navigate('workitems', { workItemId: null })}
-                  className={`px-3 py-1 rounded font-medium transition-colors whitespace-nowrap ${
-                    activeModule === 'workitems'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  跨系统任务台账
-                </button>
-                <button
-                  type="button"
-                  onClick={() => navigate('projects', { projectId: null })}
-                  className={`px-3 py-1 rounded font-medium transition-colors whitespace-nowrap ${
-                    activeModule === 'projects'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  项目进度视图
-                </button>
-              </div>
-              <span className="text-[13px] text-slate-500">
-                汇总来自会议纪要、企微、OA 与 ERP 的全部待办与项目进展
-              </span>
+          {/* Unified Executive Workbench Switcher: 工作台 = 今日焦点 + 审批处理 + 会议与消息 + 项目与任务 */}
+          {workspaceMode === 'executive' && WORKBENCH_MODULES.includes(activeModule) && (
+            <div className="mb-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <nav aria-label="工作台视图切换" className="flex items-center gap-1 -mb-px overflow-x-auto">
+                {(
+                  [
+                    {
+                      id: 'dashboard' as NavModule,
+                      label: '今日焦点',
+                      icon: LayoutDashboard,
+                      active: activeModule === 'dashboard',
+                      count: null,
+                    },
+                    {
+                      id: 'approvalagent' as NavModule,
+                      label: '审批处理',
+                      icon: Bot,
+                      active: activeModule === 'approvalagent',
+                      count: notifSummary.pendingApprovalCount > 0 ? notifSummary.pendingApprovalCount : null,
+                    },
+                    {
+                      id: 'inbox' as NavModule,
+                      label: '会议与消息',
+                      icon: Inbox,
+                      active: activeModule === 'inbox',
+                      count: pendingInboxCount > 0 ? pendingInboxCount : null,
+                    },
+                    {
+                      id: 'workitems' as NavModule,
+                      label: '项目与任务',
+                      icon: CheckSquare,
+                      active: activeModule === 'workitems' || activeModule === 'projects',
+                      count: activeWorkItemsCount > 0 ? activeWorkItemsCount : null,
+                    },
+                  ] as const
+                ).map((tab) => {
+                  const Icon = tab.icon;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() =>
+                        navigate(tab.id, {
+                          workItemId: tab.id === 'workitems' ? null : undefined,
+                          projectId: undefined,
+                        })
+                      }
+                      className={`inline-flex items-center gap-2 px-3.5 py-2.5 text-sm border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                        tab.active
+                          ? 'border-blue-700 text-blue-700 font-semibold'
+                          : 'border-transparent text-slate-600 hover:text-slate-900 hover:border-slate-300 font-medium'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span>{tab.label}</span>
+                      {tab.count !== null && (
+                        <span
+                          className={`text-[13px] tabular-nums ${
+                            tab.active ? 'text-blue-700 font-semibold' : 'text-slate-500'
+                          }`}
+                        >
+                          {tab.count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </nav>
+
+              {(activeModule === 'workitems' || activeModule === 'projects') && (
+                <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-md text-[13px] mb-2">
+                  <button
+                    type="button"
+                    onClick={() => navigate('workitems', { workItemId: null })}
+                    className={`px-3 py-1 rounded font-medium transition-colors whitespace-nowrap ${
+                      activeModule === 'workitems'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    任务台账
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigate('projects', { projectId: null })}
+                    className={`px-3 py-1 rounded font-medium transition-colors whitespace-nowrap ${
+                      activeModule === 'projects'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    项目进度
+                  </button>
+                </div>
+              )}
             </div>
           )}
 

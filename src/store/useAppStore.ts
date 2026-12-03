@@ -233,6 +233,7 @@ export interface AppState {
   workItemFilterDeptId: string | null;
   workItemFilterOwnerId: string | null;
   workItemFilterProjectId: string | null;
+  pendingGoalPrompt: string | null;
   toastMessage: { id: number; text: string; tone: 'info' | 'success' | 'warning' } | null;
 
   organization: Organization;
@@ -303,6 +304,7 @@ export interface AppState {
     }
   ) => void;
   clearWorkItemFilters: () => void;
+  setPendingGoalPrompt: (prompt: string | null) => void;
   showToast: (text: string, tone?: 'info' | 'success' | 'warning') => void;
   clearToast: () => void;
 
@@ -693,6 +695,7 @@ function createClearedSessionState() {
     workItemFilterDeptId: null as string | null,
     workItemFilterOwnerId: null as string | null,
     workItemFilterProjectId: null as string | null,
+    pendingGoalPrompt: null as string | null,
     toastMessage: null as AppState['toastMessage'],
 
     organization: EMPTY_ORGANIZATION,
@@ -1167,6 +1170,8 @@ export const useAppStore = create<AppState>()((set, get) => {
             ? state.workItemFilterProjectId
             : null,
     })),
+
+  setPendingGoalPrompt: (prompt) => set({ pendingGoalPrompt: prompt }),
 
   clearWorkItemFilters: () =>
     set({ workItemFilterDeptId: null, workItemFilterOwnerId: null, workItemFilterProjectId: null }),
