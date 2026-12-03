@@ -135,6 +135,28 @@ export function createHAFlowApp(options?: {
 
   const api = express.Router();
 
+  // Preserve structured JSON error payloads across reverse proxies that intercept 403/502/503/504
+  // with HTML fallback pages (opted-in by the browser SPA client via X-HAFlow-Proxy-Safe-Errors: 1;
+  // direct API callers and automated tests receive raw HTTP 403/502/503/504 statuses unchanged).
+  api.use((req, res, next) => {
+    if (req.header('x-haflow-proxy-safe-errors') === '1') {
+      const originalJson = res.json.bind(res);
+      res.json = ((body: unknown) => {
+        if (
+          res.statusCode === 403 ||
+          res.statusCode === 502 ||
+          res.statusCode === 503 ||
+          res.statusCode === 504
+        ) {
+          res.setHeader('X-HAFlow-Original-Status', String(res.statusCode));
+          res.status(422);
+        }
+        return originalJson(body);
+      }) as typeof res.json;
+    }
+    next();
+  });
+
   // ---- Health, Liveness & Readiness Probes ----
   api.get('/health/live', (_req, res) => {
     const draining = checkDraining();
@@ -4262,6 +4284,13 @@ export function createHAFlowApp(options?: {
       approvalAgent,
     })
   );
+
+  api.use((_req, res) => {
+    res.status(404).json({
+      error: 'API 接口不存在，请检查路径或刷新页面后重试',
+      code: 'API_NOT_FOUND',
+    });
+  });
 
   app.use('/api', api);
 

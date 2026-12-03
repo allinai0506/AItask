@@ -228,6 +228,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     permissions,
   } = useAppStore();
 
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [demoPackMenuOpen, setDemoPackMenuOpen] = useState(false);
 
   const notifSummary = useNotificationAndApprovalSummary();
@@ -1041,90 +1042,102 @@ export function AppShell({ children }: { children: ReactNode }) {
         )}
       </nav>
 
-      <div className="p-3.5 border-t border-slate-200 space-y-2.5 shrink-0 bg-slate-50/70">
-        <div className="px-1.5 space-y-0.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[13px] font-semibold text-slate-900 truncate">
-              {currentUser?.name || '已认证用户'}
-            </span>
-            <span className="text-[13px] text-blue-700 font-medium shrink-0">
-              {currentRole?.name || '成员'}
-            </span>
-          </div>
-          <div className="text-[13px] text-slate-600 truncate">{currentUser?.title}</div>
-          <div className="text-[13px] tabular-nums text-slate-500 truncate">{currentUser?.email}</div>
-        </div>
+      <div className="relative p-2.5 border-t border-slate-200 shrink-0 bg-slate-50/60">
+        {accountMenuOpen && (
+          <>
+            <div
+              className="fixed inset-0 z-40"
+              onClick={() => {
+                setAccountMenuOpen(false);
+                setDemoPackMenuOpen(false);
+              }}
+            />
+            <div
+              role="menu"
+              aria-label="账号与低频操作"
+              className="absolute bottom-full left-2.5 right-2.5 mb-2 z-50 bg-white border border-slate-200 rounded-lg shadow-lg p-1.5 space-y-1"
+            >
+              <div className="px-2.5 py-2 border-b border-slate-100 space-y-0.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[13px] font-semibold text-slate-900 truncate">
+                    {currentUser?.name || '已认证用户'}
+                  </span>
+                  <span className="text-[12px] text-blue-700 font-medium shrink-0">
+                    {currentRole?.name || '成员'}
+                  </span>
+                </div>
+                {currentUser?.title && (
+                  <div className="text-[12px] text-slate-600 truncate">{currentUser.title}</div>
+                )}
+                {currentUser?.email && (
+                  <div className="text-[12px] tabular-nums text-slate-500 truncate">{currentUser.email}</div>
+                )}
+              </div>
 
-        <div className="flex items-center justify-between gap-1.5 px-1.5 pt-2 border-t border-slate-200/80">
-          <button
-            type="button"
-            onClick={() => {
-              setPwdError(null);
-              setCurrPwd('');
-              setNewPwd('');
-              setConfirmPwd('');
-              setPasswordModalOpen(true);
-            }}
-            className="inline-flex items-center gap-1 text-[13px] text-slate-600 hover:text-slate-900 whitespace-nowrap"
-          >
-            <KeyRound className="w-3.5 h-3.5" />
-            <span>改密</span>
-          </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setAccountMenuOpen(false);
+                  setDemoPackMenuOpen(false);
+                  setPwdError(null);
+                  setCurrPwd('');
+                  setNewPwd('');
+                  setConfirmPwd('');
+                  setPasswordModalOpen(true);
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-md text-[13px] text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                <span>修改密码</span>
+              </button>
 
-          {workspaceMode === 'full' &&
-            permissions.includes('org:manage') &&
-            authStatus?.allowTestAccounts &&
-            authStatus?.demoResetAllowed !== false && (
-            <>
-              <div className="relative">
-                <button
-                  type="button"
-                  disabled={busyAction === 'admin:deploy-demo-pack'}
-                  onClick={() => setDemoPackMenuOpen((prev) => !prev)}
-                  aria-haspopup="menu"
-                  aria-expanded={demoPackMenuOpen}
-                  title="一键切换行业演示数据包（工商业分布式光伏电站 / 通用企业协同）"
-                  className="inline-flex items-center gap-1 text-[13px] font-medium text-blue-700 hover:text-blue-800 disabled:opacity-50 whitespace-nowrap"
-                >
-                  {lastDemoPackDeploy?.packId === 'solar_pv_ci' ? (
-                    <Sun className="w-3.5 h-3.5 text-amber-600" />
-                  ) : (
-                    <PackagePlus className="w-3.5 h-3.5" />
-                  )}
-                  <span>{busyAction === 'admin:deploy-demo-pack' ? '切换中' : '演示包'}</span>
-                </button>
+              {workspaceMode === 'full' &&
+                permissions.includes('org:manage') &&
+                authStatus?.allowTestAccounts &&
+                authStatus?.demoResetAllowed !== false && (
+                <div className="pt-1 border-t border-slate-100 space-y-1">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={busyAction === 'admin:deploy-demo-pack'}
+                    onClick={() => setDemoPackMenuOpen((prev) => !prev)}
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-md text-[13px] font-medium text-blue-700 hover:bg-blue-50/70 disabled:opacity-50 transition-colors cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2 truncate">
+                      {lastDemoPackDeploy?.packId === 'solar_pv_ci' ? (
+                        <Sun className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      ) : (
+                        <PackagePlus className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span>{busyAction === 'admin:deploy-demo-pack' ? '切换中...' : '切换演示数据包'}</span>
+                    </span>
+                    {demoPackMenuOpen ? (
+                      <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                  </button>
 
-                {demoPackMenuOpen && (
-                  <>
-                    <div
-                      className="fixed inset-0 z-40"
-                      onClick={() => setDemoPackMenuOpen(false)}
-                    />
-                    <div className="absolute bottom-8 left-0 z-50 w-64 bg-white border border-slate-200 rounded-lg shadow-lg p-1.5 space-y-1">
-                      <div className="px-2.5 py-1 text-[13px] font-semibold text-slate-500">
-                        一键切换客户演示数据包
-                      </div>
+                  {demoPackMenuOpen && (
+                    <div className="pl-2 space-y-1">
                       <button
                         type="button"
                         disabled={busyAction === 'admin:deploy-demo-pack'}
                         onClick={() => {
                           setDemoPackMenuOpen(false);
+                          setAccountMenuOpen(false);
                           void deployDemoPack('solar_pv_ci');
                         }}
-                        className={`w-full text-left px-2.5 py-2 rounded-md transition-colors flex items-start gap-2 ${
+                        className={`w-full text-left px-2.5 py-1.5 rounded-md transition-colors flex items-start gap-2 cursor-pointer ${
                           lastDemoPackDeploy?.packId === 'solar_pv_ci'
                             ? 'bg-amber-50 text-amber-950 border border-amber-200'
-                            : 'hover:bg-amber-50/70 text-slate-800'
+                            : 'hover:bg-amber-50/70 text-slate-700'
                         }`}
                       >
-                        <Sun className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                        <Sun className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
                         <div className="min-w-0">
-                          <div className="text-[13px] font-semibold leading-snug">
-                            工商业分布式光伏电站演示包
-                          </div>
-                          <div className="text-[13px] text-slate-500 leading-tight mt-0.5">
-                            宁夏100MW并网 · 华东屋顶运维 · N型组件EPC对账
-                          </div>
+                          <div className="text-[12px] font-medium leading-snug">工商业分布式光伏电站</div>
                         </div>
                       </button>
                       <button
@@ -1132,49 +1145,91 @@ export function AppShell({ children }: { children: ReactNode }) {
                         disabled={busyAction === 'admin:deploy-demo-pack'}
                         onClick={() => {
                           setDemoPackMenuOpen(false);
+                          setAccountMenuOpen(false);
                           void deployDemoPack('enterprise_general');
                         }}
-                        className={`w-full text-left px-2.5 py-2 rounded-md transition-colors flex items-start gap-2 ${
+                        className={`w-full text-left px-2.5 py-1.5 rounded-md transition-colors flex items-start gap-2 cursor-pointer ${
                           lastDemoPackDeploy?.packId === 'enterprise_general'
                             ? 'bg-blue-50 text-blue-950 border border-blue-200'
-                            : 'hover:bg-slate-50 text-slate-800'
+                            : 'hover:bg-slate-50 text-slate-700'
                         }`}
                       >
-                        <PackagePlus className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
+                        <PackagePlus className="w-3.5 h-3.5 text-blue-700 shrink-0 mt-0.5" />
                         <div className="min-w-0">
-                          <div className="text-[13px] font-semibold leading-snug">
-                            通用企业数字化协同演示包
-                          </div>
-                          <div className="text-[13px] text-slate-500 leading-tight mt-0.5">
-                            SAP-用友业财 · 企微采集 · 大客户SLA风控
-                          </div>
+                          <div className="text-[12px] font-medium leading-snug">通用企业数字化协同</div>
                         </div>
                       </button>
                     </div>
-                  </>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => void resetDemoData()}
-                title="重置开发测试环境业务数据（受只追加保护，历史审计日志不会删除）"
-                className="inline-flex items-center gap-1 text-[13px] text-slate-600 hover:text-slate-900 whitespace-nowrap"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>重置库</span>
-              </button>
-            </>
-          )}
+                  )}
 
-          <button
-            type="button"
-            onClick={() => void logout()}
-            className="inline-flex items-center gap-1 text-[13px] font-medium text-red-700 hover:text-red-800 whitespace-nowrap"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>退出</span>
-          </button>
-        </div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      setDemoPackMenuOpen(false);
+                      void resetDemoData();
+                    }}
+                    title="重置开发测试环境业务数据（受只追加保护，历史审计日志不会删除）"
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-md text-[13px] text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                    <span>重置演示库</span>
+                  </button>
+                </div>
+              )}
+
+              <div className="pt-1 border-t border-slate-100">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    setDemoPackMenuOpen(false);
+                    void logout();
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-md text-[13px] font-medium text-red-700 hover:bg-red-50 transition-colors cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5 shrink-0" />
+                  <span>退出登录</span>
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+
+        <button
+          type="button"
+          onClick={() => setAccountMenuOpen((prev) => !prev)}
+          aria-haspopup="menu"
+          aria-expanded={accountMenuOpen}
+          title="账号信息与设置"
+          className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
+            accountMenuOpen ? 'bg-slate-200/70' : 'hover:bg-slate-200/50'
+          }`}
+        >
+          <div className="w-8 h-8 rounded-full bg-slate-900 text-white text-[13px] font-semibold flex items-center justify-center shrink-0">
+            {(currentUser?.name || '用').slice(0, 1)}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5">
+              <span className="text-[13px] font-semibold text-slate-900 truncate">
+                {currentUser?.name || '已认证用户'}
+              </span>
+              <span className="text-[12px] text-blue-700 font-medium shrink-0">
+                {currentRole?.name || '成员'}
+              </span>
+            </div>
+            <div className="text-[12px] text-slate-500 truncate">
+              {currentUser?.title || currentUser?.email || '账号设置'}
+            </div>
+          </div>
+          <ChevronUp
+            className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
+              accountMenuOpen ? 'rotate-180 text-slate-600' : ''
+            }`}
+          />
+        </button>
       </div>
     </div>
   );
@@ -1364,7 +1419,9 @@ export function AppShell({ children }: { children: ReactNode }) {
 
           {/* Contextual Banner when deep-linked into an advanced backend view while in Executive Mode */}
           {workspaceMode === 'executive' &&
-            !['dashboard', 'inbox', 'workitems', 'projects', 'analytics'].includes(activeModule) && (
+            !EXECUTIVE_NAV_ITEMS.some((item) =>
+              item.matches ? item.matches.includes(activeModule) : item.id === activeModule
+            ) && (
               <div className="mb-4 px-4 py-2.5 bg-white border border-slate-200 rounded-md flex flex-wrap items-center justify-between gap-2 text-[13px]">
                 <span className="text-slate-600">
                   当前正查看系统后台页面：<strong className="text-slate-900">{MODULE_TITLES[activeModule]}</strong>

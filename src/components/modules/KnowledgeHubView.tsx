@@ -618,7 +618,7 @@ export function KnowledgeHubView() {
               <h2 className="text-lg font-semibold text-slate-900">企业知识库与规则/模板中心</h2>
             </div>
             <p className="text-[13px] text-slate-600">
-              以「5类业务档案卡 + 4桶现行知识 + 自然语言审查红线 + 零幻觉填槽模板」让智能中枢读懂企业真实家底、简称暗语与风控底线。
+              以「5类业务档案卡 + 4类现行知识 + 自然语言审查红线 + 零幻觉填槽模板」让智能中枢读懂企业真实家底、简称暗语与风控底线。
             </p>
           </div>
           <button
@@ -698,7 +698,7 @@ export function KnowledgeHubView() {
               />
             </div>
             <select
-              aria-label="限定检索知识桶"
+              aria-label="限定检索知识分类"
               value={searchBucket}
               onChange={(e) => setSearchBucket(e.target.value as KnowledgeBucket | '')}
               className="px-3 py-2 text-[13px] border border-slate-300 rounded-md bg-white text-slate-700"
@@ -821,7 +821,7 @@ export function KnowledgeHubView() {
         <div className="flex flex-wrap border-b border-slate-200 bg-slate-50/70" role="tablist">
           {(
             [
-              { id: 'documents', label: '分桶知识文档库', count: overview?.activeDocumentCount ?? documents.length, icon: FolderOpen },
+              { id: 'documents', label: '分类知识文档库', count: overview?.activeDocumentCount ?? documents.length, icon: FolderOpen },
               { id: 'profiles', label: '业务档案与别名表', count: overview?.profileCount ?? profiles.length, icon: Building2 },
               { id: 'rules', label: '自然语言审查规则', count: overview?.activeRuleCount ?? rules.length, icon: ShieldCheck },
               { id: 'templates', label: '标准模板与填槽预览', count: overview?.activeTemplateCount ?? templates.length, icon: Layers },
@@ -865,7 +865,7 @@ export function KnowledgeHubView() {
                         : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
                     }`}
                   >
-                    全部桶 ({documents.filter((d) => showObsoleteDocs || d.status === '现行有效').length})
+                    全部分类 ({documents.filter((d) => showObsoleteDocs || d.status === '现行有效').length})
                   </button>
                   {BUCKETS.map((b) => (
                     <button
@@ -912,7 +912,7 @@ export function KnowledgeHubView() {
 
               {visibleDocuments.length === 0 ? (
                 <div className="text-center py-10 text-[13px] text-slate-500 border border-dashed border-slate-300 rounded-md">
-                  当前业务桶暂无文档，点击右上角上传 Word / PDF / 表格 / 文本即可自动按条款切块入库。
+                  当前分类暂无文档，点击右上角上传 Word / PDF / 表格 / 文本即可自动按条款切块入库。
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -1408,7 +1408,7 @@ export function KnowledgeHubView() {
           <div className="p-5 overflow-y-auto space-y-4 text-[13px]">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="space-y-1 block">
-                <span className="font-medium text-slate-700">所属业务桶 *</span>
+                <span className="font-medium text-slate-700">所属文档分类 *</span>
                 <select
                   value={docBucket}
                   onChange={(e) => setDocBucket(e.target.value as KnowledgeBucket)}

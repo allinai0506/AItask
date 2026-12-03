@@ -67,6 +67,7 @@ export async function apiRequest<T>(
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'X-Requested-With': 'HAFlow',
+    'X-HAFlow-Proxy-Safe-Errors': '1',
     ...(options?.headers || {}),
   };
   if (requestToken && !headers.Authorization) {
@@ -82,16 +83,24 @@ export async function apiRequest<T>(
 
   const text = await resp.text();
   let parsed: Record<string, unknown> = {};
+  let jsonParseFailed = false;
   if (text) {
     try {
       parsed = JSON.parse(text) as Record<string, unknown>;
     } catch {
+      jsonParseFailed = true;
       parsed = { error: text };
     }
   }
 
+  const originalStatusHeader = resp.headers?.get?.('X-HAFlow-Original-Status');
+  const effectiveStatus =
+    originalStatusHeader && /^\d{3}$/.test(originalStatusHeader)
+      ? Number(originalStatusHeader)
+      : resp.status;
+
   if (!resp.ok) {
-    const errMsg = typeof parsed.error === 'string' ? parsed.error : `请求失败 (HTTP ${resp.status})`;
+    const errMsg = typeof parsed.error === 'string' ? parsed.error : `请求失败 (HTTP ${effectiveStatus})`;
     const normalizedPath = path.split('?')[0];
     const errorCode = typeof parsed.code === 'string' ? parsed.code : undefined;
 
@@ -109,7 +118,7 @@ export async function apiRequest<T>(
       (normalizedPath === '/auth/change-password' && errorCode !== 'UNAUTHORIZED');
 
     let sessionInvalidated = false;
-    if (resp.status === 401 && !isUnauthenticatedAuthEndpoint && !isNonSession401) {
+    if (effectiveStatus === 401 && !isUnauthenticatedAuthEndpoint && !isNonSession401) {
       sessionInvalidated = true;
       const isStaleSessionRequest = memoryAuthToken !== null && memoryAuthToken !== requestToken;
       if (!isStaleSessionRequest) {
@@ -118,7 +127,16 @@ export async function apiRequest<T>(
       }
     }
 
-    throw new ApiRequestError(errMsg, resp.status, parsed, sessionInvalidated);
+    throw new ApiRequestError(errMsg, effectiveStatus, parsed, sessionInvalidated);
+  }
+
+  if (jsonParseFailed) {
+    throw new ApiRequestError(
+      '接口返回了非 JSON 响应，请刷新页面或确认服务端已更新后重试',
+      effectiveStatus,
+      parsed,
+      false
+    );
   }
 
   return parsed as unknown as T;

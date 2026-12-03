@@ -88,9 +88,10 @@ function splitKeywords(text: string): string[] {
   );
 }
 
-export function formatRuleConditionsSummary(c: PersonalApprovalRuleConditions): string {
+export function formatRuleConditionsSummary(c?: PersonalApprovalRuleConditions | null): string {
+  if (!c || typeof c !== 'object') return '通用条件';
   const parts: string[] = [];
-  if (c.approvalKinds && c.approvalKinds.length > 0) {
+  if (Array.isArray(c.approvalKinds) && c.approvalKinds.length > 0) {
     parts.push(`类型：${c.approvalKinds.map((k) => KIND_LABELS[k] || k).join(' / ')}`);
   }
   if (c.priorities && c.priorities.length > 0) {
@@ -464,21 +465,28 @@ export function PersonalApprovalAgentPanel({
           method: 'POST',
           body: { useAi: Boolean(opts?.useAi), persistHits: !opts?.silent },
         });
-        setData(resp);
-        onPreReviewUpdated?.(resp);
-        setProfileForm({
-          enabled: resp.profile.enabled,
-          agentName: resp.profile.agentName,
-          autonomyMode: resp.profile.autonomyMode,
-          plainLanguagePreferences: resp.profile.plainLanguagePreferences,
-          fallbackDecision: resp.profile.fallbackDecision,
-          autoApproveMaxAmountWan: resp.profile.autoApproveMaxAmountWan,
-          requireEvidenceForAcceptance: resp.profile.requireEvidenceForAcceptance,
-          defaultApproveNote: resp.profile.defaultApproveNote,
-          defaultRejectNote: resp.profile.defaultRejectNote,
-        });
+        const normalizedResp: PersonalApprovalPreReviewResponse = {
+          ...resp,
+          items: Array.isArray(resp?.items) ? resp.items : [],
+          rules: Array.isArray(resp?.rules) ? resp.rules : [],
+        };
+        setData(normalizedResp);
+        onPreReviewUpdated?.(normalizedResp);
+        if (normalizedResp.profile) {
+          setProfileForm({
+            enabled: normalizedResp.profile.enabled,
+            agentName: normalizedResp.profile.agentName,
+            autonomyMode: normalizedResp.profile.autonomyMode,
+            plainLanguagePreferences: normalizedResp.profile.plainLanguagePreferences,
+            fallbackDecision: normalizedResp.profile.fallbackDecision,
+            autoApproveMaxAmountWan: normalizedResp.profile.autoApproveMaxAmountWan,
+            requireEvidenceForAcceptance: normalizedResp.profile.requireEvidenceForAcceptance,
+            defaultApproveNote: normalizedResp.profile.defaultApproveNote,
+            defaultRejectNote: normalizedResp.profile.defaultRejectNote,
+          });
+        }
         // Prune stale selections
-        const validSet = new Set(resp.items.map((i) => i.targetKey));
+        const validSet = new Set(normalizedResp.items.map((i) => i.targetKey));
         setSelectedKeys((prev) => {
           const next: Record<string, boolean> = {};
           for (const [k, v] of Object.entries(prev)) {
@@ -486,12 +494,12 @@ export function PersonalApprovalAgentPanel({
           }
           return next;
         });
-        if (!opts?.silent) {
+        if (!opts?.silent && normalizedResp.summary) {
           showToast(
             opts?.useAi
-              ? resp.summary.aiMessage
-              : `预审完成：建议通过 ${resp.summary.suggestApproveCount} 项 · 建议退回 ${resp.summary.suggestRejectCount} 项 · 必须亲审 ${resp.summary.mustReviewCount} 项`,
-            opts?.useAi && resp.summary.aiStatus === 'not_configured' ? 'warning' : 'success'
+              ? normalizedResp.summary.aiMessage
+              : `预审完成：建议通过 ${normalizedResp.summary.suggestApproveCount} 项 · 建议退回 ${normalizedResp.summary.suggestRejectCount} 项 · 必须亲审 ${normalizedResp.summary.mustReviewCount} 项`,
+            opts?.useAi && normalizedResp.summary.aiStatus === 'not_configured' ? 'warning' : 'success'
           );
         }
       } catch (err) {
@@ -510,8 +518,9 @@ export function PersonalApprovalAgentPanel({
     void runPreReview({ useAi: false, silent: true });
   }, [runPreReview]);
 
-  const items = data?.items || [];
-  const rules = data?.rules || [];
+  const items = Array.isArray(data?.items) ? data.items : [];
+  const rules = Array.isArray(data?.rules) ? data.rules : [];
+  const safeCompiledDrafts = Array.isArray(compiledDrafts) ? compiledDrafts : [];
   const summary = data?.summary;
 
   const visibleItems = useMemo(() => {
@@ -634,12 +643,18 @@ export function PersonalApprovalAgentPanel({
         method: 'POST',
         body: { plainLanguagePreferences: profileForm.plainLanguagePreferences },
       });
-      setCompiledSummary(`${resp.summary}（模型：${resp.modelUsed}）`);
-      setCompiledDrafts(resp.drafts);
-      if (resp.drafts.length === 0) {
+      const drafts = Array.isArray(resp?.drafts) ? resp.drafts : [];
+      const summaryText =
+        typeof resp?.summary === 'string' && resp.summary.trim()
+          ? resp.summary.trim()
+          : '已完成个人审批偏好结构化拆解';
+      const modelLabel = typeof resp?.modelUsed === 'string' && resp.modelUsed ? `（模型：${resp.modelUsed}）` : '';
+      setCompiledSummary(`${summaryText}${modelLabel}`);
+      setCompiledDrafts(drafts);
+      if (drafts.length === 0) {
         showToast('未从描述中提取到可执行的条件规则，请补充更明确的类型、关键词或金额', 'warning');
       } else {
-        showToast(`AI 已编译出 ${resp.drafts.length} 条结构化规则草案，请核对后一键入库`, 'success');
+        showToast(`AI 已编译出 ${drafts.length} 条结构化规则草案，请核对后一键入库`, 'success');
       }
     } catch (err) {
       const msg =
@@ -665,7 +680,7 @@ export function PersonalApprovalAgentPanel({
           sourceOrigin: 'ai_compiled',
         },
       });
-      setCompiledDrafts((prev) => prev.filter((_, i) => i !== idx));
+      setCompiledDrafts((prev) => (Array.isArray(prev) ? prev.filter((_, i) => i !== idx) : []));
       showToast(`已采纳规则「${draft.name}」并加入个人规则库`, 'success');
       await runPreReview({ useAi: false, silent: true });
     } catch (err) {
@@ -1111,7 +1126,7 @@ export function PersonalApprovalAgentPanel({
                               <span className="font-medium">预审依据：</span>
                               {item.reason}
                             </div>
-                            {item.riskFlags.length > 0 && (
+                            {Array.isArray(item.riskFlags) && item.riskFlags.length > 0 && (
                               <div className="text-xs text-slate-600 mt-1">
                                 风险提示：{item.riskFlags.join(' · ')}
                               </div>
@@ -1363,11 +1378,11 @@ export function PersonalApprovalAgentPanel({
               </div>
             )}
 
-            {compiledDrafts.length > 0 && (
+            {safeCompiledDrafts.length > 0 && (
               <div className="border border-blue-200 rounded-md bg-blue-50/40 p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="text-[13px] font-semibold text-slate-900">
-                    AI 解析出的规则草案（{compiledDrafts.length} 条）
+                    AI 解析出的规则草案（{safeCompiledDrafts.length} 条）
                   </div>
                   <button
                     type="button"
@@ -1379,12 +1394,14 @@ export function PersonalApprovalAgentPanel({
                 </div>
                 {compiledSummary && <p className="text-xs text-slate-600">{compiledSummary}</p>}
                 <div className="divide-y divide-blue-100 border border-blue-100 rounded-md bg-white">
-                  {compiledDrafts.map((d, idx) => (
+                  {safeCompiledDrafts.map((d, idx) => {
+                    const draftMeta = DECISION_META[d.decision] || DECISION_META.must_review;
+                    return (
                     <div key={idx} className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-[13px]">
                       <div className="min-w-0 space-y-0.5">
                         <div className="font-medium text-slate-900">
-                          <span className={DECISION_META[d.decision].textClass}>
-                            {DECISION_META[d.decision].label}
+                          <span className={draftMeta.textClass}>
+                            {draftMeta.label}
                           </span>
                           {' · '}
                           {d.name}
@@ -1402,7 +1419,8 @@ export function PersonalApprovalAgentPanel({
                         采纳并入库
                       </button>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}

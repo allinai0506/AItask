@@ -655,8 +655,10 @@ export class PersonalApprovalAgentService {
       responseSchema: COMPILE_RULES_SCHEMA,
     });
 
-    const drafts: PersonalApprovalRuleDraft[] = (result.data.rules || [])
+    const rawRules = Array.isArray(result.data?.rules) ? result.data.rules : [];
+    const drafts: PersonalApprovalRuleDraft[] = rawRules
       .map((r, idx): PersonalApprovalRuleDraft | null => {
+        if (!r || typeof r !== 'object') return null;
         const decision: PersonalApprovalDecision = VALID_DECISIONS.has(r.decision as PersonalApprovalDecision)
           ? (r.decision as PersonalApprovalDecision)
           : 'must_review';
@@ -697,7 +699,7 @@ export class PersonalApprovalAgentService {
     });
 
     return {
-      summary: String(result.data.summary || '已完成个人审批偏好结构化拆解'),
+      summary: String(result.data?.summary || '已完成个人审批偏好结构化拆解'),
       drafts,
       modelUsed: result.model,
     };
