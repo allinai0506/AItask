@@ -85,7 +85,9 @@ export class GoalAgentEngine {
 
     const catalogPrompt = skillCatalog.length > 0
       ? skillCatalog.map((s) => {
-          const fieldsHint = s.inputFields?.length ? ` | 参数字段：${s.inputFields.map((f) => `${f.key}(${f.label}${f.required ? ',必填' : ''})`).join('、')}` : '';
+          const fieldsHint = s.inputFields?.length
+            ? ` | 参数字段：${s.inputFields.map((f) => `${f.key}(${f.label}${f.required ? ',必填' : ''}${f.placeholder ? `,示例:${f.placeholder.replace(/^例如[：:]\s*/, '')}` : ''})`).join('、')}`
+            : '';
           return `- skillName="${s.name}" ${s.source === 'custom' ? '【企业自建技能】' : '【系统技能】'}（${s.displayName}）：${s.description}${fieldsHint}`;
         }).join('\n')
       : '（当前角色无可用业务技能，请直接返回 decision="finalize" 并如实说明）';

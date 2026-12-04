@@ -1,4 +1,4 @@
-import { Play, Plus, RefreshCw, Save, SlidersHorizontal, Trash2, X } from 'lucide-react';
+import { Play, Plus, RefreshCw, Save, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { FormEvent, Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { ApiRequestError, apiRequest } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
@@ -8,10 +8,10 @@ import {
   CustomSkillExecutionMode,
   EnterpriseCustomSkill,
   EnterpriseSkillInfo,
+  KnowledgeDocTemplate,
   PlatformAdminOverview,
 } from '../../types/domain';
 import { useRefreshOnModuleReactivated } from '../../utils/moduleVisibility';
-import { NativeDialog } from '../shared/NativeDialog';
 import {
   btnDanger,
   btnPrimary,
@@ -22,10 +22,16 @@ import {
   KpiStrip,
   NoticeBar,
   SectionHeader,
-  selectCls,
   TabStrip,
 } from '../shared/ui';
 import { ConnectorActionTemplatesPanel } from './ConnectorActionTemplatesPanel';
+import { SkillSandboxDialog } from './SkillSandboxDialog';
+import {
+  customSkillToFormState,
+  EMPTY_SKILL_FORM,
+  SkillStudioDialog,
+  SkillStudioFormState,
+} from './SkillStudioDialog';
 import { TencentMeetingConfigPanel } from './TencentMeetingConfigPanel';
 
 const LazyIntegrationsView = lazy(() => import('./IntegrationsView').then((m) => ({ default: m.IntegrationsView })));
@@ -34,35 +40,20 @@ const LazyAgentsView = lazy(() => import('./AgentsView').then((m) => ({ default:
 
 type AdminSection = 'setup' | 'skills' | 'governance' | 'tencent_meeting' | 'action_templates' | 'channels' | 'agents' | 'organization';
 
-const SKILL_CATEGORIES: EnterpriseCustomSkill['category'][] = ['企业自定义', '知识与档案', '跨系统核对', '合规与文书', '受控动作'];
-
-const EXECUTION_MODE_OPTIONS: Array<{ value: CustomSkillExecutionMode; label: string }> = [
-  { value: 'knowledge_evidence_check', label: '查企业知识、档案与审查规则' },
-  { value: 'llm_grounded_analysis', label: '大模型结合企业知识研判（需配置大模型）' },
-  { value: 'connector_action_query', label: '调用外部连接器动作模板取数' },
-  { value: 'template_drafting', label: '基于标准模板零幻觉文书起草' },
-  { value: 'proposed_action_guard', label: '高风险动作提案（强制人工审批）' },
-];
-
-const EMPTY_SKILL = {
-  id: '',
-  slug: '',
-  displayName: '',
-  category: '企业自定义' as EnterpriseCustomSkill['category'],
-  description: '',
-  executionMode: 'knowledge_evidence_check' as CustomSkillExecutionMode,
-  instructions: '',
-  outputRequirements: '',
-  includeLedgerContext: true,
-  boundActionTemplateIds: [] as string[],
-  requiresHumanApproval: false,
-  enabled: true,
+const EXECUTION_MODE_LABELS: Record<CustomSkillExecutionMode, string> = {
+  knowledge_evidence_check: '知识与规则核验',
+  llm_grounded_analysis: '大模型循证研判',
+  connector_action_query: '连接器实时取数',
+  template_drafting: '零幻觉模板起草',
+  proposed_action_guard: '高风险审批提案',
 };
 
 export function SystemAdminConsoleView() {
   const navigate = useAppStore((s) => s.navigate);
   const permissions = useAppStore((s) => s.permissions);
   const sources = useAppStore((s) => s.sources);
+  const roles = useAppStore((s) => s.roles);
+  const departments = useAppStore((s) => s.departments);
   const canManage = permissions.includes('org:manage');
 
   const [section, setSection] = useState<AdminSection>('setup');
@@ -73,24 +64,28 @@ export function SystemAdminConsoleView() {
   const [catalog, setCatalog] = useState<EnterpriseSkillInfo[]>([]);
   const [customSkills, setCustomSkills] = useState<EnterpriseCustomSkill[]>([]);
   const [actionTemplates, setActionTemplates] = useState<ConnectorActionTemplate[]>([]);
+  const [docTemplates, setDocTemplates] = useState<KnowledgeDocTemplate[]>([]);
   const [policy, setPolicy] = useState<AgentGovernancePolicy | null>(null);
   const [skillModalOpen, setSkillModalOpen] = useState(false);
-  const [skillForm, setSkillForm] = useState(EMPTY_SKILL);
-  const [testOutput, setTestOutput] = useState<string | null>(null);
+  const [skillModalError, setSkillModalError] = useState<string | null>(null);
+  const [skillForm, setSkillForm] = useState<SkillStudioFormState>(EMPTY_SKILL_FORM);
+  const [sandboxSkill, setSandboxSkill] = useState<EnterpriseSkillInfo | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [ov, sk, gov, tpl] = await Promise.all([
+      const [ov, sk, gov, tpl, docs] = await Promise.all([
         apiRequest<PlatformAdminOverview>('/admin/platform/overview'),
         apiRequest<{ catalog: EnterpriseSkillInfo[]; customSkills: EnterpriseCustomSkill[] }>('/admin/platform/skills'),
         apiRequest<AgentGovernancePolicy>('/admin/platform/governance'),
         apiRequest<{ items?: ConnectorActionTemplate[] }>('/admin/platform/action-templates').catch(() => ({ items: [] })),
+        apiRequest<{ templates?: KnowledgeDocTemplate[] }>('/knowledge/templates?includeObsolete=false').catch(() => ({ templates: [] })),
       ]);
       setOverview(ov);
       setCatalog(sk.catalog || []);
       setCustomSkills(sk.customSkills || []);
       setActionTemplates(Array.isArray(tpl.items) ? tpl.items : []);
+      setDocTemplates(Array.isArray(docs.templates) ? docs.templates : []);
       setPolicy(gov);
     } catch (err) {
       setNotice({ type: 'error', text: err instanceof ApiRequestError ? err.message : '加载系统管理台失败' });
@@ -111,29 +106,53 @@ export function SystemAdminConsoleView() {
     e.preventDefault();
     setBusy('save_skill');
     try {
+      const cleanInputFields = skillForm.inputFields
+        .map((f) => ({
+          key: f.key.trim().replace(/[^a-zA-Z0-9_]/g, ''),
+          label: f.label.trim(),
+          required: Boolean(f.required),
+          placeholder: f.placeholder?.trim() || undefined,
+        }))
+        .filter((f) => f.key && f.label);
+
       const path = skillForm.id ? `/admin/platform/skills/${skillForm.id}` : '/admin/platform/skills';
       await apiRequest(path, {
         method: skillForm.id ? 'PATCH' : 'POST',
         body: {
           slug: skillForm.slug.trim() || undefined,
           displayName: skillForm.displayName.trim(),
+          version: skillForm.version.trim() || 'v1.0',
           category: skillForm.category,
           description: skillForm.description.trim(),
           executionMode: skillForm.executionMode,
+          riskLevel: skillForm.executionMode === 'proposed_action_guard' ? 'high' : skillForm.riskLevel,
+          requiresHumanApproval:
+            skillForm.executionMode === 'proposed_action_guard' ? true : skillForm.requiresHumanApproval,
+          enabled: skillForm.enabled,
+          inputFields: cleanInputFields,
+          boundBuckets: skillForm.boundBuckets,
+          boundRuleScenarios: skillForm.boundRuleScenarios,
+          boundProfileKinds: skillForm.boundProfileKinds,
+          boundTemplateId: skillForm.boundTemplateId.trim() || null,
+          boundActionTemplateIds: skillForm.boundActionTemplateIds,
+          includeLedgerContext: skillForm.includeLedgerContext,
           instructions: skillForm.instructions.trim(),
           outputRequirements: skillForm.outputRequirements.trim(),
-          includeLedgerContext: skillForm.includeLedgerContext,
-          boundActionTemplateIds: skillForm.boundActionTemplateIds,
-          requiresHumanApproval: skillForm.requiresHumanApproval,
-          enabled: skillForm.enabled,
-          inputFields: [],
+          allowedRoleCodes: skillForm.allowedRoleCodes,
+          departmentId: skillForm.departmentId.trim() || null,
         },
       });
+      setSkillModalError(null);
       setSkillModalOpen(false);
-      setNotice({ type: 'success', text: skillForm.id ? '企业自定义技能已更新' : '企业自定义技能已创建并注册到智能体技能池' });
+      setNotice({
+        type: 'success',
+        text: skillForm.id ? '企业自定义技能已更新' : '企业自定义技能已创建并注册到智能体技能池',
+      });
       await loadAll();
     } catch (err) {
-      setNotice({ type: 'error', text: err instanceof Error ? err.message : '保存技能失败' });
+      const msg = err instanceof Error ? err.message : '保存技能失败';
+      setSkillModalError(msg);
+      setNotice({ type: 'error', text: msg });
     } finally {
       setBusy(null);
     }
@@ -147,22 +166,6 @@ export function SystemAdminConsoleView() {
       await loadAll();
     } catch (err) {
       setNotice({ type: 'error', text: err instanceof Error ? err.message : '删除失败' });
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const testSkill = async (skillName: string) => {
-    setBusy(`test_${skillName}`);
-    setTestOutput(null);
-    try {
-      const res = await apiRequest<{ status: string; summary: string; durationMs: number; evidenceCount?: number }>('/admin/platform/skills/test', {
-        method: 'POST',
-        body: { skillName, input: {} },
-      });
-      setTestOutput(`[${res.status} · ${res.durationMs}ms · 命中证据 ${res.evidenceCount ?? 0} 条] ${res.summary}`);
-    } catch (err) {
-      setNotice({ type: 'error', text: err instanceof Error ? err.message : '沙箱测试失败' });
     } finally {
       setBusy(null);
     }
@@ -186,14 +189,9 @@ export function SystemAdminConsoleView() {
     }
   };
 
-  const toggleBoundAction = (tplId: string) => {
-    setSkillForm((prev) => ({
-      ...prev,
-      boundActionTemplateIds: prev.boundActionTemplateIds.includes(tplId)
-        ? prev.boundActionTemplateIds.filter((id) => id !== tplId)
-        : [...prev.boundActionTemplateIds, tplId],
-    }));
-  };
+  const sandboxCustomDetail = sandboxSkill
+    ? customSkills.find((c) => c.skillName === sandboxSkill.name)
+    : undefined;
 
   return (
     <div className="space-y-4">
@@ -301,13 +299,19 @@ export function SystemAdminConsoleView() {
 
       {section === 'skills' && (
         <Card className="p-4 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="text-sm font-semibold text-[#0D306F]">企业受控技能池（{catalog.length}）</div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-sm font-semibold text-[#0D306F]">企业受控技能池（{catalog.length}）</div>
+              <div className="text-[12px] text-[#465B78] mt-0.5">
+                每个技能包含发现元数据、强类型入参契约、企业知识/外部连接器绑定、执行 SOP 与 RBAC 治理边界，支持实时沙箱评测与 SKILL.md 导入导出
+              </div>
+            </div>
             {canManage && (
               <button
                 type="button"
                 onClick={() => {
-                  setSkillForm(EMPTY_SKILL);
+                  setSkillModalError(null);
+                  setSkillForm(EMPTY_SKILL_FORM);
                   setSkillModalOpen(true);
                 }}
                 className={btnPrimary}
@@ -317,56 +321,62 @@ export function SystemAdminConsoleView() {
               </button>
             )}
           </div>
-          {testOutput && (
-            <div className="p-3 rounded-lg bg-[#EEF4FB] border border-[#B8D0EC] text-[13px] text-[#0F2544]">
-              {testOutput}
-            </div>
-          )}
           <div className="divide-y divide-[#DCE5F2] text-[13px]">
             {catalog.map((sk) => {
               const custom = customSkills.find((c) => c.skillName === sk.name);
+              const metaParts = [
+                sk.name,
+                sk.category,
+                sk.source === 'custom' ? `自定义 · ${sk.version || 'v1.0'}` : '底座内置',
+                custom ? EXECUTION_MODE_LABELS[custom.executionMode] : null,
+                custom && custom.inputFields.length > 0 ? `${custom.inputFields.length} 项入参` : null,
+                custom && custom.boundActionTemplateIds.length > 0
+                  ? `已绑 ${custom.boundActionTemplateIds.length} 个外部工具`
+                  : null,
+                sk.requiresHumanApproval ? '需人工审批' : null,
+                custom ? `累计运行 ${custom.runCount} 次` : null,
+                sk.enabled === false ? '已停用' : null,
+              ].filter(Boolean);
+
               return (
-                <div key={sk.name} className="py-3 flex flex-wrap items-center justify-between gap-3">
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="font-semibold text-[#0F2544]">
-                      {sk.displayName}{' '}
-                      <span className="font-normal text-[#697D9B]">
-                        ({sk.name} · {sk.category}{sk.source === 'custom' ? ' · 自定义' : ' · 内置'}{sk.enabled === false ? ' · 已停用' : ''})
-                      </span>
+                <div key={sk.name} className="py-3.5 flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="font-semibold text-[#0F2544]">{sk.displayName}</div>
+                    <div className="text-[12px] text-[#697D9B] font-mono tabular-nums">
+                      {metaParts.join(' · ')}
                     </div>
-                    <div className="text-[#465B78]">{sk.description}</div>
+                    <div className="text-[#465B78] leading-relaxed">{sk.description}</div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    <button type="button" disabled={busy !== null} onClick={() => void testSkill(sk.name)} className={btnSecondary}>
+                    <button
+                      type="button"
+                      disabled={busy !== null}
+                      onClick={() => setSandboxSkill(sk)}
+                      className={btnSecondary}
+                    >
                       <Play className="w-3.5 h-3.5 text-[#21569E]" />
-                      试跑
+                      沙箱试跑
                     </button>
                     {custom && canManage && (
                       <>
                         <button
                           type="button"
                           onClick={() => {
-                            setSkillForm({
-                              id: custom.id,
-                              slug: custom.slug,
-                              displayName: custom.displayName,
-                              category: custom.category,
-                              description: custom.description,
-                              executionMode: custom.executionMode,
-                              instructions: custom.instructions || '',
-                              outputRequirements: custom.outputRequirements || '',
-                              includeLedgerContext: custom.includeLedgerContext,
-                              boundActionTemplateIds: custom.boundActionTemplateIds || [],
-                              requiresHumanApproval: custom.requiresHumanApproval,
-                              enabled: custom.enabled,
-                            });
+                            setSkillModalError(null);
+                            setSkillForm(customSkillToFormState(custom));
                             setSkillModalOpen(true);
                           }}
                           className={btnSecondary}
                         >
-                          编辑
+                          编辑编排
                         </button>
-                        <button type="button" disabled={busy !== null} onClick={() => void deleteSkill(custom.id)} className={btnDanger} aria-label={`删除技能 ${custom.displayName}`}>
+                        <button
+                          type="button"
+                          disabled={busy !== null}
+                          onClick={() => void deleteSkill(custom.id)}
+                          className={btnDanger}
+                          aria-label={`删除技能 ${custom.displayName}`}
+                        >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </>
@@ -437,87 +447,31 @@ export function SystemAdminConsoleView() {
       {section === 'agents' && <Suspense fallback={<div className="p-6 text-sm text-[#465B78]">加载中...</div>}><LazyAgentsView /></Suspense>}
       {section === 'organization' && <Suspense fallback={<div className="p-6 text-sm text-[#465B78]">加载中...</div>}><LazyOrganizationView /></Suspense>}
 
-      <NativeDialog open={skillModalOpen} onClose={() => setSkillModalOpen(false)} closedBy="closerequest" ariaLabel="配置企业技能" className="max-w-xl">
-        <form onSubmit={(e) => void saveSkill(e)} className="bg-white rounded-xl border border-[#DCE5F2] overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-[#DCE5F2] flex items-center justify-between bg-[#F4F7FB]">
-            <h3 className="text-sm font-semibold text-[#0D306F]">{skillForm.id ? '编辑企业技能' : '新建企业技能'}</h3>
-            <button type="button" onClick={() => setSkillModalOpen(false)} aria-label="关闭弹窗" className="p-1 text-[#697D9B] hover:text-[#0F2544] cursor-pointer">
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <div className="p-5 space-y-3 max-h-[72dvh] overflow-y-auto">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field label="技能标识（英文，如 contract_check）" hint="小写字母开头，系统将自动加 custom. 前缀">
-                <input
-                  disabled={Boolean(skillForm.id)}
-                  value={skillForm.slug}
-                  onChange={(e) => setSkillForm({ ...skillForm, slug: e.target.value })}
-                  placeholder="留空则自动生成"
-                  className={inputCls}
-                />
-              </Field>
-              <Field label="所属分类">
-                <select value={skillForm.category} onChange={(e) => setSkillForm({ ...skillForm, category: e.target.value as EnterpriseCustomSkill['category'] })} className={`${selectCls} w-full`}>
-                  {SKILL_CATEGORIES.map((cat) => (
-                    <option key={cat} value={cat}>{cat}</option>
-                  ))}
-                </select>
-              </Field>
-            </div>
-            <Field label="展示名称（2~60 字）">
-              <input required minLength={2} maxLength={60} value={skillForm.displayName} onChange={(e) => setSkillForm({ ...skillForm, displayName: e.target.value })} placeholder="例如：光伏 EPC 合同风险核验" className={inputCls} />
-            </Field>
-            <Field label="执行模式">
-              <select value={skillForm.executionMode} onChange={(e) => setSkillForm({ ...skillForm, executionMode: e.target.value as CustomSkillExecutionMode })} className={`${selectCls} w-full`}>
-                {EXECUTION_MODE_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>{opt.label}</option>
-                ))}
-              </select>
-            </Field>
-            <Field label="能力说明（6~500 字）">
-              <textarea required minLength={6} maxLength={500} rows={2} value={skillForm.description} onChange={(e) => setSkillForm({ ...skillForm, description: e.target.value })} placeholder="描述该技能的业务用途与触发场景..." className={inputCls} />
-            </Field>
-            <Field label="执行指令 / 核验步骤">
-              <textarea rows={3} value={skillForm.instructions} onChange={(e) => setSkillForm({ ...skillForm, instructions: e.target.value })} placeholder="定义智能体执行该技能时要检查的重点条款、数据口径或输出结构..." className={inputCls} />
-            </Field>
-            {actionTemplates.length > 0 && (
-              <div className="space-y-1.5">
-                <div className="text-[13px] font-medium text-[#0F2544]">绑定外部连接器动作模板（可选）</div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-28 overflow-y-auto p-2 rounded-lg bg-[#F4F7FB] border border-[#DCE5F2]">
-                  {actionTemplates.map((tpl) => (
-                    <label key={tpl.id} className="flex items-center gap-2 text-[13px] text-[#0F2544] cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={skillForm.boundActionTemplateIds.includes(tpl.id)}
-                        onChange={() => toggleBoundAction(tpl.id)}
-                      />
-                      <span className="truncate">{tpl.displayName}</span>
-                    </label>
-                  ))}
-                </div>
-              </div>
-            )}
-            <div className="flex flex-wrap gap-4 pt-1 text-[13px] text-[#0F2544]">
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input type="checkbox" checked={skillForm.includeLedgerContext} onChange={(e) => setSkillForm({ ...skillForm, includeLedgerContext: e.target.checked })} />
-                自动关联项目与任务台账
-              </label>
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input type="checkbox" checked={skillForm.requiresHumanApproval} onChange={(e) => setSkillForm({ ...skillForm, requiresHumanApproval: e.target.checked })} />
-                执行前需人工审批
-              </label>
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input type="checkbox" checked={skillForm.enabled} onChange={(e) => setSkillForm({ ...skillForm, enabled: e.target.checked })} />
-                立即启用
-              </label>
-            </div>
-          </div>
-          <div className="px-5 py-3 border-t border-[#DCE5F2] flex justify-end gap-2 bg-[#F4F7FB]">
-            <button type="button" onClick={() => setSkillModalOpen(false)} className={btnSecondary}>取消</button>
-            <button type="submit" disabled={busy !== null} className={btnPrimary}>保存技能</button>
-          </div>
-        </form>
-      </NativeDialog>
+      <SkillStudioDialog
+        open={skillModalOpen}
+        onClose={() => {
+          setSkillModalError(null);
+          setSkillModalOpen(false);
+        }}
+        form={skillForm}
+        onChange={setSkillForm}
+        onSubmit={(e) => void saveSkill(e)}
+        busy={busy === 'save_skill'}
+        error={skillModalError}
+        actionTemplates={actionTemplates}
+        docTemplates={docTemplates}
+        roles={roles}
+        departments={departments}
+        onNavigateActionTemplates={() => setSection('action_templates')}
+      />
+
+      <SkillSandboxDialog
+        open={Boolean(sandboxSkill)}
+        onClose={() => setSandboxSkill(null)}
+        skill={sandboxSkill}
+        customDetail={sandboxCustomDetail}
+        onRunCompleted={() => void loadAll()}
+      />
     </div>
   );
 }
