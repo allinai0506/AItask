@@ -13,10 +13,22 @@ import { btnDanger, btnPrimary, btnSecondary, Card, EmptyBox, Field, inputCls, S
 import { BridgeAndStoragePanel } from './BridgeAndStoragePanel';
 import { ConnectorOption, WorkflowCanvas } from './WorkflowCanvas';
 
-type IntegrationTab = 'connectors' | 'workflows' | 'mapping' | 'transactions' | 'bridge_storage';
+export type IntegrationTab = 'connectors' | 'workflows' | 'mapping' | 'transactions' | 'bridge_storage';
 const PROTOCOLS: ConnectorProtocol[] = ['REST API', 'Web Service (SOAP)', 'JDBC', '非侵入式 UI 适配', 'Webhook', '文件上传'];
 
-export function IntegrationsView() {
+export interface IntegrationsViewProps {
+  embedded?: boolean;
+  controlledTab?: IntegrationTab;
+  onTabChange?: (tab: IntegrationTab) => void;
+  onOpenVendorConfig?: (vendor: 'weaver_oa' | 'tencent_meeting') => void;
+}
+
+export function IntegrationsView({
+  embedded = false,
+  controlledTab,
+  onTabChange,
+  onOpenVendorConfig,
+}: IntegrationsViewProps = {}) {
   const {
     sources,
     workflows,
@@ -42,7 +54,12 @@ export function IntegrationsView() {
   const canManageConnector = permissions.includes('connector:manage');
   const canManageWorkflow = permissions.includes('workflow:manage');
 
-  const [tab, setTab] = useState<IntegrationTab>('connectors');
+  const [internalTab, setInternalTab] = useState<IntegrationTab>('connectors');
+  const tab = controlledTab ?? internalTab;
+  const setTab = (next: IntegrationTab) => {
+    setInternalTab(next);
+    onTabChange?.(next);
+  };
   const [selectedSourceId, setSelectedSourceId] = useState(sources[0]?.id || '');
   const selectedSource = sources.find((s) => s.id === selectedSourceId) || sources[0];
   const [catalog, setCatalog] = useState<ConnectorOption[]>([]);
@@ -104,29 +121,34 @@ export function IntegrationsView() {
 
   return (
     <div className="space-y-4">
-      <Card className="p-4 space-y-3">
-        <SectionHeader
-          title="系统集成与跨系统流程"
-          subtitle="连接企业 IM、OA、ERP 与低代码工作流，严格遵守真实凭据校验与事务幂等补偿"
-          icon={<Plug className="w-5 h-5 text-blue-700 shrink-0" />}
-        />
-        <TabStrip
-          active={tab}
-          onChange={setTab}
-          tabs={[
-            { id: 'connectors', label: '连接器管理', count: sources.length },
-            { id: 'workflows', label: '低代码工作流', count: workflows.length },
-            { id: 'mapping', label: '字段映射', count: mappings.length },
-            { id: 'transactions', label: '跨系统事务', count: liveTx.length },
-            { id: 'bridge_storage', label: '网桥与存储' },
-          ]}
-        />
-      </Card>
+      {!embedded && (
+        <Card className="p-4 space-y-3">
+          <SectionHeader
+            title="系统集成与跨系统流程"
+            subtitle="连接企业 IM、OA、ERP 与低代码工作流，严格遵守真实凭据校验与事务幂等补偿"
+            icon={<Plug className="w-5 h-5 text-blue-700 shrink-0" />}
+          />
+          <TabStrip
+            active={tab}
+            onChange={setTab}
+            tabs={[
+              { id: 'connectors', label: '连接器管理', count: sources.length },
+              { id: 'workflows', label: '低代码工作流', count: workflows.length },
+              { id: 'mapping', label: '字段映射', count: mappings.length },
+              { id: 'transactions', label: '跨系统事务', count: liveTx.length },
+              { id: 'bridge_storage', label: '网桥与存储' },
+            ]}
+          />
+        </Card>
+      )}
 
       {tab === 'connectors' && (
         <div className="space-y-4">
           {canManageConnector && (
-            <div className="flex justify-end">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-[13px] text-[#465B78]">
+                共接入 <span className="font-semibold text-[#0D306F] tabular-nums">{sources.length}</span> 个企业外部系统；泛微 OA 与腾讯会议提供专项配置页。
+              </div>
               <button type="button" onClick={() => setNewConnOpen((v) => !v)} className={btnPrimary}>
                 <Plus className="w-4 h-4" />
                 新增自定义连接器
@@ -166,59 +188,98 @@ export function IntegrationsView() {
               </div>
             </Card>
           )}
-          <Card className="divide-y divide-slate-200">
-            {sources.map((src) => (
-              <div key={src.id} className="p-4 flex flex-wrap items-center justify-between gap-3 text-[13px]">
-                <div className="min-w-0 flex-1">
-                  <div className="font-semibold text-slate-900">
-                    {src.name} <span className="text-xs font-normal text-slate-500">· {src.protocol} · {src.connectionStatus}</span>
+          <Card className="divide-y divide-[#DCE5F2]">
+            {sources.map((src) => {
+              const vendorTarget: 'weaver_oa' | 'tencent_meeting' | null =
+                src.id.includes('weaver') || src.name.includes('泛微') || src.vendor.includes('泛微')
+                  ? 'weaver_oa'
+                  : src.id.includes('meeting') || src.name.includes('腾讯会议') || src.vendor.includes('腾讯会议')
+                    ? 'tencent_meeting'
+                    : null;
+
+              return (
+                <div key={src.id} className="p-4 flex flex-wrap items-center justify-between gap-3 text-[13px]">
+                  <div className="min-w-0 flex-1">
+                    <div className="font-semibold text-[#0F2544]">
+                      {src.name}{' '}
+                      <span className="text-xs font-normal text-[#697D9B]">
+                        · {src.protocol} · {src.connectionStatus}
+                      </span>
+                    </div>
+                    <div className="text-xs text-[#697D9B] font-mono truncate mt-0.5">{src.endpoint}</div>
                   </div>
-                  <div className="text-xs text-slate-500 truncate">{src.endpoint}</div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {vendorTarget && onOpenVendorConfig && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenVendorConfig(vendorTarget)}
+                        className={btnPrimary}
+                      >
+                        专项配置
+                      </button>
+                    )}
+                    <button type="button" disabled={busyAction !== null} onClick={() => void triggerConnectorSync(src.id)} className={btnSecondary}>
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      同步拉取
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedSourceId(src.id);
+                        setTab('mapping');
+                      }}
+                      className={btnSecondary}
+                    >
+                      字段映射
+                    </button>
+                    {canManageConnector && src.id.startsWith('src-custom-') && (
+                      <button type="button" onClick={() => void deleteConnector(src.id)} className={btnDanger}>
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <button type="button" disabled={busyAction !== null} onClick={() => void triggerConnectorSync(src.id)} className={btnSecondary}>
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    同步拉取
-                  </button>
+              );
+            })}
+          </Card>
+          {selectedSource && (
+            <Card className="p-4">
+              <details open={!embedded} className="space-y-2.5">
+                <summary className="cursor-pointer text-[13px] font-semibold text-[#0D306F] select-none">
+                  联调工具：Webhook 事件入站测试
+                </summary>
+                <div className="pt-2 space-y-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs text-[#465B78]">目标连接器：</span>
+                    <select
+                      value={selectedSource.id}
+                      onChange={(e) => setSelectedSourceId(e.target.value)}
+                      className={selectCls}
+                    >
+                      {sources.map((s) => (
+                        <option key={s.id} value={s.id}>{s.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <textarea rows={2} value={webhookSample} onChange={(e) => setWebhookSample(e.target.value)} className={`${inputCls} font-mono`} />
                   <button
                     type="button"
+                    disabled={busyAction !== null}
                     onClick={() => {
-                      setSelectedSourceId(src.id);
-                      setTab('mapping');
+                      try {
+                        const parsed = JSON.parse(webhookSample) as Record<string, unknown>;
+                        void ingestConnectorWebhook(selectedSource.id, parsed);
+                      } catch {
+                        showToast('请输入合法 JSON', 'warning');
+                      }
                     }}
                     className={btnSecondary}
                   >
-                    映射
+                    <Send className="w-3.5 h-3.5" />
+                    模拟入站推送
                   </button>
-                  {canManageConnector && src.id.startsWith('src-custom-') && (
-                    <button type="button" onClick={() => void deleteConnector(src.id)} className={btnDanger}>
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
                 </div>
-              </div>
-            ))}
-          </Card>
-          {selectedSource && (
-            <Card className="p-4 space-y-2">
-              <div className="text-[13px] font-semibold text-slate-900">Webhook 事件入站测试（{selectedSource.name}）</div>
-              <textarea rows={2} value={webhookSample} onChange={(e) => setWebhookSample(e.target.value)} className={`${inputCls} font-mono`} />
-              <button
-                type="button"
-                disabled={busyAction !== null}
-                onClick={() => {
-                  try {
-                    const parsed = JSON.parse(webhookSample) as Record<string, unknown>;
-                    void ingestConnectorWebhook(selectedSource.id, parsed);
-                  } catch {
-                    showToast('请输入合法 JSON', 'warning');
-                  }
-                }}
-                className={btnSecondary}
-              >
-                <Send className="w-3.5 h-3.5" />
-                模拟入站推送
-              </button>
+              </details>
             </Card>
           )}
         </div>

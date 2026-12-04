@@ -9,7 +9,15 @@ import { TaskDagGraph } from '../shared/TaskDagGraph';
 import { btnDanger, btnPrimary, btnSecondary, Card, EmptyBox, inputCls, KpiStrip, SectionHeader, selectCls, TabStrip } from '../shared/ui';
 import { AgentRulesLearningPanel } from './AgentRulesLearningPanel';
 
-export function AgentsView() {
+export type AgentViewTab = 'dispatch' | 'rules';
+
+export interface AgentsViewProps {
+  embedded?: boolean;
+  controlledTab?: AgentViewTab;
+  onTabChange?: (tab: AgentViewTab) => void;
+}
+
+export function AgentsView({ embedded = false, controlledTab, onTabChange }: AgentsViewProps = {}) {
   const {
     agents, agentDistilledRules, workItems, executions, users, permissions, busyAction, selectedExecutionId,
     updateWorkItem, generateDynamicPlanForWorkItem, recommendAssigneesForWorkItem, startAgentExecution,
@@ -19,7 +27,12 @@ export function AgentsView() {
 
   const canApproveHighRisk = permissions.includes('agent:execute_high_risk');
   const dispatchable = workItems.filter((w) => w.status === '待开始' || w.status === '进行中' || w.status === '阻塞');
-  const [agentTab, setAgentTab] = useState<'dispatch' | 'rules'>('dispatch');
+  const [internalAgentTab, setInternalAgentTab] = useState<AgentViewTab>('dispatch');
+  const agentTab = controlledTab ?? internalAgentTab;
+  const setAgentTab = (next: AgentViewTab) => {
+    setInternalAgentTab(next);
+    onTabChange?.(next);
+  };
   const [selectedWorkItemId, setSelectedWorkItemId] = useState(dispatchable[0]?.id || workItems[0]?.id || '');
   const [selectedAgentId, setSelectedAgentId] = useState('agt-exec');
   const [planPreview, setPlanPreview] = useState<DynamicPlanDraft | null>(null);
@@ -83,31 +96,35 @@ export function AgentsView() {
   };
 
   return (
-    <div className="space-y-5">
-      <SectionHeader
-        title="任务调度中心与智能体执行引擎"
-        subtitle="AI / 白名单 DAG 编排、高风险步骤审批、暂停接管与规则护栏学习"
-        icon={<Bot className="w-5 h-5 text-blue-700" />}
-        actions={
-          <TabStrip
-            tabs={[
-              { id: 'dispatch' as const, label: 'DAG 编排与执行', count: executions.length },
-              { id: 'rules' as const, label: '护栏规则学习', count: activeRuleCount },
-            ]}
-            active={agentTab}
-            onChange={setAgentTab}
-          />
-        }
-      />
+    <div className="space-y-4">
+      {!embedded && (
+        <SectionHeader
+          title="任务调度中心与智能体执行引擎"
+          subtitle="AI / 白名单 DAG 编排、高风险步骤审批、暂停接管与规则护栏学习"
+          icon={<Bot className="w-5 h-5 text-blue-700" />}
+          actions={
+            <TabStrip
+              tabs={[
+                { id: 'dispatch' as const, label: 'DAG 编排与执行', count: executions.length },
+                { id: 'rules' as const, label: '护栏规则学习', count: activeRuleCount },
+              ]}
+              active={agentTab}
+              onChange={setAgentTab}
+            />
+          }
+        />
+      )}
 
-      <KpiStrip
-        items={[
-          { label: '注册智能体', value: agents.length },
-          { label: '执行实例', value: executions.length, tone: 'text-blue-700' },
-          { label: '待审批/暂停', value: executions.filter((e) => e.status === '待审批' || e.status === '已暂停').length, tone: 'text-amber-700' },
-          { label: '生效护栏规则', value: activeRuleCount },
-        ]}
-      />
+      {(!embedded || agentTab === 'dispatch') && (
+        <KpiStrip
+          items={[
+            { label: '注册智能体', value: agents.length },
+            { label: '执行实例', value: executions.length, tone: 'text-blue-700' },
+            { label: '待审批/暂停', value: executions.filter((e) => e.status === '待审批' || e.status === '已暂停').length, tone: 'text-amber-700' },
+            { label: '生效护栏规则', value: activeRuleCount },
+          ]}
+        />
+      )}
 
       {agentTab === 'rules' ? (
         <AgentRulesLearningPanel />

@@ -5,9 +5,15 @@ import { downloadCsvFile } from '../../utils/exportData';
 import { btnDanger, btnPrimary, btnSecondary, Card, Field, inputCls, SectionHeader, selectCls, TabStrip } from '../shared/ui';
 import { DirectorySyncAndSsoPanel } from './DirectorySyncAndSsoPanel';
 
-type OrgTab = 'members' | 'departments' | 'roles' | 'audit' | 'directory_sync';
+export type OrgTab = 'members' | 'departments' | 'roles' | 'audit' | 'directory_sync';
 
-export function OrganizationView() {
+export interface OrganizationViewProps {
+  embedded?: boolean;
+  controlledTab?: OrgTab;
+  onTabChange?: (tab: OrgTab) => void;
+}
+
+export function OrganizationView({ embedded = false, controlledTab, onTabChange }: OrganizationViewProps = {}) {
   const {
     organization,
     departments,
@@ -26,7 +32,12 @@ export function OrganizationView() {
   } = useAppStore();
 
   const canManage = permissions.includes('org:manage');
-  const [tab, setTab] = useState<OrgTab>('members');
+  const [internalTab, setInternalTab] = useState<OrgTab>('members');
+  const tab = controlledTab ?? internalTab;
+  const setTab = (next: OrgTab) => {
+    setInternalTab(next);
+    onTabChange?.(next);
+  };
   const [deptName, setDeptName] = useState('');
   const [deptCode, setDeptCode] = useState('');
   const [userForm, setUserForm] = useState({ name: '', email: '', title: '', departmentId: departments[0]?.id || '', roleId: roles[0]?.id || '' });
@@ -54,24 +65,26 @@ export function OrganizationView() {
 
   return (
     <div className="space-y-4">
-      <Card className="p-4 space-y-3">
-        <SectionHeader
-          title="组织权限与审计中心"
-          subtitle={`${organization.name} · 成员 ${users.length} 人 · 部门 ${departments.length} 个 · 审计记录 ${events.length} 条`}
-          icon={<Building2 className="w-5 h-5 text-blue-700 shrink-0" />}
-        />
-        <TabStrip
-          active={tab}
-          onChange={setTab}
-          tabs={[
-            { id: 'members', label: '成员与角色', count: users.length },
-            { id: 'departments', label: '部门架构', count: departments.length },
-            { id: 'roles', label: 'RBAC 角色矩阵', count: roles.length },
-            { id: 'audit', label: '只追加审计日志', count: events.length },
-            { id: 'directory_sync', label: '目录同步与 SSO' },
-          ]}
-        />
-      </Card>
+      {!embedded && (
+        <Card className="p-4 space-y-3">
+          <SectionHeader
+            title="组织权限与审计中心"
+            subtitle={`${organization.name} · 成员 ${users.length} 人 · 部门 ${departments.length} 个 · 审计记录 ${events.length} 条`}
+            icon={<Building2 className="w-5 h-5 text-blue-700 shrink-0" />}
+          />
+          <TabStrip
+            active={tab}
+            onChange={setTab}
+            tabs={[
+              { id: 'members', label: '成员与角色', count: users.length },
+              { id: 'departments', label: '部门架构', count: departments.length },
+              { id: 'roles', label: 'RBAC 角色矩阵', count: roles.length },
+              { id: 'audit', label: '只追加审计日志', count: events.length },
+              { id: 'directory_sync', label: '目录同步与 SSO' },
+            ]}
+          />
+        </Card>
+      )}
 
       {tab === 'members' && (
         <div className="space-y-4">

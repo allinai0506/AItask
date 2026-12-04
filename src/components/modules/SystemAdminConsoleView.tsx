@@ -1,5 +1,5 @@
-import { Play, Plus, RefreshCw, SlidersHorizontal, Trash2 } from 'lucide-react';
-import { FormEvent, Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import { Database, Play, Plus, RefreshCw, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { FormEvent, Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { ApiRequestError, apiRequest } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
 import {
@@ -10,6 +10,7 @@ import {
   KnowledgeDocTemplate,
   PlatformAdminOverview,
 } from '../../types/domain';
+import { isRuleRelevantToScope } from '../../utils/agentRulesMatcher';
 import { useRefreshOnModuleReactivated } from '../../utils/moduleVisibility';
 import {
   btnDanger,
@@ -19,10 +20,12 @@ import {
   KpiStrip,
   NoticeBar,
   SectionHeader,
-  TabStrip,
 } from '../shared/ui';
+import type { AgentViewTab } from './AgentsView';
 import { AiGovernancePanel } from './AiGovernancePanel';
 import { ConnectorActionTemplatesPanel } from './ConnectorActionTemplatesPanel';
+import type { IntegrationTab } from './IntegrationsView';
+import type { OrgTab } from './OrganizationView';
 import { SkillSandboxDialog } from './SkillSandboxDialog';
 import {
   customSkillToFormState,
@@ -37,7 +40,23 @@ const LazyIntegrationsView = lazy(() => import('./IntegrationsView').then((m) =>
 const LazyOrganizationView = lazy(() => import('./OrganizationView').then((m) => ({ default: m.OrganizationView })));
 const LazyAgentsView = lazy(() => import('./AgentsView').then((m) => ({ default: m.AgentsView })));
 
-type AdminSection = 'setup' | 'skills' | 'governance' | 'weaver_oa' | 'tencent_meeting' | 'action_templates' | 'channels' | 'agents' | 'organization';
+type PrimaryDomain = 'overview' | 'ai' | 'integrations' | 'organization';
+type AiSubTab = 'skills' | 'governance' | 'agent_dispatch' | 'agent_rules';
+type IntegrationSubTab =
+  | 'connectors'
+  | 'weaver_oa'
+  | 'tencent_meeting'
+  | 'action_templates'
+  | 'workflows'
+  | 'mapping'
+  | 'transactions';
+
+interface LiveDbStatus {
+  dbPath?: string;
+  journalMode?: string;
+  integrity?: string;
+  latestBackup?: string | null;
+}
 
 const EXECUTION_MODE_LABELS: Record<CustomSkillExecutionMode, string> = {
   knowledge_evidence_check: '知识与规则核验',
@@ -47,19 +66,65 @@ const EXECUTION_MODE_LABELS: Record<CustomSkillExecutionMode, string> = {
   proposed_action_guard: '高风险审批提案',
 };
 
+const PRIMARY_DOMAINS: ReadonlyArray<{ id: PrimaryDomain; label: string }> = [
+  { id: 'overview', label: '平台总览' },
+  { id: 'ai', label: 'AI 能力与治理' },
+  { id: 'integrations', label: '连接器与集成' },
+  { id: 'organization', label: '组织与权限' },
+];
+
+function SubTabButton({
+  active,
+  label,
+  count,
+  onClick,
+}: {
+  active: boolean;
+  label: string;
+  count?: number;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`px-3 py-1.5 rounded-md text-[13px] transition-colors whitespace-nowrap shrink-0 tabular-nums cursor-pointer ${
+        active
+          ? 'bg-white text-[#0D306F] font-semibold border border-[#C6D8EE] shadow-2xs'
+          : 'text-[#465B78] font-medium border border-transparent hover:text-[#0F2544] hover:bg-white/60'
+      }`}
+    >
+      {label}
+      {count !== undefined ? ` (${count})` : ''}
+    </button>
+  );
+}
+
 export function SystemAdminConsoleView() {
   const navigate = useAppStore((s) => s.navigate);
   const permissions = useAppStore((s) => s.permissions);
   const sources = useAppStore((s) => s.sources);
+  const workflows = useAppStore((s) => s.workflows);
+  const transactions = useAppStore((s) => s.transactions);
+  const executions = useAppStore((s) => s.executions);
+  const agentDistilledRules = useAppStore((s) => s.agentDistilledRules);
+  const users = useAppStore((s) => s.users);
   const roles = useAppStore((s) => s.roles);
   const departments = useAppStore((s) => s.departments);
+  const events = useAppStore((s) => s.events);
   const canManage = permissions.includes('org:manage');
 
-  const [section, setSection] = useState<AdminSection>('setup');
+  const [domain, setDomain] = useState<PrimaryDomain>('overview');
+  const [aiTab, setAiTab] = useState<AiSubTab>('skills');
+  const [integrationTab, setIntegrationTab] = useState<IntegrationSubTab>('connectors');
+  const [orgTab, setOrgTab] = useState<OrgTab>('members');
+
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [overview, setOverview] = useState<PlatformAdminOverview | null>(null);
+  const [dbStatus, setDbStatus] = useState<LiveDbStatus | null>(null);
+  const [dbBusy, setDbBusy] = useState(false);
   const [catalog, setCatalog] = useState<EnterpriseSkillInfo[]>([]);
   const [customSkills, setCustomSkills] = useState<EnterpriseCustomSkill[]>([]);
   const [actionTemplates, setActionTemplates] = useState<ConnectorActionTemplate[]>([]);
@@ -70,26 +135,40 @@ export function SystemAdminConsoleView() {
   const [skillForm, setSkillForm] = useState<SkillStudioFormState>(EMPTY_SKILL_FORM);
   const [sandboxSkill, setSandboxSkill] = useState<EnterpriseSkillInfo | null>(null);
 
+  const activeRuleCount = useMemo(
+    () => agentDistilledRules.filter((r) => r.status === '已发布生效' && isRuleRelevantToScope(r, 'scheduler')).length,
+    [agentDistilledRules]
+  );
+
+  const goToIntegration = useCallback((sub: IntegrationSubTab) => {
+    setDomain('integrations');
+    setIntegrationTab(sub);
+  }, []);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [ov, sk, tpl, docs] = await Promise.all([
+      const [ov, sk, tpl, docs, db] = await Promise.all([
         apiRequest<PlatformAdminOverview>('/admin/platform/overview'),
         apiRequest<{ catalog: EnterpriseSkillInfo[]; customSkills: EnterpriseCustomSkill[] }>('/admin/platform/skills'),
         apiRequest<{ items?: ConnectorActionTemplate[] }>('/admin/platform/action-templates').catch(() => ({ items: [] })),
         apiRequest<{ templates?: KnowledgeDocTemplate[] }>('/knowledge/templates?includeObsolete=false').catch(() => ({ templates: [] })),
+        canManage
+          ? apiRequest<LiveDbStatus>('/admin/db/status').catch(() => null)
+          : Promise.resolve<LiveDbStatus | null>(null),
       ]);
       setOverview(ov);
       setCatalog(sk.catalog || []);
       setCustomSkills(sk.customSkills || []);
       setActionTemplates(Array.isArray(tpl.items) ? tpl.items : []);
       setDocTemplates(Array.isArray(docs.templates) ? docs.templates : []);
+      if (db) setDbStatus(db);
     } catch (err) {
       setNotice({ type: 'error', text: err instanceof ApiRequestError ? err.message : '加载系统管理台失败' });
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [canManage]);
 
   useEffect(() => {
     void loadAll();
@@ -98,6 +177,27 @@ export function SystemAdminConsoleView() {
   useRefreshOnModuleReactivated(() => {
     void loadAll();
   });
+
+  const handleDbBackup = async () => {
+    if (!canManage || dbBusy) return;
+    setDbBusy(true);
+    try {
+      const res = await apiRequest<{ backupFile?: string; filePath?: string }>('/admin/db/backup', {
+        method: 'POST',
+        body: {},
+      });
+      setNotice({
+        type: 'success',
+        text: `SQLite 在线热备份已完成：${res.backupFile || res.filePath || '已生成校验备份'}`,
+      });
+      const freshDb = await apiRequest<LiveDbStatus>('/admin/db/status').catch(() => null);
+      if (freshDb) setDbStatus(freshDb);
+    } catch (err) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : '在线热备份失败' });
+    } finally {
+      setDbBusy(false);
+    }
+  };
 
   const saveSkill = async (e: FormEvent) => {
     e.preventDefault();
@@ -172,60 +272,149 @@ export function SystemAdminConsoleView() {
     ? customSkills.find((c) => c.skillName === sandboxSkill.name)
     : undefined;
 
+  const integrationsInnerTab: IntegrationTab | null =
+    integrationTab === 'connectors' ||
+    integrationTab === 'workflows' ||
+    integrationTab === 'mapping' ||
+    integrationTab === 'transactions'
+      ? integrationTab
+      : null;
+
+  const agentInnerTab: AgentViewTab | null =
+    aiTab === 'agent_dispatch' ? 'dispatch' : aiTab === 'agent_rules' ? 'rules' : null;
+
   return (
     <div className="space-y-4">
-      <Card className="p-4 space-y-3">
-        <SectionHeader
-          title="系统管理与配置中心"
-          subtitle="统一管理企业技能工厂、AI 治理边界、腾讯会议、连接器动作模板与组织权限"
-          icon={<SlidersHorizontal className="w-5 h-5 text-[#21569E] shrink-0" />}
-          actions={
-            <button
-              type="button"
-              disabled={loading}
-              onClick={() => {
-                void loadAll();
-                setGovRefreshTick((n) => n + 1);
-              }}
-              className={btnSecondary}
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              刷新
-            </button>
-          }
-        />
-        <TabStrip
-          active={section}
-          onChange={setSection}
-          tabs={[
-            { id: 'setup', label: '平台总览' },
-            { id: 'skills', label: '企业技能工厂', count: catalog.length },
-            { id: 'governance', label: 'AI 治理底线' },
-            { id: 'weaver_oa', label: '泛微 OA 配置' },
-            { id: 'tencent_meeting', label: '腾讯会议配置' },
-            { id: 'action_templates', label: '动作模板', count: actionTemplates.length },
-            { id: 'channels', label: '连接器与流程' },
-            { id: 'agents', label: '智能体与规则' },
-            { id: 'organization', label: '组织与权限' },
-          ]}
-        />
+      <Card className="overflow-hidden">
+        <div className="px-5 pt-4 pb-0 space-y-3">
+          <SectionHeader
+            title="系统管理与配置中心"
+            subtitle="按平台总览、AI 能力治理、连接器集成与组织权限四层主域清晰管理"
+            icon={<SlidersHorizontal className="w-5 h-5 text-[#21569E] shrink-0" />}
+            actions={
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => {
+                  void loadAll();
+                  setGovRefreshTick((n) => n + 1);
+                }}
+                className={btnSecondary}
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                刷新
+              </button>
+            }
+          />
+
+          <nav
+            aria-label="系统管理一级导航"
+            className="flex items-center gap-6 overflow-x-auto border-b border-[#DCE5F2] -mx-5 px-5"
+          >
+            {PRIMARY_DOMAINS.map((item) => {
+              const active = domain === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setDomain(item.id)}
+                  className={`relative pb-2.5 pt-1 text-[14px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'text-[#0D306F] font-semibold'
+                      : 'text-[#465B78] font-medium hover:text-[#0D306F]'
+                  }`}
+                >
+                  {item.label}
+                  {active && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute inset-x-0 bottom-0 h-[2.5px] rounded-t bg-[#21569E]"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        {domain === 'ai' && (
+          <div
+            aria-label="AI 能力与治理二级导航"
+            className="bg-[#F4F7FB] px-5 py-2.5 flex flex-wrap items-center gap-1.5"
+          >
+            <SubTabButton active={aiTab === 'skills'} label="企业技能工厂" count={catalog.length} onClick={() => setAiTab('skills')} />
+            <SubTabButton active={aiTab === 'governance'} label="AI 治理底线" onClick={() => setAiTab('governance')} />
+            <span aria-hidden="true" className="h-4 w-px bg-[#CBD8EA] mx-1 hidden sm:inline-block" />
+            <SubTabButton active={aiTab === 'agent_dispatch'} label="智能体调度与执行" count={executions.length} onClick={() => setAiTab('agent_dispatch')} />
+            <SubTabButton active={aiTab === 'agent_rules'} label="护栏规则学习" count={activeRuleCount} onClick={() => setAiTab('agent_rules')} />
+          </div>
+        )}
+
+        {domain === 'integrations' && (
+          <div
+            aria-label="连接器与集成二级导航"
+            className="bg-[#F4F7FB] px-5 py-2.5 flex flex-wrap items-center gap-1.5"
+          >
+            <SubTabButton active={integrationTab === 'connectors'} label="连接器管理" count={sources.length} onClick={() => setIntegrationTab('connectors')} />
+            <SubTabButton active={integrationTab === 'weaver_oa'} label="泛微 OA 配置" onClick={() => setIntegrationTab('weaver_oa')} />
+            <SubTabButton active={integrationTab === 'tencent_meeting'} label="腾讯会议配置" onClick={() => setIntegrationTab('tencent_meeting')} />
+            <SubTabButton active={integrationTab === 'action_templates'} label="动作模板" count={actionTemplates.length} onClick={() => setIntegrationTab('action_templates')} />
+            <span aria-hidden="true" className="h-4 w-px bg-[#CBD8EA] mx-1 hidden sm:inline-block" />
+            <SubTabButton active={integrationTab === 'workflows'} label="低代码工作流" count={workflows.length} onClick={() => setIntegrationTab('workflows')} />
+            <SubTabButton active={integrationTab === 'mapping'} label="字段映射" onClick={() => setIntegrationTab('mapping')} />
+            <SubTabButton active={integrationTab === 'transactions'} label="跨系统事务" count={transactions.length} onClick={() => setIntegrationTab('transactions')} />
+          </div>
+        )}
+
+        {domain === 'organization' && (
+          <div
+            aria-label="组织与权限二级导航"
+            className="bg-[#F4F7FB] px-5 py-2.5 flex flex-wrap items-center gap-1.5"
+          >
+            <SubTabButton active={orgTab === 'members'} label="成员与角色" count={users.length} onClick={() => setOrgTab('members')} />
+            <SubTabButton active={orgTab === 'departments'} label="部门架构" count={departments.length} onClick={() => setOrgTab('departments')} />
+            <SubTabButton active={orgTab === 'roles'} label="RBAC 角色矩阵" count={roles.length} onClick={() => setOrgTab('roles')} />
+            <SubTabButton active={orgTab === 'audit'} label="只追加审计日志" count={events.length} onClick={() => setOrgTab('audit')} />
+            <SubTabButton active={orgTab === 'directory_sync'} label="目录同步与 SSO" onClick={() => setOrgTab('directory_sync')} />
+          </div>
+        )}
       </Card>
 
       <NoticeBar notice={notice} onClose={() => setNotice(null)} />
 
-      {section === 'setup' && overview && (
+      {domain === 'overview' && overview && (
         <div className="space-y-4">
           <KpiStrip
             items={[
-              { label: '已授权技能', value: overview.skills.builtinCount + overview.skills.customEnabledCount, sub: `自定义 ${overview.skills.customTotalCount}` },
-              { label: '已接连接器', value: `${overview.connectors.liveConfiguredCount}/${overview.connectors.totalCount}` },
-              { label: '知识文档', value: overview.knowledge.activeDocumentCount },
-              { label: '审查规则', value: overview.knowledge.activeRuleCount },
+              {
+                label: '已授权技能',
+                value: overview.skills.builtinCount + overview.skills.customEnabledCount,
+                sub: `自定义 ${overview.skills.customTotalCount}`,
+                onClick: () => {
+                  setDomain('ai');
+                  setAiTab('skills');
+                },
+              },
+              {
+                label: '已接连接器',
+                value: `${overview.connectors.liveConfiguredCount}/${overview.connectors.totalCount}`,
+                onClick: () => goToIntegration('connectors'),
+              },
+              {
+                label: '知识文档',
+                value: overview.knowledge.activeDocumentCount,
+                onClick: () => navigate('knowledge'),
+              },
+              {
+                label: '审查规则',
+                value: overview.knowledge.activeRuleCount,
+                onClick: () => navigate('knowledge'),
+              },
             ]}
           />
-          <Card className="p-4 space-y-2.5 text-[13px]">
-            <div className="font-semibold text-[#0D306F]">系统就绪状态</div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          <Card className="p-4 space-y-3 text-[13px]">
+            <div className="font-semibold text-[#0D306F]">系统就绪状态与底座运维</div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div className="p-3.5 bg-[#F4F7FB] rounded-lg border border-[#DCE5F2] space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <div className="font-semibold text-[#0D306F]">大模型服务</div>
@@ -246,12 +435,12 @@ export function SystemAdminConsoleView() {
                     <p>为保障密钥安全，大模型密钥仅通过服务端环境变量注入（不在前端表单或数据库保存明文）：</p>
                     <div className="p-2.5 rounded-md bg-white border border-[#DCE5F2] space-y-1 text-[13px] text-[#0F2544]">
                       <div className="font-medium text-[#0D306F]">方式一：Gemini（默认）</div>
-                      <div>GEMINI_API_KEY=你的密钥（可选 LLM_MODEL）</div>
+                      <div className="font-mono text-xs">GEMINI_API_KEY=你的密钥（可选 LLM_MODEL）</div>
                       <div className="font-medium text-[#0D306F] pt-1">方式二：私有化 / OpenAI 兼容网关（OpenAI / OpenRouter / oMLX / Qwen / DeepSeek）</div>
-                      <div>LLM_PROVIDER=openai_compatible</div>
-                      <div>LLM_BASE_URL=https://你的网关地址/v1</div>
-                      <div>LLM_MODEL=你的模型名称</div>
-                      <div>LLM_API_KEY=你的网关密钥（本地 oMLX 无鉴权可留空）</div>
+                      <div className="font-mono text-xs">LLM_PROVIDER=openai_compatible</div>
+                      <div className="font-mono text-xs">LLM_BASE_URL=https://你的网关地址/v1</div>
+                      <div className="font-mono text-xs">LLM_MODEL=你的模型名称</div>
+                      <div className="font-mono text-xs">LLM_API_KEY=你的网关密钥（本地 oMLX 无鉴权可留空）</div>
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[#697D9B]">写入部署环境变量或 .env 并重启服务后，点击右上角「刷新」即生效。</span>
@@ -272,20 +461,47 @@ export function SystemAdminConsoleView() {
                   </div>
                 </details>
               </div>
-              <div className="p-3.5 bg-[#F4F7FB] rounded-lg border border-[#DCE5F2]">
-                <div className="font-semibold text-[#0D306F]">数据库持久化</div>
-                <div className="text-[#465B78] mt-1">SQLite WAL · 迁移版本 {overview.runtimeHealth.latestMigration || '最新'}</div>
+
+              <div className="p-3.5 bg-[#F4F7FB] rounded-lg border border-[#DCE5F2] space-y-2 flex flex-col justify-between">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="font-semibold text-[#0D306F]">数据库持久化与热备份</div>
+                    <span className="text-[13px] font-medium text-[#0D9478]">
+                      {dbStatus?.integrity || '正常'}
+                    </span>
+                  </div>
+                  <div className="text-[#465B78] tabular-nums">
+                    SQLite {dbStatus?.journalMode?.toUpperCase() || 'WAL'} · 迁移版本 {overview.runtimeHealth.latestMigration || '最新'}
+                  </div>
+                  <div className="text-xs text-[#697D9B] font-mono truncate">
+                    路径：{dbStatus?.dbPath || 'data/haflow.sqlite'} · 最近备份：{dbStatus?.latestBackup || '暂无记录'}
+                  </div>
+                </div>
+                {canManage && (
+                  <div className="pt-1 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={dbBusy}
+                      onClick={() => void handleDbBackup()}
+                      className={btnSecondary}
+                    >
+                      <Database className="w-3.5 h-3.5 text-[#21569E]" />
+                      {dbBusy ? '备份中...' : '立即执行在线热备份'}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
             <div className="flex flex-wrap gap-2 pt-1">
               <button type="button" onClick={() => navigate('knowledge')} className={btnSecondary}>进入分类知识文档库</button>
               <button type="button" onClick={() => navigate('goalagent')} className={btnSecondary}>进入目标自主智能体</button>
+              <button type="button" onClick={() => goToIntegration('weaver_oa')} className={btnSecondary}>配置泛微 OA 连接器</button>
             </div>
           </Card>
         </div>
       )}
 
-      {section === 'skills' && (
+      {domain === 'ai' && aiTab === 'skills' && (
         <Card className="p-4 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -377,7 +593,7 @@ export function SystemAdminConsoleView() {
         </Card>
       )}
 
-      {section === 'governance' && (
+      {domain === 'ai' && aiTab === 'governance' && (
         <AiGovernancePanel
           canManage={canManage}
           refreshTrigger={govRefreshTick}
@@ -390,23 +606,34 @@ export function SystemAdminConsoleView() {
         />
       )}
 
-      {section === 'weaver_oa' && (
+      {domain === 'ai' && agentInnerTab && (
+        <Suspense fallback={<div className="p-6 text-sm text-[#465B78]">加载中...</div>}>
+          <LazyAgentsView
+            embedded
+            controlledTab={agentInnerTab}
+            onTabChange={(t) => setAiTab(t === 'rules' ? 'agent_rules' : 'agent_dispatch')}
+          />
+        </Suspense>
+      )}
+
+      {domain === 'integrations' && integrationTab === 'weaver_oa' && (
         <WeaverOaConfigPanel
           canManage={canManage}
           onSuccess={(text) => setNotice({ type: 'success', text })}
           onError={(err) => setNotice({ type: 'error', text: err instanceof Error ? err.message : '操作失败' })}
-          onNavigateActionTemplates={() => setSection('action_templates')}
+          onNavigateActionTemplates={() => goToIntegration('action_templates')}
         />
       )}
 
-      {section === 'tencent_meeting' && (
+      {domain === 'integrations' && integrationTab === 'tencent_meeting' && (
         <TencentMeetingConfigPanel
           canManage={canManage}
           onSuccess={(text) => setNotice({ type: 'success', text })}
           onError={(err) => setNotice({ type: 'error', text: err instanceof Error ? err.message : '操作失败' })}
         />
       )}
-      {section === 'action_templates' && (
+
+      {domain === 'integrations' && integrationTab === 'action_templates' && (
         <ConnectorActionTemplatesPanel
           canManage={canManage}
           sources={sources}
@@ -416,9 +643,31 @@ export function SystemAdminConsoleView() {
           onError={(err) => setNotice({ type: 'error', text: err instanceof Error ? err.message : '操作失败' })}
         />
       )}
-      {section === 'channels' && <Suspense fallback={<div className="p-6 text-sm text-[#465B78]">加载中...</div>}><LazyIntegrationsView /></Suspense>}
-      {section === 'agents' && <Suspense fallback={<div className="p-6 text-sm text-[#465B78]">加载中...</div>}><LazyAgentsView /></Suspense>}
-      {section === 'organization' && <Suspense fallback={<div className="p-6 text-sm text-[#465B78]">加载中...</div>}><LazyOrganizationView /></Suspense>}
+
+      {domain === 'integrations' && integrationsInnerTab && (
+        <Suspense fallback={<div className="p-6 text-sm text-[#465B78]">加载中...</div>}>
+          <LazyIntegrationsView
+            embedded
+            controlledTab={integrationsInnerTab}
+            onTabChange={(next) => {
+              if (next === 'connectors' || next === 'workflows' || next === 'mapping' || next === 'transactions') {
+                setIntegrationTab(next);
+              }
+            }}
+            onOpenVendorConfig={(vendor) => setIntegrationTab(vendor)}
+          />
+        </Suspense>
+      )}
+
+      {domain === 'organization' && (
+        <Suspense fallback={<div className="p-6 text-sm text-[#465B78]">加载中...</div>}>
+          <LazyOrganizationView
+            embedded
+            controlledTab={orgTab}
+            onTabChange={setOrgTab}
+          />
+        </Suspense>
+      )}
 
       <SkillStudioDialog
         open={skillModalOpen}
@@ -435,7 +684,7 @@ export function SystemAdminConsoleView() {
         docTemplates={docTemplates}
         roles={roles}
         departments={departments}
-        onNavigateActionTemplates={() => setSection('action_templates')}
+        onNavigateActionTemplates={() => goToIntegration('action_templates')}
       />
 
       <SkillSandboxDialog
