@@ -132,9 +132,47 @@ export class EnterpriseLLMClient {
   }
 
   private safeParseJson<T>(raw: string): T {
-    const cleaned = raw.trim().replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/\s*```$/i, '').trim();
-    try { return JSON.parse(cleaned) as T; }
-    catch (e) { throw new Error(`模型输出非合法 JSON: ${(e as Error).message}`); }
+    return parseModelJson<T>(raw);
+  }
+}
+
+export function stripReasoningThinkTags(raw: string): string {
+  let cleaned = raw.replace(/<(think|thinking)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
+  const danglingClose = /<\/(?:think|thinking)>/gi;
+  let lastCloseEnd = -1;
+  let match: RegExpExecArray | null;
+  while ((match = danglingClose.exec(cleaned)) !== null) {
+    lastCloseEnd = match.index + match[0].length;
+  }
+  if (lastCloseEnd !== -1) cleaned = cleaned.slice(lastCloseEnd);
+  return cleaned.trim();
+}
+
+export function parseModelJson<T>(raw: string): T {
+  const withoutThink = stripReasoningThinkTags(raw);
+  const cleaned = withoutThink
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(cleaned) as T;
+  } catch (e) {
+    const objStart = cleaned.indexOf('{');
+    const objEnd = cleaned.lastIndexOf('}');
+    const arrStart = cleaned.indexOf('[');
+    const arrEnd = cleaned.lastIndexOf(']');
+    const useArray = arrStart !== -1 && arrEnd > arrStart && (objStart === -1 || arrStart < objStart);
+    const start = useArray ? arrStart : objStart;
+    const end = useArray ? arrEnd : objEnd;
+    if (start !== -1 && end > start) {
+      try {
+        return JSON.parse(cleaned.slice(start, end + 1)) as T;
+      } catch {
+        // Fall through to original parse error
+      }
+    }
+    throw new Error(`模型输出非合法 JSON: ${(e as Error).message}`);
   }
 }
 

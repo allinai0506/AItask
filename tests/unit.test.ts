@@ -5,6 +5,7 @@ import { shiftDate, todayIso } from '../server/db/seedBootstrap';
 import { SecurityService } from '../server/security/auditAndRbac';
 import { executeFieldMapping, TransactionManager } from '../server/connectors/mappingAndTransaction';
 import { evaluateConditionConfig, validateWorkflowDefinition } from '../server/connectors/workflowValidator';
+import { parseModelJson, stripReasoningThinkTags } from '../server/llm/llmClient';
 import { recommendAssignees } from '../server/skills/assigneeMatcher';
 import { validateSevenElements } from '../server/skills/sevenElements';
 import { FieldMapping, WORKFLOW_NODE_TYPES } from '../src/types/domain';
@@ -471,3 +472,22 @@ describe('Unit Tests - Offline Whitelisted DAG Builder & Zero-Fabrication Local 
     assert.ok(drafts[1].missingFields.includes('截止时间'));
   });
 });
+
+describe('Unit Tests - LLM Reasoning <think> Tag Filtering (oMLX / DeepSeek / Qwen3)', () => {
+  it('strips paired <think>/<thinking> blocks, prompt-injected dangling </think>, and markdown fences before JSON.parse', () => {
+    const paired = '<think>\n先分析 JSON 字段 {"ignored": true}\n</think>\n```json\n{"ok":true,"count":3}\n```';
+    assert.deepEqual(parseModelJson<{ ok: boolean; count: number }>(paired), { ok: true, count: 3 });
+
+    const dangling = '模型思考过程：准备返回结果\n</think>\n{"status":"ready","items":[1,2]}';
+    assert.deepEqual(parseModelJson<{ status: string; items: number[] }>(dangling), { status: 'ready', items: [1, 2] });
+
+    const thinkingTag = '<THINKING>internal chain</THINKING> [{"id":"a"}]';
+    assert.equal(stripReasoningThinkTags(thinkingTag), '[{"id":"a"}]');
+    assert.deepEqual(parseModelJson<Array<{ id: string }>>(thinkingTag), [{ id: 'a' }]);
+  });
+
+  it('throws explicit parse error when remaining content is not valid JSON', () => {
+    assert.throws(() => parseModelJson('<think>reasoning</think>not json at all'), /模型输出非合法 JSON/);
+  });
+});
+

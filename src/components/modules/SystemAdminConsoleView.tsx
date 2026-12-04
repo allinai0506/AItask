@@ -214,9 +214,51 @@ export function SystemAdminConsoleView() {
           <Card className="p-4 space-y-2.5 text-[13px]">
             <div className="font-semibold text-slate-900">系统就绪状态</div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-              <div className="p-3 bg-slate-50 rounded border border-slate-200">
-                <div className="font-medium text-slate-800">大模型服务</div>
-                <div className="text-slate-600 mt-0.5">{overview.runtimeHealth.llmConfigured ? `已就绪 · ${overview.runtimeHealth.llmModel || '已配置'}` : '未配置大模型密钥（Fail-Closed）'}</div>
+              <div className="p-3.5 bg-[#F4F7FB] rounded-lg border border-[#DCE5F2] space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-semibold text-[#0D306F]">大模型服务</div>
+                  <span className={`text-[13px] font-medium ${overview.runtimeHealth.llmConfigured ? 'text-[#0D9478]' : 'text-amber-700'}`}>
+                    {overview.runtimeHealth.llmConfigured ? '已就绪' : '待配置'}
+                  </span>
+                </div>
+                <div className="text-[#465B78]">
+                  {overview.runtimeHealth.llmConfigured
+                    ? `${overview.runtimeHealth.llmProvider === 'openai_compatible' ? 'OpenAI 兼容网关' : 'Gemini'} · ${overview.runtimeHealth.llmModel || '已配置'}`
+                    : '未检测到服务端大模型环境变量（Fail-Closed，所有 AI 能力已安全拦截）'}
+                </div>
+                <details className="pt-1 border-t border-[#DCE5F2] text-[13px]">
+                  <summary className="cursor-pointer font-medium text-[#21569E] hover:text-[#174A8D] select-none">
+                    如何配置大模型服务（服务端环境变量）
+                  </summary>
+                  <div className="mt-2 space-y-2 text-[#465B78] leading-relaxed">
+                    <p>为保障密钥安全，大模型密钥仅通过服务端环境变量注入（不在前端表单或数据库保存明文）：</p>
+                    <div className="p-2.5 rounded-md bg-white border border-[#DCE5F2] space-y-1 text-[13px] text-[#0F2544]">
+                      <div className="font-medium text-[#0D306F]">方式一：Gemini（默认）</div>
+                      <div>GEMINI_API_KEY=你的密钥（可选 LLM_MODEL）</div>
+                      <div className="font-medium text-[#0D306F] pt-1">方式二：私有化 / OpenAI 兼容网关（Qwen / DeepSeek / vLLM）</div>
+                      <div>LLM_PROVIDER=openai_compatible</div>
+                      <div>LLM_BASE_URL=https://你的网关地址/v1</div>
+                      <div>LLM_MODEL=你的模型名称</div>
+                      <div>LLM_API_KEY=你的网关密钥</div>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#697D9B]">写入部署环境变量或 .env 并重启服务后，点击右上角「刷新」即生效。</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const snippet =
+                            '# 方式一：Gemini（默认）\nGEMINI_API_KEY=\n# LLM_MODEL=gemini-4-hydrogen\n\n# 方式二：私有化 / OpenAI 兼容网关\n# LLM_PROVIDER=openai_compatible\n# LLM_BASE_URL=https://your-gateway/v1\n# LLM_MODEL=qwen-max\n# LLM_API_KEY=';
+                          void navigator.clipboard?.writeText(snippet).then(() => {
+                            setNotice({ type: 'success', text: '已复制大模型环境变量配置模板到剪贴板' });
+                          });
+                        }}
+                        className={btnSecondary}
+                      >
+                        复制配置模板
+                      </button>
+                    </div>
+                  </div>
+                </details>
               </div>
               <div className="p-3 bg-slate-50 rounded border border-slate-200">
                 <div className="font-medium text-slate-800">数据库持久化</div>
