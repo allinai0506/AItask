@@ -33,15 +33,18 @@ Evidence:
 
 ## RBAC（FACT）
 
-- 4 个系统角色：`EXECUTIVE` / `DEPT_LEAD` / `INTEGRATION_ADMIN` / `MEMBER`；权限 29 项（`PermissionAction`，如 `workitem:accept`、`agent:execute_high_risk`、`discovery:approve`、`audit:read`、`org:manage`）。
-- 路由门禁两层：`requireAuth` + `requirePermission(x)`（无权限 → 403 `FORBIDDEN` 且**拒绝本身写审计**）；再叠加对象级 `canRead*/canModify*/canManage*` 判定。
-- **跨部门隔离是应用层 JS 过滤，不是 SQL WHERE**：所有 DB reader 全表读取，隔离发生在 `filterBootstrapForAuth`（/bootstrap 的 17 类集合）与 `canReadWorkItem` 等函数。若"优化"成 SQL 层过滤必须同步迁移全部 14 个 can* 判定。
-- 自定义角色（迁移 011）：`role_policies.data_scope` 五值（enterprise/department/project/integration/self_department）；自定义角色权限经 `VALID_PERMISSION_SET` 白名单过滤（非法项静默丢弃）；系统角色禁删、有成员绑定 409；EXECUTIVE 的 `org:manage` 不可撤销；调整角色需保留至少一名在职 EXECUTIVE。项目级跨部门授权用 `project_members`（project_admin/editor/viewer）。
+- 4 个系统预置角色：`EXECUTIVE` / `DEPT_LEAD` / `INTEGRATION_ADMIN` / `MEMBER`；权限 **37 项**（`PermissionAction`，涵盖原 29 项 + 三员分立 `role:manage` + 数据导出 `data:export` + 知识库 `knowledge:read/write/delete` + 智能文档 `doc:read/write/delete`）。内置角色与自定义角色在数据库中的权限修改均**实时生效**（`resolvePermissionsForRole` 优先读取库中白名单权限，无有效项时才回退种子矩阵；`EXECUTIVE` 锁定保留 `org:manage` 与 `role:manage`）。
+- **一人多角色（迁移 022 `user_roles`）**：单成员可同时绑定多个角色（`PATCH /api/users/:id/roles`），主角色同步冗余在 `users.role_id` 保持向后兼容；鉴权与行级数据范围按所拥全部角色**取并集**计算。
+- **6 档企业级数据可见范围 + 多级部门树（迁移 022）**：`departments.parent_department_id` 支持无限级部门树（写入防自环/祖先环，删除防误删含子部门父节点）；`role_policies.data_scope` 升级为 6 档标准企业范围：`enterprise`（全企业）、`dept_and_sub`（本部门及全部下级子部门）、`department`（仅直属本部门）、`custom_departments`（自定义指定多部门 `custom_department_ids_json`）、`project`（严格仅参与项目 + 本人，不泄露同部门同事任务）、`self`（严格仅本人，彻底隔离同部门数据），并保留兼容档 `self_department` / `integration`。
+- **三员分立（SoD）**：`role:manage`（角色定义与成员角色变更，安全保密员）与 `org:manage`（部门/成员组织属性/平台参数，系统管理员）、`audit:read`（只追加审计，安全审计员）彻底拆分；`PATCH /api/users/:id` 仅在变更角色时强制校验 `role:manage`。
+- 路由门禁两层：`requireAuth` + `requirePermission(x)`（无权限 → 403 `FORBIDDEN` 且**拒绝本身写审计**）；再叠加对象级 `canRead*/canModify*/canManage*` 判定（统一经 `resolveEffectiveDataAccess` 计算，不再硬编码 `role.code === 'EXECUTIVE'`）。
+- **跨部门隔离是应用层 JS 过滤，不是 SQL WHERE**：所有 DB reader 全表读取，隔离发生在 `filterBootstrapForAuth`（/bootstrap 的 17 类集合）与 `canReadWorkItem` 等函数。若"优化"成 SQL 层过滤必须同步迁移全部 can* 判定。
+- 角色与成员保护：权限经 `VALID_PERMISSION_SET` 白名单过滤；系统角色禁删、有成员绑定 409；调整角色需保留至少一名在职 `EXECUTIVE`。项目级跨部门授权用 `project_members`（project_admin/editor/viewer）。
 
 Evidence:
-- `server/security/auditAndRbac.ts#RBAC_POLICY_MATRIX / requirePermission / filterBootstrapForAuth / resolvePermissionsForRole`
-- `db/migrations/011_rbac_custom_roles_project_members_and_evidence_meta.sql`
-- `tests/rbac_isolation.test.ts`（6 用例）、`tests/iteration_four_pillars.test.ts` 用例 3
+- `server/security/auditAndRbac.ts#ALL_PERMISSION_ACTIONS / resolvePermissionsForRole / resolveRolesForUser / resolveEffectiveDataAccess / filterBootstrapForAuth`
+- `db/migrations/011_rbac_custom_roles_project_members_and_evidence_meta.sql`、`db/migrations/022_enterprise_rbac_phase1.sql`
+- `tests/rbac_isolation.test.ts`（7 用例）、`tests/iteration_four_pillars.test.ts` 用例 3、`tests/enterprise_rbac_phase1.test.ts`（7 用例）
 
 ## 只追加审计（FACT，三层防篡改）
 

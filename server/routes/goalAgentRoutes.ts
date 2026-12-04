@@ -5,10 +5,13 @@ import { GoalAgentEngine, VALID_FOCUS_AREAS } from '../agents/goalAgentEngine';
 import { SecurityService } from '../security/auditAndRbac';
 import { handleRouteError } from './integrationAndAnalyticsRoutes';
 
-const resolveUserScope = (req: express.Request) => ({
-  isEnterpriseScope: req.auth!.role.dataScope === 'enterprise' || req.auth!.role.code === 'EXECUTIVE',
-  userDepartmentId: req.auth!.user.departmentId,
-});
+const resolveUserScope = (req: express.Request) => {
+  const roles = req.auth!.roles && req.auth!.roles.length > 0 ? req.auth!.roles : [req.auth!.role];
+  return {
+    isEnterpriseScope: roles.some((r) => r.dataScope === 'enterprise' || (r.code === 'EXECUTIVE' && !r.dataScope)),
+    userDepartmentId: req.auth!.user.departmentId,
+  };
+};
 
 export function createGoalAgentRouter(params: {
   security: SecurityService;

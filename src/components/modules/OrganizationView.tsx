@@ -1,7 +1,10 @@
 import {
   Building2,
+  ChevronDown,
+  ChevronRight,
   Download,
   Edit3,
+  FolderPlus,
   Plus,
   Search,
   ShieldCheck,
@@ -9,7 +12,7 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
-import { FormEvent, useMemo, useState } from 'react';
+import { FormEvent, ReactNode, useMemo, useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import { Department, User } from '../../types/domain';
 import { downloadCsvFile } from '../../utils/exportData';
@@ -27,7 +30,7 @@ import {
   TabStrip,
 } from '../shared/ui';
 import { DirectorySyncAndSsoPanel } from './DirectorySyncAndSsoPanel';
-import { getDataScopeLabel, OrgRolesMatrixPanel } from './OrgRolesMatrixPanel';
+import { getDataScopeLabel, getUserRoleIds, OrgRolesMatrixPanel } from './OrgRolesMatrixPanel';
 
 export type OrgTab = 'directory' | 'roles' | 'directory_sync' | 'audit';
 
@@ -35,6 +38,61 @@ export interface OrganizationViewProps {
   embedded?: boolean;
   controlledTab?: OrgTab;
   onTabChange?: (tab: OrgTab) => void;
+}
+
+interface DeptTreeNode {
+  dept: Department;
+  children: DeptTreeNode[];
+  depth: number;
+}
+
+function buildDeptTree(departments: Department[]): {
+  roots: DeptTreeNode[];
+  childrenMap: Map<string, Department[]>;
+  descendantMap: Map<string, Set<string>>;
+} {
+  const idSet = new Set(departments.map((d) => d.id));
+  const childrenMap = new Map<string, Department[]>();
+  for (const d of departments) {
+    const parentKey =
+      d.parentDepartmentId && d.parentDepartmentId !== d.id && idSet.has(d.parentDepartmentId)
+        ? d.parentDepartmentId
+        : '__root__';
+    const arr = childrenMap.get(parentKey) || [];
+    arr.push(d);
+    childrenMap.set(parentKey, arr);
+  }
+
+  const visited = new Set<string>();
+  const makeNode = (dept: Department, depth: number): DeptTreeNode => {
+    visited.add(dept.id);
+    const kids = (childrenMap.get(dept.id) || [])
+      .filter((c) => !visited.has(c.id))
+      .map((c) => makeNode(c, depth + 1));
+    return { dept, children: kids, depth };
+  };
+
+  const roots = (childrenMap.get('__root__') || []).map((d) => makeNode(d, 0));
+  for (const d of departments) {
+    if (!visited.has(d.id)) {
+      roots.push(makeNode(d, 0));
+    }
+  }
+
+  const descendantMap = new Map<string, Set<string>>();
+  const collectSubtree = (node: DeptTreeNode): Set<string> => {
+    const set = new Set<string>([node.dept.id]);
+    for (const child of node.children) {
+      for (const cid of collectSubtree(child)) {
+        set.add(cid);
+      }
+    }
+    descendantMap.set(node.dept.id, set);
+    return set;
+  };
+  for (const r of roots) collectSubtree(r);
+
+  return { roots, childrenMap, descendantMap };
 }
 
 export function OrganizationView({ embedded = false, controlledTab, onTabChange }: OrganizationViewProps = {}) {
@@ -53,12 +111,15 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
     deleteDepartment,
     createUser,
     updateUserOrg,
+    assignUserRoles,
     updateUserProfile,
     deleteUser,
     verifyAuditIntegrity,
   } = useAppStore();
 
-  const canManage = permissions.includes('org:manage');
+  const canManageOrg = permissions.includes('org:manage');
+  const canManageRoles = permissions.includes('role:manage');
+  const canExportData = permissions.includes('data:export');
   const [internalTab, setInternalTab] = useState<OrgTab>('directory');
   const tab = controlledTab ?? internalTab;
   const setTab = (next: OrgTab) => {
@@ -68,6 +129,8 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
 
   // Unified Organization Tree + Member Directory state
   const [selectedDeptId, setSelectedDeptId] = useState<string>('all');
+  const [includeSubDepts, setIncludeSubDepts] = useState<boolean>(true);
+  const [collapsedDeptIds, setCollapsedDeptIds] = useState<Record<string, boolean>>({});
   const [memberSearch, setMemberSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
@@ -78,6 +141,7 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
   const [deptForm, setDeptForm] = useState({
     name: '',
     code: '',
+    parentDepartmentId: '',
     managerId: '',
     capacityHoursPerWeek: 160,
     description: '',
@@ -90,7 +154,7 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
     email: '',
     title: '',
     departmentId: departments[0]?.id || '',
-    roleId: roles.find((r) => r.code === 'MEMBER')?.id || roles[0]?.id || '',
+    roleIds: [roles.find((r) => r.code === 'MEMBER')?.id || roles[0]?.id || ''].filter(Boolean),
   });
 
   // Member edit modal state
@@ -99,7 +163,7 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
     name: '',
     title: '',
     departmentId: '',
-    roleId: '',
+    roleIds: [] as string[],
     active: true,
     skillsText: '',
     availableHoursPerWeek: 36,
@@ -109,16 +173,28 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
   const [auditSearch, setAuditSearch] = useState('');
   const [auditResultFilter, setAuditResultFilter] = useState<'all' | '成功' | '失败' | '拒绝'>('all');
 
+  const { roots: deptTreeRoots, childrenMap, descendantMap } = useMemo(
+    () => buildDeptTree(departments),
+    [departments]
+  );
+
   const selectedDept = useMemo(
     () => (selectedDeptId === 'all' ? null : departments.find((d) => d.id === selectedDeptId) || null),
     [departments, selectedDeptId]
   );
 
+  const selectedDeptChildCount = selectedDept ? (childrenMap.get(selectedDept.id) || []).length : 0;
+  const selectedDeptSubtreeIds = useMemo(() => {
+    if (!selectedDept) return null;
+    if (!includeSubDepts) return new Set<string>([selectedDept.id]);
+    return descendantMap.get(selectedDept.id) || new Set<string>([selectedDept.id]);
+  }, [selectedDept, includeSubDepts, descendantMap]);
+
   const filteredUsers = useMemo(() => {
     const q = memberSearch.trim().toLowerCase();
     return users.filter((u) => {
-      if (selectedDept && u.departmentId !== selectedDept.id) return false;
-      if (roleFilter !== 'all' && u.roleId !== roleFilter) return false;
+      if (selectedDeptSubtreeIds && !selectedDeptSubtreeIds.has(u.departmentId)) return false;
+      if (roleFilter !== 'all' && !getUserRoleIds(u).includes(roleFilter)) return false;
       if (statusFilter === 'active' && !u.active) return false;
       if (statusFilter === 'inactive' && u.active) return false;
       if (q) {
@@ -132,7 +208,7 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
       }
       return true;
     });
-  }, [users, selectedDept, roleFilter, statusFilter, memberSearch, departments]);
+  }, [users, selectedDeptSubtreeIds, roleFilter, statusFilter, memberSearch, departments]);
 
   const activeUserCount = useMemo(() => users.filter((u) => u.active).length, [users]);
 
@@ -148,11 +224,27 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
     });
   }, [events, auditSearch, auditResultFilter]);
 
-  const openCreateDept = () => {
+  const parentDeptOptions = useMemo(() => {
+    const excluded = editingDept ? descendantMap.get(editingDept.id) || new Set([editingDept.id]) : new Set<string>();
+    const flat: Array<{ dept: Department; depth: number }> = [];
+    const walk = (nodes: DeptTreeNode[]) => {
+      for (const n of nodes) {
+        if (!excluded.has(n.dept.id)) {
+          flat.push({ dept: n.dept, depth: n.depth });
+          walk(n.children);
+        }
+      }
+    };
+    walk(deptTreeRoots);
+    return flat;
+  }, [editingDept, descendantMap, deptTreeRoots]);
+
+  const openCreateDept = (presetParentId = '') => {
     setEditingDept(null);
     setDeptForm({
       name: '',
       code: '',
+      parentDepartmentId: presetParentId,
       managerId: users[0]?.id || '',
       capacityHoursPerWeek: 160,
       description: '',
@@ -165,6 +257,7 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
     setDeptForm({
       name: dept.name,
       code: dept.code,
+      parentDepartmentId: dept.parentDepartmentId || '',
       managerId: dept.managerId || '',
       capacityHoursPerWeek: dept.capacityHoursPerWeek || 160,
       description: dept.description || '',
@@ -176,10 +269,12 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
     e.preventDefault();
     if (!deptForm.name.trim()) return;
     const code = deptForm.code.trim().toUpperCase() || `DEPT_${Date.now().toString().slice(-4)}`;
+    const parentDepartmentId = deptForm.parentDepartmentId || null;
     if (editingDept) {
       const saved = await updateDepartment(editingDept.id, {
         name: deptForm.name.trim(),
         code,
+        parentDepartmentId,
         managerId: deptForm.managerId || undefined,
         capacityHoursPerWeek: Number(deptForm.capacityHoursPerWeek) || 160,
         description: deptForm.description.trim(),
@@ -189,6 +284,7 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
       const created = await createDepartment({
         name: deptForm.name.trim(),
         code,
+        parentDepartmentId,
         managerId: deptForm.managerId || undefined,
         capacityHoursPerWeek: Number(deptForm.capacityHoursPerWeek) || 160,
         description: deptForm.description.trim(),
@@ -208,25 +304,38 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
   };
 
   const openCreateMember = () => {
+    const defaultRoleId = roles.find((r) => r.code === 'MEMBER')?.id || roles[0]?.id || '';
     setNewMemberForm({
       name: '',
       email: '',
       title: '',
       departmentId: selectedDept?.id || departments[0]?.id || '',
-      roleId: roles.find((r) => r.code === 'MEMBER')?.id || roles[0]?.id || '',
+      roleIds: defaultRoleId ? [defaultRoleId] : [],
     });
     setCreateMemberOpen(true);
   };
 
+  const toggleNewMemberRole = (roleId: string) => {
+    setNewMemberForm((prev) => {
+      const exists = prev.roleIds.includes(roleId);
+      if (exists && prev.roleIds.length <= 1) return prev;
+      return {
+        ...prev,
+        roleIds: exists ? prev.roleIds.filter((id) => id !== roleId) : [...prev.roleIds, roleId],
+      };
+    });
+  };
+
   const handleSubmitCreateMember = async (e: FormEvent) => {
     e.preventDefault();
-    if (!newMemberForm.name.trim() || !newMemberForm.email.trim()) return;
+    if (!newMemberForm.name.trim() || !newMemberForm.email.trim() || newMemberForm.roleIds.length === 0) return;
     const created = await createUser({
       name: newMemberForm.name.trim(),
       email: newMemberForm.email.trim(),
       title: newMemberForm.title.trim() || '成员',
       departmentId: newMemberForm.departmentId || departments[0]?.id || '',
-      roleId: newMemberForm.roleId || roles[0]?.id || '',
+      roleId: newMemberForm.roleIds[0],
+      roleIds: newMemberForm.roleIds,
     });
     if (created) setCreateMemberOpen(false);
   };
@@ -237,21 +346,51 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
       name: u.name,
       title: u.title,
       departmentId: u.departmentId,
-      roleId: u.roleId,
+      roleIds: getUserRoleIds(u),
       active: u.active,
       skillsText: (u.skills || []).join(', '),
       availableHoursPerWeek: u.availableHoursPerWeek ?? 36,
     });
   };
 
+  const toggleEditMemberRole = (roleId: string) => {
+    if (!canManageRoles) return;
+    setEditUserForm((prev) => {
+      const exists = prev.roleIds.includes(roleId);
+      if (exists && prev.roleIds.length <= 1) return prev;
+      return {
+        ...prev,
+        roleIds: exists ? prev.roleIds.filter((id) => id !== roleId) : [...prev.roleIds, roleId],
+      };
+    });
+  };
+
   const handleSubmitEditMember = async (e: FormEvent) => {
     e.preventDefault();
-    if (!editingUser) return;
+    if (!editingUser || editUserForm.roleIds.length === 0) return;
+
+    const origRoleIds = getUserRoleIds(editingUser);
+    const rolesChanged =
+      editUserForm.roleIds.length !== origRoleIds.length ||
+      editUserForm.roleIds.some((id, idx) => origRoleIds[idx] !== id);
+
+    // 三员分立: security officer with role:manage only updates roles via dedicated endpoint
+    if (!canManageOrg && canManageRoles) {
+      if (rolesChanged) {
+        const ok = await assignUserRoles(editingUser.id, editUserForm.roleIds);
+        if (!ok) return;
+      }
+      setEditingUser(null);
+      return;
+    }
+
     const updated = await updateUserOrg(editingUser.id, {
       name: editUserForm.name.trim(),
       title: editUserForm.title.trim(),
       departmentId: editUserForm.departmentId,
-      roleId: editUserForm.roleId,
+      ...(canManageRoles && rolesChanged
+        ? { roleId: editUserForm.roleIds[0], roleIds: editUserForm.roleIds }
+        : {}),
       active: editUserForm.active,
     });
     if (!updated) return;
@@ -274,12 +413,79 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
     setEditingUser(null);
   };
 
-  const selectedDeptMemberCount = selectedDept
+  const selectedDeptDirectCount = selectedDept
     ? users.filter((u) => u.departmentId === selectedDept.id).length
+    : users.length;
+  const selectedDeptSubtreeCount = selectedDept
+    ? users.filter((u) => (descendantMap.get(selectedDept.id) || new Set([selectedDept.id])).has(u.departmentId)).length
     : users.length;
   const selectedDeptManager = selectedDept
     ? users.find((u) => u.id === selectedDept.managerId)
     : null;
+  const selectedDeptParent = selectedDept?.parentDepartmentId
+    ? departments.find((d) => d.id === selectedDept.parentDepartmentId) || null
+    : null;
+
+  const toggleCollapse = (deptId: string) => {
+    setCollapsedDeptIds((prev) => ({ ...prev, [deptId]: !prev[deptId] }));
+  };
+
+  const renderDeptNodes = (nodes: DeptTreeNode[]): ReactNode =>
+    nodes.map((node) => {
+      const { dept, children, depth } = node;
+      const active = selectedDeptId === dept.id;
+      const directCnt = users.filter((u) => u.departmentId === dept.id).length;
+      const subtreeCnt = users.filter((u) =>
+        (descendantMap.get(dept.id) || new Set([dept.id])).has(u.departmentId)
+      ).length;
+      const mgr = users.find((u) => u.id === dept.managerId);
+      const hasChildren = children.length > 0;
+      const collapsed = Boolean(collapsedDeptIds[dept.id]);
+
+      return (
+        <div key={dept.id} className="space-y-0.5">
+          <div
+            className={`flex items-start gap-1 rounded-lg transition-colors ${
+              active ? 'bg-[#EEF4FB] text-[#0D306F]' : 'text-[#0F2544] hover:bg-[#F4F7FB]'
+            }`}
+            style={{ paddingLeft: `${depth * 14}px` }}
+          >
+            {hasChildren ? (
+              <button
+                type="button"
+                aria-label={collapsed ? `展开 ${dept.name}` : `折叠 ${dept.name}`}
+                onClick={() => toggleCollapse(dept.id)}
+                className="mt-2.5 ml-1 p-0.5 text-[#697D9B] hover:text-[#0D306F] shrink-0 cursor-pointer"
+              >
+                {collapsed ? <ChevronRight className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              </button>
+            ) : (
+              <span aria-hidden="true" className="w-5 shrink-0" />
+            )}
+            <button
+              type="button"
+              onClick={() => setSelectedDeptId(dept.id)}
+              className="flex-1 min-w-0 text-left pr-2.5 py-2 cursor-pointer"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className={`text-[13px] truncate ${active ? 'font-semibold' : 'font-medium'}`}>
+                  {dept.name}
+                </span>
+                <span className="text-xs text-[#697D9B] tabular-nums shrink-0" title={hasChildren ? `直属 ${directCnt} 人，含下级共 ${subtreeCnt} 人` : `共 ${directCnt} 人`}>
+                  {hasChildren && subtreeCnt !== directCnt ? `${directCnt}/${subtreeCnt}` : directCnt}
+                </span>
+              </div>
+              <div className="text-xs text-[#697D9B] mt-0.5 truncate">
+                {mgr ? `负责人：${mgr.name}` : '未设负责人'} · {dept.code}
+              </div>
+            </button>
+          </div>
+          {hasChildren && !collapsed && (
+            <div className="space-y-0.5">{renderDeptNodes(children)}</div>
+          )}
+        </div>
+      );
+    });
 
   return (
     <div className="space-y-4">
@@ -303,17 +509,17 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
         </Card>
       )}
 
-      {/* Tab 1: Unified Left Org Tree + Right Member Directory */}
+      {/* Tab 1: Unified Left Multi-Level Org Tree + Right Member Directory */}
       {tab === 'directory' && (
-        <div className="grid grid-cols-1 lg:grid-cols-[276px_1fr] gap-4 items-start">
-          {/* Left Pane: Organization & Department Tree */}
+        <div className="grid grid-cols-1 lg:grid-cols-[292px_1fr] gap-4 items-start">
+          {/* Left Pane: Multi-Level Organization & Department Tree */}
           <Card className="overflow-hidden">
             <div className="px-4 py-3 border-b border-[#DCE5F2] flex items-center justify-between gap-2">
-              <div className="text-[13px] font-semibold text-[#0D306F] truncate">组织架构树</div>
-              {canManage && (
+              <div className="text-[13px] font-semibold text-[#0D306F] truncate">多级组织架构树</div>
+              {canManageOrg && (
                 <button
                   type="button"
-                  onClick={openCreateDept}
+                  onClick={() => openCreateDept('')}
                   className="inline-flex items-center gap-1 text-xs font-medium text-[#21569E] hover:text-[#0D306F] whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
@@ -340,37 +546,9 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
                 <span className="text-xs text-[#697D9B] tabular-nums shrink-0">{users.length}</span>
               </button>
 
-              {/* Child Department Nodes */}
-              <div className="ml-3.5 pl-2.5 border-l border-[#DCE5F2] space-y-0.5 pt-0.5">
-                {departments.map((dept) => {
-                  const active = selectedDeptId === dept.id;
-                  const deptUsers = users.filter((u) => u.departmentId === dept.id);
-                  const mgr = users.find((u) => u.id === dept.managerId);
-                  return (
-                    <button
-                      key={dept.id}
-                      type="button"
-                      onClick={() => setSelectedDeptId(dept.id)}
-                      className={`w-full text-left px-2.5 py-2 rounded-lg transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-[#EEF4FB] text-[#0D306F]'
-                          : 'text-[#0F2544] hover:bg-[#F4F7FB]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className={`text-[13px] truncate ${active ? 'font-semibold' : 'font-medium'}`}>
-                          {dept.name}
-                        </span>
-                        <span className="text-xs text-[#697D9B] tabular-nums shrink-0">
-                          {deptUsers.length}
-                        </span>
-                      </div>
-                      <div className="text-xs text-[#697D9B] mt-0.5 truncate">
-                        {mgr ? `负责人：${mgr.name}` : '未设负责人'} · {dept.code}
-                      </div>
-                    </button>
-                  );
-                })}
+              {/* Recursive Child Department Nodes */}
+              <div className="ml-2.5 pl-1.5 border-l border-[#DCE5F2] space-y-0.5 pt-0.5">
+                {renderDeptNodes(deptTreeRoots)}
               </div>
             </div>
           </Card>
@@ -388,13 +566,19 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
                   {selectedDept && (
                     <span className="text-xs font-mono text-[#697D9B]">{selectedDept.code}</span>
                   )}
+                  {selectedDeptParent && (
+                    <span className="text-xs text-[#697D9B]">· 上级：{selectedDeptParent.name}</span>
+                  )}
                 </div>
                 <div className="text-xs text-[#697D9B] tabular-nums">
                   {selectedDept ? (
                     <>
                       <span>负责人：{selectedDeptManager?.name || '未指定'}</span>
                       <span aria-hidden="true" className="mx-1.5 text-[#B8D0EC]">·</span>
-                      <span>部门成员 {selectedDeptMemberCount} 人</span>
+                      <span>
+                        直属 {selectedDeptDirectCount} 人
+                        {selectedDeptChildCount > 0 ? `（含下级共 ${selectedDeptSubtreeCount} 人）` : ''}
+                      </span>
                       <span aria-hidden="true" className="mx-1.5 text-[#B8D0EC]">·</span>
                       <span>周容量 {selectedDept.capacityHoursPerWeek}h</span>
                       {selectedDept.description && (
@@ -420,10 +604,18 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
                 </div>
               </div>
 
-              {canManage && (
+              {canManageOrg && (
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
                   {selectedDept && (
                     <>
+                      <button
+                        type="button"
+                        onClick={() => openCreateDept(selectedDept.id)}
+                        className={btnSecondary}
+                      >
+                        <FolderPlus className="w-3.5 h-3.5" />
+                        新建子部门
+                      </button>
                       <button
                         type="button"
                         onClick={() => openEditDept(selectedDept)}
@@ -432,7 +624,7 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
                         <Edit3 className="w-3.5 h-3.5" />
                         编辑部门
                       </button>
-                      {selectedDeptMemberCount === 0 && (
+                      {selectedDeptDirectCount === 0 && selectedDeptChildCount === 0 && (
                         <button
                           type="button"
                           disabled={busyAction !== null}
@@ -477,6 +669,17 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
                     <option key={r.id} value={r.id}>{r.name}</option>
                   ))}
                 </select>
+                {selectedDept && selectedDeptChildCount > 0 && (
+                  <label className="inline-flex items-center gap-1.5 text-xs text-[#0D306F] font-medium cursor-pointer select-none px-1">
+                    <input
+                      type="checkbox"
+                      checked={includeSubDepts}
+                      onChange={(e) => setIncludeSubDepts(e.target.checked)}
+                      className="rounded border-[#B8D0EC]"
+                    />
+                    含下级子部门成员
+                  </label>
+                )}
               </div>
 
               <div className="inline-flex items-center gap-0.5 bg-[#E8EFF8] border border-[#D4E1F2] p-0.5 rounded-lg text-xs">
@@ -510,7 +713,7 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
                   title={selectedDept ? `「${selectedDept.name}」暂无符合条件的成员` : '未找到匹配的组织成员'}
                   desc="可调整筛选条件，或点击右上角「添加成员」录入新员工。"
                   action={
-                    canManage ? (
+                    canManageOrg ? (
                       <button type="button" onClick={openCreateMember} className={btnPrimary}>
                         <UserPlus className="w-4 h-4" />
                         添加成员
@@ -526,15 +729,31 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
                     <tr>
                       <th className="px-5 py-2.5 font-medium">成员</th>
                       <th className="px-4 py-2.5 font-medium">部门与岗位</th>
-                      <th className="px-4 py-2.5 font-medium">系统角色与数据域</th>
+                      <th className="px-4 py-2.5 font-medium">已授角色与数据域</th>
                       <th className="px-4 py-2.5 font-medium">状态</th>
-                      {canManage && <th className="px-5 py-2.5 font-medium text-right">操作</th>}
+                      {(canManageOrg || canManageRoles) && (
+                        <th className="px-5 py-2.5 font-medium text-right">操作</th>
+                      )}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#EEF4FB]">
                     {filteredUsers.map((u) => {
                       const dept = departments.find((d) => d.id === u.departmentId);
-                      const role = roles.find((r) => r.id === u.roleId);
+                      const userRoleIds = getUserRoleIds(u);
+                      const assignedRoles = userRoleIds
+                        .map((rid) => roles.find((r) => r.id === rid))
+                        .filter((r): r is NonNullable<typeof r> => Boolean(r));
+                      const roleNamesText =
+                        assignedRoles.length > 0
+                          ? assignedRoles.map((r) => r.name).join(' · ')
+                          : '未分配角色';
+                      const scopeLabels = Array.from(
+                        new Set(assignedRoles.map((r) => getDataScopeLabel(r.dataScope)))
+                      );
+                      const scopeSummary =
+                        scopeLabels.length > 1
+                          ? `多角色并集：${scopeLabels.join(' + ')}`
+                          : scopeLabels[0] || getDataScopeLabel(undefined);
                       const isDeptManager = dept?.managerId === u.id;
                       const isSelf = u.id === currentUserId;
 
@@ -569,15 +788,15 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
                             <div className="text-xs text-[#697D9B]">{u.title}</div>
                           </td>
                           <td className="px-4 py-3">
-                            <div className="text-[#0D306F] font-medium">{role?.name || '未分配角色'}</div>
-                            <div className="text-xs text-[#697D9B]">{getDataScopeLabel(role?.dataScope)}</div>
+                            <div className="text-[#0D306F] font-medium">{roleNamesText}</div>
+                            <div className="text-xs text-[#697D9B]">{scopeSummary}</div>
                           </td>
                           <td className="px-4 py-3 whitespace-nowrap">
                             <span className={`text-xs font-medium ${u.active ? 'text-[#0D9478]' : 'text-[#697D9B]'}`}>
                               {u.active ? '在职' : '已停用'}
                             </span>
                           </td>
-                          {canManage && (
+                          {(canManageOrg || canManageRoles) && (
                             <td className="px-5 py-3 text-right whitespace-nowrap">
                               <div className="inline-flex items-center gap-1.5">
                                 <button
@@ -585,9 +804,9 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
                                   onClick={() => openEditMember(u)}
                                   className={btnSecondary}
                                 >
-                                  编辑
+                                  {canManageOrg ? '编辑' : '调整角色'}
                                 </button>
-                                {!isSelf && (
+                                {canManageOrg && !isSelf && (
                                   <button
                                     type="button"
                                     disabled={busyAction !== null}
@@ -653,20 +872,22 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
                 <ShieldCheck className="w-3.5 h-3.5 text-[#21569E]" />
                 校验哈希链
               </button>
-              <button
-                type="button"
-                onClick={() =>
-                  downloadCsvFile(
-                    'haflow-audit-logs.csv',
-                    ['时间', '操作者', '类别', '动作', '结果', '详情'],
-                    filteredEvents.map((e) => [e.timestamp, e.actorName, e.category, e.action, e.result, e.detail])
-                  )
-                }
-                className={btnSecondary}
-              >
-                <Download className="w-3.5 h-3.5" />
-                导出 CSV
-              </button>
+              {canExportData && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadCsvFile(
+                      'haflow-audit-logs.csv',
+                      ['时间', '操作者', '类别', '动作', '结果', '详情'],
+                      filteredEvents.map((e) => [e.timestamp, e.actorName, e.category, e.action, e.result, e.detail])
+                    )
+                  }
+                  className={btnSecondary}
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  导出 CSV
+                </button>
+              )}
             </div>
           </div>
 
@@ -714,7 +935,7 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
         maxWidthClass="max-w-lg"
       >
         <form onSubmit={(e) => void handleSubmitDept(e)} className="space-y-3.5">
-          <p className="text-xs text-[#697D9B]">配置部门名称、编码、负责人与团队周工时容量。</p>
+          <p className="text-xs text-[#697D9B]">配置部门层级归属、编码、负责人与团队周工时容量，支持多级组织树递归隔离。</p>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Field label="部门名称 *">
               <input
@@ -734,6 +955,21 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
               />
             </Field>
           </div>
+          <Field label="上级部门（可选）" hint="选择后将作为该部门的下级子部门纳入多级组织树">
+            <select
+              value={deptForm.parentDepartmentId}
+              onChange={(e) => setDeptForm({ ...deptForm, parentDepartmentId: e.target.value })}
+              className={`${selectCls} w-full`}
+            >
+              <option value="">无（作为公司一级部门）</option>
+              {parentDeptOptions.map(({ dept, depth }) => (
+                <option key={dept.id} value={dept.id}>
+                  {'— '.repeat(depth)}
+                  {dept.name}（{dept.code}）
+                </option>
+              ))}
+            </select>
+          </Field>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Field label="部门负责人">
               <select
@@ -785,7 +1021,7 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
         maxWidthClass="max-w-lg"
       >
         <form onSubmit={(e) => void handleSubmitCreateMember(e)} className="space-y-3.5">
-          <p className="text-xs text-[#697D9B]">新成员创建后将自动纳入所选部门并继承所选角色的功能与数据权限。</p>
+          <p className="text-xs text-[#697D9B]">新成员创建后将自动纳入所选部门，支持同时授予多个系统角色（按并集计算权限与数据域）。</p>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Field label="姓名 *">
               <input
@@ -807,16 +1043,16 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
               />
             </Field>
           </div>
-          <Field label="岗位头衔 *">
-            <input
-              required
-              value={newMemberForm.title}
-              onChange={(e) => setNewMemberForm({ ...newMemberForm, title: e.target.value })}
-              placeholder="如：高级产品经理 / 财务合规专员"
-              className={inputCls}
-            />
-          </Field>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Field label="岗位头衔 *">
+              <input
+                required
+                value={newMemberForm.title}
+                onChange={(e) => setNewMemberForm({ ...newMemberForm, title: e.target.value })}
+                placeholder="如：高级产品经理 / 财务合规专员"
+                className={inputCls}
+              />
+            </Field>
             <Field label="所属部门">
               <select
                 value={newMemberForm.departmentId}
@@ -828,111 +1064,167 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
                 ))}
               </select>
             </Field>
-            <Field label="系统角色">
-              <select
-                value={newMemberForm.roleId}
-                onChange={(e) => setNewMemberForm({ ...newMemberForm, roleId: e.target.value })}
-                className={`${selectCls} w-full`}
-              >
-                {roles.map((r) => (
-                  <option key={r.id} value={r.id}>{r.name}</option>
-                ))}
-              </select>
-            </Field>
           </div>
+          <Field
+            label={`授予系统角色（支持多选，已选 ${newMemberForm.roleIds.length} 项）`}
+            hint="首个勾选的角色将作为主角色，其余角色权限与数据范围自动叠加取并集"
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 p-2.5 rounded-lg bg-[#F7FAFE] border border-[#DCE5F2] max-h-40 overflow-y-auto">
+              {roles.map((r) => {
+                const checked = newMemberForm.roleIds.includes(r.id);
+                const isPrimary = newMemberForm.roleIds[0] === r.id;
+                return (
+                  <label
+                    key={r.id}
+                    className={`inline-flex items-center gap-2 text-xs px-2 py-1.5 rounded border transition-colors ${
+                      checked
+                        ? 'bg-[#EEF4FB] border-[#21569E] text-[#0D306F] font-medium'
+                        : 'bg-white border-[#DCE5F2] text-[#465B78]'
+                    } ${!canManageRoles ? 'opacity-70 cursor-not-allowed' : 'cursor-pointer'}`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={!canManageRoles}
+                      onChange={() => toggleNewMemberRole(r.id)}
+                      className="rounded border-[#B8D0EC]"
+                    />
+                    <span className="truncate">
+                      {r.name}
+                      {isPrimary && newMemberForm.roleIds.length > 1 ? '（主）' : ''}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </Field>
           <div className="flex justify-end gap-2 pt-2 border-t border-[#DCE5F2]">
             <button type="button" onClick={() => setCreateMemberOpen(false)} className={btnSecondary}>取消</button>
-            <button type="submit" disabled={busyAction !== null} className={btnPrimary}>确认添加</button>
+            <button type="submit" disabled={busyAction !== null || newMemberForm.roleIds.length === 0} className={btnPrimary}>确认添加</button>
           </div>
         </form>
       </NativeDialog>
 
-      {/* Modal: Edit Member (Department transfer, Role, Active status, Skills & Capacity) */}
+      {/* Modal: Edit Member (Department transfer, Multi-Role, Active status, Skills & Capacity) */}
       <NativeDialog
         open={Boolean(editingUser)}
         onClose={() => setEditingUser(null)}
-        title={editingUser ? `编辑成员 · ${editingUser.name}` : '编辑成员'}
+        title={editingUser ? `${canManageOrg ? '编辑成员' : '调整成员角色'} · ${editingUser.name}` : '编辑成员'}
         maxWidthClass="max-w-lg"
       >
         <form onSubmit={(e) => void handleSubmitEditMember(e)} className="space-y-3.5">
           {editingUser && <p className="text-xs text-[#697D9B] font-mono">账号邮箱：{editingUser.email}</p>}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Field label="姓名 *">
-              <input
-                required
-                value={editUserForm.name}
-                onChange={(e) => setEditUserForm({ ...editUserForm, name: e.target.value })}
-                className={inputCls}
-              />
-            </Field>
-            <Field label="岗位头衔 *">
-              <input
-                required
-                value={editUserForm.title}
-                onChange={(e) => setEditUserForm({ ...editUserForm, title: e.target.value })}
-                className={inputCls}
-              />
-            </Field>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Field label="所属部门（可调岗）">
-              <select
-                value={editUserForm.departmentId}
-                onChange={(e) => setEditUserForm({ ...editUserForm, departmentId: e.target.value })}
-                className={`${selectCls} w-full`}
-              >
-                {departments.map((d) => (
-                  <option key={d.id} value={d.id}>{d.name}</option>
-                ))}
-              </select>
-            </Field>
-            <Field label="系统角色">
-              <select
-                value={editUserForm.roleId}
-                onChange={(e) => setEditUserForm({ ...editUserForm, roleId: e.target.value })}
-                className={`${selectCls} w-full`}
-              >
-                {roles.map((r) => (
-                  <option key={r.id} value={r.id}>{r.name}</option>
-                ))}
-              </select>
-            </Field>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Field label="专业技能标签" hint="逗号分隔，用于智能责任人推荐">
-              <input
-                value={editUserForm.skillsText}
-                onChange={(e) => setEditUserForm({ ...editUserForm, skillsText: e.target.value })}
-                placeholder="如：合同法务, ERP 财务, 供应链"
-                className={inputCls}
-              />
-            </Field>
-            <Field label="每周可用工时（小时）">
-              <input
-                type="number"
-                min={1}
-                max={80}
-                value={editUserForm.availableHoursPerWeek}
-                onChange={(e) =>
-                  setEditUserForm({ ...editUserForm, availableHoursPerWeek: Number(e.target.value) || 36 })
-                }
-                className={inputCls}
-              />
-            </Field>
-          </div>
-          <label className="inline-flex items-center gap-2 text-[13px] text-[#0F2544] pt-1 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={editUserForm.active}
-              disabled={editingUser?.id === currentUserId}
-              onChange={(e) => setEditUserForm({ ...editUserForm, active: e.target.checked })}
-              className="rounded border-[#B8D0EC]"
-            />
-            <span>账号处于启用状态（取消勾选将停用账号并立即撤销其登录会话）</span>
-          </label>
+          {canManageOrg && (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Field label="姓名 *">
+                  <input
+                    required
+                    value={editUserForm.name}
+                    onChange={(e) => setEditUserForm({ ...editUserForm, name: e.target.value })}
+                    className={inputCls}
+                  />
+                </Field>
+                <Field label="岗位头衔 *">
+                  <input
+                    required
+                    value={editUserForm.title}
+                    onChange={(e) => setEditUserForm({ ...editUserForm, title: e.target.value })}
+                    className={inputCls}
+                  />
+                </Field>
+              </div>
+              <Field label="所属部门（可调岗）">
+                <select
+                  value={editUserForm.departmentId}
+                  onChange={(e) => setEditUserForm({ ...editUserForm, departmentId: e.target.value })}
+                  className={`${selectCls} w-full`}
+                >
+                  {departments.map((d) => (
+                    <option key={d.id} value={d.id}>{d.name}</option>
+                  ))}
+                </select>
+              </Field>
+            </>
+          )}
+
+          <Field
+            label={`系统角色（支持一人多角色，已选 ${editUserForm.roleIds.length} 项）`}
+            hint={
+              canManageRoles
+                ? '勾选多个角色后，功能权限与数据可见范围自动取并集实时生效'
+                : '按三员分立原则，变更角色需由具备「角色与授权管理」权限的安全保密员操作'
+            }
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 p-2.5 rounded-lg bg-[#F7FAFE] border border-[#DCE5F2] max-h-44 overflow-y-auto">
+              {roles.map((r) => {
+                const checked = editUserForm.roleIds.includes(r.id);
+                const isPrimary = editUserForm.roleIds[0] === r.id;
+                return (
+                  <label
+                    key={r.id}
+                    className={`inline-flex items-center gap-2 text-xs px-2 py-1.5 rounded border transition-colors ${
+                      checked
+                        ? 'bg-[#EEF4FB] border-[#21569E] text-[#0D306F] font-medium'
+                        : 'bg-white border-[#DCE5F2] text-[#465B78]'
+                    } ${!canManageRoles ? 'opacity-70 cursor-not-allowed' : 'cursor-pointer'}`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={!canManageRoles}
+                      onChange={() => toggleEditMemberRole(r.id)}
+                      className="rounded border-[#B8D0EC]"
+                    />
+                    <span className="truncate">
+                      {r.name}
+                      {isPrimary && editUserForm.roleIds.length > 1 ? '（主）' : ''}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </Field>
+
+          {canManageOrg && (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Field label="专业技能标签" hint="逗号分隔，用于智能责任人推荐">
+                  <input
+                    value={editUserForm.skillsText}
+                    onChange={(e) => setEditUserForm({ ...editUserForm, skillsText: e.target.value })}
+                    placeholder="如：合同法务, ERP 财务, 供应链"
+                    className={inputCls}
+                  />
+                </Field>
+                <Field label="每周可用工时（小时）">
+                  <input
+                    type="number"
+                    min={1}
+                    max={80}
+                    value={editUserForm.availableHoursPerWeek}
+                    onChange={(e) =>
+                      setEditUserForm({ ...editUserForm, availableHoursPerWeek: Number(e.target.value) || 36 })
+                    }
+                    className={inputCls}
+                  />
+                </Field>
+              </div>
+              <label className="inline-flex items-center gap-2 text-[13px] text-[#0F2544] pt-1 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editUserForm.active}
+                  disabled={editingUser?.id === currentUserId}
+                  onChange={(e) => setEditUserForm({ ...editUserForm, active: e.target.checked })}
+                  className="rounded border-[#B8D0EC]"
+                />
+                <span>账号处于启用状态（取消勾选将停用账号并立即撤销其登录会话）</span>
+              </label>
+            </>
+          )}
           <div className="flex justify-end gap-2 pt-2 border-t border-[#DCE5F2]">
             <button type="button" onClick={() => setEditingUser(null)} className={btnSecondary}>取消</button>
-            <button type="submit" disabled={busyAction !== null} className={btnPrimary}>保存修改</button>
+            <button type="submit" disabled={busyAction !== null || editUserForm.roleIds.length === 0} className={btnPrimary}>保存修改</button>
           </div>
         </form>
       </NativeDialog>

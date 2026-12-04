@@ -34,15 +34,16 @@ export function createDocStudioRouter(params: {
   const { db, security, docStudio } = params;
   const router = express.Router();
   const auth = security.requireAuth;
-  const canWrite = security.requirePermission('workitem:write');
-  const canDelete = security.requirePermission('project:write');
+  const canRead = security.requirePermission('doc:read');
+  const canWrite = security.requirePermission('doc:write');
+  const canDelete = security.requirePermission('doc:delete');
 
-  router.get('/doc-studio/overview', auth, wrap((req, res) => {
+  router.get('/doc-studio/overview', auth, canRead, wrap((req, res) => {
     res.json(docStudio.getOverview(resolveUserScope(req)));
   }));
 
   // ==================== 1. COMPLIANCE REVIEWS ====================
-  router.get('/doc-studio/reviews', auth, wrap((req, res) => {
+  router.get('/doc-studio/reviews', auth, canRead, wrap((req, res) => {
     const rawScenario = String(req.query.scenario || '').trim();
     const scenario = VALID_RULE_SCENARIOS.includes(rawScenario as KnowledgeRuleScenario) ? (rawScenario as KnowledgeRuleScenario) : undefined;
     res.json({ reviews: docStudio.listReviews(resolveUserScope(req), { scenario }) });
@@ -156,7 +157,7 @@ export function createDocStudioRouter(params: {
   }));
 
   // ==================== 2. GENERATED DOCUMENT DRAFTS ====================
-  router.get('/doc-studio/drafts', auth, wrap((req, res) => {
+  router.get('/doc-studio/drafts', auth, canRead, wrap((req, res) => {
     const docType = typeof req.query.docType === 'string' && req.query.docType.trim() ? req.query.docType.trim() : undefined;
     res.json({ drafts: docStudio.listDrafts(resolveUserScope(req), { docType }) });
   }));

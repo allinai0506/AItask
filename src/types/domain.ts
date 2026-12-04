@@ -92,6 +92,7 @@ export interface Organization {
 export interface Department {
   id: string;
   organizationId: string;
+  parentDepartmentId?: string | null;
   name: string;
   code: string;
   managerId: string;
@@ -99,7 +100,15 @@ export interface Department {
   capacityHoursPerWeek: number;
 }
 
-export type RoleDataScope = 'enterprise' | 'department' | 'project' | 'integration' | 'self_department';
+export type RoleDataScope =
+  | 'enterprise'
+  | 'dept_and_sub'
+  | 'department'
+  | 'custom_departments'
+  | 'project'
+  | 'self'
+  | 'integration'
+  | 'self_department';
 
 export interface Role {
   id: string;
@@ -111,6 +120,7 @@ export interface Role {
   description: string;
   dataScope?: RoleDataScope;
   dataScopeLabel?: string;
+  customDepartmentIds?: string[];
   isSystem?: boolean;
 }
 
@@ -132,6 +142,7 @@ export interface User {
   title: string;
   departmentId: string;
   roleId: string;
+  roleIds?: string[];
   initials: string;
   avatarColor: string;
   weeklyCapacityPoints: number;

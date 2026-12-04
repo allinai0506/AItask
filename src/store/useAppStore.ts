@@ -404,10 +404,11 @@ export interface AppState {
   }) => Promise<AssigneeRecommendationResult | null>;
   generateDynamicPlanForWorkItem: (workItemId: string) => Promise<DynamicPlanDraft | null>;
 
-  createCustomRole: (input: { name: string; code: string; description?: string; dataScope: RoleDataScope; permissions: string[] }) => Promise<Role | null>;
-  updateCustomRole: (roleId: string, patch: { name?: string; description?: string; dataScope?: RoleDataScope; permissions?: string[] }) => Promise<Role | null>;
+  createCustomRole: (input: { name: string; code: string; description?: string; dataScope: RoleDataScope; customDepartmentIds?: string[]; permissions: string[] }) => Promise<Role | null>;
+  updateCustomRole: (roleId: string, patch: { name?: string; description?: string; dataScope?: RoleDataScope; customDepartmentIds?: string[]; permissions?: string[] }) => Promise<Role | null>;
   deleteCustomRole: (roleId: string) => Promise<boolean>;
   assignUserRole: (userId: string, roleId: string) => Promise<boolean>;
+  assignUserRoles: (userId: string, roleIds: string[]) => Promise<boolean>;
   updateStrategicGoals: (strategicGoals: Organization['strategicGoals']) => Promise<boolean>;
   updateUserProfile: (
     userId: string,
@@ -440,8 +441,8 @@ export interface AppState {
     deactivatedUsers: string[];
     appliedIds: string[];
   } | null>;
-  createDepartment: (payload: { name: string; code: string; managerId?: string; description?: string; capacityHoursPerWeek?: number }) => Promise<Department | null>;
-  updateDepartment: (deptId: string, patch: { name?: string; code?: string; managerId?: string; description?: string; capacityHoursPerWeek?: number }) => Promise<Department | null>;
+  createDepartment: (payload: { name: string; code: string; parentDepartmentId?: string | null; managerId?: string; description?: string; capacityHoursPerWeek?: number }) => Promise<Department | null>;
+  updateDepartment: (deptId: string, patch: { name?: string; code?: string; parentDepartmentId?: string | null; managerId?: string; description?: string; capacityHoursPerWeek?: number }) => Promise<Department | null>;
   deleteDepartment: (deptId: string) => Promise<boolean>;
   createUser: (payload: {
     name: string;
@@ -449,13 +450,14 @@ export interface AppState {
     title: string;
     departmentId: string;
     roleId: string;
+    roleIds?: string[];
     weeklyCapacityPoints?: number;
     availableHoursPerWeek?: number;
     skills?: string[];
     responsibilities?: string[];
     initialPassword?: string;
   }) => Promise<User | null>;
-  updateUserOrg: (userId: string, patch: { name?: string; title?: string; departmentId?: string; roleId?: string; active?: boolean }) => Promise<User | null>;
+  updateUserOrg: (userId: string, patch: { name?: string; title?: string; departmentId?: string; roleId?: string; roleIds?: string[]; active?: boolean }) => Promise<User | null>;
   deleteUser: (userId: string) => Promise<boolean>;
   verifyAuditIntegrity: () => Promise<AuditIntegrityStatus | null>;
   fetchProjectEligibleMembers: (projectId: string) => Promise<EligibleProjectMember[]>;
@@ -1248,6 +1250,9 @@ export const useAppStore = create<AppState>()((set, get) => {
 
     assignUserRole: (userId, roleId) =>
       runMut<{ user: User; role: Role }, boolean>({ key: `rbac:assign-user:${userId}`, path: `/users/${userId}/role`, method: 'PATCH', body: { roleId }, fallback: false, map: () => true, toast: (r) => `已将 ${r.user.name} 角色调整为「${r.role.name}」` }),
+
+    assignUserRoles: (userId, roleIds) =>
+      runMut<{ user: User; roles: Role[] }, boolean>({ key: `rbac:assign-users-multi:${userId}`, path: `/users/${userId}/roles`, method: 'PATCH', body: { roleIds }, fallback: false, map: () => true, toast: (r) => `已更新 ${r.user.name} 角色权限：${r.roles.map((x) => x.name).join(' + ')}` }),
 
     fetchProjectEligibleMembers: (projectId) =>
       runMut<{ candidates: EligibleProjectMember[] }, EligibleProjectMember[]>({ path: `/projects/${projectId}/eligible-members`, method: 'GET', refresh: false, fallback: [], map: (r) => r.candidates || [] }),

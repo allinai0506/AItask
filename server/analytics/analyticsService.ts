@@ -44,7 +44,11 @@ export interface SolarWeeklyMilestoneInput { title: string; window: string; owne
 export interface SolarWeeklyProjectInput { code: string; name: string; stage: string; capacityMw: number; ownerName: string; actualPct: number; nextGateDate: string; riskNote: string; milestones: SolarWeeklyMilestoneInput[]; }
 export interface SolarWeeklyLagItem { projectName: string; milestoneTitle: string; lagPct: number; plannedVsActual: string; causeAndImpact: string; mitigationAction: string; }
 export interface SolarWeeklyInsightReport { generatedAt: string; llmModel: string; analyzedProjectCount: number; laggingMilestoneCount: number; headline: string; lagDiagnostics: SolarWeeklyLagItem[]; clientSummary: string; nextWeekActions: string[]; }
-export interface AnalyticsAuthContext { user: { id: string; name: string; departmentId: string; title?: string }; role: { code: string; name?: string }; }
+export interface AnalyticsAuthContext {
+  user: { id: string; name: string; departmentId: string; title?: string };
+  role: { code: string; name?: string; dataScope?: string; customDepartmentIds?: string[] };
+  roles?: Array<{ code: string; name?: string; dataScope?: string; customDepartmentIds?: string[] }>;
+}
 export type DashboardPeriod = 'all' | 'week' | 'month' | 'quarter' | 'custom';
 export interface DashboardQueryOptions { includeDemo?: boolean; departmentId?: string; period?: DashboardPeriod; startDate?: string; endDate?: string; }
 export interface PeriodFilterInfo { period: DashboardPeriod; startDate: string | null; endDate: string | null; label: string; }
@@ -236,11 +240,45 @@ export class AnalyticsService {
     };
   }
 
+  private resolveAnalyticsScope(authCtx?: AnalyticsAuthContext): {
+    isEnterprise: boolean;
+    isDeptManager: boolean;
+    allowedDeptIds: string[];
+  } {
+    if (!authCtx) return { isEnterprise: true, isDeptManager: true, allowedDeptIds: [] };
+    const roles = authCtx.roles && authCtx.roles.length > 0 ? authCtx.roles : [authCtx.role];
+    let isEnterprise = false;
+    const deptSet = new Set<string>();
+    for (const r of roles) {
+      const scope = r.dataScope || (r.code === 'EXECUTIVE' ? 'enterprise' : r.code === 'DEPT_LEAD' ? 'department' : 'self_department');
+      if (scope === 'enterprise') {
+        isEnterprise = true;
+      } else if (scope === 'dept_and_sub') {
+        for (const id of this.db.getDepartmentDescendantIds(authCtx.user.departmentId)) deptSet.add(id);
+      } else if (scope === 'department') {
+        deptSet.add(authCtx.user.departmentId);
+      } else if (scope === 'custom_departments') {
+        for (const id of r.customDepartmentIds || []) deptSet.add(id);
+      }
+    }
+    return {
+      isEnterprise,
+      isDeptManager: isEnterprise || deptSet.size > 0,
+      allowedDeptIds: Array.from(deptSet),
+    };
+  }
+
   public getDepartmentDashboard(authCtx: AnalyticsAuthContext, options?: DashboardQueryOptions) {
     const today = todayIso();
-    const isEnterprise = authCtx.role.code === 'EXECUTIVE';
+    const { isEnterprise, allowedDeptIds } = this.resolveAnalyticsScope(authCtx);
     const allDepartments = this.db.getDepartments();
-    const targetDeptId = isEnterprise ? options?.departmentId || authCtx.user.departmentId || allDepartments[0]?.id : authCtx.user.departmentId;
+    const availableDeptList = isEnterprise
+      ? allDepartments
+      : allDepartments.filter((d) => allowedDeptIds.includes(d.id) || d.id === authCtx.user.departmentId);
+    const defaultDeptId = availableDeptList.find((d) => d.id === authCtx.user.departmentId)?.id || availableDeptList[0]?.id || authCtx.user.departmentId;
+    const targetDeptId = options?.departmentId && availableDeptList.some((d) => d.id === options.departmentId)
+      ? options.departmentId
+      : defaultDeptId;
     const department = allDepartments.find((d) => d.id === targetDeptId);
     if (!department) throw new Error(`未找到目标部门 ${targetDeptId || ''}`);
 
@@ -269,7 +307,7 @@ export class AnalyticsService {
     return {
       dashboard: 'department' as const, generatedAt: nowTimestamp(), serverDate: today,
       dataScope: isEnterprise ? ('enterprise' as const) : ('department' as const), periodFilter, dataProvenance: provenance, department,
-      availableDepartments: (isEnterprise ? allDepartments : [department]).map(({ id, code, name, description }) => ({ id, code, name, description })),
+      availableDepartments: availableDeptList.map(({ id, code, name, description }) => ({ id, code, name, description })),
       stats,
       memberWorkloads: deptMembers.map((m) => {
         const wl = getUserWorkload(m, workItems);
@@ -282,7 +320,7 @@ export class AnalyticsService {
   }
 
   public getStrategicDashboard(authCtx: AnalyticsAuthContext, options?: DashboardQueryOptions) {
-    if (authCtx.role.code !== 'EXECUTIVE') throw new Error('权限不足：仅企业高管可访问企业战略看板');
+    if (!this.resolveAnalyticsScope(authCtx).isEnterprise) throw new Error('权限不足：仅全企业数据范围角色可访问企业战略看板');
     const today = todayIso();
     const org = this.db.getOrganization();
     const departments = this.db.getDepartments();
@@ -352,15 +390,16 @@ export class AnalyticsService {
     const allProjects = this.db.getProjects();
     const allWorkItems = this.db.getWorkItems();
 
-    const isEnterprise = !authCtx || authCtx.role.code === 'EXECUTIVE';
-    const isDeptLead = authCtx?.role.code === 'DEPT_LEAD';
+    const scopeInfo = this.resolveAnalyticsScope(authCtx);
+    const isEnterprise = !authCtx || scopeInfo.isEnterprise;
+    const isDeptLead = Boolean(authCtx) && !isEnterprise && scopeInfo.isDeptManager;
     const isSelfOnly = Boolean(authCtx) && !isEnterprise && !isDeptLead;
-    const userDeptId = authCtx?.user.departmentId;
+    const allowedDeptSet = new Set(scopeInfo.allowedDeptIds);
     const userId = authCtx?.user.id;
 
-    const scopedAllProjects = isEnterprise ? allProjects : isDeptLead ? allProjects.filter((p) => p.departmentId === userDeptId)
+    const scopedAllProjects = isEnterprise ? allProjects : isDeptLead ? allProjects.filter((p) => allowedDeptSet.has(p.departmentId))
       : allProjects.filter((p) => p.ownerId === userId || (userId ? p.memberIds.includes(userId) : false));
-    const scopedAllWorkItems = isEnterprise ? allWorkItems : isDeptLead ? allWorkItems.filter((w) => w.departmentId === userDeptId)
+    const scopedAllWorkItems = isEnterprise ? allWorkItems : isDeptLead ? allWorkItems.filter((w) => allowedDeptSet.has(w.departmentId))
       : allWorkItems.filter((w) => w.ownerId === userId || (w.assigneeType === 'human' && w.assigneeId === userId));
 
     const periodFilter = this.resolvePeriodFilter(options, today);
@@ -381,8 +420,8 @@ export class AnalyticsService {
       isEnterprise || (ev.relatedWorkItemId && workItemIds.has(ev.relatedWorkItemId)) || (ev.relatedProjectId && projectIds.has(ev.relatedProjectId)) || ev.createdBy === authCtx?.user.name
     );
 
-    const departments = isEnterprise ? allDepartments : isDeptLead ? allDepartments.filter((d) => d.id === userDeptId) : [];
-    const visibleUsers = isEnterprise ? allUsers : isDeptLead ? allUsers.filter((u) => u.departmentId === userDeptId) : allUsers.filter((u) => u.id === userId);
+    const departments = isEnterprise ? allDepartments : isDeptLead ? allDepartments.filter((d) => allowedDeptSet.has(d.id)) : [];
+    const visibleUsers = isEnterprise ? allUsers : isDeptLead ? allUsers.filter((u) => allowedDeptSet.has(u.departmentId)) : allUsers.filter((u) => u.id === userId);
     const validWorkItems = workItems.filter((w) => w.status !== '已取消');
     const activeItems = validWorkItems.filter((w) => w.status !== '已完成');
     const completedItems = validWorkItems.filter((w) => w.status === '已完成');
@@ -400,7 +439,7 @@ export class AnalyticsService {
       };
     }).sort((a, b) => b.valueContributionScore - a.valueContributionScore);
 
-    const deptUsersPool = isEnterprise ? allUsers : allUsers.filter((u) => u.departmentId === userDeptId);
+    const deptUsersPool = isEnterprise ? allUsers : allUsers.filter((u) => allowedDeptSet.has(u.departmentId));
     const departmentRanking = departments
       .map((d) => ({ departmentId: d.id, departmentName: d.name, ...getDepartmentStats(d, validWorkItems, deptUsersPool, executions, today) }))
       .sort((a, b) => (b.efficiencyIndex ?? -1) - (a.efficiencyIndex ?? -1));
@@ -430,7 +469,7 @@ export class AnalyticsService {
     }
 
     const strategicGoals = isSelfOnly ? [] : org.strategicGoals
-      .filter((g) => isEnterprise || g.ownerDeptId === userDeptId || projects.some((p) => p.strategicGoalId === g.id))
+      .filter((g) => isEnterprise || allowedDeptSet.has(g.ownerDeptId) || projects.some((p) => p.strategicGoalId === g.id))
       .map((g) => {
         const lp = projects.filter((p) => p.strategicGoalId === g.id);
         const li = validWorkItems.filter((w) => w.projectId && lp.some((p) => p.id === w.projectId));

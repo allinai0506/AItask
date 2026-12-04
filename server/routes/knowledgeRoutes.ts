@@ -47,14 +47,15 @@ export function createKnowledgeHubRouter(params: {
   const { security, knowledge } = params;
   const router = express.Router();
   const auth = security.requireAuth;
-  const canWrite = security.requirePermission('workitem:write');
-  const canDelete = security.requirePermission('project:write');
+  const canRead = security.requirePermission('knowledge:read');
+  const canWrite = security.requirePermission('knowledge:write');
+  const canDelete = security.requirePermission('knowledge:delete');
 
-  router.get('/knowledge/overview', auth, wrap((req, res) => {
+  router.get('/knowledge/overview', auth, canRead, wrap((req, res) => {
     res.json(knowledge.getOverview(resolveUserScope(req)));
   }));
 
-  router.get('/knowledge/search', auth, wrap((req, res) => {
+  router.get('/knowledge/search', auth, canRead, wrap((req, res) => {
     const rawBucket = String(req.query.bucket || '').trim();
     const bucket = VALID_BUCKETS.includes(rawBucket as KnowledgeBucket) ? (rawBucket as KnowledgeBucket) : undefined;
     res.json(knowledge.searchKnowledge({
@@ -66,7 +67,7 @@ export function createKnowledgeHubRouter(params: {
   }));
 
   // ==================== 1. BUSINESS PROFILES & ALIASES ====================
-  router.get('/knowledge/profiles', auth, wrap((req, res) => {
+  router.get('/knowledge/profiles', auth, canRead, wrap((req, res) => {
     const rawKind = String(req.query.kind || '').trim();
     const kind = VALID_PROFILE_KINDS.includes(rawKind as KnowledgeProfileKind) ? (rawKind as KnowledgeProfileKind) : undefined;
     res.json({ profiles: knowledge.listProfiles(resolveUserScope(req), { kind, includeInactive: String(req.query.includeInactive || '') === 'true' }) });
@@ -144,7 +145,7 @@ export function createKnowledgeHubRouter(params: {
   }));
 
   // ==================== 2. 4-BUCKET KNOWLEDGE DOCUMENTS ====================
-  router.get('/knowledge/documents', auth, wrap((req, res) => {
+  router.get('/knowledge/documents', auth, canRead, wrap((req, res) => {
     const rawBucket = String(req.query.bucket || '').trim();
     const bucket = VALID_BUCKETS.includes(rawBucket as KnowledgeBucket) ? (rawBucket as KnowledgeBucket) : undefined;
     res.json({ documents: knowledge.listDocuments(resolveUserScope(req), { bucket, includeObsolete: String(req.query.includeObsolete || '') !== 'false' }) });
@@ -209,7 +210,7 @@ export function createKnowledgeHubRouter(params: {
   }));
 
   // ==================== 3. REVIEW CHECKLIST RULES ====================
-  router.get('/knowledge/rules', auth, wrap((req, res) => {
+  router.get('/knowledge/rules', auth, canRead, wrap((req, res) => {
     const rawScenario = String(req.query.scenario || '').trim();
     const scenario = VALID_RULE_SCENARIOS.includes(rawScenario as KnowledgeRuleScenario) ? (rawScenario as KnowledgeRuleScenario) : undefined;
     res.json({ rules: knowledge.listRules(resolveUserScope(req), { scenario, includeInactive: String(req.query.includeInactive || '') !== 'false' }) });
@@ -288,7 +289,7 @@ export function createKnowledgeHubRouter(params: {
   }));
 
   // ==================== 4. DOCUMENT TEMPLATES & SLOT PREVIEW ====================
-  router.get('/knowledge/templates', auth, wrap((req, res) => {
+  router.get('/knowledge/templates', auth, canRead, wrap((req, res) => {
     const rawType = String(req.query.docType || '').trim();
     const docType = VALID_TEMPLATE_DOC_TYPES.includes(rawType as KnowledgeTemplateDocType) ? (rawType as KnowledgeTemplateDocType) : undefined;
     res.json({ templates: knowledge.listTemplates(resolveUserScope(req), { docType, includeObsolete: String(req.query.includeObsolete || '') !== 'false' }) });

@@ -1,7 +1,7 @@
-import { Check, Plus, RotateCcw, Save, Shield, Trash2, UserPlus } from 'lucide-react';
+import { Check, Plus, RotateCcw, Save, Shield, Trash2, UserMinus, UserPlus } from 'lucide-react';
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
-import { Role, RoleDataScope } from '../../types/domain';
+import { Department, Role, RoleDataScope, User } from '../../types/domain';
 import { NativeDialog } from '../shared/NativeDialog';
 import { btnDanger, btnPrimary, btnSecondary, Card, EmptyBox, Field, inputCls, selectCls } from '../shared/ui';
 
@@ -22,6 +22,18 @@ const PERMISSION_GROUPS: ReadonlyArray<PermissionGroup> = [
       { code: 'workitem:accept', label: '任务验收终审' },
       { code: 'project:read', label: '查看项目' },
       { code: 'project:write', label: '管理项目与成员' },
+    ],
+  },
+  {
+    groupName: '知识库与智能文档',
+    description: '分类知识库、业务规范文档与零幻觉协作文档',
+    items: [
+      { code: 'knowledge:read', label: '查看企业知识库' },
+      { code: 'knowledge:write', label: '上传与维护知识' },
+      { code: 'knowledge:delete', label: '删除知识文档' },
+      { code: 'doc:read', label: '查看智能文档' },
+      { code: 'doc:write', label: '新建与编辑文档' },
+      { code: 'doc:delete', label: '删除智能文档' },
     ],
   },
   {
@@ -61,14 +73,16 @@ const PERMISSION_GROUPS: ReadonlyArray<PermissionGroup> = [
     ],
   },
   {
-    groupName: '经营看板与系统治理',
-    description: '多层级经营报表、只追加审计与平台系统管理',
+    groupName: '经营看板与三员治理',
+    description: '多层级经营报表、数据导出与三员分立安全治理',
     items: [
       { code: 'analytics:self', label: '个人效能看板' },
       { code: 'analytics:department', label: '部门效能看板' },
       { code: 'analytics:enterprise', label: '全企业经营看板' },
-      { code: 'audit:read', label: '查看审计日志' },
-      { code: 'org:manage', label: '组织、角色与平台管理' },
+      { code: 'audit:read', label: '查看审计日志（审计员）' },
+      { code: 'data:export', label: '导出数据与报表' },
+      { code: 'role:manage', label: '角色与授权管理（安全保密员）' },
+      { code: 'org:manage', label: '组织架构与平台参数（系统管理员）' },
     ],
   },
 ];
@@ -76,15 +90,169 @@ const PERMISSION_GROUPS: ReadonlyArray<PermissionGroup> = [
 const ALL_PERM_COUNT = PERMISSION_GROUPS.reduce((sum, g) => sum + g.items.length, 0);
 
 const DATA_SCOPE_OPTIONS: ReadonlyArray<{ value: RoleDataScope; label: string; desc: string }> = [
-  { value: 'enterprise', label: '全企业数据范围', desc: '可跨部门查看与管理全公司数据' },
-  { value: 'department', label: '仅所属部门范围', desc: '仅限本部门及授权协作项目数据' },
-  { value: 'project', label: '仅参与项目 + 本人', desc: '仅限已加入的项目与本人负责任务' },
-  { value: 'integration', label: '仅系统集成 + 本人', desc: '聚焦连接器、流程运维及个人待办' },
-  { value: 'self_department', label: '本部门只读 + 本人执行', desc: '仅查看本部门进展并处理个人任务' },
+  { value: 'enterprise', label: '全企业数据范围', desc: '可跨部门查看与管理全公司业务与经营数据' },
+  { value: 'dept_and_sub', label: '本部门及下级子部门', desc: '覆盖直属部门及组织树下全部子部门数据' },
+  { value: 'department', label: '仅直属本部门', desc: '仅限本人所在直属部门及授权协作项目数据' },
+  { value: 'custom_departments', label: '自定义指定多部门', desc: '自由勾选允许访问的跨部门边界（如华东+华南）' },
+  { value: 'project', label: '严格仅参与项目 + 本人', desc: '仅限已加入的项目与本人任务，同部门同事互不可见' },
+  { value: 'self', label: '严格仅本人数据', desc: '仅本人负责/审批/创建的数据，彻底隔离同部门他人数据' },
+];
+
+const LEGACY_SCOPE_LABELS: Partial<Record<RoleDataScope, { label: string; desc: string }>> = {
+  self_department: {
+    label: '本部门只读 + 本人执行（兼容档）',
+    desc: '兼容原预置成员策略：可查看本部门进展并执行个人任务',
+  },
+  integration: {
+    label: '仅系统集成 + 本人（兼容档）',
+    desc: '聚焦连接器、流程运维及本人任务',
+  },
+};
+
+interface RolePresetTemplate {
+  id: string;
+  label: string;
+  name: string;
+  code: string;
+  description: string;
+  dataScope: RoleDataScope;
+  permissions: string[];
+}
+
+const ENTERPRISE_ROLE_PRESETS: ReadonlyArray<RolePresetTemplate> = [
+  {
+    id: 'security_officer',
+    label: '三员 · 安全保密员',
+    name: '安全保密员',
+    code: 'SECURITY_OFFICER',
+    description: '三员分立安全保密员：专责角色定义、数据边界与成员授权，不可修改平台参数或查看独立审计日志',
+    dataScope: 'enterprise',
+    permissions: ['role:manage', 'workitem:read', 'project:read', 'knowledge:read', 'analytics:self'],
+  },
+  {
+    id: 'sys_admin',
+    label: '三员 · 系统运维管理员',
+    name: '系统运维管理员',
+    code: 'SYS_ADMIN',
+    description: '三员分立系统管理员：专责部门组织、连接器、工作流与平台运维，无权自行给自己授予角色',
+    dataScope: 'enterprise',
+    permissions: [
+      'org:manage',
+      'connector:read',
+      'connector:manage',
+      'workflow:read',
+      'workflow:manage',
+      'transaction:read',
+      'analytics:self',
+    ],
+  },
+  {
+    id: 'security_auditor',
+    label: '三员 · 独立安全审计员',
+    name: '独立安全审计员',
+    code: 'SECURITY_AUDITOR',
+    description: '三员分立审计员：具备全企业审计日志核验、风险只读与合规导出权限，无业务修改与授权权限',
+    dataScope: 'enterprise',
+    permissions: [
+      'audit:read',
+      'data:export',
+      'transaction:read',
+      'risk:read',
+      'analytics:enterprise',
+      'analytics:self',
+    ],
+  },
+  {
+    id: 'bu_director',
+    label: '事业部总经理',
+    name: '事业部总经理',
+    code: 'BU_DIRECTOR',
+    description: '分管本部门及全部下级子部门的任务交付、项目立项、知识文档与部门效能看板',
+    dataScope: 'dept_and_sub',
+    permissions: [
+      'workitem:read',
+      'workitem:write',
+      'workitem:accept',
+      'project:read',
+      'project:write',
+      'knowledge:read',
+      'knowledge:write',
+      'doc:read',
+      'doc:write',
+      'signal:read',
+      'signal:write',
+      'discovery:read',
+      'discovery:synthesize',
+      'discovery:approve',
+      'execution:read',
+      'execution:control',
+      'agent:execute_standard',
+      'risk:read',
+      'risk:scan',
+      'risk:manage',
+      'workflow:read',
+      'workflow:approve',
+      'analytics:department',
+      'analytics:self',
+      'data:export',
+    ],
+  },
+  {
+    id: 'strict_specialist',
+    label: '严格隔离专员',
+    name: '机密项目专员',
+    code: 'STRICT_SPECIALIST',
+    description: '严格项目级隔离：仅可见本人已加入项目与本人任务，屏蔽同部门其他同事数据',
+    dataScope: 'project',
+    permissions: [
+      'workitem:read',
+      'workitem:write',
+      'project:read',
+      'knowledge:read',
+      'doc:read',
+      'doc:write',
+      'signal:read',
+      'signal:write',
+      'analytics:self',
+    ],
+  },
 ];
 
 export function getDataScopeLabel(scope?: RoleDataScope): string {
-  return DATA_SCOPE_OPTIONS.find((o) => o.value === scope)?.label || '所属部门范围';
+  if (!scope) return '仅直属本部门';
+  const std = DATA_SCOPE_OPTIONS.find((o) => o.value === scope);
+  if (std) return std.label;
+  return LEGACY_SCOPE_LABELS[scope]?.label || '仅直属本部门';
+}
+
+export function getUserRoleIds(u: User): string[] {
+  return u.roleIds && u.roleIds.length > 0 ? u.roleIds : u.roleId ? [u.roleId] : [];
+}
+
+function flattenDeptsWithDepth(departments: Department[]): Array<{ dept: Department; depth: number }> {
+  const byParent = new Map<string, Department[]>();
+  const deptIds = new Set(departments.map((d) => d.id));
+  for (const d of departments) {
+    const key = d.parentDepartmentId && deptIds.has(d.parentDepartmentId) ? d.parentDepartmentId : '__root__';
+    const list = byParent.get(key) || [];
+    list.push(d);
+    byParent.set(key, list);
+  }
+  const result: Array<{ dept: Department; depth: number }> = [];
+  const visited = new Set<string>();
+  const walk = (parentKey: string, depth: number) => {
+    for (const d of byParent.get(parentKey) || []) {
+      if (visited.has(d.id)) continue;
+      visited.add(d.id);
+      result.push({ dept: d, depth });
+      walk(d.id, depth + 1);
+    }
+  };
+  walk('__root__', 0);
+  for (const d of departments) {
+    if (!visited.has(d.id)) result.push({ dept: d, depth: 0 });
+  }
+  return result;
 }
 
 export function OrgRolesMatrixPanel() {
@@ -97,15 +265,16 @@ export function OrgRolesMatrixPanel() {
     createCustomRole,
     updateCustomRole,
     deleteCustomRole,
-    assignUserRole,
+    assignUserRoles,
   } = useAppStore();
 
-  const canManage = permissions.includes('org:manage');
+  const canManageRoles = permissions.includes('role:manage');
   const [selectedRoleId, setSelectedRoleId] = useState<string>(roles[0]?.id || '');
   const [detailTab, setDetailTab] = useState<'permissions' | 'members'>('permissions');
   const [draftName, setDraftName] = useState('');
   const [draftDesc, setDraftDesc] = useState('');
   const [draftScope, setDraftScope] = useState<RoleDataScope>('department');
+  const [draftCustomDeptIds, setDraftCustomDeptIds] = useState<string[]>([]);
   const [draftPerms, setDraftPerms] = useState<string[]>([]);
   const [addMemberUserId, setAddMemberUserId] = useState('');
 
@@ -115,8 +284,11 @@ export function OrgRolesMatrixPanel() {
     code: '',
     description: '',
     dataScope: 'department' as RoleDataScope,
-    permissions: ['workitem:read', 'workitem:write', 'project:read', 'signal:read', 'analytics:self'] as string[],
+    customDepartmentIds: [] as string[],
+    permissions: ['workitem:read', 'workitem:write', 'project:read', 'knowledge:read', 'doc:read', 'signal:read', 'analytics:self'] as string[],
   });
+
+  const orderedDepts = useMemo(() => flattenDeptsWithDepth(departments), [departments]);
 
   const selectedRole: Role | undefined = useMemo(
     () => roles.find((r) => r.id === selectedRoleId) || roles[0],
@@ -128,17 +300,18 @@ export function OrgRolesMatrixPanel() {
       setDraftName(selectedRole.name);
       setDraftDesc(selectedRole.description || '');
       setDraftScope(selectedRole.dataScope || 'department');
+      setDraftCustomDeptIds([...(selectedRole.customDepartmentIds || [])]);
       setDraftPerms([...selectedRole.permissions]);
     }
   }, [selectedRole]);
 
   const roleMembers = useMemo(
-    () => (selectedRole ? users.filter((u) => u.roleId === selectedRole.id) : []),
+    () => (selectedRole ? users.filter((u) => getUserRoleIds(u).includes(selectedRole.id)) : []),
     [users, selectedRole]
   );
 
   const nonRoleMembers = useMemo(
-    () => (selectedRole ? users.filter((u) => u.roleId !== selectedRole.id && u.active) : []),
+    () => (selectedRole ? users.filter((u) => u.active && !getUserRoleIds(u).includes(selectedRole.id)) : []),
     [users, selectedRole]
   );
 
@@ -147,40 +320,57 @@ export function OrgRolesMatrixPanel() {
     if (draftName.trim() !== selectedRole.name) return true;
     if (draftDesc.trim() !== (selectedRole.description || '')) return true;
     if (draftScope !== (selectedRole.dataScope || 'department')) return true;
+    const origDepts = selectedRole.customDepartmentIds || [];
+    if (draftCustomDeptIds.length !== origDepts.length) return true;
+    const origDeptSet = new Set(origDepts);
+    if (draftCustomDeptIds.some((id) => !origDeptSet.has(id))) return true;
     if (draftPerms.length !== selectedRole.permissions.length) return true;
     const orig = new Set(selectedRole.permissions);
     return draftPerms.some((p) => !orig.has(p));
-  }, [selectedRole, draftName, draftDesc, draftScope, draftPerms]);
+  }, [selectedRole, draftName, draftDesc, draftScope, draftCustomDeptIds, draftPerms]);
 
   const isExecutiveRole = selectedRole?.code === 'EXECUTIVE';
+  const isLockedExecPerm = (code: string) => isExecutiveRole && (code === 'org:manage' || code === 'role:manage');
 
   const togglePerm = (code: string) => {
-    if (!canManage) return;
-    if (isExecutiveRole && code === 'org:manage') return;
+    if (!canManageRoles) return;
+    if (isLockedExecPerm(code)) return;
     setDraftPerms((prev) =>
       prev.includes(code) ? prev.filter((p) => p !== code) : [...prev, code]
     );
   };
 
   const toggleGroup = (group: PermissionGroup) => {
-    if (!canManage) return;
+    if (!canManageRoles) return;
     const codes = group.items.map((i) => i.code);
     const allSelected = codes.every((c) => draftPerms.includes(c));
     if (allSelected) {
       setDraftPerms((prev) =>
-        prev.filter((p) => !codes.includes(p) || (isExecutiveRole && p === 'org:manage'))
+        prev.filter((p) => !codes.includes(p) || isLockedExecPerm(p))
       );
     } else {
       setDraftPerms((prev) => Array.from(new Set([...prev, ...codes])));
     }
   };
 
+  const toggleDraftCustomDept = (deptId: string) => {
+    if (!canManageRoles || isExecutiveRole) return;
+    setDraftCustomDeptIds((prev) =>
+      prev.includes(deptId) ? prev.filter((id) => id !== deptId) : [...prev, deptId]
+    );
+  };
+
+  const customDeptInvalid = draftScope === 'custom_departments' && draftCustomDeptIds.length === 0;
+  const createCustomDeptInvalid =
+    newRoleForm.dataScope === 'custom_departments' && newRoleForm.customDepartmentIds.length === 0;
+
   const handleSaveRole = async () => {
-    if (!selectedRole || !canManage) return;
+    if (!selectedRole || !canManageRoles || customDeptInvalid) return;
     await updateCustomRole(selectedRole.id, {
       name: draftName.trim() || selectedRole.name,
       description: draftDesc.trim(),
       dataScope: isExecutiveRole ? 'enterprise' : draftScope,
+      customDepartmentIds: draftScope === 'custom_departments' ? draftCustomDeptIds : [],
       permissions: draftPerms,
     });
   };
@@ -190,17 +380,31 @@ export function OrgRolesMatrixPanel() {
     setDraftName(selectedRole.name);
     setDraftDesc(selectedRole.description || '');
     setDraftScope(selectedRole.dataScope || 'department');
+    setDraftCustomDeptIds([...(selectedRole.customDepartmentIds || [])]);
     setDraftPerms([...selectedRole.permissions]);
+  };
+
+  const applyPreset = (preset: RolePresetTemplate) => {
+    setNewRoleForm({
+      name: preset.name,
+      code: preset.code,
+      description: preset.description,
+      dataScope: preset.dataScope,
+      customDepartmentIds: [],
+      permissions: [...preset.permissions],
+    });
   };
 
   const handleCreateRole = async (e: FormEvent) => {
     e.preventDefault();
-    if (!newRoleForm.name.trim() || !newRoleForm.code.trim()) return;
+    if (!newRoleForm.name.trim() || !newRoleForm.code.trim() || createCustomDeptInvalid) return;
     const created = await createCustomRole({
       name: newRoleForm.name.trim(),
       code: newRoleForm.code.trim().toUpperCase(),
       description: newRoleForm.description.trim(),
       dataScope: newRoleForm.dataScope,
+      customDepartmentIds:
+        newRoleForm.dataScope === 'custom_departments' ? newRoleForm.customDepartmentIds : [],
       permissions: newRoleForm.permissions,
     });
     if (created) {
@@ -211,7 +415,8 @@ export function OrgRolesMatrixPanel() {
         code: '',
         description: '',
         dataScope: 'department',
-        permissions: ['workitem:read', 'workitem:write', 'project:read', 'signal:read', 'analytics:self'],
+        customDepartmentIds: [],
+        permissions: ['workitem:read', 'workitem:write', 'project:read', 'knowledge:read', 'doc:read', 'signal:read', 'analytics:self'],
       });
     }
   };
@@ -225,19 +430,31 @@ export function OrgRolesMatrixPanel() {
     }
   };
 
-  const handleAddMemberToRole = async () => {
+  const handleGrantRoleToMember = async () => {
     if (!selectedRole || !addMemberUserId) return;
-    const ok = await assignUserRole(addMemberUserId, selectedRole.id);
+    const target = users.find((u) => u.id === addMemberUserId);
+    if (!target) return;
+    const existing = getUserRoleIds(target);
+    const next = Array.from(new Set([...existing, selectedRole.id]));
+    const ok = await assignUserRoles(addMemberUserId, next);
     if (ok) setAddMemberUserId('');
   };
 
+  const handleRevokeRoleFromMember = async (target: User) => {
+    if (!selectedRole) return;
+    const existing = getUserRoleIds(target);
+    if (existing.length <= 1) return;
+    const next = existing.filter((id) => id !== selectedRole.id);
+    await assignUserRoles(target.id, next);
+  };
+
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-[260px_1fr] gap-4 items-start">
+    <div className="grid grid-cols-1 lg:grid-cols-[268px_1fr] gap-4 items-start">
       {/* Left Pane: Role List */}
       <Card className="overflow-hidden">
         <div className="px-4 py-3 border-b border-[#DCE5F2] flex items-center justify-between gap-2">
           <div className="text-[13px] font-semibold text-[#0D306F]">角色列表（{roles.length}）</div>
-          {canManage && (
+          {canManageRoles && (
             <button
               type="button"
               onClick={() => setCreateOpen(true)}
@@ -251,7 +468,7 @@ export function OrgRolesMatrixPanel() {
         <div className="p-2 space-y-1">
           {roles.map((r) => {
             const active = selectedRole?.id === r.id;
-            const memberCnt = users.filter((u) => u.roleId === r.id).length;
+            const memberCnt = users.filter((u) => getUserRoleIds(u).includes(r.id)).length;
             return (
               <button
                 key={r.id}
@@ -270,7 +487,7 @@ export function OrgRolesMatrixPanel() {
                   <span className="text-xs text-[#697D9B] tabular-nums shrink-0">{memberCnt} 人</span>
                 </div>
                 <div className="text-xs text-[#697D9B] mt-0.5 truncate tabular-nums">
-                  {r.isSystem !== false ? '系统预置' : '自定义'} · {r.permissions.length} 项权限
+                  {r.isSystem !== false ? '系统内置' : '自定义'} · {getDataScopeLabel(r.dataScope)} · {r.permissions.length} 项
                 </div>
               </button>
             );
@@ -290,12 +507,12 @@ export function OrgRolesMatrixPanel() {
                   <span className="text-xs font-mono text-[#697D9B]">{selectedRole.code}</span>
                   <span aria-hidden="true" className="text-[#B8D0EC]">·</span>
                   <span className="text-xs text-[#697D9B]">
-                    {selectedRole.isSystem !== false ? '系统内置角色' : '企业自定义角色'}
+                    {selectedRole.isSystem !== false ? '系统内置角色（支持实时生效调整）' : '企业自定义角色'}
                   </span>
                 </div>
                 <p className="text-[13px] text-[#465B78]">{selectedRole.description || '配置该角色的功能权限与数据隔离边界'}</p>
               </div>
-              {canManage && selectedRole.isSystem === false && (
+              {canManageRoles && selectedRole.isSystem === false && (
                 <button
                   type="button"
                   disabled={busyAction !== null}
@@ -308,11 +525,17 @@ export function OrgRolesMatrixPanel() {
               )}
             </div>
 
+            {!canManageRoles && (
+              <div className="text-xs text-[#465B78] bg-[#F4F7FB] border border-[#DCE5F2] rounded-md px-3 py-2">
+                当前账号为只读查看模式，按三员分立原则，仅具备「角色与授权管理」权限的安全保密员或企业管理员可变更权限策略。
+              </div>
+            )}
+
             <div className="flex items-center gap-5 border-b border-[#DCE5F2] -mx-5 px-5">
               <button
                 type="button"
                 onClick={() => setDetailTab('permissions')}
-                className={`relative pb-2 text-[13px] transition-colors whitespace-nowrap cursor-pointer ${
+                className={`relative pb-2 text-[13px] transition-colors whitespace-nowrap cursor-pointer tabular-nums ${
                   detailTab === 'permissions'
                     ? 'text-[#0D306F] font-semibold'
                     : 'text-[#465B78] font-medium hover:text-[#0D306F]'
@@ -342,21 +565,30 @@ export function OrgRolesMatrixPanel() {
 
           {detailTab === 'permissions' && (
             <div className="p-5 space-y-5">
-              {/* Data Scope */}
-              <div className="space-y-2">
+              {/* 6-Tier Enterprise Data Scope */}
+              <div className="space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <div className="text-[13px] font-semibold text-[#0D306F]">数据可见范围（行级隔离策略）</div>
-                    <div className="text-xs text-[#697D9B]">决定拥有该角色的成员可访问哪些部门和项目的数据</div>
+                    <div className="text-[13px] font-semibold text-[#0D306F]">数据可见范围（6 档企业行级隔离策略）</div>
+                    <div className="text-xs text-[#697D9B]">
+                      单人拥有多个角色时，系统按多角色并集计算最终可见数据范围
+                    </div>
                   </div>
                   {isExecutiveRole && (
                     <span className="text-xs text-[#697D9B]">企业高管固定为全企业数据范围</span>
                   )}
                 </div>
+
+                {LEGACY_SCOPE_LABELS[draftScope] && (
+                  <div className="text-xs text-[#21569E] bg-[#EEF4FB] border border-[#C6D8EE] rounded-md px-3 py-2">
+                    当前角色正使用兼容档位「{LEGACY_SCOPE_LABELS[draftScope]!.label}」，可直接点击下方 6 档标准企业策略进行切换升级。
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2">
                   {DATA_SCOPE_OPTIONS.map((opt) => {
                     const checked = draftScope === opt.value;
-                    const disabled = !canManage || isExecutiveRole;
+                    const disabled = !canManageRoles || isExecutiveRole;
                     return (
                       <button
                         key={opt.value}
@@ -378,11 +610,49 @@ export function OrgRolesMatrixPanel() {
                     );
                   })}
                 </div>
+
+                {draftScope === 'custom_departments' && (
+                  <div className="p-3.5 rounded-lg bg-[#F7FAFE] border border-[#C6D8EE] space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-xs font-semibold text-[#0D306F]">
+                        指定授权部门范围（已选 {draftCustomDeptIds.length} 个部门）
+                      </div>
+                      {customDeptInvalid && (
+                        <span className="text-xs text-amber-700">请至少勾选 1 个授权部门</span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-1.5 max-h-44 overflow-y-auto">
+                      {orderedDepts.map(({ dept, depth }) => {
+                        const checked = draftCustomDeptIds.includes(dept.id);
+                        return (
+                          <label
+                            key={dept.id}
+                            className={`inline-flex items-center gap-2 text-xs px-2 py-1.5 rounded border transition-colors ${
+                              checked
+                                ? 'bg-[#EEF4FB] border-[#21569E] text-[#0D306F] font-medium'
+                                : 'bg-white border-[#DCE5F2] text-[#465B78]'
+                            } ${!canManageRoles || isExecutiveRole ? 'opacity-70 cursor-not-allowed' : 'cursor-pointer'}`}
+                            style={{ paddingLeft: `${8 + depth * 12}px` }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={!canManageRoles || isExecutiveRole}
+                              onChange={() => toggleDraftCustomDept(dept.id)}
+                              className="rounded border-[#B8D0EC]"
+                            />
+                            <span className="truncate">{dept.name}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
 
-              {/* Permission Matrix */}
+              {/* 37-Action Permission Matrix */}
               <div className="space-y-2">
-                <div className="text-[13px] font-semibold text-[#0D306F]">功能权限矩阵</div>
+                <div className="text-[13px] font-semibold text-[#0D306F]">功能权限矩阵（细粒度动作级控制）</div>
                 <div className="border border-[#DCE5F2] rounded-lg overflow-hidden divide-y divide-[#DCE5F2]">
                   {PERMISSION_GROUPS.map((group) => {
                     const selectedInGroup = group.items.filter((i) => draftPerms.includes(i.code)).length;
@@ -390,14 +660,14 @@ export function OrgRolesMatrixPanel() {
                     return (
                       <div
                         key={group.groupName}
-                        className="grid grid-cols-1 md:grid-cols-[200px_1fr] bg-white"
+                        className="grid grid-cols-1 md:grid-cols-[216px_1fr] bg-white"
                       >
                         <div className="px-4 py-3 bg-[#F7FAFE] border-b md:border-b-0 md:border-r border-[#DCE5F2] flex flex-col justify-between gap-1">
                           <div>
                             <div className="text-[13px] font-semibold text-[#0D306F]">{group.groupName}</div>
                             <div className="text-xs text-[#697D9B] mt-0.5">{group.description}</div>
                           </div>
-                          {canManage && (
+                          {canManageRoles && (
                             <button
                               type="button"
                               onClick={() => toggleGroup(group)}
@@ -410,18 +680,18 @@ export function OrgRolesMatrixPanel() {
                         <div className="px-4 py-3 grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2.5 items-center">
                           {group.items.map((item) => {
                             const checked = draftPerms.includes(item.code);
-                            const locked = isExecutiveRole && item.code === 'org:manage';
+                            const locked = isLockedExecPerm(item.code);
                             return (
                               <label
                                 key={item.code}
                                 className={`inline-flex items-center gap-2 text-[13px] select-none ${
-                                  !canManage || locked ? 'opacity-70 cursor-not-allowed' : 'cursor-pointer'
+                                  !canManageRoles || locked ? 'opacity-70 cursor-not-allowed' : 'cursor-pointer'
                                 }`}
                               >
                                 <input
                                   type="checkbox"
                                   checked={checked}
-                                  disabled={!canManage || locked}
+                                  disabled={!canManageRoles || locked}
                                   onChange={() => togglePerm(item.code)}
                                   className="rounded border-[#B8D0EC] text-[#21569E] focus:ring-[#21569E]/20"
                                 />
@@ -438,12 +708,12 @@ export function OrgRolesMatrixPanel() {
                 </div>
               </div>
 
-              {canManage && (
+              {canManageRoles && (
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#DCE5F2]">
                   <div className="text-xs text-[#697D9B] tabular-nums">
                     {isDirty
                       ? `有未保存的权限更改 · 当前已勾选 ${draftPerms.length}/${ALL_PERM_COUNT} 项`
-                      : `当前已生效 ${draftPerms.length}/${ALL_PERM_COUNT} 项权限`}
+                      : `当前已实时生效 ${draftPerms.length}/${ALL_PERM_COUNT} 项权限`}
                   </div>
                   <div className="flex items-center gap-2">
                     <button
@@ -457,7 +727,7 @@ export function OrgRolesMatrixPanel() {
                     </button>
                     <button
                       type="button"
-                      disabled={!isDirty || draftPerms.length === 0 || busyAction !== null}
+                      disabled={!isDirty || draftPerms.length === 0 || customDeptInvalid || busyAction !== null}
                       onClick={() => void handleSaveRole()}
                       className={btnPrimary}
                     >
@@ -472,15 +742,15 @@ export function OrgRolesMatrixPanel() {
 
           {detailTab === 'members' && (
             <div className="p-5 space-y-4">
-              {canManage && nonRoleMembers.length > 0 && (
+              {canManageRoles && nonRoleMembers.length > 0 && (
                 <div className="flex flex-wrap items-center gap-2 p-3 rounded-lg bg-[#F4F7FB] border border-[#DCE5F2]">
-                  <span className="text-[13px] font-medium text-[#0D306F]">将成员分配到此角色：</span>
+                  <span className="text-[13px] font-medium text-[#0D306F]">为成员叠加授予此角色：</span>
                   <select
                     value={addMemberUserId}
                     onChange={(e) => setAddMemberUserId(e.target.value)}
-                    className={`${selectCls} min-w-[200px]`}
+                    className={`${selectCls} min-w-[220px]`}
                   >
-                    <option value="">选择成员...</option>
+                    <option value="">选择成员（支持一人多角色并集）...</option>
                     {nonRoleMembers.map((u) => {
                       const dept = departments.find((d) => d.id === u.departmentId)?.name || '未分配部门';
                       return (
@@ -493,17 +763,17 @@ export function OrgRolesMatrixPanel() {
                   <button
                     type="button"
                     disabled={!addMemberUserId || busyAction !== null}
-                    onClick={() => void handleAddMemberToRole()}
+                    onClick={() => void handleGrantRoleToMember()}
                     className={btnPrimary}
                   >
                     <UserPlus className="w-3.5 h-3.5" />
-                    授权加入
+                    叠加授予
                   </button>
                 </div>
               )}
 
               {roleMembers.length === 0 ? (
-                <EmptyBox title="该角色暂无成员" desc="可通过上方选择器快速为成员授予当前角色。" />
+                <EmptyBox title="该角色暂无成员" desc="可通过上方选择器为成员叠加授予当前角色，单人支持同时拥有多个角色。" />
               ) : (
                 <div className="border border-[#DCE5F2] rounded-lg overflow-x-auto">
                   <table className="w-full text-left text-[13px]">
@@ -511,12 +781,21 @@ export function OrgRolesMatrixPanel() {
                       <tr>
                         <th className="px-4 py-2.5 font-medium">成员</th>
                         <th className="px-4 py-2.5 font-medium">部门与职务</th>
-                        <th className="px-4 py-2.5 font-medium">账号状态</th>
+                        <th className="px-4 py-2.5 font-medium">已持全部角色</th>
+                        <th className="px-4 py-2.5 font-medium">状态</th>
+                        {canManageRoles && <th className="px-4 py-2.5 font-medium text-right">操作</th>}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#EEF4FB]">
                       {roleMembers.map((u) => {
                         const deptName = departments.find((d) => d.id === u.departmentId)?.name || '未分配部门';
+                        const memberRoleIds = getUserRoleIds(u);
+                        const memberRoleNames = memberRoleIds
+                          .map((rid, idx) => {
+                            const rn = roles.find((r) => r.id === rid)?.name || rid;
+                            return idx === 0 && memberRoleIds.length > 1 ? `${rn}(主)` : rn;
+                          })
+                          .join(' · ');
                         return (
                           <tr key={u.id} className="hover:bg-[#F7FAFE]">
                             <td className="px-4 py-2.5">
@@ -526,11 +805,31 @@ export function OrgRolesMatrixPanel() {
                             <td className="px-4 py-2.5 text-[#465B78]">
                               {deptName} · {u.title}
                             </td>
-                            <td className="px-4 py-2.5">
+                            <td className="px-4 py-2.5 text-xs text-[#0D306F] font-medium">
+                              {memberRoleNames}
+                            </td>
+                            <td className="px-4 py-2.5 whitespace-nowrap">
                               <span className={u.active ? 'text-[#0D9478] font-medium' : 'text-[#697D9B]'}>
                                 {u.active ? '在职' : '已停用'}
                               </span>
                             </td>
+                            {canManageRoles && (
+                              <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                                {memberRoleIds.length > 1 ? (
+                                  <button
+                                    type="button"
+                                    disabled={busyAction !== null}
+                                    onClick={() => void handleRevokeRoleFromMember(u)}
+                                    className={btnSecondary}
+                                  >
+                                    <UserMinus className="w-3.5 h-3.5" />
+                                    移出此角色
+                                  </button>
+                                ) : (
+                                  <span className="text-xs text-[#697D9B]">唯一主角色</span>
+                                )}
+                              </td>
+                            )}
                           </tr>
                         );
                       })}
@@ -550,26 +849,41 @@ export function OrgRolesMatrixPanel() {
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         title="新建自定义角色"
-        maxWidthClass="max-w-xl"
+        maxWidthClass="max-w-2xl"
       >
         <form onSubmit={(e) => void handleCreateRole(e)} className="space-y-4">
-          <p className="text-xs text-[#697D9B]">定义专属岗位角色的数据可见范围与功能权限，创建后可随时微调。</p>
+          <div className="space-y-1.5">
+            <div className="text-xs font-medium text-[#0D306F]">一键套用企业合规模板（含三员分立）</div>
+            <div className="flex flex-wrap gap-1.5">
+              {ENTERPRISE_ROLE_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => applyPreset(preset)}
+                  className="px-2.5 py-1 rounded-md text-xs font-medium bg-[#F4F7FB] border border-[#DCE5F2] text-[#0D306F] hover:bg-[#EEF4FB] hover:border-[#21569E] transition-colors cursor-pointer"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Field label="角色名称 *">
               <input
                 required
                 value={newRoleForm.name}
                 onChange={(e) => setNewRoleForm({ ...newRoleForm, name: e.target.value })}
-                placeholder="如：项目 PMO / 财务合规审单员"
+                placeholder="如：安全保密员 / 事业部总经理"
                 className={inputCls}
               />
             </Field>
-            <Field label="角色编码 *" hint="大写字母、数字或下划线，如 PROJECT_PMO">
+            <Field label="角色编码 *" hint="大写字母、数字或下划线，如 SECURITY_OFFICER">
               <input
                 required
                 value={newRoleForm.code}
                 onChange={(e) => setNewRoleForm({ ...newRoleForm, code: e.target.value.toUpperCase() })}
-                placeholder="PROJECT_PMO"
+                placeholder="SECURITY_OFFICER"
                 className={`${inputCls} font-mono`}
               />
             </Field>
@@ -582,10 +896,17 @@ export function OrgRolesMatrixPanel() {
               className={inputCls}
             />
           </Field>
-          <Field label="数据可见范围">
+          <Field label="数据可见范围（6 档企业隔离）">
             <select
               value={newRoleForm.dataScope}
-              onChange={(e) => setNewRoleForm({ ...newRoleForm, dataScope: e.target.value as RoleDataScope })}
+              onChange={(e) =>
+                setNewRoleForm({
+                  ...newRoleForm,
+                  dataScope: e.target.value as RoleDataScope,
+                  customDepartmentIds:
+                    e.target.value === 'custom_departments' ? newRoleForm.customDepartmentIds : [],
+                })
+              }
               className={`${selectCls} w-full`}
             >
               {DATA_SCOPE_OPTIONS.map((opt) => (
@@ -595,13 +916,54 @@ export function OrgRolesMatrixPanel() {
               ))}
             </select>
           </Field>
+
+          {newRoleForm.dataScope === 'custom_departments' && (
+            <div className="p-3 rounded-lg bg-[#F7FAFE] border border-[#C6D8EE] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[#0D306F]">
+                  选择允许访问的部门（已选 {newRoleForm.customDepartmentIds.length} 个）
+                </span>
+                {createCustomDeptInvalid && (
+                  <span className="text-xs text-amber-700">请至少勾选 1 个部门</span>
+                )}
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-36 overflow-y-auto">
+                {orderedDepts.map(({ dept, depth }) => {
+                  const checked = newRoleForm.customDepartmentIds.includes(dept.id);
+                  return (
+                    <label
+                      key={dept.id}
+                      className="inline-flex items-center gap-1.5 text-xs text-[#465B78] cursor-pointer"
+                      style={{ paddingLeft: `${depth * 10}px` }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setNewRoleForm((prev) => ({
+                            ...prev,
+                            customDepartmentIds: checked
+                              ? prev.customDepartmentIds.filter((id) => id !== dept.id)
+                              : [...prev.customDepartmentIds, dept.id],
+                          }))
+                        }
+                        className="rounded border-[#B8D0EC]"
+                      />
+                      <span className="truncate">{dept.name}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div className="space-y-2">
             <div className="text-xs font-medium text-[#0D306F]">初始勾选权限（已选 {newRoleForm.permissions.length} 项）</div>
             <div className="max-h-52 overflow-y-auto border border-[#DCE5F2] rounded-lg divide-y divide-[#EEF4FB]">
               {PERMISSION_GROUPS.map((g) => (
                 <div key={g.groupName} className="p-3 space-y-1.5">
                   <div className="text-xs font-semibold text-[#0D306F]">{g.groupName}</div>
-                  <div className="grid grid-cols-2 gap-1.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
                     {g.items.map((it) => {
                       const checked = newRoleForm.permissions.includes(it.code);
                       return (
@@ -632,7 +994,7 @@ export function OrgRolesMatrixPanel() {
             <button type="button" onClick={() => setCreateOpen(false)} className={btnSecondary}>取消</button>
             <button
               type="submit"
-              disabled={busyAction !== null || newRoleForm.permissions.length === 0}
+              disabled={busyAction !== null || newRoleForm.permissions.length === 0 || createCustomDeptInvalid}
               className={btnPrimary}
             >
               创建角色

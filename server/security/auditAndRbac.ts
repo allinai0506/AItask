@@ -16,40 +16,53 @@ export type ResourceType =
 export type DataScopeType = RoleDataScope;
 export type PermissionAction =
   | 'workitem:read' | 'workitem:write' | 'workitem:delete' | 'workitem:accept'
-  | 'project:read' | 'project:write' | 'signal:read' | 'signal:write'
+  | 'doc:read' | 'doc:write' | 'doc:delete'
+  | 'project:read' | 'project:write'
+  | 'knowledge:read' | 'knowledge:write' | 'knowledge:delete'
+  | 'signal:read' | 'signal:write'
   | 'execution:read' | 'execution:control' | 'agent:execute_standard' | 'agent:execute_high_risk'
   | 'discovery:read' | 'discovery:synthesize' | 'discovery:approve'
   | 'risk:read' | 'risk:scan' | 'risk:manage'
   | 'connector:read' | 'connector:manage'
   | 'workflow:read' | 'workflow:manage' | 'workflow:approve'
-  | 'transaction:read' | 'analytics:self' | 'analytics:department' | 'analytics:enterprise'
-  | 'audit:read' | 'org:manage';
+  | 'transaction:read'
+  | 'analytics:self' | 'analytics:department' | 'analytics:enterprise' | 'data:export'
+  | 'audit:read'
+  | 'org:manage' | 'role:manage';
 
 export const ALL_PERMISSION_ACTIONS: PermissionAction[] = [
   'workitem:read', 'workitem:write', 'workitem:delete', 'workitem:accept',
-  'project:read', 'project:write', 'signal:read', 'signal:write',
+  'doc:read', 'doc:write', 'doc:delete',
+  'project:read', 'project:write',
+  'knowledge:read', 'knowledge:write', 'knowledge:delete',
+  'signal:read', 'signal:write',
   'execution:read', 'execution:control', 'agent:execute_standard', 'agent:execute_high_risk',
   'discovery:read', 'discovery:synthesize', 'discovery:approve',
   'risk:read', 'risk:scan', 'risk:manage',
   'connector:read', 'connector:manage',
   'workflow:read', 'workflow:manage', 'workflow:approve',
-  'transaction:read', 'analytics:self', 'analytics:department', 'analytics:enterprise',
-  'audit:read', 'org:manage',
+  'transaction:read',
+  'analytics:self', 'analytics:department', 'analytics:enterprise', 'data:export',
+  'audit:read',
+  'org:manage', 'role:manage',
 ];
 
 export const VALID_PERMISSION_SET = new Set<string>(ALL_PERMISSION_ACTIONS);
 
 export const DATA_SCOPE_LABELS: Record<DataScopeType, string> = {
-  enterprise: '全企业授权范围',
-  department: '仅授权所属部门范围',
-  project: '仅授权参与项目 + 本人任务范围',
+  enterprise: '全企业数据',
+  dept_and_sub: '本部门及下级子部门',
+  department: '仅本部门',
+  custom_departments: '自定义指定部门',
+  project: '仅参与项目 + 本人',
+  self: '仅本人数据（同部门互不可见）',
   integration: '仅系统集成管理 + 本人任务协同',
   self_department: '仅本部门只读 + 本人任务执行（严禁跨部门读取）',
 };
 
 const RESOURCE_ACTION_MAP: Record<ResourceType, PermissionAction[]> = {
-  workitem: ['workitem:read', 'workitem:write', 'workitem:delete', 'workitem:accept'],
-  project: ['project:read', 'project:write'],
+  workitem: ['workitem:read', 'workitem:write', 'workitem:delete', 'workitem:accept', 'doc:read', 'doc:write', 'doc:delete'],
+  project: ['project:read', 'project:write', 'knowledge:read', 'knowledge:write', 'knowledge:delete'],
   signal: ['signal:read', 'signal:write'],
   execution: ['execution:read', 'execution:control', 'agent:execute_standard', 'agent:execute_high_risk'],
   discovery: ['discovery:read', 'discovery:synthesize', 'discovery:approve'],
@@ -57,9 +70,9 @@ const RESOURCE_ACTION_MAP: Record<ResourceType, PermissionAction[]> = {
   connector: ['connector:read', 'connector:manage'],
   workflow: ['workflow:read', 'workflow:manage', 'workflow:approve'],
   transaction: ['transaction:read'],
-  analytics: ['analytics:self', 'analytics:department', 'analytics:enterprise'],
+  analytics: ['analytics:self', 'analytics:department', 'analytics:enterprise', 'data:export'],
   audit: ['audit:read'],
-  organization: ['org:manage'],
+  organization: ['org:manage', 'role:manage'],
 };
 
 export interface RoleMatrixEntry {
@@ -68,6 +81,7 @@ export interface RoleMatrixEntry {
   roleName: string;
   dataScope: DataScopeType;
   dataScopeLabel: string;
+  customDepartmentIds?: string[];
   isSystem?: boolean;
   resources: Record<ResourceType, { actions: PermissionAction[]; scopeRule: string }>;
 }
@@ -79,8 +93,8 @@ export const RBAC_POLICY_MATRIX: Record<RoleCode, RoleMatrixEntry> = {
   EXECUTIVE: {
     roleCode: 'EXECUTIVE', roleName: '企业高管', dataScope: 'enterprise', dataScopeLabel: DATA_SCOPE_LABELS.enterprise,
     resources: mkRes({
-      workitem: [['workitem:read', 'workitem:write', 'workitem:delete', 'workitem:accept'], '全企业所有部门工作事项'],
-      project: [['project:read', 'project:write'], '全企业所有项目'],
+      workitem: [['workitem:read', 'workitem:write', 'workitem:delete', 'workitem:accept', 'doc:read', 'doc:write', 'doc:delete'], '全企业所有部门工作事项与智能文书'],
+      project: [['project:read', 'project:write', 'knowledge:read', 'knowledge:write', 'knowledge:delete'], '全企业所有项目与企业知识库'],
       signal: [['signal:read', 'signal:write'], '全企业收件箱信号'],
       execution: [['execution:read', 'execution:control', 'agent:execute_standard', 'agent:execute_high_risk'], '全企业 Agent 调度、高风险授权及暂停/恢复/重试/接管'],
       discovery: [['discovery:read', 'discovery:synthesize', 'discovery:approve'], '全企业 AI 发现分析与审批立项'],
@@ -88,16 +102,16 @@ export const RBAC_POLICY_MATRIX: Record<RoleCode, RoleMatrixEntry> = {
       connector: [['connector:read', 'connector:manage'], '全部企业连接器配置与回写'],
       workflow: [['workflow:read', 'workflow:manage', 'workflow:approve'], '全部低代码工作流编排、运行与审批'],
       transaction: [['transaction:read'], '全部跨系统事务账本与一致性检查'],
-      analytics: [['analytics:self', 'analytics:department', 'analytics:enterprise'], '全企业经营看板与全员个人价值报告'],
+      analytics: [['analytics:self', 'analytics:department', 'analytics:enterprise', 'data:export'], '全企业经营看板、全员价值报告与数据导出'],
       audit: [['audit:read'], '全企业不可变审计日志'],
-      organization: [['org:manage'], '组织治理与非生产环境基准数据管理'],
+      organization: [['org:manage', 'role:manage'], '组织架构治理、角色权限策略配置与非生产环境基准数据管理'],
     }),
   },
   DEPT_LEAD: {
     roleCode: 'DEPT_LEAD', roleName: '部门负责人', dataScope: 'department', dataScopeLabel: DATA_SCOPE_LABELS.department,
     resources: mkRes({
-      workitem: [['workitem:read', 'workitem:write', 'workitem:delete', 'workitem:accept'], '仅限本部门工作事项（禁止跨部门读写/验收/删除）'],
-      project: [['project:read', 'project:write'], '仅限本部门项目（禁止跨部门建项/改状态）'],
+      workitem: [['workitem:read', 'workitem:write', 'workitem:delete', 'workitem:accept', 'doc:read', 'doc:write', 'doc:delete'], '仅限本部门工作事项与文书（禁止跨部门读写/验收/删除）'],
+      project: [['project:read', 'project:write', 'knowledge:read', 'knowledge:write', 'knowledge:delete'], '仅限本部门项目与知识资产（禁止跨部门建项/改状态）'],
       signal: [['signal:read', 'signal:write'], '仅限关联本部门或本人采集的信号'],
       execution: [['execution:read', 'execution:control', 'agent:execute_standard', 'agent:execute_high_risk'], '仅限本部门任务的 Agent 执行、高风险启动与暂停/恢复/重试/接管'],
       discovery: [['discovery:read', 'discovery:synthesize', 'discovery:approve'], '仅限涉及本部门的 AI 工作发现查看与审批'],
@@ -105,16 +119,16 @@ export const RBAC_POLICY_MATRIX: Record<RoleCode, RoleMatrixEntry> = {
       connector: [[], '禁止访问与配置企业连接器 (403)'],
       workflow: [['workflow:approve'], '仅允许审批指派给 DEPT_LEAD 的人工审批节点，禁止编排运行工作流'],
       transaction: [[], '禁止读取跨系统事务账本 (403)'],
-      analytics: [['analytics:self', 'analytics:department'], '仅限本部门效能诊断与本部门成员个人总结'],
+      analytics: [['analytics:self', 'analytics:department', 'data:export'], '仅限本部门效能诊断、本部门成员个人总结与本部门数据导出'],
       audit: [['audit:read'], '仅限本部门相关审计日志'],
-      organization: [[], '禁止系统级组织管理与库重置 (403)'],
+      organization: [[], '禁止系统级组织管理、角色策略修改与库重置 (403)'],
     }),
   },
   INTEGRATION_ADMIN: {
     roleCode: 'INTEGRATION_ADMIN', roleName: '系统集成管理员', dataScope: 'integration', dataScopeLabel: DATA_SCOPE_LABELS.integration,
     resources: mkRes({
-      workitem: [['workitem:read', 'workitem:write'], '仅可读取本部门/本人任务；写操作仅限本人负责或被指派任务，禁止验收与删除'],
-      project: [['project:read'], '仅只读查看本部门项目，禁止建项/修改项目状态 (403)'],
+      workitem: [['workitem:read', 'workitem:write', 'doc:read', 'doc:write'], '仅可读取本部门/本人任务；写操作仅限本人负责或被指派任务，禁止验收与删除'],
+      project: [['project:read', 'knowledge:read', 'knowledge:write'], '仅只读查看本部门项目与维护本部门知识，禁止建项/修改项目状态 (403)'],
       signal: [['signal:read', 'signal:write'], '仅限本人采集或本部门信号（不可跨部门转建任务）'],
       execution: [['execution:read', 'agent:execute_standard', 'agent:execute_high_risk'], '仅可读取本部门执行记录，且仅可对本人负责/被指派任务启动 Agent；禁止接管/暂停他人业务执行'],
       discovery: [[], '禁止访问、分析或审批业务 AI 发现 (403)'],
@@ -124,14 +138,14 @@ export const RBAC_POLICY_MATRIX: Record<RoleCode, RoleMatrixEntry> = {
       transaction: [['transaction:read'], '跨系统事务账本与一致性监控'],
       analytics: [['analytics:self'], '仅限本人个人数据与个人总结（禁止读取他人个人绩效与全企业经营分析）'],
       audit: [['audit:read'], '仅限系统集成类审计日志与本人操作审计'],
-      organization: [[], '禁止系统级组织管理与库重置 (403)'],
+      organization: [[], '禁止系统级组织管理、角色策略修改与库重置 (403)'],
     }),
   },
   MEMBER: {
     roleCode: 'MEMBER', roleName: '核心执行成员', dataScope: 'self_department', dataScopeLabel: DATA_SCOPE_LABELS.self_department,
     resources: mkRes({
-      workitem: [['workitem:read', 'workitem:write'], '仅可读取本部门任务（严禁读取他部门任务）；仅可创建本人负责的本部门任务及修改本人负责/被指派任务'],
-      project: [['project:read'], '仅可读取本部门项目（严禁读取他部门项目与写操作）'],
+      workitem: [['workitem:read', 'workitem:write', 'doc:read', 'doc:write'], '仅可读取本部门任务（严禁读取他部门任务）；仅可创建本人负责的本部门任务及修改本人负责/被指派任务'],
+      project: [['project:read', 'knowledge:read', 'knowledge:write'], '仅可读取本部门项目（严禁读取他部门项目与写操作）'],
       signal: [['signal:read', 'signal:write'], '仅限本人或本部门信号；转化任务仅限归属本部门与本人'],
       execution: [['execution:read', 'agent:execute_standard'], '仅可读取本部门执行记录（严禁读取他部门执行）；仅可对本人任务执行常规 Agent，禁止高风险启动及暂停/恢复/重试/接管'],
       discovery: [['discovery:read'], '仅只读查看涉及本部门的发现，禁止触发全库分析与审批立项 (403)'],
@@ -141,7 +155,7 @@ export const RBAC_POLICY_MATRIX: Record<RoleCode, RoleMatrixEntry> = {
       transaction: [[], '禁止访问跨系统事务账本 (403)'],
       analytics: [['analytics:self'], '仅限本人个人数据与个人总结（严禁读取其他部门或同事个人绩效数据）'],
       audit: [[], '禁止读取审计日志 (403)'],
-      organization: [[], '禁止组织管理与库重置 (403)'],
+      organization: [[], '禁止组织管理、角色策略修改与库重置 (403)'],
     }),
   },
 };
@@ -159,12 +173,13 @@ export const ROLE_PERMISSION_MATRIX: Record<string, PermissionAction[]> = {
 export interface AuthContext {
   user: User;
   role: Role;
+  roles: Role[];
   permissions: PermissionAction[];
   token: string;
 }
 
 export type LoginResult =
-  | { ok: true; token: string; user: User; role: Role; permissions: PermissionAction[]; expiresAt: string; passwordMigrated: boolean }
+  | { ok: true; token: string; user: User; role: Role; roles: Role[]; permissions: PermissionAction[]; expiresAt: string; passwordMigrated: boolean }
   | {
       ok: false;
       status: number;
@@ -377,16 +392,33 @@ export class SecurityService {
     this.db.db.prepare('DELETE FROM auth_login_attempts WHERE attempt_key = ?').run(key);
   }
 
+  public resolveRolesForUser(user: User, allRoles?: Role[]): Role[] {
+    const roles = allRoles || this.db.getRoles();
+    const roleMap = new Map(roles.map((r) => [r.id, r]));
+    const wantedIds = Array.from(new Set([user.roleId, ...(user.roleIds || [])].filter(Boolean)));
+    const resolved = wantedIds.map((id) => roleMap.get(id)).filter((r): r is Role => Boolean(r));
+    if (resolved.length > 0) return resolved;
+    return roles[0] ? [roles[0]] : [];
+  }
+
+  public resolvePermissionsForRoles(roles: Role[]): PermissionAction[] {
+    const merged = new Set<PermissionAction>();
+    for (const r of roles) {
+      for (const p of this.resolvePermissionsForRole(r)) merged.add(p);
+    }
+    return Array.from(merged);
+  }
+
   private issueSessionRow(user: User, nowMs = Date.now()) {
-    const roles = this.db.getRoles();
-    const role = roles.find((r) => r.id === user.roleId) || roles[0];
+    const userRoles = this.resolveRolesForUser(user);
+    const role = userRoles[0];
     const expiresMs = nowMs + this.getSessionTtlMinutes() * 60 * 1000;
     const token = this.issueSignedSessionToken(user.id, nowMs, expiresMs);
     const createdAtIso = new Date(nowMs).toISOString();
     const expiresAt = new Date(expiresMs).toISOString();
     this.db.db.prepare('INSERT INTO sessions (token_hash, user_id, created_at, expires_at, last_active_at, revoked_at) VALUES (?, ?, ?, ?, ?, NULL)')
       .run(hashToken(token), user.id, createdAtIso, expiresAt, createdAtIso);
-    return { token, role, permissions: this.resolvePermissionsForRole(role), expiresAt };
+    return { token, role, roles: userRoles, permissions: this.resolvePermissionsForRoles(userRoles), expiresAt };
   }
 
   public login(identifier: string, password?: string, clientIp = 'unknown'): LoginResult {
@@ -485,27 +517,27 @@ export class SecurityService {
     }
 
     const { passwordHash: _p, isDemoAccount: _d, mustChangePassword: _m, ...safeUser } = found;
-    const { token, role, permissions, expiresAt } = this.issueSessionRow(safeUser, nowMs);
+    const { token, role, roles, permissions, expiresAt } = this.issueSessionRow(safeUser, nowMs);
     this.recordAudit({
       actorType: 'human', actorId: safeUser.id, actorName: safeUser.name, category: '权限变更',
       entityType: 'Auth', entityId: safeUser.id, action: '密码认证登录签发服务端会话', result: '成功',
-      detail: `${safeUser.name}（${role.name}，来源 ${clientIp}）通过服务端密码校验并建立会话（有效期至 ${expiresAt.slice(0, 19).replace('T', ' ')}）。`,
+      detail: `${safeUser.name}（${roles.map((r) => r.name).join(' + ')}，来源 ${clientIp}）通过服务端密码校验并建立会话（有效期至 ${expiresAt.slice(0, 19).replace('T', ' ')}）。`,
     });
-    return { ok: true, token, user: safeUser, role, permissions, expiresAt, passwordMigrated };
+    return { ok: true, token, user: safeUser, role, roles, permissions, expiresAt, passwordMigrated };
   }
 
   public createSessionForUser(user: User, options?: { authMethod?: string; clientIp?: string; detail?: string }):
-    | { ok: true; token: string; user: User; role: Role; permissions: PermissionAction[]; expiresAt: string }
+    | { ok: true; token: string; user: User; role: Role; roles: Role[]; permissions: PermissionAction[]; expiresAt: string }
     | { ok: false; status: number; code: 'USER_INACTIVE'; error: string } {
     if (!user.active) return { ok: false, status: 403, code: 'USER_INACTIVE', error: '账号已停用，无法签发服务端会话' };
-    const { token, role, permissions, expiresAt } = this.issueSessionRow(user);
+    const { token, role, roles, permissions, expiresAt } = this.issueSessionRow(user);
     const clientIp = options?.clientIp || 'unknown';
     this.recordAudit({
       actorType: 'human', actorId: user.id, actorName: user.name, category: '权限变更',
       entityType: 'Auth', entityId: user.id, action: options?.authMethod || '企业单点登录签发服务端会话', result: '成功',
-      detail: options?.detail || `${user.name}（${role.name}，来源 ${clientIp}）通过企业 OAuth2 校验并建立服务端会话（有效期至 ${expiresAt.slice(0, 19).replace('T', ' ')}）。`,
+      detail: options?.detail || `${user.name}（${roles.map((r) => r.name).join(' + ')}，来源 ${clientIp}）通过企业 OAuth2 校验并建立服务端会话（有效期至 ${expiresAt.slice(0, 19).replace('T', ' ')}）。`,
     });
-    return { ok: true, token, user, role, permissions, expiresAt };
+    return { ok: true, token, user, role, roles, permissions, expiresAt };
   }
 
   public logout(token: string, actor?: { id: string; name: string }): boolean {
@@ -626,13 +658,27 @@ export class SecurityService {
     }
 
     const user = this.db.getUsers().find((u) => u.id === userId && u.active);
-    const role = user ? this.db.getRoles().find((r) => r.id === user.roleId) : undefined;
-    return user && role ? { user, role, permissions: this.resolvePermissionsForRole(role), token } : null;
+    if (!user) return null;
+    const roles = this.resolveRolesForUser(user);
+    const primaryRole = roles[0];
+    return primaryRole ? { user, role: primaryRole, roles, permissions: this.resolvePermissionsForRoles(roles), token } : null;
   }
 
   public resolvePermissionsForRole(role: Role): PermissionAction[] {
-    if (role.isSystem !== false && ROLE_PERMISSION_MATRIX[role.code]) return ROLE_PERMISSION_MATRIX[role.code];
-    return Array.from(new Set((role.permissions || []).filter((p): p is PermissionAction => VALID_PERMISSION_SET.has(p))));
+    const validFromDb = Array.from(
+      new Set((role.permissions || []).filter((p): p is PermissionAction => VALID_PERMISSION_SET.has(p)))
+    );
+    if (validFromDb.length > 0) {
+      if (role.code === 'EXECUTIVE') {
+        if (!validFromDb.includes('org:manage')) validFromDb.push('org:manage');
+        if (!validFromDb.includes('role:manage')) validFromDb.push('role:manage');
+      }
+      return validFromDb;
+    }
+    if (role.isSystem !== false && ROLE_PERMISSION_MATRIX[role.code]) {
+      return ROLE_PERMISSION_MATRIX[role.code];
+    }
+    return [];
   }
 
   public resolveDataScopeForRole(role: Role): DataScopeType {
@@ -641,19 +687,43 @@ export class SecurityService {
   }
 
   public buildRoleMatrixEntry(role: Role): RoleMatrixEntry {
-    if (role.isSystem !== false && RBAC_POLICY_MATRIX[role.code as RoleCode]) {
-      return { ...RBAC_POLICY_MATRIX[role.code as RoleCode], roleId: role.id, isSystem: true };
-    }
     const perms = new Set(this.resolvePermissionsForRole(role));
     const scope = this.resolveDataScopeForRole(role);
     const scopeLabel = role.dataScopeLabel || DATA_SCOPE_LABELS[scope];
+    const customDeptIds = role.customDepartmentIds || [];
+    const builtinDef = role.isSystem !== false ? RBAC_POLICY_MATRIX[role.code as RoleCode] : undefined;
+    const isUneditedBuiltin = Boolean(
+      builtinDef &&
+      scope === builtinDef.dataScope &&
+      ROLE_PERMISSION_MATRIX[role.code]?.length === perms.size &&
+      ROLE_PERMISSION_MATRIX[role.code].every((p) => perms.has(p))
+    );
+    if (isUneditedBuiltin && builtinDef) {
+      return { ...builtinDef, roleId: role.id, roleName: role.name, customDepartmentIds: customDeptIds, isSystem: true };
+    }
     const resources = Object.fromEntries(
       (Object.entries(RESOURCE_ACTION_MAP) as Array<[ResourceType, PermissionAction[]]>).map(([k, acts]) => {
         const granted = acts.filter((a) => perms.has(a));
-        return [k, { actions: granted, scopeRule: granted.length > 0 ? `自定义角色授权（${scopeLabel}）` : '禁止访问 (403)' }];
+        const customSuffix = scope === 'custom_departments' && customDeptIds.length > 0 ? ` · ${customDeptIds.length} 个部门` : '';
+        return [
+          k,
+          {
+            actions: granted,
+            scopeRule: granted.length > 0 ? `策略授权（${scopeLabel}${customSuffix}）` : '禁止访问 (403)',
+          },
+        ];
       })
     ) as RoleMatrixEntry['resources'];
-    return { roleId: role.id, roleCode: role.code, roleName: role.name, dataScope: scope, dataScopeLabel: scopeLabel, isSystem: Boolean(role.isSystem), resources };
+    return {
+      roleId: role.id,
+      roleCode: role.code,
+      roleName: role.name,
+      dataScope: scope,
+      dataScopeLabel: scopeLabel,
+      customDepartmentIds: customDeptIds,
+      isSystem: Boolean(role.isSystem),
+      resources,
+    };
   }
 
   public hasPermission = (ctx: AuthContext, action: PermissionAction): boolean => ctx.permissions.includes(action);
@@ -666,24 +736,114 @@ export class SecurityService {
   }
 
   public getRolePolicy = (ctx: AuthContext): RoleMatrixEntry => this.buildRoleMatrixEntry(ctx.role);
-  public isEnterpriseScope = (ctx: AuthContext): boolean => ctx.role.code === 'EXECUTIVE' || this.resolveDataScopeForRole(ctx.role) === 'enterprise';
-  public isDepartmentManagerScope = (ctx: AuthContext): boolean => ctx.role.code === 'DEPT_LEAD' || this.resolveDataScopeForRole(ctx.role) === 'department';
+
+  public resolveEffectiveDataAccess(ctx: AuthContext): {
+    isEnterprise: boolean;
+    manageDeptIds: Set<string>;
+    readDeptIds: Set<string>;
+    allowProjectRead: boolean;
+    isStrictSelfOnly: boolean;
+    hasIntegrationScope: boolean;
+  } {
+    const roles = ctx.roles && ctx.roles.length > 0 ? ctx.roles : [ctx.role];
+    let isEnterprise = false;
+    let hasNonSelfScope = false;
+    let hasIntegrationScope = false;
+    const manageDeptIds = new Set<string>();
+    const readDeptIds = new Set<string>();
+    let validDeptIdsCache: Set<string> | null = null;
+    const getValidDeptIds = () => {
+      if (!validDeptIdsCache) validDeptIdsCache = new Set(this.db.getDepartments().map((d) => d.id));
+      return validDeptIdsCache;
+    };
+
+    for (const r of roles) {
+      const scope = this.resolveDataScopeForRole(r);
+      if (scope !== 'self') hasNonSelfScope = true;
+      if (scope === 'enterprise') {
+        isEnterprise = true;
+      } else if (scope === 'dept_and_sub') {
+        for (const did of this.db.getDepartmentDescendantIds(ctx.user.departmentId)) {
+          manageDeptIds.add(did);
+          readDeptIds.add(did);
+        }
+      } else if (scope === 'department') {
+        manageDeptIds.add(ctx.user.departmentId);
+        readDeptIds.add(ctx.user.departmentId);
+      } else if (scope === 'custom_departments') {
+        const validIds = getValidDeptIds();
+        for (const did of r.customDepartmentIds || []) {
+          if (validIds.has(did)) {
+            manageDeptIds.add(did);
+            readDeptIds.add(did);
+          }
+        }
+      } else if (scope === 'self_department') {
+        readDeptIds.add(ctx.user.departmentId);
+      } else if (scope === 'integration') {
+        readDeptIds.add(ctx.user.departmentId);
+        hasIntegrationScope = true;
+      }
+      // 'project' and 'self' intentionally do NOT add user.departmentId to readDeptIds
+    }
+
+    return {
+      isEnterprise,
+      manageDeptIds,
+      readDeptIds,
+      allowProjectRead: hasNonSelfScope,
+      isStrictSelfOnly: !isEnterprise && !hasNonSelfScope,
+      hasIntegrationScope,
+    };
+  }
+
+  public isEnterpriseScope = (ctx: AuthContext): boolean => this.resolveEffectiveDataAccess(ctx).isEnterprise;
+
+  public isDepartmentManagerScope = (ctx: AuthContext): boolean => {
+    const access = this.resolveEffectiveDataAccess(ctx);
+    return access.isEnterprise || access.manageDeptIds.size > 0;
+  };
+
   public getProjectMemberRole = (ctx: AuthContext, projectId?: string | null): ProjectMemberRole | null =>
     projectId ? (this.db.getProjectMembership(projectId, ctx.user.id)?.projectRole ?? null) : null;
-  public getAuthorizedDepartmentIds = (ctx: AuthContext): string[] | null => (this.isEnterpriseScope(ctx) ? null : [ctx.user.departmentId]);
-  public canAccessDepartmentScope = (ctx: AuthContext, departmentId: string): boolean => this.isEnterpriseScope(ctx) || ctx.user.departmentId === departmentId;
-  public canManageDepartment = (ctx: AuthContext, departmentId: string): boolean =>
-    this.isEnterpriseScope(ctx) || (this.isDepartmentManagerScope(ctx) && ctx.user.departmentId === departmentId);
 
-  public canReadWorkItem(ctx: AuthContext, wi: Pick<WorkItem, 'departmentId' | 'ownerId' | 'assigneeId'> & { projectId?: string | null }): boolean {
-    return this.isEnterpriseScope(ctx) || wi.departmentId === ctx.user.departmentId || Boolean(wi.projectId && this.getProjectMemberRole(ctx, wi.projectId) !== null);
+  public getAuthorizedDepartmentIds = (ctx: AuthContext): string[] | null => {
+    const access = this.resolveEffectiveDataAccess(ctx);
+    return access.isEnterprise ? null : Array.from(access.readDeptIds);
+  };
+
+  public getManageableDepartmentIds = (ctx: AuthContext): string[] | null => {
+    const access = this.resolveEffectiveDataAccess(ctx);
+    return access.isEnterprise ? null : Array.from(access.manageDeptIds);
+  };
+
+  public canAccessDepartmentScope = (ctx: AuthContext, departmentId: string): boolean => {
+    const access = this.resolveEffectiveDataAccess(ctx);
+    return access.isEnterprise || access.readDeptIds.has(departmentId);
+  };
+
+  public canManageDepartment = (ctx: AuthContext, departmentId: string): boolean => {
+    const access = this.resolveEffectiveDataAccess(ctx);
+    return access.isEnterprise || access.manageDeptIds.has(departmentId);
+  };
+
+  public canReadWorkItem(ctx: AuthContext, wi: Pick<WorkItem, 'departmentId' | 'ownerId' | 'assigneeId'> & { projectId?: string | null; assigneeType?: string }): boolean {
+    const access = this.resolveEffectiveDataAccess(ctx);
+    if (access.isEnterprise) return true;
+    if (wi.ownerId === ctx.user.id || (wi.assigneeType !== 'agent' && wi.assigneeId === ctx.user.id)) return true;
+    if (access.readDeptIds.has(wi.departmentId)) return true;
+    if (access.allowProjectRead && wi.projectId && this.getProjectMemberRole(ctx, wi.projectId) !== null) return true;
+    return false;
   }
 
   public canModifyWorkItem(ctx: AuthContext, ownerId: string, assigneeId: string, departmentId: string, projectId?: string | null): boolean {
-    if (this.isEnterpriseScope(ctx) || (this.isDepartmentManagerScope(ctx) && ctx.user.departmentId === departmentId)) return true;
-    const mRole = this.getProjectMemberRole(ctx, projectId);
-    if (mRole === 'project_admin' || mRole === 'project_editor') return true;
-    return ctx.user.departmentId === departmentId && (ctx.user.id === ownerId || ctx.user.id === assigneeId);
+    const access = this.resolveEffectiveDataAccess(ctx);
+    if (access.isEnterprise || access.manageDeptIds.has(departmentId)) return true;
+    if (access.allowProjectRead) {
+      const mRole = this.getProjectMemberRole(ctx, projectId);
+      if (mRole === 'project_admin' || mRole === 'project_editor') return true;
+    }
+    return (ctx.user.id === ownerId || ctx.user.id === assigneeId) && (access.isStrictSelfOnly || access.readDeptIds.size === 0 || access.readDeptIds.has(departmentId) || ctx.user.departmentId === departmentId);
   }
 
   public canAcceptWorkItem = (ctx: AuthContext, wi: Pick<WorkItem, 'departmentId' | 'projectId'>): boolean =>
@@ -694,27 +854,39 @@ export class SecurityService {
     target: { departmentId: string; ownerId?: string; projectId?: string | null },
     projects: Project[]
   ): { allowed: boolean; reason?: string } {
-    if (this.isEnterpriseScope(ctx)) return { allowed: true };
+    const access = this.resolveEffectiveDataAccess(ctx);
+    if (access.isEnterprise) return { allowed: true };
     if (target.projectId) {
       const prj = projects.find((p) => p.id === target.projectId);
-      const mRole = this.getProjectMemberRole(ctx, target.projectId);
+      const mRole = access.allowProjectRead ? this.getProjectMemberRole(ctx, target.projectId) : null;
       if (prj && (mRole === 'project_admin' || mRole === 'project_editor')) return { allowed: true };
-      if (prj && prj.departmentId !== ctx.user.departmentId) {
-        return { allowed: false, reason: `数据权限不足：无权将任务关联至其他部门项目 ${prj.id}` };
+      if (prj && !access.manageDeptIds.has(prj.departmentId) && prj.departmentId !== ctx.user.departmentId) {
+        return { allowed: false, reason: `数据权限不足：无权将任务关联至未授权部门项目 ${prj.id}` };
+      }
+      if (prj && access.isStrictSelfOnly && prj.ownerId !== ctx.user.id) {
+        return { allowed: false, reason: `数据权限不足：仅本人数据范围角色无权向他人项目 ${prj.id} 建单` };
       }
     }
-    if (target.departmentId !== ctx.user.departmentId) {
-      return { allowed: false, reason: `数据权限不足：角色「${ctx.role.name}」仅允许在本部门内创建任务，禁止跨部门建单` };
+    if (access.manageDeptIds.has(target.departmentId)) {
+      return { allowed: true };
     }
-    const scope = this.resolveDataScopeForRole(ctx.role);
-    if ((scope === 'self_department' || scope === 'integration' || scope === 'project') && target.ownerId && target.ownerId !== ctx.user.id) {
+    if (target.departmentId !== ctx.user.departmentId) {
+      return { allowed: false, reason: `数据权限不足：角色「${ctx.role.name}」仅允许在授权部门范围内创建任务，禁止跨部门建单` };
+    }
+    if (target.ownerId && target.ownerId !== ctx.user.id) {
       return { allowed: false, reason: `数据权限不足：角色「${ctx.role.name}」创建任务时仅允许指定本人为责任人` };
     }
     return { allowed: true };
   }
 
-  public canReadProject = (ctx: AuthContext, prj: Pick<Project, 'departmentId'> & { id?: string }): boolean =>
-    this.isEnterpriseScope(ctx) || prj.departmentId === ctx.user.departmentId || Boolean(prj.id && this.getProjectMemberRole(ctx, prj.id) !== null);
+  public canReadProject = (ctx: AuthContext, prj: Pick<Project, 'departmentId'> & { id?: string; ownerId?: string }): boolean => {
+    const access = this.resolveEffectiveDataAccess(ctx);
+    if (access.isEnterprise) return true;
+    if (prj.ownerId && prj.ownerId === ctx.user.id) return true;
+    if (access.readDeptIds.has(prj.departmentId)) return true;
+    if (access.allowProjectRead && prj.id && this.getProjectMemberRole(ctx, prj.id) !== null) return true;
+    return false;
+  };
 
   public canManageProject = (ctx: AuthContext, prj: Pick<Project, 'departmentId'> & { id?: string }): boolean =>
     this.canManageDepartment(ctx, prj.departmentId) || Boolean(prj.id && this.getProjectMemberRole(ctx, prj.id) === 'project_admin');
@@ -731,8 +903,10 @@ export class SecurityService {
   public canControlExecution = (ctx: AuthContext, wi: WorkItem): boolean =>
     this.hasPermission(ctx, 'execution:control') && this.canAcceptWorkItem(ctx, wi);
 
-  public canReadPersonalData = (ctx: AuthContext, targetUser: Pick<User, 'id' | 'departmentId'>): boolean =>
-    this.isEnterpriseScope(ctx) || targetUser.id === ctx.user.id || (this.isDepartmentManagerScope(ctx) && targetUser.departmentId === ctx.user.departmentId);
+  public canReadPersonalData = (ctx: AuthContext, targetUser: Pick<User, 'id' | 'departmentId'>): boolean => {
+    const access = this.resolveEffectiveDataAccess(ctx);
+    return access.isEnterprise || targetUser.id === ctx.user.id || access.manageDeptIds.has(targetUser.departmentId);
+  };
 
   public sanitizeUserForAuth(ctx: AuthContext, user: User): User {
     if (this.canReadPersonalData(ctx, user)) return user;
@@ -740,25 +914,37 @@ export class SecurityService {
   }
 
   public canReadSignal(ctx: AuthContext, sig: Signal, users: User[], workItems: WorkItem[], projects: Project[]): boolean {
-    if (ctx.role.code === 'EXECUTIVE' || sig.assignedReviewerId === ctx.user.id || sig.relatedUserIds.includes(ctx.user.id)) return true;
-    const deptId = ctx.user.departmentId;
-    const deptUsers = new Set(users.filter((u) => u.departmentId === deptId).map((u) => u.id));
-    if (sig.relatedUserIds.some((uid) => deptUsers.has(uid))) return true;
+    const access = this.resolveEffectiveDataAccess(ctx);
+    if (access.isEnterprise || sig.assignedReviewerId === ctx.user.id || sig.relatedUserIds.includes(ctx.user.id)) return true;
     for (const wiId of [sig.convertedWorkItemId, sig.linkedWorkItemId]) {
-      if (wiId && workItems.find((w) => w.id === wiId)?.departmentId === deptId) return true;
+      const wi = wiId ? workItems.find((w) => w.id === wiId) : undefined;
+      if (wi && this.canReadWorkItem(ctx, wi)) return true;
     }
     const prjId = sig.linkedProjectId || sig.suggestedTargetProjectId || sig.sevenElementsDraft?.projectId;
-    if (prjId && projects.find((p) => p.id === prjId)?.departmentId === deptId) return true;
-    if (sig.sevenElementsDraft?.ownerId && deptUsers.has(sig.sevenElementsDraft.ownerId)) return true;
-    return sig.processingHistory.some((h) => users.find((u) => u.name === h.actor)?.departmentId === deptId);
+    if (prjId) {
+      const prj = projects.find((p) => p.id === prjId);
+      if (prj && this.canReadProject(ctx, prj)) return true;
+    }
+    if (access.readDeptIds.size === 0) return false;
+    const scopedUsers = new Set(users.filter((u) => access.readDeptIds.has(u.departmentId)).map((u) => u.id));
+    if (sig.relatedUserIds.some((uid) => scopedUsers.has(uid))) return true;
+    if (sig.sevenElementsDraft?.ownerId && scopedUsers.has(sig.sevenElementsDraft.ownerId)) return true;
+    return sig.processingHistory.some((h) => {
+      const actor = users.find((u) => u.name === h.actor);
+      return Boolean(actor && access.readDeptIds.has(actor.departmentId));
+    });
   }
 
   public canReadDiscovery(ctx: AuthContext, disc: WorkDiscovery, signals: Signal[], workItems: WorkItem[], projects: Project[], users: User[]): boolean {
     if (!this.hasPermission(ctx, 'discovery:read')) return false;
-    if (ctx.role.code === 'EXECUTIVE') return true;
-    const deptId = ctx.user.departmentId;
-    if (disc.suggestedProjectDraft?.departmentId === deptId || disc.suggestedWorkItemDraft?.departmentId === deptId) return true;
-    if (disc.relatedWorkItemIds.some((id) => workItems.find((w) => w.id === id)?.departmentId === deptId)) return true;
+    const access = this.resolveEffectiveDataAccess(ctx);
+    if (access.isEnterprise) return true;
+    if (disc.suggestedProjectDraft?.departmentId && access.readDeptIds.has(disc.suggestedProjectDraft.departmentId)) return true;
+    if (disc.suggestedWorkItemDraft?.departmentId && access.readDeptIds.has(disc.suggestedWorkItemDraft.departmentId)) return true;
+    if (disc.relatedWorkItemIds.some((id) => {
+      const wi = workItems.find((w) => w.id === id);
+      return Boolean(wi && this.canReadWorkItem(ctx, wi));
+    })) return true;
     return disc.relatedSignalIds.some((id) => {
       const sig = signals.find((s) => s.id === id);
       return Boolean(sig && this.canReadSignal(ctx, sig, users, workItems, projects));
@@ -767,16 +953,21 @@ export class SecurityService {
 
   public filterAuditLogs(ctx: AuthContext, logs: AuditEvent[], users: User[], workItems: WorkItem[], projects: Project[]): AuditEvent[] {
     if (!this.hasPermission(ctx, 'audit:read')) return [];
-    if (ctx.role.code === 'EXECUTIVE') return logs;
-    if (ctx.role.code === 'INTEGRATION_ADMIN') {
+    const access = this.resolveEffectiveDataAccess(ctx);
+    if (access.isEnterprise) return logs;
+    if (access.hasIntegrationScope && access.manageDeptIds.size === 0) {
       return logs.filter((ev) => ev.category === '系统集成' || ev.entityType === 'Source' || ev.entityType === 'Workflow' || ev.actorId === ctx.user.id);
     }
-    const deptId = ctx.user.departmentId;
-    const deptUsers = new Set(users.filter((u) => u.departmentId === deptId).map((u) => u.id));
-    const deptItems = new Set(workItems.filter((w) => w.departmentId === deptId).map((w) => w.id));
-    const deptProjects = new Set(projects.filter((p) => p.departmentId === deptId).map((p) => p.id));
+    if (access.readDeptIds.size === 0) {
+      return logs.filter((ev) => ev.actorId === ctx.user.id);
+    }
+    const scopedUsers = new Set(users.filter((u) => access.readDeptIds.has(u.departmentId)).map((u) => u.id));
+    const scopedItems = new Set(workItems.filter((w) => access.readDeptIds.has(w.departmentId)).map((w) => w.id));
+    const scopedProjects = new Set(projects.filter((p) => access.readDeptIds.has(p.departmentId)).map((p) => p.id));
     return logs.filter((ev) =>
-      deptUsers.has(ev.actorId) || (ev.entityType === 'WorkItem' && deptItems.has(ev.entityId)) || (ev.entityType === 'Project' && deptProjects.has(ev.entityId))
+      ev.actorId === ctx.user.id || scopedUsers.has(ev.actorId)
+      || (ev.entityType === 'WorkItem' && scopedItems.has(ev.entityId))
+      || (ev.entityType === 'Project' && scopedProjects.has(ev.entityId))
     );
   }
 
@@ -789,19 +980,23 @@ export class SecurityService {
       riskAlerts: RiskAlert[]; workflows: WorkflowDefinition[]; workflowRuns: WorkflowRun[]; transactions: TransactionRecord[];
     }
   ) {
-    if (this.isEnterpriseScope(ctx)) return raw;
+    const access = this.resolveEffectiveDataAccess(ctx);
+    if (access.isEnterprise) return raw;
     const projects = raw.projects.filter((p) => this.canReadProject(ctx, p));
     const projectIds = new Set(projects.map((p) => p.id));
     const projectMembers = raw.projectMembers.filter((m) => projectIds.has(m.projectId));
-    const visibleDeptIds = new Set<string>([ctx.user.departmentId, ...projects.map((p) => p.departmentId)]);
+    const visibleDeptIds = new Set<string>([ctx.user.departmentId, ...access.readDeptIds, ...projects.map((p) => p.departmentId)]);
     const memberUserIds = new Set(projectMembers.map((m) => m.userId));
     const workItems = raw.workItems.filter((w) => this.canReadWorkItem(ctx, w));
     const workItemIds = new Set(workItems.map((w) => w.id));
     const discoveries = raw.discoveries.filter((d) => this.canReadDiscovery(ctx, d, raw.signals, raw.workItems, raw.projects, raw.users));
     const discoveryIds = new Set(discoveries.map((d) => d.id));
+    const visibleUsers = access.isStrictSelfOnly
+      ? raw.users.filter((u) => u.id === ctx.user.id)
+      : raw.users.filter((u) => u.id === ctx.user.id || access.readDeptIds.has(u.departmentId) || memberUserIds.has(u.id));
     return {
       departments: raw.departments.filter((d) => visibleDeptIds.has(d.id)),
-      users: raw.users.filter((u) => u.departmentId === ctx.user.departmentId || memberUserIds.has(u.id)).map((u) => this.sanitizeUserForAuth(ctx, u)),
+      users: visibleUsers.map((u) => this.sanitizeUserForAuth(ctx, u)),
       sources: this.hasPermission(ctx, 'connector:read') ? raw.sources : [],
       signals: raw.signals.filter((s) => this.canReadSignal(ctx, s, raw.users, raw.workItems, raw.projects)),
       workItems, projects, projectMembers,
@@ -858,9 +1053,24 @@ export class SecurityService {
       this.recordAudit({
         actorType: 'human', actorId: req.auth.user.id, actorName: req.auth.user.name, category: '权限变更',
         entityType: 'Auth', entityId: req.path, action: `越权操作拦截 (${action})`, result: '拒绝',
-        detail: `${req.auth.user.name}（角色：${req.auth.role.name}）尝试执行受限操作 ${action}，服务端已返回 403 拦截。`,
+        detail: `${req.auth.user.name}（角色：${req.auth.roles.map((r) => r.name).join(' + ')}）尝试执行受限操作 ${action}，服务端已返回 403 拦截。`,
       });
-      res.status(403).json({ error: `权限不足：当前角色「${req.auth.role.name}」无权执行操作 ${action}`, code: 'FORBIDDEN', requiredPermission: action });
+      res.status(403).json({ error: `权限不足：当前账号无权执行操作 ${action}`, code: 'FORBIDDEN', requiredPermission: action });
+      return;
+    }
+    next();
+  };
+
+  public requireAnyPermission = (...actions: PermissionAction[]) => (req: Request, res: Response, next: NextFunction) => {
+    if (!req.auth) { res.status(401).json({ error: '未认证请求', code: 'UNAUTHORIZED' }); return; }
+    if (!actions.some((action) => this.hasPermission(req.auth!, action))) {
+      const label = actions.join(' / ');
+      this.recordAudit({
+        actorType: 'human', actorId: req.auth.user.id, actorName: req.auth.user.name, category: '权限变更',
+        entityType: 'Auth', entityId: req.path, action: `越权操作拦截 (${label})`, result: '拒绝',
+        detail: `${req.auth.user.name}（角色：${req.auth.roles.map((r) => r.name).join(' + ')}）尝试执行受限操作 ${label}，服务端已返回 403 拦截。`,
+      });
+      res.status(403).json({ error: `权限不足：需要具备 ${label} 任一权限`, code: 'FORBIDDEN', requiredPermissions: actions });
       return;
     }
     next();

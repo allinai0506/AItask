@@ -57,7 +57,7 @@ const RESET_TABLES = [
   'agent_distilled_rules', 'system_extension_configs', 'auth_login_attempts', 'workflow_runs', 'workflows',
   'idempotency_keys', 'transaction_journal', 'metric_definitions', 'risk_notifications', 'risk_alerts',
   'discoveries', 'approvals', 'evidence_meta', 'evidence', 'execution_step_invocations', 'executions',
-  'task_dependencies', 'work_items', 'signals', 'project_members', 'projects', 'sources', 'agents', 'users',
+  'task_dependencies', 'work_items', 'signals', 'project_members', 'projects', 'sources', 'agents', 'user_roles', 'users',
   'role_policies', 'roles', 'departments', 'organizations',
 ];
 const BUILTIN_ROLE_DEFAULTS: Record<string, { dataScope: RoleDataScope; dataScopeLabel: string }> = {
@@ -332,6 +332,8 @@ export class HAFlowDatabase {
             seedLwr.historicalOnTimeRate ?? 96, seedLwr.historicalCompletedCount ?? 28,
             seedLwr.active ? 1 : 0, seedLwr.isDemoAccount ? 1 : 0, seedLwr.mustChangePassword ? 1 : 0
           );
+          this.db.prepare('INSERT OR IGNORE INTO user_roles (user_id, role_id, assigned_by, assigned_at) VALUES (?, ?, ?, ?)')
+            .run(seedLwr.id, seedLwr.roleId, 'seed', nowTimestamp());
           this.checkpointWal();
         }
       }
@@ -359,9 +361,11 @@ export class HAFlowDatabase {
         JSON.stringify(bundle.organization.strategicGoals)
       );
       const insDept = this.db.prepare(
-        'INSERT INTO departments (id, organization_id, name, code, manager_id, description, capacity_hours_per_week) VALUES (?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO departments (id, organization_id, parent_department_id, name, code, manager_id, description, capacity_hours_per_week) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
       );
-      for (const d of bundle.departments) insDept.run(d.id, d.organizationId, d.name, d.code, d.managerId, d.description, d.capacityHoursPerWeek);
+      for (const d of bundle.departments) {
+        insDept.run(d.id, d.organizationId, d.parentDepartmentId ?? null, d.name, d.code, d.managerId, d.description, d.capacityHoursPerWeek);
+      }
 
       const insRole = this.db.prepare(
         'INSERT INTO roles (id, name, code, permissions_json, can_approve_high_risk_agent, can_approve_discovery, description) VALUES (?, ?, ?, ?, ?, ?, ?)'
@@ -376,6 +380,9 @@ export class HAFlowDatabase {
           historical_on_time_rate, historical_completed_count, active, is_demo_account, must_change_password)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
+      const insUserRole = this.db.prepare(
+        'INSERT OR IGNORE INTO user_roles (user_id, role_id, assigned_by, assigned_at) VALUES (?, ?, ?, ?)'
+      );
       for (const u of bundle.users) {
         insUser.run(
           u.id, u.name, u.email, u.passwordHash, u.title, u.departmentId, u.roleId, u.initials, u.avatarColor,
@@ -383,6 +390,7 @@ export class HAFlowDatabase {
           JSON.stringify(u.responsibilities ?? []), u.historicalOnTimeRate ?? 92, u.historicalCompletedCount ?? 20,
           u.active ? 1 : 0, u.isDemoAccount ? 1 : 0, u.mustChangePassword ? 1 : 0
         );
+        insUserRole.run(u.id, u.roleId, 'seed', ts);
       }
 
       for (const a of bundle.agents) this.upsertAgent(a);
@@ -438,16 +446,53 @@ export class HAFlowDatabase {
 
   public getDepartments(): Department[] {
     return (this.db.prepare('SELECT * FROM departments ORDER BY id').all() as SqlRow[]).map((r) => ({
-      id: String(r.id), organizationId: String(r.organization_id), name: String(r.name), code: String(r.code),
-      managerId: String(r.manager_id), description: String(r.description), capacityHoursPerWeek: Number(r.capacity_hours_per_week),
+      id: String(r.id),
+      organizationId: String(r.organization_id),
+      parentDepartmentId: r.parent_department_id ? String(r.parent_department_id) : null,
+      name: String(r.name),
+      code: String(r.code),
+      managerId: String(r.manager_id),
+      description: String(r.description),
+      capacityHoursPerWeek: Number(r.capacity_hours_per_week),
     }));
+  }
+
+  public getDepartmentDescendantIds(deptId: string): string[] {
+    const depts = this.getDepartments();
+    const childrenByParent = new Map<string, string[]>();
+    for (const d of depts) {
+      if (d.parentDepartmentId) {
+        const list = childrenByParent.get(d.parentDepartmentId) || [];
+        list.push(d.id);
+        childrenByParent.set(d.parentDepartmentId, list);
+      }
+    }
+    const visited = new Set<string>([deptId]);
+    const queue = [deptId];
+    while (queue.length > 0) {
+      const curr = queue.shift()!;
+      for (const childId of childrenByParent.get(curr) || []) {
+        if (!visited.has(childId)) {
+          visited.add(childId);
+          queue.push(childId);
+        }
+      }
+    }
+    return Array.from(visited);
+  }
+
+  public wouldCreateDepartmentCycle(deptId: string, candidateParentId: string | null): boolean {
+    if (!candidateParentId) return false;
+    if (candidateParentId === deptId) return true;
+    const descendants = new Set(this.getDepartmentDescendantIds(deptId));
+    return descendants.has(candidateParentId);
   }
 
   public upsertDepartment(d: Department): Department {
     this.upsertConflict(
       'departments',
-      ['id', 'organization_id', 'name', 'code', 'manager_id', 'description', 'capacity_hours_per_week'],
-      [d.id, d.organizationId, d.name, d.code, d.managerId, d.description, d.capacityHoursPerWeek],
+      ['id', 'organization_id', 'parent_department_id', 'name', 'code', 'manager_id', 'description', 'capacity_hours_per_week'],
+      [d.id, d.organizationId, d.parentDepartmentId ?? null, d.name, d.code, d.managerId, d.description, d.capacityHoursPerWeek],
       'id'
     );
     return this.getDepartments().find((item) => item.id === d.id)!;
@@ -459,12 +504,14 @@ export class HAFlowDatabase {
 
   public getRoles(): Role[] {
     const rows = this.db.prepare(
-      `SELECT r.*, rp.data_scope AS policy_data_scope, rp.data_scope_label AS policy_data_scope_label, rp.is_system AS policy_is_system
+      `SELECT r.*, rp.data_scope AS policy_data_scope, rp.data_scope_label AS policy_data_scope_label,
+              rp.custom_department_ids_json AS policy_custom_department_ids_json, rp.is_system AS policy_is_system
        FROM roles r LEFT JOIN role_policies rp ON rp.role_id = r.id ORDER BY r.id`
     ).all() as SqlRow[];
     return rows.map((r) => {
       const code = String(r.code);
       const builtin = BUILTIN_ROLE_DEFAULTS[code];
+      const customDeptIds = parseJson<string[]>(r.policy_custom_department_ids_json, []).filter((x) => typeof x === 'string' && x.trim().length > 0);
       return {
         id: String(r.id), name: String(r.name), code,
         permissions: parseJson(r.permissions_json, []),
@@ -473,6 +520,7 @@ export class HAFlowDatabase {
         description: String(r.description),
         dataScope: (r.policy_data_scope ? String(r.policy_data_scope) : builtin?.dataScope || 'self_department') as RoleDataScope,
         dataScopeLabel: r.policy_data_scope_label ? String(r.policy_data_scope_label) : builtin?.dataScopeLabel || '按角色数据范围授权',
+        customDepartmentIds: customDeptIds,
         isSystem: r.policy_is_system !== null && r.policy_is_system !== undefined ? Boolean(r.policy_is_system) : Boolean(builtin),
       };
     });
@@ -480,6 +528,7 @@ export class HAFlowDatabase {
 
   public upsertRole(role: Role) {
     const ts = nowTimestamp();
+    const customDeptIds = Array.from(new Set((role.customDepartmentIds || []).map((id) => String(id).trim()).filter(Boolean)));
     this.inTx(() => {
       this.upsertConflict(
         'roles',
@@ -489,8 +538,8 @@ export class HAFlowDatabase {
       );
       this.upsertConflict(
         'role_policies',
-        ['role_id', 'data_scope', 'data_scope_label', 'is_system', 'updated_at'],
-        [role.id, role.dataScope || 'self_department', role.dataScopeLabel || '自定义数据范围', role.isSystem ? 1 : 0, ts],
+        ['role_id', 'data_scope', 'data_scope_label', 'custom_department_ids_json', 'is_system', 'updated_at'],
+        [role.id, role.dataScope || 'self_department', role.dataScopeLabel || '自定义数据范围', JSON.stringify(customDeptIds), role.isSystem ? 1 : 0, ts],
         'role_id'
       );
     });
@@ -500,8 +549,41 @@ export class HAFlowDatabase {
     return Number(this.db.prepare('DELETE FROM roles WHERE id = ?').run(roleId).changes || 0) > 0;
   }
 
-  public updateUserRole(userId: string, roleId: string): boolean {
-    return Number(this.db.prepare('UPDATE users SET role_id = ? WHERE id = ?').run(roleId, userId).changes || 0) > 0;
+  public getUserRolesMap(): Map<string, string[]> {
+    const rows = this.db.prepare('SELECT user_id, role_id FROM user_roles ORDER BY assigned_at ASC, role_id ASC').all() as SqlRow[];
+    const map = new Map<string, string[]>();
+    for (const row of rows) {
+      const uid = String(row.user_id);
+      const rid = String(row.role_id);
+      const list = map.get(uid) || [];
+      if (!list.includes(rid)) list.push(rid);
+      map.set(uid, list);
+    }
+    return map;
+  }
+
+  public setUserRoles(userId: string, roleIds: string[], assignedBy = 'system'): boolean {
+    const uniqueIds = Array.from(new Set(roleIds.map((id) => String(id).trim()).filter(Boolean)));
+    if (uniqueIds.length === 0) return false;
+    const primaryRoleId = uniqueIds[0];
+    const ts = nowTimestamp();
+    let changed = false;
+    this.inTx(() => {
+      const info = this.db.prepare('UPDATE users SET role_id = ? WHERE id = ?').run(primaryRoleId, userId);
+      changed = Number(info.changes || 0) > 0;
+      if (!changed) return;
+      this.db.prepare('DELETE FROM user_roles WHERE user_id = ?').run(userId);
+      const ins = this.db.prepare('INSERT OR IGNORE INTO user_roles (user_id, role_id, assigned_by, assigned_at) VALUES (?, ?, ?, ?)');
+      for (const rid of uniqueIds) {
+        ins.run(userId, rid, assignedBy, ts);
+      }
+    });
+    if (changed) this.checkpointWal();
+    return changed;
+  }
+
+  public updateUserRole(userId: string, roleId: string, assignedBy = 'system'): boolean {
+    return this.setUserRoles(userId, [roleId], assignedBy);
   }
 
   public updateOrganizationStrategicGoals(orgId: string, strategicGoals: Organization['strategicGoals']): Organization {
@@ -530,36 +612,59 @@ export class HAFlowDatabase {
 
   public createUser(params: {
     id: string; name: string; email: string; passwordHash: string; title: string; departmentId: string; roleId: string;
+    roleIds?: string[];
     initials: string; avatarColor: string; weeklyCapacityPoints: number; availableHoursPerWeek: number;
     skills: string[]; responsibilities: string[]; active?: boolean; mustChangePassword?: boolean;
   }): User {
-    this.db.prepare(
-      `INSERT INTO users (id, name, email, password_hash, title, department_id, role_id, initials, avatar_color,
-        weekly_capacity_points, available_hours_per_week, skills_json, responsibilities_json,
-        historical_on_time_rate, historical_completed_count, active, is_demo_account, must_change_password)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      params.id, params.name, params.email.toLowerCase(), params.passwordHash, params.title, params.departmentId,
-      params.roleId, params.initials, params.avatarColor, params.weeklyCapacityPoints, params.availableHoursPerWeek,
-      JSON.stringify(params.skills), JSON.stringify(params.responsibilities), 95, 0,
-      params.active === false ? 0 : 1, 0, params.mustChangePassword ? 1 : 0
-    );
+    const roleIds = Array.from(new Set([params.roleId, ...(params.roleIds || [])].map((id) => String(id).trim()).filter(Boolean)));
+    const primaryRoleId = roleIds[0] || params.roleId;
+    const ts = nowTimestamp();
+    this.inTx(() => {
+      this.db.prepare(
+        `INSERT INTO users (id, name, email, password_hash, title, department_id, role_id, initials, avatar_color,
+          weekly_capacity_points, available_hours_per_week, skills_json, responsibilities_json,
+          historical_on_time_rate, historical_completed_count, active, is_demo_account, must_change_password)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        params.id, params.name, params.email.toLowerCase(), params.passwordHash, params.title, params.departmentId,
+        primaryRoleId, params.initials, params.avatarColor, params.weeklyCapacityPoints, params.availableHoursPerWeek,
+        JSON.stringify(params.skills), JSON.stringify(params.responsibilities), 95, 0,
+        params.active === false ? 0 : 1, 0, params.mustChangePassword ? 1 : 0
+      );
+      const insRole = this.db.prepare('INSERT OR IGNORE INTO user_roles (user_id, role_id, assigned_by, assigned_at) VALUES (?, ?, ?, ?)');
+      for (const rid of roleIds) insRole.run(params.id, rid, 'user_create', ts);
+    });
     this.checkpointWal();
     return this.getUsers().find((u) => u.id === params.id)!;
   }
 
   public updateUserOrg(
     userId: string,
-    patch: { name?: string; title?: string; departmentId?: string; roleId?: string; active?: boolean }
+    patch: { name?: string; title?: string; departmentId?: string; roleId?: string; roleIds?: string[]; active?: boolean },
+    assignedBy = 'system'
   ): User | null {
     const existing = this.getUsers().find((u) => u.id === userId);
     if (!existing) return null;
     const nextName = patch.name ?? existing.name;
-    this.db.prepare('UPDATE users SET name = ?, initials = ?, title = ?, department_id = ?, role_id = ?, active = ? WHERE id = ?').run(
-      nextName, nextName.trim().slice(0, 1) || existing.initials, patch.title ?? existing.title,
-      patch.departmentId ?? existing.departmentId, patch.roleId ?? existing.roleId,
-      (patch.active ?? existing.active) ? 1 : 0, userId
-    );
+    const nextRoleIds = patch.roleIds && patch.roleIds.length > 0
+      ? Array.from(new Set(patch.roleIds.map((id) => String(id).trim()).filter(Boolean)))
+      : patch.roleId
+        ? [patch.roleId]
+        : (existing.roleIds && existing.roleIds.length > 0 ? existing.roleIds : [existing.roleId]);
+    const primaryRoleId = nextRoleIds[0] || existing.roleId;
+    const ts = nowTimestamp();
+    this.inTx(() => {
+      this.db.prepare('UPDATE users SET name = ?, initials = ?, title = ?, department_id = ?, role_id = ?, active = ? WHERE id = ?').run(
+        nextName, nextName.trim().slice(0, 1) || existing.initials, patch.title ?? existing.title,
+        patch.departmentId ?? existing.departmentId, primaryRoleId,
+        (patch.active ?? existing.active) ? 1 : 0, userId
+      );
+      if (patch.roleIds !== undefined || patch.roleId !== undefined) {
+        this.db.prepare('DELETE FROM user_roles WHERE user_id = ?').run(userId);
+        const ins = this.db.prepare('INSERT OR IGNORE INTO user_roles (user_id, role_id, assigned_by, assigned_at) VALUES (?, ?, ?, ?)');
+        for (const rid of nextRoleIds) ins.run(userId, rid, assignedBy, ts);
+      }
+    });
     this.checkpointWal();
     return this.getUsers().find((u) => u.id === userId) || null;
   }
@@ -567,6 +672,7 @@ export class HAFlowDatabase {
   public deleteUser(userId: string): boolean {
     this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
     this.db.prepare('DELETE FROM project_members WHERE user_id = ?').run(userId);
+    this.db.prepare('DELETE FROM user_roles WHERE user_id = ?').run(userId);
     if (Number(this.db.prepare('DELETE FROM users WHERE id = ?').run(userId).changes || 0) > 0) {
       this.checkpointWal();
       return true;
@@ -866,7 +972,13 @@ export class HAFlowDatabase {
   }
 
   public getUsers(): User[] {
-    return (this.db.prepare('SELECT * FROM users ORDER BY id').all() as SqlRow[]).map(mapUserRow);
+    const rolesMap = this.getUserRolesMap();
+    return (this.db.prepare('SELECT * FROM users ORDER BY id').all() as SqlRow[]).map((r) => {
+      const user = mapUserRow(r);
+      const fromTable = rolesMap.get(user.id) || [];
+      const merged = Array.from(new Set([user.roleId, ...fromTable].filter(Boolean)));
+      return { ...user, roleIds: merged };
+    });
   }
 
   public getUserWithPasswordByIdOrEmail(identifier: string): (User & {
@@ -874,8 +986,12 @@ export class HAFlowDatabase {
   }) | null {
     const r = this.db.prepare('SELECT * FROM users WHERE id = ? OR lower(email) = lower(?) LIMIT 1').get(identifier, identifier) as SqlRow | undefined;
     if (!r) return null;
+    const user = mapUserRow(r);
+    const fromTable = this.getUserRolesMap().get(user.id) || [];
+    const merged = Array.from(new Set([user.roleId, ...fromTable].filter(Boolean)));
     return {
-      ...mapUserRow(r),
+      ...user,
+      roleIds: merged,
       passwordHash: String(r.password_hash ?? ''),
       isDemoAccount: Boolean(r.is_demo_account),
       mustChangePassword: Boolean(r.must_change_password),

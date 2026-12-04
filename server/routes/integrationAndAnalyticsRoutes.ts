@@ -70,17 +70,23 @@ export function sanitizePriority(raw: unknown): Priority {
 }
 
 export function resolveUserScope(req: express.Request) {
-  const { role, user } = req.auth!;
-  return { isEnterpriseScope: role.dataScope === 'enterprise' || role.code === 'EXECUTIVE', userDepartmentId: user.departmentId };
+  const { role, roles, user } = req.auth!;
+  const allRoles = roles && roles.length > 0 ? roles : [role];
+  const isEnterpriseScope = allRoles.some((r) => r.dataScope === 'enterprise' || (r.code === 'EXECUTIVE' && !r.dataScope));
+  return { isEnterpriseScope, userDepartmentId: user.departmentId };
 }
 
 export function validateDeptWriteScope(
   requestedDeptId: string | null,
-  scope: { isEnterpriseScope: boolean; userDepartmentId: string },
+  scope: { isEnterpriseScope: boolean; userDepartmentId: string; allowedDepartmentIds?: string[] | null },
   errorMessage: string
 ): { ok: true; departmentId: string | null } | { ok: false; error: string } {
   if (!requestedDeptId) return { ok: true, departmentId: scope.isEnterpriseScope ? null : scope.userDepartmentId };
-  if (!scope.isEnterpriseScope && requestedDeptId !== scope.userDepartmentId) return { ok: false, error: errorMessage };
+  if (scope.isEnterpriseScope) return { ok: true, departmentId: requestedDeptId };
+  if (scope.allowedDepartmentIds && scope.allowedDepartmentIds.includes(requestedDeptId)) {
+    return { ok: true, departmentId: requestedDeptId };
+  }
+  if (requestedDeptId !== scope.userDepartmentId) return { ok: false, error: errorMessage };
   return { ok: true, departmentId: requestedDeptId };
 }
 
@@ -698,11 +704,11 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
 
   router.get('/dashboards/department', security.requireAuth, security.requirePermission('analytics:department'), wrap((req, res) => {
     const requestedDeptId = typeof req.query.departmentId === 'string' && req.query.departmentId.trim() ? req.query.departmentId.trim() : undefined;
-    if (requestedDeptId && req.auth!.role.code !== 'EXECUTIVE' && requestedDeptId !== req.auth!.user.departmentId) {
+    if (requestedDeptId && !security.canAccessDepartmentScope(req.auth!, requestedDeptId)) {
       security.denyWithAudit(res, req.auth!, {
         entityType: 'Auth', entityId: requestedDeptId, action: '越权读取跨部门管理看板被拦截',
-        detail: `${req.auth!.user.name}（${req.auth!.role.name}，所属部门 ${req.auth!.user.departmentId}）尝试访问部门 ${requestedDeptId} 的管理看板，服务端返回 403。`,
-        message: '数据权限不足：部门负责人仅可查看所属授权部门的管理看板',
+        detail: `${req.auth!.user.name}（${req.auth!.roles.map((r) => r.name).join(' + ')}，所属部门 ${req.auth!.user.departmentId}）尝试访问部门 ${requestedDeptId} 的管理看板，服务端返回 403。`,
+        message: '数据权限不足：仅可查看授权部门范围内的管理看板',
       });
       return;
     }

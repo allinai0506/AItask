@@ -91,3 +91,7 @@ PR #1 审核发现的 2 处失实表述，逐条对照代码验证后修正：
 ## [2026-12-01] update | 落地二期「连接器零代码查询/动作模板、技能实时取数绑定与上线就绪度向导」
 
 新增迁移 `db/migrations/018_connector_action_templates.sql`（`connector_action_templates`、`custom_skill_action_bindings`）、`server/platform/connectorActionService.ts`、`/api/admin/platform/action-templates` CRUD 与联调探针路由及前端 `src/components/modules/ConnectorActionTemplatesPanel.tsx`：支持为任意外部连接器零代码声明只读 HTTP 查询与受控写入动作模板（仅引用服务端环境变量名、绝不明文存密钥；所有出站 URL 强制走 `evaluateOutboundUrlPolicy` 防 SSRF 与内网白名单校验；缺少环境变量严格 Fail-Closed `external_env_required`；`write_action` 永久强制人工审批并在自主只读执行时自动拦截）；自定义技能新增 `connector_action_query` 模式并支持绑定多个连接器模板直连取数供 `GoalAgentEngine` 使用；管理后台总览页升级为基于实时库表计算的 5 步上线就绪度检查清单，并通过 `tests/platform_admin_foundation.test.ts` 全量验证。
+
+## [2026-12-04] update | 落地大型企业级 RBAC 权限体系一期（6 档数据域、多级部门树、一人多角色与三员分立）
+
+新增迁移 `db/migrations/022_enterprise_rbac_phase1.sql`（`departments.parent_department_id`、`role_policies.custom_department_ids_json` 与 6 档 `data_scope`、`user_roles` 多对多表），同步升级 `server/security/auditAndRbac.ts`、`server/db/database.ts`、`server/app.ts`、`server/analytics/analyticsService.ts`、各业务路由与前端 `OrganizationView.tsx` / `OrgRolesMatrixPanel.tsx`：修复内置角色修改不生效、`project`/`self` 同部门泄露及自定义全企业角色被硬编码拦截 3 处鉴权缺口；落地 `enterprise`/`dept_and_sub`/`department`/`custom_departments`/`project`/`self` 6 档数据域、多级组织树递归隔离与环校验、一人多角色并集授权（`PATCH /api/users/:id/roles`）、三员分立（`role:manage` 与 `org:manage`/`audit:read` 解耦）及知识库/智能文档/数据导出 37 项细粒度动作权限，通过 `tests/enterprise_rbac_phase1.test.ts` 与既有 7 套安全/业务测试全量验证。
