@@ -103,6 +103,8 @@ export function IntegrationsView({
   }, [propTemplates, loadLocalTemplates]);
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [txStatusFilter, setTxStatusFilter] = useState<string>('all');
+  const [txSystemFilter, setTxSystemFilter] = useState<string>('all');
   const [catalog, setCatalog] = useState<ConnectorOption[]>([]);
   const [liveTx, setLiveTx] = useState<TransactionRecord[]>(transactions);
   const [consistency, setConsistency] = useState<ConsistencyCheckReport | null>(null);
@@ -467,38 +469,140 @@ export function IntegrationsView({
         </div>
       )}
 
-      {tab === 'transactions' && (
-        <Card className="p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-sm font-semibold text-[#0D306F]">跨系统幂等事务账本（{liveTx.length}）</div>
-            <div className="flex gap-2">
-              <button type="button" onClick={() => void runConsistencyCheck()} className={btnSecondary}>一致性巡检</button>
-              <button type="button" onClick={() => void refreshTx()} className={btnSecondary}><RefreshCw className="w-3.5 h-3.5" />刷新</button>
-            </div>
-          </div>
-          {consistency && (
-            <div className="p-3 rounded-lg bg-[#F4F7FB] border border-[#DCE5F2] text-xs text-[#465B78] tabular-nums">
-              巡检完成：共 {consistency.totalTransactions} 条事务，需补偿/异常 {consistency.issues.length} 条
-            </div>
-          )}
-          <div className="divide-y divide-[#EEF4FB] text-[13px]">
-            {liveTx.slice(0, 20).map((tx) => (
-              <div key={tx.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="font-medium text-[#0F2544]">{tx.operation} · {tx.status}</div>
-                  <div className="text-xs text-[#697D9B] tabular-nums">{tx.sourceSystem} → {tx.targetSystem} · {tx.updatedAt}</div>
+      {tab === 'transactions' && (() => {
+        const formatOperationLabel = (op: string): string => {
+          if (op.endsWith('.reminder_message')) return '催办/升级消息外发';
+          if (op.endsWith('.status_writeback')) return '任务状态外部回写';
+          if (op.includes('webhook')) return 'Webhook 事件入站';
+          if (op.includes('workflow')) return '低代码工作流跨系统执行';
+          if (op.includes('action_template')) return '动作模板接口调用';
+          return op;
+        };
+        const statusTone = (status: string): string => {
+          if (status === '已完成') return 'text-[#0D9478] font-semibold';
+          if (status === '失败') return 'text-red-700 font-semibold';
+          if (status === '待外部配置') return 'text-amber-700 font-medium';
+          if (status === '已补偿') return 'text-[#21569E] font-medium';
+          return 'text-[#465B78] font-medium';
+        };
+        const targetSystems = Array.from(new Set(liveTx.map((t) => t.targetSystem).filter(Boolean)));
+        const filteredTx = liveTx.filter((tx) => {
+          if (txStatusFilter !== 'all' && tx.status !== txStatusFilter) return false;
+          if (txSystemFilter !== 'all' && tx.targetSystem !== txSystemFilter) return false;
+          return true;
+        });
+
+        return (
+          <Card className="p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-sm font-semibold text-[#0D306F]">
+                  跨系统幂等事务账本（{filteredTx.length}{filteredTx.length !== liveTx.length ? ` / ${liveTx.length}` : ''}）
                 </div>
-                {tx.status === '失败' && (
-                  <button type="button" onClick={() => void reconcileTx(tx.id)} className={btnSecondary}>
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    触发补偿
-                  </button>
-                )}
+                <div className="text-xs text-[#697D9B] mt-0.5">
+                  仅记录真实触发的跨系统外发、状态回写、Webhook 入站与失败补偿对账明细。
+                </div>
               </div>
-            ))}
-          </div>
-        </Card>
-      )}
+              <div className="flex flex-wrap items-center gap-2">
+                {liveTx.length > 0 && (
+                  <>
+                    <select
+                      aria-label="按事务状态筛选"
+                      value={txStatusFilter}
+                      onChange={(e) => setTxStatusFilter(e.target.value)}
+                      className={selectCls}
+                    >
+                      <option value="all">全部状态</option>
+                      <option value="已完成">已完成</option>
+                      <option value="待外部配置">待外部配置</option>
+                      <option value="失败">失败</option>
+                      <option value="已补偿">已补偿</option>
+                      <option value="进行中">进行中</option>
+                    </select>
+                    <select
+                      aria-label="按目标系统筛选"
+                      value={txSystemFilter}
+                      onChange={(e) => setTxSystemFilter(e.target.value)}
+                      className={selectCls}
+                    >
+                      <option value="all">全部目标系统</option>
+                      {targetSystems.map((sys) => (
+                        <option key={sys} value={sys}>{sys}</option>
+                      ))}
+                    </select>
+                  </>
+                )}
+                <button type="button" onClick={() => void runConsistencyCheck()} className={btnSecondary}>一致性巡检</button>
+                <button type="button" onClick={() => void refreshTx()} className={btnSecondary}><RefreshCw className="w-3.5 h-3.5" />刷新</button>
+              </div>
+            </div>
+
+            {consistency && (
+              <div className="p-3 rounded-lg bg-[#F4F7FB] border border-[#DCE5F2] text-xs text-[#465B78] tabular-nums">
+                巡检完成：共 {consistency.totalTransactions} 条事务，需补偿/异常 {consistency.issues.length} 条
+              </div>
+            )}
+
+            {filteredTx.length === 0 ? (
+              <EmptyBox
+                title={liveTx.length === 0 ? '暂无跨系统事务记录' : '当前筛选条件下无事务记录'}
+                desc={
+                  liveTx.length === 0
+                    ? '未配置凭据的外部系统不会再在后台产生无效事务；当你配置好企业系统凭据并真实触发状态回写、催办推送、Webhook 入站或工作流写入后，记录会显示在这里。'
+                    : '请切换状态或目标系统筛选条件查看其他记录。'
+                }
+              />
+            ) : (
+              <div className="divide-y divide-[#DCE5F2] text-[13px]">
+                {filteredTx.slice(0, 30).map((tx) => (
+                  <div key={tx.id} className="py-3 flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span className="font-semibold text-[#0F2544]">{formatOperationLabel(tx.operation)}</span>
+                        <span aria-hidden="true" className="text-[#B8D0EC]">·</span>
+                        <span className={statusTone(tx.status)}>{tx.status}</span>
+                        <span aria-hidden="true" className="text-[#B8D0EC]">·</span>
+                        <span className="text-xs font-mono text-[#697D9B]">{tx.operation}</span>
+                      </div>
+                      <div className="text-xs text-[#465B78] tabular-nums">
+                        <span>{tx.sourceSystem} → {tx.targetSystem}</span>
+                        <span aria-hidden="true" className="mx-1.5 text-[#B8D0EC]">·</span>
+                        <span className="font-mono">对象 {tx.entityType}:{tx.entityId}</span>
+                        <span aria-hidden="true" className="mx-1.5 text-[#B8D0EC]">·</span>
+                        <span className="font-mono">{tx.id}</span>
+                        <span aria-hidden="true" className="mx-1.5 text-[#B8D0EC]">·</span>
+                        <span>{tx.updatedAt}</span>
+                        {tx.retryCount > 0 && (
+                          <>
+                            <span aria-hidden="true" className="mx-1.5 text-[#B8D0EC]">·</span>
+                            <span>重试 {tx.retryCount}/{tx.maxRetries}</span>
+                          </>
+                        )}
+                      </div>
+                      {tx.externalReceiptId && (
+                        <div className="text-xs text-[#0D9478] font-mono">
+                          外部回执：{tx.externalReceiptId}
+                        </div>
+                      )}
+                      {tx.errorDetail && (
+                        <div className="text-xs text-[#697D9B] leading-relaxed">
+                          说明：{tx.errorDetail}
+                        </div>
+                      )}
+                    </div>
+                    {tx.status === '失败' && (
+                      <button type="button" onClick={() => void reconcileTx(tx.id)} className={btnSecondary}>
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        触发补偿
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+        );
+      })()}
     </div>
   );
 }

@@ -101,32 +101,38 @@ export class AutomatedRiskMonitor {
       }
     }
 
+    let skippedUnconfiguredChannel = false;
     if (params?.autoRemind) {
-      const cooldownMinutes = params.cooldownMinutes ?? DEFAULT_COOLDOWN_MINUTES;
-      const activeRisks = this.db.getRiskAlerts().filter((r) => r.status !== '已缓解' && (!allowedDepts || scopedWorkItemIds.has(r.workItemId)));
-      const actorId = params.actorId || 'agt-followup', actorName = params.actorName || 'FlowPilot · 自动跟进闭环';
+      const targetConnector = this.resolveNotificationConnector(params.connectorId);
+      if (!targetConnector) {
+        skippedUnconfiguredChannel = true;
+      } else {
+        const cooldownMinutes = params.cooldownMinutes ?? DEFAULT_COOLDOWN_MINUTES;
+        const activeRisks = this.db.getRiskAlerts().filter((r) => r.status !== '已缓解' && (!allowedDepts || scopedWorkItemIds.has(r.workItemId)));
+        const actorId = params.actorId || 'agt-followup', actorName = params.actorName || 'FlowPilot · 自动跟进闭环';
 
-      for (const risk of activeRisks) {
-        const wi = workItems.find((w) => w.id === risk.workItemId);
-        const owner = this.resolveOwnerRecipient(wi, allUsers);
-        const escalationTarget = this.resolveEscalationRecipient(wi, owner, allUsers);
-        let updatedRisk = risk, deliveredAny = false;
+        for (const risk of activeRisks) {
+          const wi = workItems.find((w) => w.id === risk.workItemId);
+          const owner = this.resolveOwnerRecipient(wi, allUsers);
+          const escalationTarget = this.resolveEscalationRecipient(wi, owner, allUsers);
+          let updatedRisk = risk, deliveredAny = false;
 
-        const runNotify = async (actionType: '催办' | '升级通知', recipient: User, note: string) => {
-          const res = await this.dispatchRiskNotification({ risk: updatedRisk, workItem: wi, actionType, recipient, note, connectorId: params.connectorId, cooldownMinutes, actorId, actorName });
-          if (res.skippedDuplicate) skippedDuplicateCount += 1;
-          else if (res.record) {
-            notificationsDispatched.push(res.record);
-            if (res.record.deliveryStatus === '发送成功') deliveredAny = true;
-            updatedRisk = this.appendActionToRisk(updatedRisk, res.actionEntry, deliveredAny);
-            autoActionsExecuted.push(`${updatedRisk.id} (${updatedRisk.riskType}) -> ${actionType} ${recipient.name} [${res.record.deliveryStatus}]`);
+          const runNotify = async (actionType: '催办' | '升级通知', recipient: User, note: string) => {
+            const res = await this.dispatchRiskNotification({ risk: updatedRisk, workItem: wi, actionType, recipient, note, connectorId: params.connectorId || targetConnector.id, cooldownMinutes, actorId, actorName });
+            if (res.skippedDuplicate) skippedDuplicateCount += 1;
+            else if (res.record) {
+              notificationsDispatched.push(res.record);
+              if (res.record.deliveryStatus === '发送成功') deliveredAny = true;
+              updatedRisk = this.appendActionToRisk(updatedRisk, res.actionEntry, deliveredAny);
+              autoActionsExecuted.push(`${updatedRisk.id} (${updatedRisk.riskType}) -> ${actionType} ${recipient.name} [${res.record.deliveryStatus}]`);
+            }
+          };
+
+          if (owner) await runNotify('催办', owner, `自动巡检识别「${updatedRisk.riskType}」：${updatedRisk.reason}`);
+          const shouldEscalate = updatedRisk.severity === '高' || (updatedRisk.riskType === '已经延期' && updatedRisk.actionsTaken.some((a) => a.actionType === '催办'));
+          if (shouldEscalate && escalationTarget) {
+            await runNotify('升级通知', escalationTarget, `高优/持续逾期风险自动升级：任务 ${updatedRisk.workItemId}（${updatedRisk.title}）需主管介入协调。`);
           }
-        };
-
-        if (owner) await runNotify('催办', owner, `自动巡检识别「${updatedRisk.riskType}」：${updatedRisk.reason}`);
-        const shouldEscalate = updatedRisk.severity === '高' || (updatedRisk.riskType === '已经延期' && updatedRisk.actionsTaken.some((a) => a.actionType === '催办'));
-        if (shouldEscalate && escalationTarget) {
-          await runNotify('升级通知', escalationTarget, `高优/持续逾期风险自动升级：任务 ${updatedRisk.workItemId}（${updatedRisk.title}）需主管介入协调。`);
         }
       }
     }
@@ -141,7 +147,9 @@ export class AutomatedRiskMonitor {
       actorName: params?.actorName || 'Beacon · 自动风险扫描引擎', category: '催办升级', entityType: 'Risk',
       entityId: `SCAN-${Date.now().toString().slice(-5)}`, action: '自动化风险巡检与跟进闭环',
       result: failedCount > 0 && deliveredCount === 0 ? '失败' : '成功',
-      detail: `扫描 ${workItems.length} 项任务，新识别 ${newlyDetected.length} 条风险，通知调度：成功 ${deliveredCount} / 待配置连接器 ${pendingConfigCount} / 失败 ${failedCount} / 防重跳过 ${skippedDuplicateCount}，活跃风险 ${totalActive} 条。`,
+      detail: skippedUnconfiguredChannel
+        ? `扫描 ${workItems.length} 项任务，新识别 ${newlyDetected.length} 条风险；当前未配置任何已就绪的消息通道（钉钉/飞书/企业微信），已跳过自动外部催办（未写入无效跨系统事务），活跃风险 ${totalActive} 条。`
+        : `扫描 ${workItems.length} 项任务，新识别 ${newlyDetected.length} 条风险，通知调度：成功 ${deliveredCount} / 待配置连接器 ${pendingConfigCount} / 失败 ${failedCount} / 防重跳过 ${skippedDuplicateCount}，活跃风险 ${totalActive} 条。`,
     });
     return { scannedWorkItems: workItems.length, newlyDetectedCount: newlyDetected.length, totalActiveRisks: totalActive, detectedRisks: newlyDetected, autoActionsExecuted, notificationsDispatched, skippedDuplicateCount };
   }
@@ -360,8 +368,10 @@ export class AutomatedRiskMonitor {
   private resolveNotificationConnector(preferredConnectorId?: string): Source | undefined {
     const sources = this.db.getSources();
     if (preferredConnectorId) return sources.find((s) => s.id === preferredConnectorId || s.code === preferredConnectorId);
+    // Only auto-pick a messaging connector whose credentials are actually configured & ready;
+    // never silently fall back to an unconfigured vendor (e.g. DingTalk).
     const ready = this.connectorManager.getDiagnostics().find((d) => MESSAGING_CONNECTOR_IDS.includes(d.id) && d.credentialCheck.ready);
-    return ready ? sources.find((s) => s.id === ready.id) : sources.find((s) => MESSAGING_CONNECTOR_IDS.includes(s.id));
+    return ready ? sources.find((s) => s.id === ready.id) : undefined;
   }
 
   private resolveOwnerRecipient(wi: WorkItem | undefined, users: User[]): User | undefined {
