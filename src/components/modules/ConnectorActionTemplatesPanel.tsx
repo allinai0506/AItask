@@ -60,8 +60,6 @@ interface ConnectorActionTemplatesPanelProps {
   onRefresh: () => Promise<void>;
   onSuccess: (message: string) => void;
   onError: (err: unknown) => void;
-  onNavigateChannels?: () => void;
-  onNavigateSkills?: () => void;
 }
 
 interface ActionForm {
@@ -113,8 +111,6 @@ export function ConnectorActionTemplatesPanel({
   onRefresh,
   onSuccess,
   onError,
-  onNavigateChannels,
-  onNavigateSkills,
 }: ConnectorActionTemplatesPanelProps) {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [presets, setPresets] = useState<PresetActionTemplateItem[]>([]);
@@ -322,16 +318,6 @@ export function ConnectorActionTemplatesPanel({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {onNavigateChannels && (
-              <button type="button" onClick={onNavigateChannels} className={btnSecondary}>
-                查看连接器
-              </button>
-            )}
-            {onNavigateSkills && (
-              <button type="button" onClick={onNavigateSkills} className={btnSecondary}>
-                去技能工厂绑定
-              </button>
-            )}
             <button
               type="button"
               onClick={() => setShowPresetLibrary((v) => !v)}

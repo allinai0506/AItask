@@ -414,8 +414,6 @@ export function SystemAdminConsoleView() {
           onRefresh={loadAll}
           onSuccess={(text) => setNotice({ type: 'success', text })}
           onError={(err) => setNotice({ type: 'error', text: err instanceof Error ? err.message : '操作失败' })}
-          onNavigateChannels={() => setSection('channels')}
-          onNavigateSkills={() => setSection('skills')}
         />
       )}
       {section === 'channels' && <Suspense fallback={<div className="p-6 text-sm text-[#465B78]">加载中...</div>}><LazyIntegrationsView /></Suspense>}
