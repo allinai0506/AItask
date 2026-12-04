@@ -8,7 +8,7 @@ import { KnowledgeHubService, VALID_RULE_SCENARIOS } from '../knowledge/knowledg
 import { EnterpriseLLMClient } from '../llm/llmClient';
 import { ConnectorActionService } from '../platform/connectorActionService';
 import { PlatformAdminService } from '../platform/platformAdminService';
-import { PermissionAction } from '../security/auditAndRbac';
+import { PermissionAction, SecurityService } from '../security/auditAndRbac';
 import { SandboxedToolExecutor } from './toolExecutor';
 
 export interface EnterpriseSkillScope {
@@ -38,26 +38,34 @@ export class EnterpriseSkillRegistry {
     private readonly connectorManager?: ConnectorManager,
     private readonly platformAdmin?: PlatformAdminService,
     private readonly llm?: EnterpriseLLMClient,
-    private readonly connectorActions?: ConnectorActionService
+    private readonly connectorActions?: ConnectorActionService,
+    private readonly security?: SecurityService
   ) {}
 
-  private isSkillAllowedByPolicy(skill: EnterpriseSkillInfo, roleCode?: string): { allowed: boolean; reason?: string } {
+  public evaluateSkillPolicy(skill: EnterpriseSkillInfo, roleCode?: string): { allowed: boolean; reason?: string; ruleCode?: 'global_kill_switch' | 'skill_disabled' | 'skill_role_scope' | 'governance_role_allowlist' } {
     if (!this.platformAdmin) return { allowed: true };
     const policy = this.platformAdmin.getGovernancePolicy();
-    if (policy.disabledSkillNames.includes(skill.name) || skill.enabled === false) {
-      return { allowed: false, reason: `技能「${skill.displayName}」已被系统治理策略停用` };
+    if (policy.disabledSkillNames.includes(skill.name)) {
+      return { allowed: false, ruleCode: 'global_kill_switch', reason: `技能「${skill.displayName}」已被 AI 治理全局急停开关熔断停用` };
+    }
+    if (skill.enabled === false) {
+      return { allowed: false, ruleCode: 'skill_disabled', reason: `自定义技能「${skill.displayName}」当前处于停用状态` };
     }
     const cleanRole = (roleCode || '').trim().toUpperCase();
     if (cleanRole && cleanRole !== 'EXECUTIVE') {
       if (skill.allowedRoleCodes?.length && !skill.allowedRoleCodes.includes(cleanRole)) {
-        return { allowed: false, reason: `当前角色（${cleanRole}）未被授权调用技能「${skill.displayName}」` };
+        return { allowed: false, ruleCode: 'skill_role_scope', reason: `技能本身仅向角色（${skill.allowedRoleCodes.join('、')}）开放，当前角色（${cleanRole}）无权调用「${skill.displayName}」` };
       }
       const roleAllowlist = policy.roleSkillAllowlist[cleanRole];
       if (roleAllowlist?.length && !roleAllowlist.includes(skill.name)) {
-        return { allowed: false, reason: `智能体治理策略未向角色（${cleanRole}）开放技能「${skill.displayName}」` };
+        return { allowed: false, ruleCode: 'governance_role_allowlist', reason: `AI 治理角色白名单未向角色（${cleanRole}）开放技能「${skill.displayName}」` };
       }
     }
     return { allowed: true };
+  }
+
+  private isSkillAllowedByPolicy(skill: EnterpriseSkillInfo, roleCode?: string): { allowed: boolean; reason?: string } {
+    return this.evaluateSkillPolicy(skill, roleCode);
   }
 
   public listSkills(options?: { roleCode?: string; departmentId?: string; isEnterpriseScope?: boolean; includeDisabled?: boolean }): EnterpriseSkillInfo[] {
@@ -117,18 +125,57 @@ export class EnterpriseSkillRegistry {
   public async executeSkill(skillName: string, input: Record<string, unknown>, scope: EnterpriseSkillScope, options?: { bypassDisabledCheck?: boolean }): Promise<EnterpriseSkillResult> {
     const deptScope = { isEnterpriseScope: scope.isEnterpriseScope, userDepartmentId: scope.userDepartmentId };
     const meta = this.getSkillMeta(skillName, { includeDisabled: true });
-    if (!meta) return failResult(`拒绝执行未在白名单注册的技能：${skillName}`, { error: 'SKILL_NOT_WHITELISTED', skillName });
+    if (!meta) {
+      this.security?.recordAudit({
+        actorType: 'agent',
+        actorId: scope.actorId || 'agent',
+        actorName: scope.actorName || '智能体',
+        category: 'Agent执行',
+        entityType: 'System',
+        entityId: skillName,
+        action: 'AI治理策略拦截技能调用',
+        result: '拒绝',
+        detail: `拒绝执行未在白名单注册的技能：${skillName}（角色：${scope.roleCode || '未知'}）`,
+      });
+      return failResult(`拒绝执行未在白名单注册的技能：${skillName}`, { error: 'SKILL_NOT_WHITELISTED', skillName });
+    }
 
     if (!options?.bypassDisabledCheck) {
-      const policyCheck = this.isSkillAllowedByPolicy(meta, scope.roleCode);
-      if (!policyCheck.allowed) return failResult(policyCheck.reason || `技能「${meta.displayName}」当前已被停用或未向该角色开放`, { error: 'SKILL_DISABLED_OR_FORBIDDEN', skillName });
+      const policyCheck = this.evaluateSkillPolicy(meta, scope.roleCode);
+      if (!policyCheck.allowed) {
+        const reason = policyCheck.reason || `技能「${meta.displayName}」当前已被停用或未向该角色开放`;
+        this.security?.recordAudit({
+          actorType: 'agent',
+          actorId: scope.actorId || 'agent',
+          actorName: scope.actorName || '智能体',
+          category: 'Agent执行',
+          entityType: 'System',
+          entityId: skillName,
+          action: 'AI治理策略拦截技能调用',
+          result: '拒绝',
+          detail: `${reason}（触发规则：${policyCheck.ruleCode || 'policy'}，角色：${scope.roleCode || '未知'}）`,
+        });
+        return failResult(reason, { error: 'SKILL_DISABLED_OR_FORBIDDEN', ruleCode: policyCheck.ruleCode, skillName });
+      }
     }
 
     if (skillName.startsWith('custom.') && this.platformAdmin) {
       const customSkill = this.platformAdmin.getCustomSkillByName(skillName);
       if (!customSkill) return failResult(`未找到自定义企业技能：${skillName}`, { error: 'CUSTOM_SKILL_NOT_FOUND', skillName });
       if (!scope.isEnterpriseScope && customSkill.departmentId && customSkill.departmentId !== scope.userDepartmentId) {
-        return failResult(`数据隔离拦截：当前账号无权执行归属其他部门的自定义技能「${customSkill.displayName}」`, { error: 'SKILL_DEPARTMENT_FORBIDDEN', skillName });
+        const reason = `数据隔离拦截：当前账号无权执行归属其他部门的自定义技能「${customSkill.displayName}」`;
+        this.security?.recordAudit({
+          actorType: 'agent',
+          actorId: scope.actorId || 'agent',
+          actorName: scope.actorName || '智能体',
+          category: 'Agent执行',
+          entityType: 'System',
+          entityId: skillName,
+          action: 'AI治理策略拦截技能调用',
+          result: '拒绝',
+          detail: reason,
+        });
+        return failResult(reason, { error: 'SKILL_DEPARTMENT_FORBIDDEN', skillName });
       }
       return this.executeCustomSkill(customSkill, input, scope);
     }

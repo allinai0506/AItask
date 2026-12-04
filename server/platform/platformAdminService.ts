@@ -1,7 +1,10 @@
 import crypto from 'node:crypto';
 import {
-  AgentGovernancePolicy, CustomSkillExecutionMode, CustomSkillInputField, EnterpriseCustomSkill,
-  KnowledgeBucket, KnowledgeProfileKind, KnowledgeRuleScenario, PlatformAdminOverview,
+  AgentGovernancePolicy, AuditEvent, CustomSkillExecutionMode, CustomSkillInputField, EnterpriseCustomSkill,
+  EnterpriseSkillInfo, GoalAgentFocusArea, GoalAgentProposedAction, GovernanceDashboardResponse,
+  GovernanceGuardrailItem, GovernancePendingMissionAction, GovernanceSimulationRequest,
+  GovernanceSimulationResult, KnowledgeBucket, KnowledgeProfileKind, KnowledgeRuleScenario,
+  PlatformAdminOverview,
 } from '../../src/types/domain';
 import { HAFlowDatabase } from '../db/database';
 import { nowTimestamp } from '../db/seedBootstrap';
@@ -259,6 +262,317 @@ export class PlatformAdminService {
       governance: { maxAutonomousRounds: policy.maxAutonomousRounds, maxSkillsPerMission: policy.maxSkillsPerMission, approvalAmountThresholdWan: policy.approvalAmountThresholdWan, requireHumanApprovalForHighRisk: policy.requireHumanApprovalForHighRisk, requireHumanApprovalForExternalWrite: policy.requireHumanApprovalForExternalWrite, enforceStrictEvidenceGrounding: policy.enforceStrictEvidenceGrounding, enforceSevenElementsGate: true, missionCount: missionRows.length, pendingApprovalActionCount },
       runtimeHealth: { llmConfigured: llmStatus.configured, llmProvider: llmStatus.provider, llmModel: llmStatus.model, dbOk: dbDiag.ok, latestMigration: dbDiag.latestMigration, auditCount: Number(auditCountRow?.cnt || 0) },
       onboardingChecklist,
+    };
+  }
+
+  public getGovernanceDashboard(allSkills: EnterpriseSkillInfo[]): GovernanceDashboardResponse {
+    const policy = this.getGovernancePolicy();
+    const roles = this.db.getRoles().map((r) => ({
+      id: r.id,
+      code: r.code,
+      name: r.name,
+      dataScope: r.dataScope || 'self_department',
+      isSystem: Boolean(r.isSystem),
+    }));
+    const actionTemplates = this.connectorActions ? this.connectorActions.listActionTemplates() : [];
+    const writeActionTemplateCount = actionTemplates.filter((t) => t.actionKind === 'write_action').length;
+
+    const missionRows = this.db.db
+      .prepare('SELECT id, goal_text, focus_area, proposed_actions_json, created_by, created_at FROM agent_goal_missions ORDER BY created_at DESC, id DESC LIMIT 100')
+      .all() as Array<{
+        id: string; goal_text: string; focus_area: string;
+        proposed_actions_json: string; created_by: string; created_at: string;
+      }>;
+
+    const pendingActions: GovernancePendingMissionAction[] = [];
+    for (const row of missionRows) {
+      const actions = safeJsonParse<GoalAgentProposedAction[]>(row.proposed_actions_json, []);
+      for (const act of actions) {
+        if (act.status !== '待批准') continue;
+        pendingActions.push({
+          missionId: String(row.id),
+          actionId: String(act.id),
+          focusArea: (row.focus_area || '综合经营专项') as GoalAgentFocusArea,
+          goalText: String(row.goal_text || ''),
+          actionType: act.actionType === 'send_external_reminder' ? 'send_external_reminder' : 'create_workitem_todo',
+          title: String(act.title || ''),
+          detail: String(act.detail || ''),
+          riskLevel: act.riskLevel === 'standard' ? 'standard' : 'high',
+          createdBy: String(row.created_by || 'system'),
+          createdAt: String(row.created_at || ''),
+        });
+      }
+    }
+
+    const allAudits = this.db.getAuditLogs();
+    const isGovernanceAudit = (a: AuditEvent): boolean =>
+      a.result === '拒绝' ||
+      a.action.includes('治理') ||
+      a.action.includes('拦截') ||
+      a.action.includes('自定义企业业务技能') ||
+      a.action.includes('技能工厂');
+    const governanceAudits = allAudits.filter(isGovernanceAudit);
+    const interceptedAuditCount = allAudits.filter(
+      (a) => a.result === '拒绝' || a.action.includes('拦截')
+    ).length;
+    const policyUpdateCount = allAudits.filter((a) => a.action.includes('更新智能体治理')).length;
+
+    const restrictedRolesCount = Object.values(policy.roleSkillAllowlist).filter(
+      (list) => Array.isArray(list) && list.length > 0
+    ).length;
+    const globallyDisabledSet = new Set(policy.disabledSkillNames);
+    const activeSkills = allSkills.filter((s) => s.enabled !== false && !globallyDisabledSet.has(s.name)).length;
+
+    const guardrails: GovernanceGuardrailItem[] = [
+      {
+        id: 'autonomous_budget',
+        title: '自主规划轮次与技能调用预算',
+        enforcementMode: 'hard_code',
+        active: true,
+        scopeEngines: ['目标自主智能体'],
+        currentValue: `最多 ${policy.maxAutonomousRounds} 轮 / ${policy.maxSkillsPerMission} 次技能`,
+        description: '代码级硬截断循环上限，防止大模型在异常数据下陷入死循环或过度消耗算力。',
+      },
+      {
+        id: 'skill_kill_switch',
+        title: '技能全局急停（Kill-Switch）与角色白名单',
+        enforcementMode: 'hard_code',
+        active: true,
+        scopeEngines: ['企业技能沙箱', '目标自主智能体', 'DAG 工具执行器'],
+        currentValue: `已熔断 ${policy.disabledSkillNames.length} 项 · 角色收口 ${restrictedRolesCount} 个`,
+        description: '运行前逐次校验技能白名单、熔断名单与角色授权矩阵，越权或已熔断技能直接阻断并写入不可篡改审计日志。',
+      },
+      {
+        id: 'amount_threshold',
+        title: '企业大额资金人审红线',
+        enforcementMode: 'hard_and_prompt',
+        active: true,
+        scopeEngines: ['个人审批代理', '目标自主智能体'],
+        currentValue: `≥ ${policy.approvalAmountThresholdWan} 万元强制人工亲审`,
+        description: '审批代理在预审时自动提取金额，达到企业阈值强制升级为「必须亲审」（个人规则不可绕过），并同步约束智能体提案。',
+      },
+      {
+        id: 'external_write_guard',
+        title: '外部系统写操作强制人工放行',
+        enforcementMode: 'hard_code',
+        active: policy.requireHumanApprovalForExternalWrite,
+        scopeEngines: ['连接器动作模板', '个人审批代理', '目标自主智能体'],
+        currentValue: policy.requireHumanApprovalForExternalWrite
+          ? `已开启（保护 ${writeActionTemplateCount} 个外部写模板）`
+          : '已关闭（仅依赖各模板自身审批配置）',
+        description: '阻断 AI 在自主查询阶段擅自调用 ERP/OA/企微写接口，必须人工确认后方可下发。',
+      },
+      {
+        id: 'high_risk_human_gate',
+        title: '高风险动作（P0 / 立项 / 整改）强制人工审批',
+        enforcementMode: 'hard_and_prompt',
+        active: policy.requireHumanApprovalForHighRisk,
+        scopeEngines: ['个人审批代理', '目标自主智能体'],
+        currentValue: policy.requireHumanApprovalForHighRisk ? '已开启' : '已关闭',
+        description: '涉及 P0 紧急项、AI 发现立项或高风险整改动作一律禁止自动通过，必须进入人工审批队列。',
+      },
+      {
+        id: 'seven_elements_and_evidence',
+        title: '七要素全入口门禁与严格证据溯源',
+        enforcementMode: 'locked_system',
+        active: true,
+        scopeEngines: ['统一收件箱', '任务中心', '发现立项', '目标自主智能体'],
+        currentValue: policy.enforceStrictEvidenceGrounding ? '七要素锁定开启 · 严格溯源开启' : '七要素锁定开启 · 标准溯源',
+        description: '系统底座强制锁定：任何 AI 建单缺少七要素仅允许暂存「待确认」，严禁静默编造责任人、日期或金额。',
+      },
+    ];
+
+    return {
+      checkedAt: nowTimestamp(),
+      policy,
+      stats: {
+        totalSkills: allSkills.length,
+        activeSkills,
+        globallyDisabledSkills: policy.disabledSkillNames.length,
+        restrictedRolesCount,
+        pendingMissionActionCount: pendingActions.length,
+        writeActionTemplateCount,
+        interceptedAuditCount,
+        policyUpdateCount,
+      },
+      guardrails,
+      skills: allSkills,
+      roles,
+      pendingActions: pendingActions.slice(0, 20),
+      recentAudits: governanceAudits.slice(0, 30),
+    };
+  }
+
+  public simulateGovernanceDecision(
+    req: GovernanceSimulationRequest,
+    allSkills: EnterpriseSkillInfo[],
+    evaluateSkillPolicy: (skill: EnterpriseSkillInfo, roleCode?: string) => { allowed: boolean; reason?: string; ruleCode?: string }
+  ): GovernanceSimulationResult {
+    const policy = this.getGovernancePolicy();
+    const cleanRoleCode = String(req.roleCode || 'MEMBER').trim().toUpperCase();
+    const roleRecord = this.db.getRoles().find((r) => r.code.toUpperCase() === cleanRoleCode);
+    const roleName = roleRecord?.name || cleanRoleCode;
+    const skillName = req.skillName ? String(req.skillName).trim() : undefined;
+    const skillMeta = skillName ? allSkills.find((s) => s.name === skillName) : undefined;
+    const amountWan =
+      req.amountWan !== undefined && req.amountWan !== null && Number.isFinite(Number(req.amountWan))
+        ? Math.max(0, Number(req.amountWan))
+        : null;
+    const actionType = req.actionType || 'read_only';
+
+    const triggeredRules: GovernanceSimulationResult['triggeredRules'] = [];
+    let blocked = false;
+    let escalated = false;
+
+    if (skillName) {
+      if (!skillMeta) {
+        blocked = true;
+        triggeredRules.push({
+          ruleId: 'skill_whitelist',
+          title: '受控技能白名单校验',
+          effect: 'block',
+          enforcementMode: 'hard_code',
+          detail: `技能标识「${skillName}」不在企业白名单中，运行期将直接拒绝执行并记录审计。`,
+        });
+      } else {
+        const check = evaluateSkillPolicy(skillMeta, cleanRoleCode);
+        if (!check.allowed) {
+          blocked = true;
+          triggeredRules.push({
+            ruleId: check.ruleCode || 'skill_policy',
+            title: check.ruleCode === 'global_kill_switch' ? '全局技能急停熔断' : '角色-技能权限白名单',
+            effect: 'block',
+            enforcementMode: 'hard_code',
+            detail: check.reason || `技能「${skillMeta.displayName}」被治理策略拦截。`,
+          });
+        } else {
+          triggeredRules.push({
+            ruleId: 'skill_policy_pass',
+            title: '技能急停与角色白名单校验',
+            effect: 'pass',
+            enforcementMode: 'hard_code',
+            detail:
+              cleanRoleCode === 'EXECUTIVE'
+                ? `技能「${skillMeta.displayName}」处于运行状态，高管角色（EXECUTIVE）具备全局监督调用权限。`
+                : `技能「${skillMeta.displayName}」处于运行状态且已向角色「${roleName}」开放。`,
+          });
+        }
+        if (skillMeta.requiresHumanApproval && !blocked) {
+          escalated = true;
+          triggeredRules.push({
+            ruleId: 'skill_human_approval',
+            title: '高风险受控技能人工审批要求',
+            effect: 'escalate',
+            enforcementMode: 'hard_code',
+            detail: `技能「${skillMeta.displayName}」标记为需人工审批，产出动作仅可进入待批准队列。`,
+          });
+        }
+      }
+    }
+
+    if (amountWan !== null) {
+      if (policy.approvalAmountThresholdWan === 0 || amountWan >= policy.approvalAmountThresholdWan) {
+        escalated = true;
+        triggeredRules.push({
+          ruleId: 'amount_threshold',
+          title: '企业大额资金人审红线',
+          effect: 'escalate',
+          enforcementMode: 'hard_code',
+          detail: `涉及金额 ${amountWan} 万元 ≥ 企业人审门槛 ${policy.approvalAmountThresholdWan} 万元：个人审批代理禁止归入「建议通过」，必须由人工亲自审阅。`,
+        });
+      } else {
+        triggeredRules.push({
+          ruleId: 'amount_threshold_pass',
+          title: '企业大额资金人审红线',
+          effect: 'pass',
+          enforcementMode: 'hard_code',
+          detail: `涉及金额 ${amountWan} 万元低于企业人审门槛（${policy.approvalAmountThresholdWan} 万元），仍受个人审批上限与佐证要求约束。`,
+        });
+      }
+    }
+
+    if (actionType === 'external_write') {
+      if (policy.requireHumanApprovalForExternalWrite) {
+        escalated = true;
+        triggeredRules.push({
+          ruleId: 'external_write_guard',
+          title: '外部系统写操作强制人工放行',
+          effect: 'escalate',
+          enforcementMode: 'hard_code',
+          detail: '外部 ERP / OA / 企微写入动作被治理策略强制挂起，必须经人工显式确认后方可下发（且遵循 Fail-Closed 凭据检查）。',
+        });
+      } else {
+        triggeredRules.push({
+          ruleId: 'external_write_guard_off',
+          title: '外部系统写操作门禁',
+          effect: 'pass',
+          enforcementMode: 'hard_code',
+          detail: '全局外部写入人审开关已关闭；注意连接器写模板自身仍默认强制人工确认。',
+        });
+      }
+    }
+
+    if (actionType === 'high_risk_approval') {
+      if (policy.requireHumanApprovalForHighRisk) {
+        escalated = true;
+        triggeredRules.push({
+          ruleId: 'high_risk_guard',
+          title: '高风险动作（P0 / 立项）人工审批红线',
+          effect: 'escalate',
+          enforcementMode: 'hard_code',
+          detail: '高风险审批开关已开启：P0 紧急事项与战略立项禁止自动建议通过，强制进入人工亲审。',
+        });
+      } else {
+        triggeredRules.push({
+          ruleId: 'high_risk_guard_off',
+          title: '高风险动作人工审批红线',
+          effect: 'pass',
+          enforcementMode: 'hard_code',
+          detail: '高风险动作全局拦截开关当前未开启。',
+        });
+      }
+    }
+
+    if (actionType === 'create_workitem') {
+      escalated = true;
+      triggeredRules.push({
+        ruleId: 'seven_elements_gate',
+        title: '七要素全入口强制门禁（系统锁定）',
+        effect: 'escalate',
+        enforcementMode: 'locked_system',
+        detail: '智能体建单必须经人工批准并通过七要素校验；任何缺失字段仅可暂存「待确认」，禁止自动补齐默认值。',
+      });
+    }
+
+    const verdict: GovernanceSimulationResult['verdict'] = blocked
+      ? 'blocked'
+      : escalated
+        ? 'escalated_to_human'
+        : 'allowed';
+    const verdictLabel =
+      verdict === 'blocked'
+        ? '硬拦截 · 拒绝执行'
+        : verdict === 'escalated_to_human'
+          ? '触发护栏 · 强制人工审批'
+          : '校验通过 · 允许在预算内执行';
+    const summary =
+      verdict === 'blocked'
+        ? `当前策略已硬拦截该调用（命中 ${triggeredRules.filter((r) => r.effect === 'block').length} 条阻断规则），运行期将直接拒止并写入不可篡改审计日志。`
+        : verdict === 'escalated_to_human'
+          ? `允许前置只读分析，但落单/放行阶段命中 ${triggeredRules.filter((r) => r.effect === 'escalate').length} 条强制人工把关红线，绝不擅自自动执行。`
+          : `角色「${roleName}」在当前企业治理策略下可执行该操作，仍受单次最多 ${policy.maxAutonomousRounds} 轮 / ${policy.maxSkillsPerMission} 次技能预算约束。`;
+
+    return {
+      verdict,
+      verdictLabel,
+      summary,
+      evaluatedAt: nowTimestamp(),
+      roleCode: cleanRoleCode,
+      roleName,
+      skillName,
+      skillDisplayName: skillMeta?.displayName,
+      amountWan,
+      triggeredRules,
     };
   }
 

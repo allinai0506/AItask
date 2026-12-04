@@ -186,7 +186,7 @@ export function LoginView() {
                     key={acc.id}
                     type="button"
                     disabled={isLoggingIn}
-                    onClick={() => void loginWithPassword(acc.email, 'HAFlow@2026')}
+                    onClick={() => void loginWithPassword(acc.email, 'Haflow@2026')}
                     className="px-3 py-2 text-left text-[13px] border border-[#DCE5F2] rounded-lg hover:border-[#21569E] hover:bg-[#EEF4FB] transition-colors cursor-pointer"
                   >
                     <div className="font-semibold text-[#0F2544]">{acc.name}</div>

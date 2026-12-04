@@ -9,7 +9,7 @@ import {
   MetricDefinition, Organization, PersonalApprovalDecision, PersonalApprovalProfile, PersonalApprovalRule,
   PersonalApprovalRuleConditions, PersonalApprovalRuleOrigin, Project, ProjectMember, ProjectMemberRole,
   RiskAlert, RiskNotificationRecord, Role, RoleDataScope, Signal, Source, TaskDependency, TencentMeetingConfig,
-  TransactionRecord, User, WorkDiscovery, WorkItem, WorkflowDefinition, WorkflowRun,
+  TransactionRecord, User, WeaverOaConfig, WeaverRsaEncoding, WorkDiscovery, WorkItem, WorkflowDefinition, WorkflowRun,
 } from '../../src/types/domain';
 import { buildRebasedSeedBundle, nowTimestamp } from './seedBootstrap';
 import { isProductionMode, resolveBackupDir, resolveBackupRetentionCount, resolveDbPath } from '../security/runtimeConfig';
@@ -656,6 +656,49 @@ export class HAFlowDatabase {
       'id'
     );
     return this.getTencentMeetingConfig();
+  }
+
+  public getWeaverOaConfig(): WeaverOaConfig {
+    const r = this.db.prepare(
+      `SELECT enabled, api_base_url, app_id, default_user_id, rsa_encoding, token_ttl_seconds,
+              skip_session, auto_ingest_todos, auto_analyze_on_sync, updated_by, updated_at
+       FROM weaver_oa_configs WHERE id = 'default'`
+    ).get() as SqlRow | undefined;
+    if (!r) {
+      return {
+        enabled: true, apiBaseUrl: '', appId: '', defaultUserId: '1', rsaEncoding: 'hex',
+        tokenTtlSeconds: 1800, skipSession: true, autoIngestTodos: false, autoAnalyzeOnSync: false,
+        updatedBy: 'system', updatedAt: nowTimestamp(),
+      };
+    }
+    const enc: WeaverRsaEncoding = String(r.rsa_encoding) === 'base64' ? 'base64' : 'hex';
+    return {
+      enabled: Number(r.enabled) !== 0,
+      apiBaseUrl: String(r.api_base_url || ''),
+      appId: String(r.app_id || ''),
+      defaultUserId: String(r.default_user_id || '1'),
+      rsaEncoding: enc,
+      tokenTtlSeconds: Math.min(86400, Math.max(300, Number(r.token_ttl_seconds) || 1800)),
+      skipSession: Number(r.skip_session) !== 0,
+      autoIngestTodos: Number(r.auto_ingest_todos) !== 0,
+      autoAnalyzeOnSync: Number(r.auto_analyze_on_sync) !== 0,
+      updatedBy: String(r.updated_by || 'system'),
+      updatedAt: String(r.updated_at || nowTimestamp()),
+    };
+  }
+
+  public upsertWeaverOaConfig(input: Omit<WeaverOaConfig, 'updatedBy' | 'updatedAt'>, updatedBy: string): WeaverOaConfig {
+    const updatedAt = nowTimestamp();
+    const apiBaseUrl = (input.apiBaseUrl || '').trim().replace(/\/+$/, '');
+    const enc: WeaverRsaEncoding = input.rsaEncoding === 'base64' ? 'base64' : 'hex';
+    const ttl = Math.min(86400, Math.max(300, Math.round(Number(input.tokenTtlSeconds) || 1800)));
+    this.upsertConflict(
+      'weaver_oa_configs',
+      ['id', 'enabled', 'api_base_url', 'app_id', 'default_user_id', 'rsa_encoding', 'token_ttl_seconds', 'skip_session', 'auto_ingest_todos', 'auto_analyze_on_sync', 'updated_by', 'updated_at'],
+      ['default', input.enabled ? 1 : 0, apiBaseUrl, input.appId.trim(), (input.defaultUserId || '1').trim() || '1', enc, ttl, input.skipSession ? 1 : 0, input.autoIngestTodos ? 1 : 0, input.autoAnalyzeOnSync ? 1 : 0, updatedBy, updatedAt],
+      'id'
+    );
+    return this.getWeaverOaConfig();
   }
 
   // ---- Leader Personal Approval Agent Persistence ----

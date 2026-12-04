@@ -4,16 +4,153 @@ import {
   ConnectorActionTemplate, ConnectorActionTestResult, CustomSkillInputField,
 } from '../../src/types/domain';
 import { evaluateOutboundUrlPolicy } from '../connectors/urlPolicy';
+import type { WeaverOaService } from '../connectors/weaverOaService';
 import { HAFlowDatabase } from '../db/database';
 import { nowTimestamp } from '../db/seedBootstrap';
 
 export const VALID_ACTION_KINDS: ConnectorActionKind[] = ['read_query', 'write_action'];
 export const VALID_HTTP_METHODS: ConnectorActionHttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH'];
-export const VALID_AUTH_MODES: ConnectorActionAuthMode[] = ['none', 'bearer_env', 'api_key_header_env', 'basic_env'];
+export const VALID_AUTH_MODES: ConnectorActionAuthMode[] = ['none', 'bearer_env', 'api_key_header_env', 'basic_env', 'query_param_env', 'weaver_e9_rsa_env'];
+
+export interface ConnectorActionPresetItem {
+  slug: string;
+  preferredConnectorId: string;
+  connectorHint: string;
+  scenario: string;
+  displayName: string;
+  description: string;
+  actionKind: ConnectorActionKind;
+  httpMethod: ConnectorActionHttpMethod;
+  pathTemplate: string;
+  authMode: ConnectorActionAuthMode;
+  authEnvVar: string;
+  authHeaderName: string;
+  queryParams: CustomSkillInputField[];
+  bodyTemplate: string;
+  responseExtractPaths: string[];
+  timeoutMs: number;
+}
+
+export const PRESET_CONNECTOR_ACTION_TEMPLATES: ConnectorActionPresetItem[] = [
+  {
+    slug: 'kingdee_ap_balance_query',
+    preferredConnectorId: 'src-kingdee',
+    connectorHint: '金蝶 ERP',
+    scenario: '财务对账 / 组件与设备采购付款复核',
+    displayName: '金蝶云星空 · 供应商应付单据查询 (ExecuteBillQuery)',
+    description: '调用金蝶云星空 WebAPI ExecuteBillQuery 标准接口查询应付单（AP_Payable）金额与未核销余额，用于采购付款前自动对账。',
+    actionKind: 'read_query',
+    httpMethod: 'POST',
+    pathTemplate: '/k3cloud/Kingdee.BOS.WebApi.ServicesStub.DynamicFormService.ExecuteBillQuery.common.kdsvc',
+    authMode: 'api_key_header_env',
+    authEnvVar: 'KINGDEE_SESSION_ID',
+    authHeaderName: 'kdservice-sessionid',
+    queryParams: [{ key: 'supplier', label: '供应商名称或编码', required: true, placeholder: '例如 隆基组件 / 华东逆变器' }],
+    bodyTemplate: '{"data": {"FormId": "AP_Payable", "FieldKeys": "FBillNo,FDATE,FSUPPLIERID.FName,FALLAMOUNTFOR,FNOTWRITTENOFFAMOUNTFOR,FDOCUMENTSTATUS", "FilterString": "FSUPPLIERID.FName like \'%{{supplier}}%\'", "TopRowCount": 20, "StartRow": 0, "Limit": 20}}',
+    responseExtractPaths: ['0.0', '0.1', '0.2', '0.3', '0.4'],
+    timeoutMs: 10000,
+  },
+  {
+    slug: 'weaver_oa_contract_approval_query',
+    preferredConnectorId: 'src-weaver-oa',
+    connectorHint: '泛微 OA',
+    scenario: '合同审批卡点追踪 / 招投标合规核验',
+    displayName: '泛微 Ecology 9 · 流程与合同审批状态查询 (原生 RSA 握手)',
+    description: '调用泛微 E9 官方 REST 接口 (paService/getWorkflowRequest)，自动执行 regist → RSA/PKCS1 加密 → applytoken 缓存刷新并注入 appid/token/userid 请求头。',
+    actionKind: 'read_query',
+    httpMethod: 'GET',
+    pathTemplate: '/api/workflow/paService/getWorkflowRequest?requestId={{requestId}}',
+    authMode: 'weaver_e9_rsa_env',
+    authEnvVar: 'WEAVER_APP_ID',
+    authHeaderName: 'token',
+    queryParams: [{ key: 'requestId', label: '泛微流程请求 ID (requestId)', required: true, placeholder: '例如 104582' }],
+    bodyTemplate: '',
+    responseExtractPaths: ['data.requestName', 'data.currentNodeName', 'data.status', 'data.creatorName', 'data.createTime'],
+    timeoutMs: 10000,
+  },
+  {
+    slug: 'yonyou_project_budget_query',
+    preferredConnectorId: 'src-yonyou',
+    connectorHint: '用友 ERP',
+    scenario: '光伏 EPC / 重点项目预算偏离监控',
+    displayName: '用友 YonBIP · 项目预算执行率与已付汇总',
+    description: '按项目编码查询项目总预算、累计已付金额、预算执行率及超支预警标记，支持经营专项与立项复核。',
+    actionKind: 'read_query',
+    httpMethod: 'GET',
+    pathTemplate: '/api/v1/projects/{{projectCode}}/budget-execution',
+    authMode: 'bearer_env',
+    authEnvVar: 'YONYOU_API_TOKEN',
+    authHeaderName: 'Authorization',
+    queryParams: [{ key: 'projectCode', label: '项目编码', required: true, placeholder: '例如 PRJ-SOLAR-100MW' }],
+    bodyTemplate: '',
+    responseExtractPaths: ['data.budgetTotalWan', 'data.paidTotalWan', 'data.executionRatePct', 'data.overBudgetFlag'],
+    timeoutMs: 8000,
+  },
+  {
+    slug: 'sap_po_delivery_status_query',
+    preferredConnectorId: 'src-sap',
+    connectorHint: 'SAP S/4HANA',
+    scenario: 'N 型组件 / 逆变器采购订单状态核验',
+    displayName: 'SAP S/4HANA · 采购订单状态查询 (OData v2)',
+    description: '调用 SAP S/4HANA 标准 OData 服务 API_PURCHASEORDER_PROCESS_SRV 查询采购订单供应商、处理状态、币种与公司代码。',
+    actionKind: 'read_query',
+    httpMethod: 'GET',
+    pathTemplate: "/sap/opu/odata/sap/API_PURCHASEORDER_PROCESS_SRV/A_PurchaseOrder('{{poNumber}}')?$format=json",
+    authMode: 'bearer_env',
+    authEnvVar: 'SAP_API_TOKEN',
+    authHeaderName: 'Authorization',
+    queryParams: [{ key: 'poNumber', label: 'SAP 采购订单号', required: true, placeholder: '例如 4500018923' }],
+    bodyTemplate: '',
+    responseExtractPaths: ['d.PurchaseOrder', 'd.Supplier', 'd.PurchasingProcessingStatus', 'd.DocumentCurrency', 'd.CompanyCode'],
+    timeoutMs: 10000,
+  },
+  {
+    slug: 'kingdee_freeze_payment_write',
+    preferredConnectorId: 'src-kingdee',
+    connectorHint: '金蝶 ERP',
+    scenario: '发现合同红线或交付违约时冻结付款',
+    displayName: '金蝶 ERP · 高风险合同付款冻结申请',
+    description: '当合规审查或跨系统对账发现高风险违约时，经人工批准后向金蝶 ERP 发起付款冻结（受控写入，强制人工放行）。',
+    actionKind: 'write_action',
+    httpMethod: 'POST',
+    pathTemplate: '/api/v1/ap/payments/freeze',
+    authMode: 'bearer_env',
+    authEnvVar: 'KINGDEE_API_TOKEN',
+    authHeaderName: 'Authorization',
+    queryParams: [
+      { key: 'paymentNo', label: '付款申请单号', required: true, placeholder: '例如 PAY-2026-0891' },
+      { key: 'reason', label: '冻结依据', required: true, placeholder: '例如 质保条款未达红线要求' },
+    ],
+    bodyTemplate: '{"paymentNo": "{{paymentNo}}", "reason": "{{reason}}", "source": "HAFlow"}',
+    responseExtractPaths: ['data.freezeId', 'data.status'],
+    timeoutMs: 10000,
+  },
+  {
+    slug: 'wecom_risk_alert_push_write',
+    preferredConnectorId: 'src-wecom',
+    connectorHint: '企业微信',
+    scenario: '风控告警与督办卡片外发管理群',
+    displayName: '企业微信 · 群机器人风险预警推送 (Webhook)',
+    description: '调用企业微信群机器人官方 Webhook 接口推送 Markdown 风险预警消息（key 从服务端环境变量自动拼入 Query 且日志自动脱敏，写入须人工确认）。',
+    actionKind: 'write_action',
+    httpMethod: 'POST',
+    pathTemplate: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send',
+    authMode: 'query_param_env',
+    authEnvVar: 'WECOM_BOT_KEY',
+    authHeaderName: 'key',
+    queryParams: [
+      { key: 'title', label: '预警标题', required: true, placeholder: '例如 光伏电站并网前合规红线预警' },
+      { key: 'summary', label: '风险摘要与建议', required: true, placeholder: '请填写需管理层关注的风险要点' },
+    ],
+    bodyTemplate: '{"msgtype": "markdown", "markdown": {"content": "# {{title}}\\n{{summary}}"}}',
+    responseExtractPaths: ['errcode', 'errmsg'],
+    timeoutMs: 8000,
+  },
+];
 
 const SLUG_PATTERN = /^[a-z][a-z0-9_]{2,40}$/;
 const ENV_VAR_NAME_PATTERN = /^[A-Z][A-Z0-9_]{2,60}$/;
-const HEADER_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9-]{1,48}$/;
+const HEADER_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,48}$/;
 const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
 const httpErr = (msg: string, statusCode: number) => Object.assign(new Error(msg), { statusCode });
 const makeId = (prefix: string) => `${prefix}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
@@ -86,8 +223,10 @@ export interface UpsertConnectorActionInput {
 
 export class ConnectorActionService {
   private readonly fetchImpl: typeof fetch;
-  constructor(private readonly db: HAFlowDatabase, options?: { fetchImpl?: typeof fetch }) {
+  private readonly weaverOaService?: WeaverOaService;
+  constructor(private readonly db: HAFlowDatabase, options?: { fetchImpl?: typeof fetch; weaverOaService?: WeaverOaService }) {
     this.fetchImpl = options?.fetchImpl || globalThis.fetch.bind(globalThis);
+    this.weaverOaService = options?.weaverOaService;
   }
 
   public listActionTemplates(options?: { connectorId?: string; enabledOnly?: boolean; actionKind?: ConnectorActionKind }): ConnectorActionTemplate[] {
@@ -103,6 +242,72 @@ export class ConnectorActionService {
   public getActionTemplateById(id: string): ConnectorActionTemplate | null {
     const row = this.db.db.prepare('SELECT * FROM connector_action_templates WHERE id = ?').get(id) as Record<string, unknown> | undefined;
     return row ? this.mapRow(row, new Map(this.db.getSources().map((s) => [s.id, s]))) : null;
+  }
+
+  public listPresetCatalog(): Array<ConnectorActionPresetItem & { installed: boolean; envVarConfigured: boolean }> {
+    const existingSlugs = new Set(this.listActionTemplates().map((t) => t.slug));
+    return PRESET_CONNECTOR_ACTION_TEMPLATES.map((p) => ({
+      ...p,
+      installed: existingSlugs.has(p.slug),
+      envVarConfigured:
+        p.authMode === 'none'
+          ? true
+          : p.authMode === 'weaver_e9_rsa_env'
+            ? Boolean(this.weaverOaService?.resolveRuntime().envStatus.restApiReady)
+            : Boolean(readValidEnvSecret(p.authEnvVar)),
+    }));
+  }
+
+  public installPresetTemplates(params: {
+    slugs?: string[];
+    actorName: string;
+  }): { created: ConnectorActionTemplate[]; skippedSlugs: string[] } {
+    const sources = this.db.getSources();
+    if (sources.length === 0) throw httpErr('系统尚未初始化外部连接器，无法导入预置动作模板', 400);
+    const sourceIds = new Set(sources.map((s) => s.id));
+    const fallbackConnectorId = sources[0].id;
+    const requestedSet =
+      Array.isArray(params.slugs) && params.slugs.length > 0
+        ? new Set(params.slugs.map((s) => String(s || '').trim()).filter(Boolean))
+        : null;
+    const targets = requestedSet
+      ? PRESET_CONNECTOR_ACTION_TEMPLATES.filter((p) => requestedSet.has(p.slug))
+      : PRESET_CONNECTOR_ACTION_TEMPLATES;
+    if (targets.length === 0) throw httpErr('未匹配到可导入的预置动作模板', 400);
+
+    const existingSlugs = new Set(this.listActionTemplates().map((t) => t.slug));
+    const created: ConnectorActionTemplate[] = [];
+    const skippedSlugs: string[] = [];
+
+    for (const preset of targets) {
+      if (existingSlugs.has(preset.slug)) {
+        skippedSlugs.push(preset.slug);
+        continue;
+      }
+      const connectorId = sourceIds.has(preset.preferredConnectorId) ? preset.preferredConnectorId : fallbackConnectorId;
+      const item = this.createActionTemplate({
+        connectorId,
+        slug: preset.slug,
+        displayName: preset.displayName,
+        description: preset.description,
+        actionKind: preset.actionKind,
+        httpMethod: preset.httpMethod,
+        pathTemplate: preset.pathTemplate,
+        authMode: preset.authMode,
+        authEnvVar: preset.authEnvVar,
+        authHeaderName: preset.authHeaderName,
+        queryParams: preset.queryParams,
+        bodyTemplate: preset.bodyTemplate,
+        responseExtractPaths: preset.responseExtractPaths,
+        timeoutMs: preset.timeoutMs,
+        requiresHumanApproval: preset.actionKind === 'write_action',
+        enabled: true,
+        actorName: params.actorName,
+      });
+      existingSlugs.add(item.slug);
+      created.push(item);
+    }
+    return { created, skippedSlugs };
   }
 
   public getBoundActionTemplateIdsForSkill(skillId: string): string[] {
@@ -156,8 +361,11 @@ export class ConnectorActionService {
     if (!params.pathTemplate || params.pathTemplate.length > 300 || (!params.pathTemplate.startsWith('/') && !/^https?:\/\//i.test(params.pathTemplate))) {
       throw httpErr('接口路径必须以 / 或 https:// 开头且不超过 300 字符', 400);
     }
-    if (params.authMode !== 'none' && (!params.authEnvVar || !ENV_VAR_NAME_PATTERN.test(params.authEnvVar))) {
+    if (params.authMode !== 'none' && params.authMode !== 'weaver_e9_rsa_env' && (!params.authEnvVar || !ENV_VAR_NAME_PATTERN.test(params.authEnvVar))) {
       throw httpErr('认证模式仅允许绑定服务端环境变量名（如 KINGDEE_API_TOKEN，全大写字母/数字/下划线），严禁直接填入明文密钥', 400);
+    }
+    if (params.authMode === 'weaver_e9_rsa_env' && params.authEnvVar && !ENV_VAR_NAME_PATTERN.test(params.authEnvVar)) {
+      throw httpErr('泛微 E9 鉴权绑定的环境变量名格式不合法（须为全大写字母/数字/下划线）', 400);
     }
     if (!HEADER_NAME_PATTERN.test(params.authHeaderName)) throw httpErr('认证请求头名称格式不合法', 400);
   }
@@ -170,7 +378,8 @@ export class ConnectorActionService {
     const pathTemplate = String(input.pathTemplate || '').trim();
     const authMode: ConnectorActionAuthMode = VALID_AUTH_MODES.includes(input.authMode || 'bearer_env') ? (input.authMode || 'bearer_env') : 'bearer_env';
     const authEnvVar = String(input.authEnvVar || '').trim().toUpperCase();
-    const authHeaderName = String(input.authHeaderName || 'Authorization').trim() || 'Authorization';
+    const defaultAuthField = authMode === 'query_param_env' ? 'key' : authMode === 'api_key_header_env' ? 'X-API-Key' : 'Authorization';
+    const authHeaderName = String(input.authHeaderName || defaultAuthField).trim() || defaultAuthField;
     this.validateTemplateFields({ connectorId, displayName, description, pathTemplate, authMode, authEnvVar, authHeaderName });
 
     const slug = this.normalizeSlug(input.slug, displayName);
@@ -202,7 +411,8 @@ export class ConnectorActionService {
     const pathTemplate = patch.pathTemplate !== undefined ? String(patch.pathTemplate).trim() : ex.pathTemplate;
     const authMode = patch.authMode !== undefined && VALID_AUTH_MODES.includes(patch.authMode) ? patch.authMode : ex.authMode;
     const authEnvVar = patch.authEnvVar !== undefined ? String(patch.authEnvVar).trim().toUpperCase() : ex.authEnvVar;
-    const authHeaderName = patch.authHeaderName !== undefined ? String(patch.authHeaderName).trim() || 'Authorization' : ex.authHeaderName;
+    const defaultAuthField = authMode === 'query_param_env' ? 'key' : authMode === 'api_key_header_env' ? 'X-API-Key' : 'Authorization';
+    const authHeaderName = patch.authHeaderName !== undefined ? String(patch.authHeaderName).trim() || defaultAuthField : ex.authHeaderName;
     this.validateTemplateFields({ connectorId, displayName, description, pathTemplate, authMode, authEnvVar, authHeaderName });
 
     const requiresHumanApproval = actionKind === 'write_action' ? true : patch.requiresHumanApproval !== undefined ? Boolean(patch.requiresHumanApproval) : ex.requiresHumanApproval;
@@ -244,23 +454,66 @@ export class ConnectorActionService {
       return { ...base, delivered: false, mode: 'approval_required', latencyMs: Math.max(1, Date.now() - started), resolvedUrl: '', extractedFields: {}, message: `受控写入动作「${tpl.displayName}」强制需要人工审批确认，自主查询阶段禁止自动写回外部系统。` };
     }
 
-    const resolvedUrl = resolveTemplateUrl(tpl.connectorEndpoint, tpl.pathTemplate, params);
+    let effectiveBaseEndpoint = tpl.connectorEndpoint;
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    const secretsToRedact: string[] = [];
+
+    if (tpl.authMode === 'weaver_e9_rsa_env') {
+      if (!this.weaverOaService) {
+        this.recordCallOutcome(tpl.id, '调用失败');
+        return { ...base, delivered: false, mode: 'error', latencyMs: Math.max(1, Date.now() - started), resolvedUrl: '', extractedFields: {}, message: '服务端尚未初始化泛微 E9 原生鉴权服务' };
+      }
+      const authRes = await this.weaverOaService.buildAuthenticatedHeaders({
+        userId: params.userId ? String(params.userId) : undefined,
+      });
+      if (!authRes.ok || !authRes.headers) {
+        const mappedMode = authRes.mode === 'external_env_required' ? 'external_env_required' : authRes.mode === 'url_blocked' ? 'url_blocked' : 'error';
+        this.recordCallOutcome(tpl.id, mappedMode === 'external_env_required' ? '待配置外部凭据' : mappedMode === 'url_blocked' ? '地址受策略拦截' : '调用失败');
+        return {
+          ...base,
+          delivered: false,
+          mode: mappedMode,
+          httpStatus: authRes.httpStatus,
+          latencyMs: Math.max(1, Date.now() - started),
+          resolvedUrl: authRes.apiBaseUrl || '',
+          missingEnvVars: authRes.missingItems,
+          extractedFields: {},
+          message: authRes.message,
+        };
+      }
+      if (authRes.apiBaseUrl) effectiveBaseEndpoint = authRes.apiBaseUrl;
+      Object.assign(headers, authRes.headers);
+      if (authRes.headers.token) secretsToRedact.push(authRes.headers.token);
+      if (authRes.headers.userid) secretsToRedact.push(authRes.headers.userid);
+    }
+
+    const resolvedUrl = resolveTemplateUrl(effectiveBaseEndpoint, tpl.pathTemplate, params);
     const urlPolicy = evaluateOutboundUrlPolicy(resolvedUrl, options?.allowlistOverride);
     if (!urlPolicy.allowed) {
       this.recordCallOutcome(tpl.id, '地址受策略拦截');
       return { ...base, delivered: false, mode: 'url_blocked', latencyMs: Math.max(1, Date.now() - started), resolvedUrl, urlPolicyReason: urlPolicy.reason, extractedFields: {}, message: `出站 URL 安全策略已拦截：${urlPolicy.reason}` };
     }
 
-    const headers: Record<string, string> = { Accept: 'application/json' };
-    if (tpl.authMode !== 'none') {
+    let outboundUrl = resolvedUrl;
+    let displayUrl = resolvedUrl;
+    if (tpl.authMode !== 'none' && tpl.authMode !== 'weaver_e9_rsa_env') {
       const secret = readValidEnvSecret(tpl.authEnvVar);
       if (!secret) {
         this.recordCallOutcome(tpl.id, '待配置外部凭据');
-        return { ...base, delivered: false, mode: 'external_env_required', latencyMs: Math.max(1, Date.now() - started), resolvedUrl, missingEnvVars: [tpl.authEnvVar || 'AUTH_ENV_VAR'], extractedFields: {}, message: `外部凭据未就绪：请在服务端配置环境变量 ${tpl.authEnvVar} 后再发起真实调用（绝不伪造外部系统返回数据）。` };
+        return { ...base, delivered: false, mode: 'external_env_required', latencyMs: Math.max(1, Date.now() - started), resolvedUrl: displayUrl, missingEnvVars: [tpl.authEnvVar || 'AUTH_ENV_VAR'], extractedFields: {}, message: `外部凭据未就绪：请在服务端配置环境变量 ${tpl.authEnvVar} 后再发起真实调用（绝不伪造外部系统返回数据）。` };
       }
+      secretsToRedact.push(secret);
       if (tpl.authMode === 'bearer_env') headers[tpl.authHeaderName || 'Authorization'] = `Bearer ${secret}`;
       else if (tpl.authMode === 'basic_env') headers[tpl.authHeaderName || 'Authorization'] = `Basic ${Buffer.from(secret).toString('base64')}`;
-      else headers[tpl.authHeaderName || 'X-Api-Key'] = secret;
+      else if (tpl.authMode === 'query_param_env') {
+        const paramName = (tpl.authHeaderName || 'key').trim() || 'key';
+        const outUrlObj = new URL(resolvedUrl);
+        outUrlObj.searchParams.set(paramName, secret);
+        outboundUrl = outUrlObj.toString();
+        const redactedUrlObj = new URL(resolvedUrl);
+        redactedUrlObj.searchParams.set(paramName, '***');
+        displayUrl = redactedUrlObj.toString().replace(/%2A%2A%2A/gi, '***');
+      } else headers[tpl.authHeaderName || 'X-Api-Key'] = secret;
     }
 
     let bodyStr: string | undefined;
@@ -272,7 +525,18 @@ export class ConnectorActionService {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), tpl.timeoutMs);
     try {
-      const resp = await this.fetchImpl(resolvedUrl, { method: tpl.httpMethod, headers, body: bodyStr, signal: controller.signal });
+      let resp = await this.fetchImpl(outboundUrl, { method: tpl.httpMethod, headers, body: bodyStr, signal: controller.signal });
+      if (resp.status === 401 && tpl.authMode === 'weaver_e9_rsa_env' && this.weaverOaService) {
+        const refreshed = await this.weaverOaService.buildAuthenticatedHeaders({
+          userId: params.userId ? String(params.userId) : undefined,
+          forceRefresh: true,
+        });
+        if (refreshed.ok && refreshed.headers) {
+          Object.assign(headers, refreshed.headers);
+          if (refreshed.headers.token) secretsToRedact.push(refreshed.headers.token);
+          resp = await this.fetchImpl(outboundUrl, { method: tpl.httpMethod, headers, body: bodyStr, signal: controller.signal });
+        }
+      }
       const text = await resp.text();
       const latencyMs = Math.max(1, Date.now() - started);
       let parsedJson: unknown = null;
@@ -280,7 +544,7 @@ export class ConnectorActionService {
 
       if (!resp.ok) {
         this.recordCallOutcome(tpl.id, '调用失败');
-        return { ...base, delivered: false, mode: 'error', httpStatus: resp.status, latencyMs, resolvedUrl, extractedFields: {}, rawPreview: text.slice(0, 600), message: `外部接口返回错误状态码 HTTP ${resp.status}` };
+        return { ...base, delivered: false, mode: 'error', httpStatus: resp.status, latencyMs, resolvedUrl: displayUrl, extractedFields: {}, rawPreview: text.slice(0, 600), message: `外部接口返回错误状态码 HTTP ${resp.status}` };
       }
 
       const extractedFields: Record<string, unknown> = {};
@@ -295,10 +559,14 @@ export class ConnectorActionService {
         }
       }
       this.recordCallOutcome(tpl.id, '联调成功');
-      return { ...base, delivered: true, mode: 'live_http', httpStatus: resp.status, latencyMs, resolvedUrl, extractedFields, rawPreview: text.slice(0, 1200), message: `已实时调用「${tpl.connectorName}」(${tpl.httpMethod} HTTP ${resp.status}，耗时 ${latencyMs}ms)，提取 ${Object.keys(extractedFields).length} 项业务字段。` };
+      return { ...base, delivered: true, mode: 'live_http', httpStatus: resp.status, latencyMs, resolvedUrl: displayUrl, extractedFields, rawPreview: text.slice(0, 1200), message: `已实时调用「${tpl.connectorName}」(${tpl.httpMethod} HTTP ${resp.status}，耗时 ${latencyMs}ms)，提取 ${Object.keys(extractedFields).length} 项业务字段。` };
     } catch (err) {
       this.recordCallOutcome(tpl.id, '调用失败');
-      return { ...base, delivered: false, mode: 'error', latencyMs: Math.max(1, Date.now() - started), resolvedUrl, extractedFields: {}, message: `外部接口调用失败：${err instanceof Error ? err.message : String(err)}` };
+      let safeErr = err instanceof Error ? err.message : String(err);
+      for (const s of secretsToRedact) {
+        if (s.length >= 4) safeErr = safeErr.split(s).join('***');
+      }
+      return { ...base, delivered: false, mode: 'error', latencyMs: Math.max(1, Date.now() - started), resolvedUrl: displayUrl, extractedFields: {}, message: `外部接口调用失败：${safeErr}` };
     } finally {
       clearTimeout(timer);
     }
@@ -314,7 +582,12 @@ export class ConnectorActionService {
       actionKind: (String(r.action_kind) === 'write_action' ? 'write_action' : 'read_query') as ConnectorActionKind,
       httpMethod: (VALID_HTTP_METHODS.includes(String(r.http_method) as ConnectorActionHttpMethod) ? String(r.http_method) : 'GET') as ConnectorActionHttpMethod,
       pathTemplate: String(r.path_template || ''), authMode, authEnvVar, authHeaderName: String(r.auth_header_name || 'Authorization'),
-      envVarConfigured: authMode === 'none' ? true : Boolean(readValidEnvSecret(authEnvVar)),
+      envVarConfigured:
+        authMode === 'none'
+          ? true
+          : authMode === 'weaver_e9_rsa_env'
+            ? Boolean(this.weaverOaService?.resolveRuntime().envStatus.restApiReady)
+            : Boolean(readValidEnvSecret(authEnvVar)),
       queryParams: safeJsonParse<CustomSkillInputField[]>(r.query_params_json, []),
       bodyTemplate: String(r.body_template || ''),
       responseExtractPaths: safeJsonParse<string[]>(r.response_extract_paths_json, []),

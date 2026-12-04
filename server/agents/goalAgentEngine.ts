@@ -16,7 +16,9 @@ import { nowTimestamp } from '../db/seedBootstrap';
 import { EnterpriseLLMClient } from '../llm/llmClient';
 import { validateSevenElements } from '../skills/sevenElements';
 import { PlatformAdminService } from '../platform/platformAdminService';
+import { SecurityService } from '../security/auditAndRbac';
 import { EnterpriseSkillRegistry, EnterpriseSkillScope } from './enterpriseSkills';
+import { extractAmountInWan } from './personalApprovalAgent';
 
 const safeJsonParse = <T>(raw: unknown, fallback: T): T => {
   if (typeof raw !== 'string' || !raw.trim()) return fallback;
@@ -52,7 +54,8 @@ export class GoalAgentEngine {
     private readonly llm: EnterpriseLLMClient,
     private readonly skills: EnterpriseSkillRegistry,
     private readonly connectorManager?: ConnectorManager,
-    private readonly platformAdmin?: PlatformAdminService
+    private readonly platformAdmin?: PlatformAdminService,
+    private readonly security?: SecurityService
   ) {}
 
   private canAccessDepartment(recordDeptId: string | null, scope: DeptScope): boolean {
@@ -128,10 +131,22 @@ ${governanceConstraintBlock}`,
       const replanReason = decision.replanReason ? String(decision.replanReason).slice(0, 300) : undefined;
 
       if (!skillMeta) {
+        const blockReason = `安全沙箱已拦截未授权或已停用技能：${decision.skillName}`;
+        this.security?.recordAudit({
+          actorType: 'agent',
+          actorId: params.scope.actorId || 'goal-agent',
+          actorName: params.scope.actorName || '目标自主智能体',
+          category: 'Agent执行',
+          entityType: 'System',
+          entityId: String(decision.skillName),
+          action: 'AI治理策略拦截技能调用',
+          result: '拒绝',
+          detail: `${blockReason}（触发角色：${params.scope.roleCode || '未知'}，专项：${params.focusArea}）`,
+        });
         steps.push({
           round, thought: String(decision.thought || '尝试调用业务技能').slice(0, 500),
           skillName: String(decision.skillName), skillDisplayName: '未白名单/已停用技能（已拦截）',
-          skillInput, status: 'failed', observationSummary: `安全沙箱已拦截未授权或已停用技能：${decision.skillName}`,
+          skillInput, status: 'failed', observationSummary: blockReason,
           evidenceCount: 0, evidenceRefs: [], replanReason, durationMs: 0, executedAt: nowTimestamp(),
         });
         break;
@@ -183,15 +198,32 @@ ${governanceConstraintBlock}`,
     const proposedActions: GoalAgentProposedAction[] = (Array.isArray(synth?.proposedActions) ? synth.proposedActions : [])
       .filter((a) => a && typeof a.title === 'string' && a.title.trim())
       .slice(0, 6)
-      .map((a, idx) => ({
-        id: `ACT-${idx + 1}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
-        actionType: a.actionType === 'send_external_reminder' ? 'send_external_reminder' : 'create_workitem_todo',
-        title: a.title.trim().slice(0, 140),
-        detail: String(a.detail || '').trim().slice(0, 800),
-        riskLevel: 'high',
-        status: '待批准',
-        payload: a.payload && typeof a.payload === 'object' ? a.payload : {},
-      }));
+      .map((a, idx) => {
+        const actionType = a.actionType === 'send_external_reminder' ? 'send_external_reminder' : 'create_workitem_todo';
+        const payload = a.payload && typeof a.payload === 'object' ? a.payload : {};
+        const extractedWan = extractAmountInWan(`${a.title} ${a.detail || ''} ${JSON.stringify(payload)}`);
+        const exceedsAmount =
+          policy &&
+          extractedWan !== null &&
+          (policy.approvalAmountThresholdWan === 0 || extractedWan >= policy.approvalAmountThresholdWan);
+        const triggersExternalGuard = Boolean(policy?.requireHumanApprovalForExternalWrite && actionType === 'send_external_reminder');
+        const triggersHighRiskGuard = Boolean(policy?.requireHumanApprovalForHighRisk);
+        const riskLevel: 'standard' | 'high' = exceedsAmount || triggersExternalGuard || triggersHighRiskGuard ? 'high' : 'standard';
+        const guardTags: string[] = [];
+        if (exceedsAmount && policy) guardTags.push(`涉及 ${extractedWan} 万元 ≥ 治理阈值 ${policy.approvalAmountThresholdWan} 万元`);
+        if (triggersExternalGuard) guardTags.push('外部系统写操作人审拦截');
+        const detailBase = String(a.detail || '').trim();
+        const detail = guardTags.length > 0 ? `${detailBase}${detailBase ? ' ' : ''}【AI治理命中：${guardTags.join('；')}】`.slice(0, 800) : detailBase.slice(0, 800);
+        return {
+          id: `ACT-${idx + 1}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+          actionType,
+          title: a.title.trim().slice(0, 140),
+          detail,
+          riskLevel,
+          status: '待批准',
+          payload,
+        };
+      });
 
     const status: GoalAgentMissionStatus = proposedActions.length > 0 ? '待人工批准动作' : '已完成';
     const id = makeId('MSN');

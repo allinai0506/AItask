@@ -114,7 +114,7 @@ test('Platform Admin Foundation: RBAC, Declarative Custom Skill CRUD, Sandbox Dr
     assert.equal(ov.connectors.actionTemplateTotalCount, 0);
     assert.equal(ov.governance.enforceSevenElementsGate, true);
     assert.equal(ov.runtimeHealth.dbOk, true);
-    assert.equal(ov.runtimeHealth.latestMigration, '020_personal_approval_agent.sql');
+    assert.equal(ov.runtimeHealth.latestMigration, '021_weaver_oa_config.sql');
     assert.equal(ov.onboardingChecklist.length, 5);
 
     // 2. Non-admin member cannot create custom skills or modify governance policy (strict 403 RBAC)
@@ -682,3 +682,349 @@ test('Phase 2 Connector Action Templates: Env-Var-Only Secrets, SSRF Block, Fail
     db.close();
   }
 });
+
+test('AI Governance Center: Dashboard Telemetry, Skill Kill-Switch, Role Allowlist, Policy Simulator & Enterprise Amount Ceiling on Approval Agent', async () => {
+  const { app, db } = createHAFlowApp({
+    dbPath: ':memory:',
+    llmClient: new UnconfiguredLLM(),
+  });
+  const server = app.listen(0);
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const execToken = await loginAs(baseUrl, 'usr-shen');
+    const memberToken = await loginAs(baseUrl, 'usr-he');
+
+    // 1. Governance dashboard returns real SQLite telemetry, 6 guardrails, roles & skills
+    const dashRes = await fetch(`${baseUrl}/api/admin/platform/governance/dashboard`, {
+      headers: { Authorization: `Bearer ${execToken}` },
+    });
+    assert.equal(dashRes.status, 200);
+    const dash = (await dashRes.json()) as {
+      stats: { totalSkills: number; activeSkills: number; globallyDisabledSkills: number; restrictedRolesCount: number };
+      guardrails: Array<{ id: string; active: boolean }>;
+      skills: Array<{ name: string }>;
+      roles: Array<{ code: string }>;
+    };
+    assert.equal(dash.stats.totalSkills, 5);
+    assert.equal(dash.stats.globallyDisabledSkills, 0);
+    assert.equal(dash.guardrails.length, 6);
+    assert.ok(dash.roles.some((r) => r.code === 'MEMBER'));
+
+    // 2. Apply Kill-Switch on doc.zero_hallucination_draft + restrict MEMBER allowlist + set enterprise amount ceiling to 20 万元
+    const patchRes = await fetch(`${baseUrl}/api/admin/platform/governance`, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${execToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        approvalAmountThresholdWan: 20,
+        disabledSkillNames: ['doc.zero_hallucination_draft'],
+        roleSkillAllowlist: {
+          MEMBER: ['knowledge.search_and_resolve'],
+        },
+      }),
+    });
+    assert.equal(patchRes.status, 200);
+
+    // 3. Verify Policy Simulator catches Kill-Switch, Role Allowlist, Amount Ceiling, and Allowed Pass deterministically
+    const simKilled = await fetch(`${baseUrl}/api/admin/platform/governance/simulate`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${execToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roleCode: 'EXECUTIVE', skillName: 'doc.zero_hallucination_draft', actionType: 'read_only' }),
+    });
+    assert.equal(simKilled.status, 200);
+    const killedBody = (await simKilled.json()) as { verdict: string; triggeredRules: Array<{ ruleId: string }> };
+    assert.equal(killedBody.verdict, 'blocked');
+    assert.ok(killedBody.triggeredRules.some((r) => r.ruleId === 'global_kill_switch'));
+
+    const simRoleDenied = await fetch(`${baseUrl}/api/admin/platform/governance/simulate`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${execToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roleCode: 'MEMBER', skillName: 'enterprise.cross_system_reconcile', actionType: 'read_only' }),
+    });
+    const roleDeniedBody = (await simRoleDenied.json()) as { verdict: string; triggeredRules: Array<{ ruleId: string }> };
+    assert.equal(roleDeniedBody.verdict, 'blocked');
+    assert.ok(roleDeniedBody.triggeredRules.some((r) => r.ruleId === 'governance_role_allowlist'));
+
+    const simAmountEscalate = await fetch(`${baseUrl}/api/admin/platform/governance/simulate`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${execToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roleCode: 'MEMBER', skillName: 'knowledge.search_and_resolve', amountWan: 35, actionType: 'read_only' }),
+    });
+    const amountBody = (await simAmountEscalate.json()) as { verdict: string; triggeredRules: Array<{ ruleId: string }> };
+    assert.equal(amountBody.verdict, 'escalated_to_human');
+    assert.ok(amountBody.triggeredRules.some((r) => r.ruleId === 'amount_threshold'));
+
+    const simAllowed = await fetch(`${baseUrl}/api/admin/platform/governance/simulate`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${execToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roleCode: 'MEMBER', skillName: 'knowledge.search_and_resolve', amountWan: 10, actionType: 'read_only' }),
+    });
+    const allowedBody = (await simAllowed.json()) as { verdict: string };
+    assert.equal(allowedBody.verdict, 'allowed');
+
+    // 4. Verify MEMBER live Goal Agent skill catalog only exposes allowed skill (knowledge.search_and_resolve)
+    const memberSkillsRes = await fetch(`${baseUrl}/api/goal-agent/skills`, {
+      headers: { Authorization: `Bearer ${memberToken}` },
+    });
+    assert.equal(memberSkillsRes.status, 200);
+    const memberSkills = (await memberSkillsRes.json()) as { skills: Array<{ name: string }> };
+    assert.deepEqual(memberSkills.skills.map((s) => s.name), ['knowledge.search_and_resolve']);
+
+    // 5. Verify Enterprise AI Governance amount ceiling (20 万元) CANNOT be bypassed by Personal Approval Agent profile (100 万元)
+    const profRes = await fetch(`${baseUrl}/api/approval-agent/profile`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${execToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ autoApproveMaxAmountWan: 100 }),
+    });
+    assert.equal(profRes.status, 200);
+
+    const projId = db.getProjects()[0]?.id || null;
+    db.upsertWorkItem({
+      id: 'WI-GOV-CAP-TEST',
+      title: '光伏电站支架巡检验收（涉及金额 35 万元）',
+      description: '例行巡检验收并附完整佐证材料，金额 35 万元',
+      sourceSystem: '钉钉',
+      sourceExternalId: 'WI-GOV-CAP-TEST',
+      objective: '完成例行巡检验收（35 万元）',
+      ownerId: 'usr-he',
+      assigneeType: 'human',
+      assigneeId: 'usr-he',
+      departmentId: 'dept-ops',
+      startDate: '2026-11-25',
+      dueDate: '2026-12-10',
+      priority: 'P2',
+      acceptanceCriteria: '提交巡检报告',
+      projectId: projId,
+      status: '待验收',
+      complexity: '中',
+      effortPoints: 3,
+      businessValueCategory: '合规风控',
+      subtasks: [],
+      comments: [],
+      attachments: [],
+      evidenceIds: ['EV-GOV-CAP-1'],
+      lastUpdatedAt: '2026-12-03 10:00:00',
+    });
+    db.upsertEvidence({
+      id: 'EV-GOV-CAP-1',
+      type: '交付物附件',
+      title: '支架巡检报告.pdf',
+      summary: '已完成全部巡检指标核验',
+      sourceSystem: '人工提交',
+      sourceExternalId: 'EV-GOV-CAP-1',
+      createdAt: '2026-12-03 10:00:00',
+      createdBy: '何宇',
+      relatedWorkItemId: 'WI-GOV-CAP-TEST',
+    });
+
+    const preReviewRes = await fetch(`${baseUrl}/api/approval-agent/pre-review`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${execToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ useAi: false }),
+    });
+    assert.equal(preReviewRes.status, 200);
+    const preReview = (await preReviewRes.json()) as {
+      items: Array<{ targetId: string; decision: string; riskFlags: string[]; reason: string }>;
+    };
+    const capItem = preReview.items.find((i) => i.targetId === 'WI-GOV-CAP-TEST');
+    assert.ok(capItem, 'Seeded work item must appear in pre-review items');
+    assert.equal(capItem.decision, 'must_review', 'Enterprise governance ceiling (20 万元) must override personal cap (100 万元)');
+    assert.ok(capItem.riskFlags.includes('超企业治理金额红线'), 'Risk flags must explicitly record enterprise governance amount escalation');
+
+    // 6. Verify dashboard reflects updated stats and policy change audit trail
+    const dashAfterRes = await fetch(`${baseUrl}/api/admin/platform/governance/dashboard`, {
+      headers: { Authorization: `Bearer ${execToken}` },
+    });
+    const dashAfter = (await dashAfterRes.json()) as {
+      stats: { globallyDisabledSkills: number; restrictedRolesCount: number; policyUpdateCount: number };
+      recentAudits: Array<{ action: string; detail: string }>;
+    };
+    assert.equal(dashAfter.stats.globallyDisabledSkills, 1);
+    assert.equal(dashAfter.stats.restrictedRolesCount, 1);
+    assert.ok(dashAfter.stats.policyUpdateCount >= 1);
+    assert.ok(dashAfter.recentAudits.some((a) => a.detail.includes('doc.zero_hallucination_draft')));
+  } finally {
+    server.close();
+    db.close();
+  }
+});
+
+test('Preset Connector Action Templates: Catalog Listing, Official Vendor Specs, RBAC 403, Idempotent Bulk Install & Query Param Secret Redaction', async () => {
+  const outboundCalls: Array<{ url: string; method: string; body: string | null }> = [];
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    outboundCalls.push({
+      url,
+      method: String(init?.method || 'GET'),
+      body: typeof init?.body === 'string' ? init.body : null,
+    });
+    return new Response(
+      JSON.stringify({ errcode: 0, errmsg: 'ok' }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  };
+
+  const { app, db } = createHAFlowApp({
+    dbPath: ':memory:',
+    llmClient: new UnconfiguredLLM(),
+    fetchImpl: mockFetch,
+  });
+  const server = app.listen(0);
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  const prevWecomKey = process.env.WECOM_BOT_KEY;
+  delete process.env.WECOM_BOT_KEY;
+
+  try {
+    const execToken = await loginAs(baseUrl, 'usr-shen');
+    const memberToken = await loginAs(baseUrl, 'usr-he');
+
+    // 1. Preset catalog exposes 6 built-in enterprise templates (all uninstalled initially) with calibrated official specs
+    const listRes = await fetch(`${baseUrl}/api/admin/platform/action-templates/presets`, {
+      headers: { Authorization: `Bearer ${execToken}` },
+    });
+    assert.equal(listRes.status, 200);
+    const listBody = (await listRes.json()) as {
+      presets: Array<{
+        slug: string;
+        installed: boolean;
+        actionKind: string;
+        httpMethod: string;
+        pathTemplate: string;
+        authMode: string;
+        authEnvVar: string;
+        authHeaderName: string;
+        responseExtractPaths: string[];
+      }>;
+    };
+    assert.equal(listBody.presets.length, 6);
+    assert.ok(listBody.presets.every((p) => p.installed === false));
+
+    const wecomSpec = listBody.presets.find((p) => p.slug === 'wecom_risk_alert_push_write');
+    assert.ok(wecomSpec);
+    assert.equal(wecomSpec.pathTemplate, 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send');
+    assert.equal(wecomSpec.authMode, 'query_param_env');
+    assert.equal(wecomSpec.authEnvVar, 'WECOM_BOT_KEY');
+    assert.equal(wecomSpec.authHeaderName, 'key');
+
+    const sapSpec = listBody.presets.find((p) => p.slug === 'sap_po_delivery_status_query');
+    assert.ok(sapSpec);
+    assert.ok(sapSpec.pathTemplate.includes('?$format=json'));
+    assert.ok(sapSpec.responseExtractPaths.includes('d.PurchaseOrder'));
+
+    const kingdeeSpec = listBody.presets.find((p) => p.slug === 'kingdee_ap_balance_query');
+    assert.ok(kingdeeSpec);
+    assert.equal(kingdeeSpec.httpMethod, 'POST');
+    assert.ok(kingdeeSpec.pathTemplate.includes('ExecuteBillQuery.common.kdsvc'));
+    assert.equal(kingdeeSpec.authMode, 'api_key_header_env');
+    assert.equal(kingdeeSpec.authHeaderName, 'kdservice-sessionid');
+    assert.equal(kingdeeSpec.authEnvVar, 'KINGDEE_SESSION_ID');
+
+    const weaverSpec = listBody.presets.find((p) => p.slug === 'weaver_oa_contract_approval_query');
+    assert.ok(weaverSpec);
+    assert.ok(weaverSpec.pathTemplate.includes('/api/workflow/paService/getWorkflowRequest'));
+    assert.equal(weaverSpec.authMode, 'weaver_e9_rsa_env');
+    assert.equal(weaverSpec.authEnvVar, 'WEAVER_APP_ID');
+    assert.ok(weaverSpec.responseExtractPaths.includes('data.requestName'));
+
+    // 2. Non-admin member cannot install presets (403)
+    const denied = await fetch(`${baseUrl}/api/admin/platform/action-templates/presets`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${memberToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(denied.status, 403);
+
+    // 3. Admin bulk-installs all 6 presets
+    const installRes = await fetch(`${baseUrl}/api/admin/platform/action-templates/presets`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${execToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(installRes.status, 201);
+    const installed = (await installRes.json()) as {
+      created: Array<{ id: string; slug: string; actionKind: string; requiresHumanApproval: boolean }>;
+      skippedSlugs: string[];
+    };
+    assert.equal(installed.created.length, 6);
+    assert.equal(installed.skippedSlugs.length, 0);
+    for (const item of installed.created) {
+      if (item.actionKind === 'write_action') {
+        assert.equal(item.requiresHumanApproval, true);
+      }
+    }
+
+    // 4. Re-running bulk install is strictly idempotent (0 created, 6 skipped)
+    const secondInstall = await fetch(`${baseUrl}/api/admin/platform/action-templates/presets`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${execToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(secondInstall.status, 201);
+    const secondBody = (await secondInstall.json()) as { created: unknown[]; skippedSlugs: string[] };
+    assert.equal(secondBody.created.length, 0);
+    assert.equal(secondBody.skippedSlugs.length, 6);
+
+    // 5. Testing a write_action preset without confirmWriteExecution is blocked with approval_required
+    const writePreset = installed.created.find((c) => c.slug === 'kingdee_freeze_payment_write');
+    assert.ok(writePreset);
+    const probeWrite = await fetch(`${baseUrl}/api/admin/platform/action-templates/${writePreset.id}/test`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${execToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ params: { paymentNo: 'PAY-01', reason: '合同违约' } }),
+    });
+    assert.equal(probeWrite.status, 200);
+    const probeBody = (await probeWrite.json()) as { delivered: boolean; mode: string };
+    assert.equal(probeBody.delivered, false);
+    assert.equal(probeBody.mode, 'approval_required');
+
+    // 6. WeCom Webhook official query_param_env injects ?key=<secret> outbound while redacting resolvedUrl in API response
+    const wecomPreset = installed.created.find((c) => c.slug === 'wecom_risk_alert_push_write');
+    assert.ok(wecomPreset);
+    const secretVal = 'wecom-secret-key-998877';
+    process.env.WECOM_BOT_KEY = secretVal;
+    const wecomProbe = await fetch(`${baseUrl}/api/admin/platform/action-templates/${wecomPreset.id}/test`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${execToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        params: { title: '并网前风控告警', summary: '质保条款超限' },
+        confirmWriteExecution: true,
+      }),
+    });
+    assert.equal(wecomProbe.status, 200);
+    const wecomRes = (await wecomProbe.json()) as {
+      delivered: boolean;
+      mode: string;
+      resolvedUrl: string;
+      extractedFields: Record<string, unknown>;
+    };
+    assert.equal(wecomRes.delivered, true);
+    assert.equal(wecomRes.mode, 'live_http');
+    assert.equal(wecomRes.extractedFields.errcode, 0);
+    assert.equal(wecomRes.extractedFields.errmsg, 'ok');
+    assert.ok(wecomRes.resolvedUrl.includes('key=***'), 'API resolvedUrl must redact query secret');
+    assert.ok(!wecomRes.resolvedUrl.includes(secretVal), 'API resolvedUrl must never leak raw secret');
+    assert.equal(outboundCalls.length, 1);
+    assert.equal(
+      outboundCalls[0].url,
+      `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=${secretVal}`
+    );
+    assert.ok(outboundCalls[0].body?.includes('"msgtype": "markdown"'));
+  } finally {
+    if (prevWecomKey === undefined) {
+      delete process.env.WECOM_BOT_KEY;
+    } else {
+      process.env.WECOM_BOT_KEY = prevWecomKey;
+    }
+    server.close();
+    db.close();
+  }
+});
+
+

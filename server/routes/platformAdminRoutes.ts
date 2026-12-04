@@ -95,8 +95,41 @@ export function createPlatformAdminRouter(params: {
     res.json(platformAdmin.getGovernancePolicy());
   }));
 
+  router.get('/admin/platform/governance/dashboard', auth, wrap((_req, res) => {
+    const allSkills = skills.listSkills({ includeDisabled: true, isEnterpriseScope: true });
+    res.json(platformAdmin.getGovernanceDashboard(allSkills));
+  }));
+
+  router.post('/admin/platform/governance/simulate', auth, wrap((req, res) => {
+    const b = req.body || {};
+    const allSkills = skills.listSkills({ includeDisabled: true, isEnterpriseScope: true });
+    const rawAmount = b.amountWan;
+    const parsedAmount =
+      rawAmount === undefined || rawAmount === null || rawAmount === '' ? null : Number(rawAmount);
+    if (parsedAmount !== null && (!Number.isFinite(parsedAmount) || parsedAmount < 0 || parsedAmount > 1000000)) {
+      res.status(400).json({ error: '校验金额必须为 0 ~ 1,000,000 之间的有效数字（万元）' });
+      return;
+    }
+    const validActionTypes = new Set(['read_only', 'create_workitem', 'external_write', 'high_risk_approval']);
+    const actionType = validActionTypes.has(String(b.actionType || ''))
+      ? (String(b.actionType) as 'read_only' | 'create_workitem' | 'external_write' | 'high_risk_approval')
+      : 'read_only';
+    const result = platformAdmin.simulateGovernanceDecision(
+      {
+        roleCode: typeof b.roleCode === 'string' && b.roleCode.trim() ? b.roleCode.trim() : req.auth!.role.code,
+        skillName: typeof b.skillName === 'string' && b.skillName.trim() ? b.skillName.trim() : undefined,
+        amountWan: parsedAmount,
+        actionType,
+      },
+      allSkills,
+      (skill, roleCode) => skills.evaluateSkillPolicy(skill, roleCode)
+    );
+    res.json(result);
+  }));
+
   router.patch('/admin/platform/governance', auth, orgAdmin, wrap((req, res) => {
     const b = req.body || {};
+    const prev = platformAdmin.getGovernancePolicy();
     const updated = platformAdmin.updateGovernancePolicy({
       maxAutonomousRounds: b.maxAutonomousRounds, maxSkillsPerMission: b.maxSkillsPerMission,
       requireHumanApprovalForHighRisk: b.requireHumanApprovalForHighRisk,
@@ -105,14 +138,45 @@ export function createPlatformAdminRouter(params: {
       approvalAmountThresholdWan: b.approvalAmountThresholdWan,
       disabledSkillNames: b.disabledSkillNames, roleSkillAllowlist: b.roleSkillAllowlist, governanceNotes: b.governanceNotes,
     }, req.auth!.user.name);
+    const newlyDisabled = updated.disabledSkillNames.filter((s) => !prev.disabledSkillNames.includes(s));
+    const reEnabled = prev.disabledSkillNames.filter((s) => !updated.disabledSkillNames.includes(s));
+    const restrictedRoleCount = Object.values(updated.roleSkillAllowlist).filter((l) => Array.isArray(l) && l.length > 0).length;
+    const changeSummaryParts = [
+      `最大自主轮次 ${updated.maxAutonomousRounds} 轮`,
+      `单次技能上限 ${updated.maxSkillsPerMission} 次`,
+      `人审金额红线 ${updated.approvalAmountThresholdWan} 万元`,
+      `已熔断技能 ${updated.disabledSkillNames.length} 个`,
+      `角色白名单收口 ${restrictedRoleCount} 个`,
+    ];
+    if (newlyDisabled.length > 0) changeSummaryParts.push(`新增熔断：${newlyDisabled.join('、')}`);
+    if (reEnabled.length > 0) changeSummaryParts.push(`恢复启用：${reEnabled.join('、')}`);
     auditHuman(security, req, '权限变更', 'System', updated.id, '更新智能体治理与审批策略',
-      `${req.auth!.user.name} 更新智能体治理策略：最大自主轮次 ${updated.maxAutonomousRounds} 轮、单次技能上限 ${updated.maxSkillsPerMission} 次、金额审批阈值 ${updated.approvalAmountThresholdWan} 万元、已停用技能 ${updated.disabledSkillNames.length} 个。`);
+      `${req.auth!.user.name} 更新智能体治理策略：${changeSummaryParts.join('；')}。`);
     res.json(updated);
   }));
 
   router.get('/admin/platform/action-templates', auth, wrap((req, res) => {
     const connectorId = typeof req.query.connectorId === 'string' && req.query.connectorId.trim() ? req.query.connectorId.trim() : undefined;
     res.json({ items: connectorActions.listActionTemplates({ connectorId }) });
+  }));
+
+  router.get('/admin/platform/action-templates/presets', auth, wrap((_req, res) => {
+    res.json({ presets: connectorActions.listPresetCatalog() });
+  }));
+
+  router.post('/admin/platform/action-templates/presets', auth, orgAdmin, wrap((req, res) => {
+    const slugs = Array.isArray(req.body?.slugs) ? req.body.slugs.map((s: unknown) => String(s || '').trim()).filter(Boolean) : undefined;
+    const result = connectorActions.installPresetTemplates({ slugs, actorName: req.auth!.user.name });
+    auditHuman(
+      security,
+      req,
+      '系统集成',
+      'System',
+      'preset-action-templates',
+      '导入预置连接器动作模板',
+      `${req.auth!.user.name} 导入 ${result.created.length} 套预置连接器动作模板（跳过已存在 ${result.skippedSlugs.length} 套）：${result.created.map((c) => c.displayName).join('、') || '无新增'}`
+    );
+    res.status(201).json(result);
   }));
 
   router.post('/admin/platform/action-templates', auth, orgAdmin, wrap((req, res) => {

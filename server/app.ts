@@ -26,6 +26,7 @@ import { WorkDiscoveryEngine } from './agents/workDiscoveryEngine';
 import { AnalyticsService } from './analytics/analyticsService';
 import { ConnectorManager, WorkflowEngine } from './connectors/connectorAndWorkflowEngine';
 import { TransactionManager } from './connectors/mappingAndTransaction';
+import { WeaverOaService } from './connectors/weaverOaService';
 import { HAFlowDatabase } from './db/database';
 import { deployEnterpriseDemoPack, isValidDemoPackId, type DemoPackId } from './db/demoPack';
 import { hashPasswordWithSalt, nowTimestamp, todayIso } from './db/seedBootstrap';
@@ -151,12 +152,13 @@ export function createHAFlowApp(options?: {
   const analytics = new AnalyticsService(db, llm);
   const knowledge = new KnowledgeHubService(db, llm);
   const docStudio = new DocStudioService(db, knowledge, llm);
-  const connectorActions = new ConnectorActionService(db, { fetchImpl: options?.fetchImpl });
+  const weaverOaService = new WeaverOaService(db, security, fieldCollection, { fetchImpl: options?.fetchImpl });
+  const connectorActions = new ConnectorActionService(db, { fetchImpl: options?.fetchImpl, weaverOaService });
   const platformAdmin = new PlatformAdminService(db, knowledge, llm, connectorActions);
-  const enterpriseSkills = new EnterpriseSkillRegistry(db, knowledge, docStudio, connectorManager, platformAdmin, llm, connectorActions);
+  const enterpriseSkills = new EnterpriseSkillRegistry(db, knowledge, docStudio, connectorManager, platformAdmin, llm, connectorActions, security);
   enterpriseSkills.registerOntoToolExecutor(runtime.toolExecutor);
-  const goalAgent = new GoalAgentEngine(db, llm, enterpriseSkills, connectorManager, platformAdmin);
-  const approvalAgent = new PersonalApprovalAgentService(db, llm, security, runtime, workflowEngine);
+  const goalAgent = new GoalAgentEngine(db, llm, enterpriseSkills, connectorManager, platformAdmin, security);
+  const approvalAgent = new PersonalApprovalAgentService(db, llm, security, runtime, workflowEngine, platformAdmin);
   const acceptanceReviewer = new DeliverableAcceptanceReviewer(db, llm, security);
   const wecomOAuth = new WeComOAuthService(db, security, { fetchImpl: options?.fetchImpl });
 
@@ -1695,7 +1697,7 @@ export function createHAFlowApp(options?: {
   }));
 
   // ---- Mount Domain Routers ----
-  api.use(createIntegrationAndAnalyticsRouter({ db, llm, security, fieldCollection, schedulingSkill, discoveryEngine, runtime, riskMonitor, connectorManager, workflowEngine, txManager, analytics }));
+  api.use(createIntegrationAndAnalyticsRouter({ db, llm, security, fieldCollection, schedulingSkill, discoveryEngine, runtime, riskMonitor, connectorManager, workflowEngine, txManager, analytics, weaverOaService }));
   api.use(createKnowledgeHubRouter({ db, security, knowledge }));
   api.use(createDocStudioRouter({ db, security, docStudio }));
   api.use(createGoalAgentRouter({ security, skills: enterpriseSkills, goalAgent }));
@@ -1716,7 +1718,7 @@ export function createHAFlowApp(options?: {
 
   return {
     app, db, llm, security, fieldCollection, schedulingSkill, discoveryEngine, runtime, riskMonitor,
-    connectorManager, workflowEngine, txManager, analytics, knowledge, docStudio, connectorActions,
+    connectorManager, workflowEngine, txManager, analytics, knowledge, docStudio, weaverOaService, connectorActions,
     platformAdmin, enterpriseSkills, goalAgent, approvalAgent, recoveryReport,
   };
 }

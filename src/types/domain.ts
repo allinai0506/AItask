@@ -1240,7 +1240,7 @@ export type CustomSkillExecutionMode =
 
 export type ConnectorActionKind = 'read_query' | 'write_action';
 export type ConnectorActionHttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH';
-export type ConnectorActionAuthMode = 'none' | 'bearer_env' | 'api_key_header_env' | 'basic_env';
+export type ConnectorActionAuthMode = 'none' | 'bearer_env' | 'api_key_header_env' | 'basic_env' | 'query_param_env' | 'weaver_e9_rsa_env';
 export type ConnectorActionLastStatus =
   | '未测试'
   | '联调成功'
@@ -1364,6 +1364,82 @@ export interface AgentGovernancePolicy {
   updatedBy: string;
   updatedAt: string;
 }
+
+export interface GovernanceGuardrailItem {
+  id: string;
+  title: string;
+  enforcementMode: 'hard_code' | 'hard_and_prompt' | 'locked_system';
+  active: boolean;
+  scopeEngines: string[];
+  currentValue: string;
+  description: string;
+}
+
+export interface GovernancePendingMissionAction {
+  missionId: string;
+  actionId: string;
+  focusArea: GoalAgentFocusArea;
+  goalText: string;
+  actionType: GoalAgentProposedActionType;
+  title: string;
+  detail: string;
+  riskLevel: 'standard' | 'high';
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface GovernanceDashboardResponse {
+  checkedAt: string;
+  policy: AgentGovernancePolicy;
+  stats: {
+    totalSkills: number;
+    activeSkills: number;
+    globallyDisabledSkills: number;
+    restrictedRolesCount: number;
+    pendingMissionActionCount: number;
+    writeActionTemplateCount: number;
+    interceptedAuditCount: number;
+    policyUpdateCount: number;
+  };
+  guardrails: GovernanceGuardrailItem[];
+  skills: EnterpriseSkillInfo[];
+  roles: Array<{
+    id: string;
+    code: string;
+    name: string;
+    dataScope: RoleDataScope;
+    isSystem: boolean;
+  }>;
+  pendingActions: GovernancePendingMissionAction[];
+  recentAudits: AuditEvent[];
+}
+
+export interface GovernanceSimulationRequest {
+  roleCode: string;
+  skillName?: string;
+  amountWan?: number | null;
+  actionType?: 'read_only' | 'create_workitem' | 'external_write' | 'high_risk_approval';
+}
+
+export interface GovernanceSimulationResult {
+  verdict: 'allowed' | 'blocked' | 'escalated_to_human';
+  verdictLabel: string;
+  summary: string;
+  evaluatedAt: string;
+  roleCode: string;
+  roleName: string;
+  skillName?: string;
+  skillDisplayName?: string;
+  amountWan: number | null;
+  triggeredRules: Array<{
+    ruleId: string;
+    title: string;
+    effect: 'block' | 'escalate' | 'pass';
+    enforcementMode: 'hard_code' | 'locked_system';
+    detail: string;
+  }>;
+}
+
 
 export interface PlatformAdminOverview {
   checkedAt: string;
@@ -1601,6 +1677,99 @@ export interface TencentMeetingPullResult {
   llmMessage?: string;
   extractedDraftCount?: number;
   latencyMs: number;
+}
+
+export type WeaverRsaEncoding = 'hex' | 'base64';
+
+export interface WeaverOaConfig {
+  enabled: boolean;
+  apiBaseUrl: string;
+  appId: string;
+  defaultUserId: string;
+  rsaEncoding: WeaverRsaEncoding;
+  tokenTtlSeconds: number;
+  skipSession: boolean;
+  autoIngestTodos: boolean;
+  autoAnalyzeOnSync: boolean;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface WeaverOaEnvStatus {
+  apiBaseUrlConfigured: boolean;
+  appIdConfigured: boolean;
+  defaultUserIdConfigured: boolean;
+  preRegisteredKeyPairConfigured: boolean;
+  customCpkConfigured: boolean;
+  webhookSecretConfigured: boolean;
+  tokenCached: boolean;
+  tokenExpiresAt: string | null;
+  restApiReady: boolean;
+  missingForRestApi: string[];
+}
+
+export interface WeaverOaConfigResponse {
+  config: WeaverOaConfig;
+  effective: {
+    apiBaseUrl: string;
+    appId: string;
+    defaultUserId: string;
+  };
+  envStatus: WeaverOaEnvStatus;
+  webhookCallbackPath: string;
+}
+
+export interface WeaverOaTestResult {
+  ok: boolean;
+  mode: 'live_http' | 'external_env_required' | 'url_blocked' | 'disabled' | 'remote_error';
+  httpStatus?: number;
+  latencyMs: number;
+  registMode?: 'env_preregistered' | 'cached' | 'fresh_regist';
+  tokenObtained?: boolean;
+  todoProbeOk?: boolean;
+  todoSampleCount?: number;
+  missingItems?: string[];
+  message: string;
+}
+
+export interface WeaverWorkflowItem {
+  requestId: string;
+  requestName: string;
+  workflowId?: string;
+  workflowName?: string;
+  status?: string;
+  currentNodeName?: string;
+  creatorId?: string;
+  creatorName?: string;
+  createTime?: string;
+  lastOperateTime?: string;
+  requestLevel?: string;
+  mainTableFields?: Array<{ fieldName: string; fieldLabel?: string; fieldValue: string }>;
+}
+
+export interface WeaverWorkflowDetailResult {
+  ok: boolean;
+  mode: 'live_http' | 'external_env_required' | 'url_blocked' | 'disabled' | 'remote_error';
+  httpStatus?: number;
+  latencyMs: number;
+  missingItems?: string[];
+  workflow?: WeaverWorkflowItem;
+  rawPreview?: string;
+  message: string;
+}
+
+export interface WeaverTodoPullResult {
+  ok: boolean;
+  mode: 'live_http' | 'external_env_required' | 'url_blocked' | 'disabled' | 'remote_error';
+  httpStatus?: number;
+  latencyMs: number;
+  missingItems?: string[];
+  totalSize?: number;
+  items: WeaverWorkflowItem[];
+  ingestedCount?: number;
+  deduplicatedCount?: number;
+  signals?: Signal[];
+  message: string;
 }
 
 // ---- Leader Personal Approval Agent ----

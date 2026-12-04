@@ -27,6 +27,7 @@ import {
   TransactionManager,
 } from '../connectors/mappingAndTransaction';
 import { TencentMeetingService } from '../connectors/tencentMeetingService';
+import { WeaverOaService } from '../connectors/weaverOaService';
 import { evaluateOutboundUrlPolicy } from '../connectors/urlPolicy';
 import { HAFlowDatabase, ProductionResetForbiddenError } from '../db/database';
 import { nowTimestamp } from '../db/seedBootstrap';
@@ -58,6 +59,7 @@ export interface RouteServices {
   workflowEngine: WorkflowEngine;
   txManager: TransactionManager;
   analytics: AnalyticsService;
+  weaverOaService: WeaverOaService;
 }
 
 export const VALID_PRIORITIES: Priority[] = ['P0', 'P1', 'P2', 'P3'];
@@ -210,7 +212,7 @@ function parsePeriodOptions(src: Record<string, unknown>) {
 
 export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router {
   const router = Router();
-  const { db, security, fieldCollection, discoveryEngine, riskMonitor, connectorManager, workflowEngine, txManager, analytics } = svc;
+  const { db, security, fieldCollection, discoveryEngine, riskMonitor, connectorManager, workflowEngine, txManager, analytics, weaverOaService } = svc;
   const tencentMeetingService = new TencentMeetingService(db, security, fieldCollection);
 
   // ---- Risks & Automated Follow-up ----
@@ -312,6 +314,75 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
     const code = result.ok ? (result.deduplicated ? 200 : 201)
       : result.mode === 'external_env_required' ? 503 : result.mode === 'not_found' ? 404 : 400;
     res.status(code).json(result);
+  }));
+
+  // ---- Weaver Ecology 9 (E9) Native REST OpenAPI Integration ----
+  router.get('/connectors/weaver-oa/config', security.requireAuth, (_req, res) => {
+    res.json(weaverOaService.getPublicConfigResponse());
+  });
+
+  router.put('/connectors/weaver-oa/config', security.requireAuth, wrap((req, res) => {
+    if (!requireConnectorOrOrgManage(
+      req, res, '越权修改泛微 E9 对接配置被拦截',
+      `${req.auth!.user.name}（${req.auth!.role.name}）尝试修改泛微 E9 对接配置，权限不足。`,
+      '权限不足：仅系统管理员或集成管理员可修改泛微 E9 对接配置'
+    )) return;
+    res.json(weaverOaService.saveConfig((req.body || {}) as Record<string, unknown>, req.auth!.user.id, req.auth!.user.name));
+  }));
+
+  router.post('/connectors/weaver-oa/test-connection', security.requireAuth, wrap(async (req, res) => {
+    if (!requireConnectorOrOrgManage(
+      req, res, '越权测试泛微 E9 RSA 握手连通性被拦截',
+      `${req.auth!.user.name}（${req.auth!.role.name}）无权执行泛微 E9 连通性测试。`,
+      '权限不足：仅系统管理员或集成管理员可测试泛微 E9 连通性'
+    )) return;
+    const userId = typeof req.body?.userId === 'string' ? req.body.userId.trim() : undefined;
+    const forceReRegister = Boolean(req.body?.forceReRegister);
+    const result = await weaverOaService.testConnection(req.auth!.user.id, req.auth!.user.name, {
+      userId,
+      forceRefresh: true,
+      forceReRegister,
+    });
+    res.status(result.ok ? 200 : result.mode === 'external_env_required' ? 503 : 400).json(result);
+  }));
+
+  router.post('/connectors/weaver-oa/workflow-request', security.requireAuth, wrap(async (req, res) => {
+    if (
+      !security.hasPermission(req.auth!, 'connector:read') &&
+      !security.hasPermission(req.auth!, 'connector:manage') &&
+      !security.hasPermission(req.auth!, 'org:manage') &&
+      !security.hasPermission(req.auth!, 'signal:write')
+    ) {
+      security.denyWithAudit(res, req.auth!, {
+        entityType: 'Source',
+        entityId: 'src-weaver-oa',
+        action: '越权查询泛微 E9 流程详情被拦截',
+        detail: `${req.auth!.user.name} 无权查询泛微 E9 流程详情。`,
+        message: '权限不足：当前角色无权查询泛微 OA 流程详情',
+      });
+      return;
+    }
+    const result = await weaverOaService.getWorkflowRequest({
+      requestId: typeof req.body?.requestId === 'string' ? req.body.requestId : String(req.body?.requestId ?? ''),
+      userId: typeof req.body?.userId === 'string' ? req.body.userId.trim() : undefined,
+      actorId: req.auth!.user.id,
+      actorName: req.auth!.user.name,
+    });
+    res.status(result.ok ? 200 : result.mode === 'external_env_required' ? 503 : 400).json(result);
+  }));
+
+  router.post('/connectors/weaver-oa/pull-todos', security.requireAuth, security.requirePermission('signal:write'), wrap(async (req, res) => {
+    const result = await weaverOaService.pullToDoWorkflows({
+      userId: typeof req.body?.userId === 'string' ? req.body.userId.trim() : undefined,
+      pageNo: req.body?.pageNo !== undefined ? Number(req.body.pageNo) : undefined,
+      pageSize: req.body?.pageSize !== undefined ? Number(req.body.pageSize) : undefined,
+      workflowId: typeof req.body?.workflowId === 'string' ? req.body.workflowId.trim() : undefined,
+      ingestToInbox: req.body?.ingestToInbox !== undefined ? Boolean(req.body.ingestToInbox) : undefined,
+      autoAnalyze: req.body?.autoAnalyze !== undefined ? Boolean(req.body.autoAnalyze) : undefined,
+      actorId: req.auth!.user.id,
+      actorName: req.auth!.user.name,
+    });
+    res.status(result.ok ? 200 : result.mode === 'external_env_required' ? 503 : 400).json(result);
   }));
 
   router.post('/connectors/:id/test-mapping', security.requireAuth, security.requirePermission('connector:manage'), wrap((req, res) => {

@@ -11,6 +11,7 @@ import { HAFlowDatabase } from '../db/database';
 import { nowTimestamp, todayIso } from '../db/seedBootstrap';
 import { EnterpriseLLMClient, LLMConfigurationError } from '../llm/llmClient';
 import { AuthContext, SecurityService } from '../security/auditAndRbac';
+import { PlatformAdminService } from '../platform/platformAdminService';
 import { formatSevenElementsError, validateSevenElements } from '../skills/sevenElements';
 import { ExecutionRuntimeAndMasterAgent } from './executionRuntime';
 
@@ -149,7 +150,8 @@ export class PersonalApprovalAgentService {
     private readonly llm: EnterpriseLLMClient,
     private readonly security: SecurityService,
     private readonly runtime: ExecutionRuntimeAndMasterAgent,
-    private readonly workflowEngine: WorkflowEngine
+    private readonly workflowEngine: WorkflowEngine,
+    private readonly platformAdmin?: PlatformAdminService
   ) {}
 
   private auditApproval(auth: AuthContext, entityType: 'System' | 'WorkItem', entityId: string, action: string, detail: string) {
@@ -447,6 +449,7 @@ export class PersonalApprovalAgentService {
 
   public async runPreReview(auth: AuthContext, options?: { useAi?: boolean; persistHits?: boolean }): Promise<PersonalApprovalPreReviewResponse> {
     const { profile, rules } = this.getOrInitProfileAndRules(auth);
+    const governancePolicy = this.platformAdmin?.getGovernancePolicy();
     const candidates = this.collectPendingCandidates(auth);
     const activeRules = profile.enabled ? rules.filter((r) => r.enabled).toSorted((a, b) => a.priority - b.priority) : [];
     const now = nowTimestamp();
@@ -457,6 +460,40 @@ export class PersonalApprovalAgentService {
 
     const noteFor = (d: PersonalApprovalDecision, custom?: string) =>
       custom || (d === 'suggest_approve' ? profile.defaultApproveNote : d === 'suggest_reject' ? profile.defaultRejectNote : '');
+
+    const applyEnterpriseGovernanceGuard = (
+      decision: PersonalApprovalDecision,
+      cand: PendingApprovalCandidate,
+      riskFlags: string[],
+      reason: string
+    ): { decision: PersonalApprovalDecision; reason: string } => {
+      if (!governancePolicy || decision !== 'suggest_approve') return { decision, reason };
+      if (
+        cand.extractedAmountWan !== null &&
+        (governancePolicy.approvalAmountThresholdWan === 0 || cand.extractedAmountWan >= governancePolicy.approvalAmountThresholdWan)
+      ) {
+        if (!riskFlags.includes('超企业治理金额红线')) riskFlags.push('超企业治理金额红线');
+        return {
+          decision: 'must_review',
+          reason: `触发企业 AI 治理硬红线：识别金额 ${cand.extractedAmountWan} 万元达到企业人审门槛（${governancePolicy.approvalAmountThresholdWan} 万元），已强制升级为「必须亲审」（个人规则不可绕过）。`,
+        };
+      }
+      if (governancePolicy.requireHumanApprovalForExternalWrite && cand.targetKind === 'agent_step') {
+        if (!riskFlags.includes('企业治理外部写入拦截')) riskFlags.push('企业治理外部写入拦截');
+        return {
+          decision: 'must_review',
+          reason: '触发企业 AI 治理硬红线：外部系统写操作已开启强制人工放行，已升级为「必须亲审」。',
+        };
+      }
+      if (governancePolicy.requireHumanApprovalForHighRisk && (cand.priority === 'P0' || cand.targetKind === 'discovery')) {
+        if (!riskFlags.includes('企业治理高风险拦截')) riskFlags.push('企业治理高风险拦截');
+        return {
+          decision: 'must_review',
+          reason: '触发企业 AI 治理硬红线：P0 紧急事项或战略立项属于高风险动作，必须由人工亲自审阅。',
+        };
+      }
+      return { decision, reason };
+    };
 
     for (const cand of candidates) {
       const riskFlags: string[] = [];
@@ -487,6 +524,9 @@ export class PersonalApprovalAgentService {
         if (shouldPersistHits) this.db.incrementPersonalApprovalRuleHit(matchedRule.id, now);
         let finalDecision = matchedRule.decision;
         let reasonText = `命中个人规则「${matchedRule.name}」（${matchedReasons.join('，')}）。`;
+        const govGuarded = applyEnterpriseGovernanceGuard(finalDecision, cand, riskFlags, reasonText);
+        finalDecision = govGuarded.decision;
+        reasonText = govGuarded.reason;
         if (finalDecision === 'suggest_approve' && cand.extractedAmountWan !== null && cand.extractedAmountWan > profile.autoApproveMaxAmountWan) {
           finalDecision = 'must_review';
           reasonText = `虽命中「${matchedRule.name}」，但识别金额 ${cand.extractedAmountWan} 万元超过您的个人免亲审上限（${profile.autoApproveMaxAmountWan} 万元），已自动升级为「必须亲审」。`;
@@ -504,10 +544,14 @@ export class PersonalApprovalAgentService {
         });
       } else {
         unmatchedForAi.push(cand);
-        const fallbackDecision: PersonalApprovalDecision = !cand.canDirectDecide && profile.fallbackDecision === 'suggest_approve' ? 'must_review' : profile.fallbackDecision;
+        let fallbackDecision: PersonalApprovalDecision = !cand.canDirectDecide && profile.fallbackDecision === 'suggest_approve' ? 'must_review' : profile.fallbackDecision;
+        let fallbackReason = profile.enabled ? '未命中已启用的个人结构化规则，按兜底策略处理（可在批复后一键沉淀为新规则）。' : '个人审批代理当前处于暂停状态，所有事项均保留为您亲自审阅。';
+        const govGuarded = applyEnterpriseGovernanceGuard(fallbackDecision, cand, riskFlags, fallbackReason);
+        fallbackDecision = govGuarded.decision;
+        fallbackReason = govGuarded.reason;
         evaluatedMap.set(cand.targetKey, {
           ...base, decision: fallbackDecision, engineSource: 'fallback', matchedRuleId: null, matchedRuleName: null,
-          reason: profile.enabled ? '未命中已启用的个人结构化规则，按兜底策略处理（可在批复后一键沉淀为新规则）。' : '个人审批代理当前处于暂停状态，所有事项均保留为您亲自审阅。',
+          reason: fallbackReason,
           suggestedNote: noteFor(fallbackDecision), confidence: 0.7,
         });
       }
@@ -550,12 +594,19 @@ export class PersonalApprovalAgentService {
             const existing = evaluatedMap.get(ev.targetKey);
             if (!existing) continue;
             let dec: PersonalApprovalDecision = VALID_DECISIONS.has(ev.decision as PersonalApprovalDecision) ? (ev.decision as PersonalApprovalDecision) : 'must_review';
+            let llmReason = `[AI 语义预审 · ${llmRes.model}] ${String(ev.reason || '').trim()}`;
             if (dec === 'suggest_approve' && (!existing.canDirectDecide || (existing.extractedAmountWan !== null && existing.extractedAmountWan > profile.autoApproveMaxAmountWan))) {
               dec = 'must_review';
             }
+            const candRef = unmatchedForAi.find((c) => c.targetKey === ev.targetKey);
+            if (candRef) {
+              const govGuarded = applyEnterpriseGovernanceGuard(dec, candRef, existing.riskFlags, llmReason);
+              dec = govGuarded.decision;
+              llmReason = govGuarded.reason;
+            }
             evaluatedMap.set(ev.targetKey, {
               ...existing, decision: dec, engineSource: 'llm_preference',
-              reason: `[AI 语义预审 · ${llmRes.model}] ${String(ev.reason || '').trim()}`,
+              reason: llmReason,
               suggestedNote: noteFor(dec, String(ev.suggestedNote || '').trim()),
               confidence: Math.min(0.99, Math.max(0.5, Number(ev.confidence) || 0.82)),
             });

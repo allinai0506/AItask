@@ -1,9 +1,8 @@
-import { Play, Plus, RefreshCw, Save, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { Play, Plus, RefreshCw, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { FormEvent, Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { ApiRequestError, apiRequest } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
 import {
-  AgentGovernancePolicy,
   ConnectorActionTemplate,
   CustomSkillExecutionMode,
   EnterpriseCustomSkill,
@@ -17,13 +16,12 @@ import {
   btnPrimary,
   btnSecondary,
   Card,
-  Field,
-  inputCls,
   KpiStrip,
   NoticeBar,
   SectionHeader,
   TabStrip,
 } from '../shared/ui';
+import { AiGovernancePanel } from './AiGovernancePanel';
 import { ConnectorActionTemplatesPanel } from './ConnectorActionTemplatesPanel';
 import { SkillSandboxDialog } from './SkillSandboxDialog';
 import {
@@ -33,12 +31,13 @@ import {
   SkillStudioFormState,
 } from './SkillStudioDialog';
 import { TencentMeetingConfigPanel } from './TencentMeetingConfigPanel';
+import { WeaverOaConfigPanel } from './WeaverOaConfigPanel';
 
 const LazyIntegrationsView = lazy(() => import('./IntegrationsView').then((m) => ({ default: m.IntegrationsView })));
 const LazyOrganizationView = lazy(() => import('./OrganizationView').then((m) => ({ default: m.OrganizationView })));
 const LazyAgentsView = lazy(() => import('./AgentsView').then((m) => ({ default: m.AgentsView })));
 
-type AdminSection = 'setup' | 'skills' | 'governance' | 'tencent_meeting' | 'action_templates' | 'channels' | 'agents' | 'organization';
+type AdminSection = 'setup' | 'skills' | 'governance' | 'weaver_oa' | 'tencent_meeting' | 'action_templates' | 'channels' | 'agents' | 'organization';
 
 const EXECUTION_MODE_LABELS: Record<CustomSkillExecutionMode, string> = {
   knowledge_evidence_check: '知识与规则核验',
@@ -65,7 +64,7 @@ export function SystemAdminConsoleView() {
   const [customSkills, setCustomSkills] = useState<EnterpriseCustomSkill[]>([]);
   const [actionTemplates, setActionTemplates] = useState<ConnectorActionTemplate[]>([]);
   const [docTemplates, setDocTemplates] = useState<KnowledgeDocTemplate[]>([]);
-  const [policy, setPolicy] = useState<AgentGovernancePolicy | null>(null);
+  const [govRefreshTick, setGovRefreshTick] = useState(0);
   const [skillModalOpen, setSkillModalOpen] = useState(false);
   const [skillModalError, setSkillModalError] = useState<string | null>(null);
   const [skillForm, setSkillForm] = useState<SkillStudioFormState>(EMPTY_SKILL_FORM);
@@ -74,10 +73,9 @@ export function SystemAdminConsoleView() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [ov, sk, gov, tpl, docs] = await Promise.all([
+      const [ov, sk, tpl, docs] = await Promise.all([
         apiRequest<PlatformAdminOverview>('/admin/platform/overview'),
         apiRequest<{ catalog: EnterpriseSkillInfo[]; customSkills: EnterpriseCustomSkill[] }>('/admin/platform/skills'),
-        apiRequest<AgentGovernancePolicy>('/admin/platform/governance'),
         apiRequest<{ items?: ConnectorActionTemplate[] }>('/admin/platform/action-templates').catch(() => ({ items: [] })),
         apiRequest<{ templates?: KnowledgeDocTemplate[] }>('/knowledge/templates?includeObsolete=false').catch(() => ({ templates: [] })),
       ]);
@@ -86,7 +84,6 @@ export function SystemAdminConsoleView() {
       setCustomSkills(sk.customSkills || []);
       setActionTemplates(Array.isArray(tpl.items) ? tpl.items : []);
       setDocTemplates(Array.isArray(docs.templates) ? docs.templates : []);
-      setPolicy(gov);
     } catch (err) {
       setNotice({ type: 'error', text: err instanceof ApiRequestError ? err.message : '加载系统管理台失败' });
     } finally {
@@ -171,24 +168,6 @@ export function SystemAdminConsoleView() {
     }
   };
 
-  const saveGovernance = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!policy) return;
-    setBusy('save_gov');
-    try {
-      const updated = await apiRequest<AgentGovernancePolicy>('/admin/platform/governance', {
-        method: 'PATCH',
-        body: policy,
-      });
-      setPolicy(updated);
-      setNotice({ type: 'success', text: '智能体治理策略已更新' });
-    } catch (err) {
-      setNotice({ type: 'error', text: err instanceof Error ? err.message : '保存治理策略失败' });
-    } finally {
-      setBusy(null);
-    }
-  };
-
   const sandboxCustomDetail = sandboxSkill
     ? customSkills.find((c) => c.skillName === sandboxSkill.name)
     : undefined;
@@ -201,7 +180,15 @@ export function SystemAdminConsoleView() {
           subtitle="统一管理企业技能工厂、AI 治理边界、腾讯会议、连接器动作模板与组织权限"
           icon={<SlidersHorizontal className="w-5 h-5 text-[#21569E] shrink-0" />}
           actions={
-            <button type="button" disabled={loading} onClick={() => void loadAll()} className={btnSecondary}>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => {
+                void loadAll();
+                setGovRefreshTick((n) => n + 1);
+              }}
+              className={btnSecondary}
+            >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               刷新
             </button>
@@ -214,6 +201,7 @@ export function SystemAdminConsoleView() {
             { id: 'setup', label: '平台总览' },
             { id: 'skills', label: '企业技能工厂', count: catalog.length },
             { id: 'governance', label: 'AI 治理底线' },
+            { id: 'weaver_oa', label: '泛微 OA 配置' },
             { id: 'tencent_meeting', label: '腾讯会议配置' },
             { id: 'action_templates', label: '动作模板', count: actionTemplates.length },
             { id: 'channels', label: '连接器与流程' },
@@ -389,39 +377,26 @@ export function SystemAdminConsoleView() {
         </Card>
       )}
 
-      {section === 'governance' && policy && (
-        <Card className="p-4">
-          <form onSubmit={(e) => void saveGovernance(e)} className="space-y-4 max-w-2xl">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <Field label="单次最多自主轮次 (1~5)">
-                <input type="number" min={1} max={5} value={policy.maxAutonomousRounds} onChange={(e) => setPolicy({ ...policy, maxAutonomousRounds: Number(e.target.value) })} className={inputCls} />
-              </Field>
-              <Field label="单次最多调用技能数 (1~8)">
-                <input type="number" min={1} max={8} value={policy.maxSkillsPerMission} onChange={(e) => setPolicy({ ...policy, maxSkillsPerMission: Number(e.target.value) })} className={inputCls} />
-              </Field>
-              <Field label="人审金额门槛（万元）">
-                <input type="number" min={0} value={policy.approvalAmountThresholdWan} onChange={(e) => setPolicy({ ...policy, approvalAmountThresholdWan: Number(e.target.value) })} className={inputCls} />
-              </Field>
-            </div>
-            <label className="flex items-center gap-2 text-[13px] text-[#0F2544]">
-              <input type="checkbox" checked={policy.requireHumanApprovalForHighRisk} onChange={(e) => setPolicy({ ...policy, requireHumanApprovalForHighRisk: e.target.checked })} />
-              高风险动作必须经人工审批
-            </label>
-            <label className="flex items-center gap-2 text-[13px] text-[#0F2544]">
-              <input type="checkbox" checked={policy.requireHumanApprovalForExternalWrite} onChange={(e) => setPolicy({ ...policy, requireHumanApprovalForExternalWrite: e.target.checked })} />
-              外部系统写操作必须人工放行
-            </label>
-            <Field label="治理备注">
-              <textarea rows={3} value={policy.governanceNotes} onChange={(e) => setPolicy({ ...policy, governanceNotes: e.target.value })} className={inputCls} />
-            </Field>
-            {canManage && (
-              <button type="submit" disabled={busy !== null} className={btnPrimary}>
-                <Save className="w-4 h-4" />
-                保存治理策略
-              </button>
-            )}
-          </form>
-        </Card>
+      {section === 'governance' && (
+        <AiGovernancePanel
+          canManage={canManage}
+          refreshTrigger={govRefreshTick}
+          onSuccess={(text) => setNotice({ type: 'success', text })}
+          onError={(err) => setNotice({ type: 'error', text: err instanceof Error ? err.message : '操作失败' })}
+          onPolicySaved={() => {
+            void loadAll();
+          }}
+          onNavigateGoalAgent={() => navigate('goalagent')}
+        />
+      )}
+
+      {section === 'weaver_oa' && (
+        <WeaverOaConfigPanel
+          canManage={canManage}
+          onSuccess={(text) => setNotice({ type: 'success', text })}
+          onError={(err) => setNotice({ type: 'error', text: err instanceof Error ? err.message : '操作失败' })}
+          onNavigateActionTemplates={() => setSection('action_templates')}
+        />
       )}
 
       {section === 'tencent_meeting' && (
