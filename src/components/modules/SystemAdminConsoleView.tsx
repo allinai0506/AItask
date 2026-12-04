@@ -23,7 +23,6 @@ import {
 } from '../shared/ui';
 import type { AgentViewTab } from './AgentsView';
 import { AiGovernancePanel } from './AiGovernancePanel';
-import { ConnectorActionTemplatesPanel } from './ConnectorActionTemplatesPanel';
 import type { IntegrationTab } from './IntegrationsView';
 import type { OrgTab } from './OrganizationView';
 import { SkillSandboxDialog } from './SkillSandboxDialog';
@@ -33,8 +32,6 @@ import {
   SkillStudioDialog,
   SkillStudioFormState,
 } from './SkillStudioDialog';
-import { TencentMeetingConfigPanel } from './TencentMeetingConfigPanel';
-import { WeaverOaConfigPanel } from './WeaverOaConfigPanel';
 
 const LazyIntegrationsView = lazy(() => import('./IntegrationsView').then((m) => ({ default: m.IntegrationsView })));
 const LazyOrganizationView = lazy(() => import('./OrganizationView').then((m) => ({ default: m.OrganizationView })));
@@ -42,14 +39,6 @@ const LazyAgentsView = lazy(() => import('./AgentsView').then((m) => ({ default:
 
 type PrimaryDomain = 'overview' | 'ai' | 'integrations' | 'organization';
 type AiSubTab = 'skills' | 'governance' | 'agent_dispatch' | 'agent_rules';
-type IntegrationSubTab =
-  | 'connectors'
-  | 'weaver_oa'
-  | 'tencent_meeting'
-  | 'action_templates'
-  | 'workflows'
-  | 'mapping'
-  | 'transactions';
 
 interface LiveDbStatus {
   dbPath?: string;
@@ -116,7 +105,8 @@ export function SystemAdminConsoleView() {
 
   const [domain, setDomain] = useState<PrimaryDomain>('overview');
   const [aiTab, setAiTab] = useState<AiSubTab>('skills');
-  const [integrationTab, setIntegrationTab] = useState<IntegrationSubTab>('connectors');
+  const [integrationTab, setIntegrationTab] = useState<IntegrationTab>('connectors');
+  const [detailConnectorId, setDetailConnectorId] = useState<string | null>(null);
   const [orgTab, setOrgTab] = useState<OrgTab>('members');
 
   const [loading, setLoading] = useState(true);
@@ -140,10 +130,18 @@ export function SystemAdminConsoleView() {
     [agentDistilledRules]
   );
 
-  const goToIntegration = useCallback((sub: IntegrationSubTab) => {
+  const goToIntegration = useCallback((sub: IntegrationTab, connectorId: string | null = null) => {
     setDomain('integrations');
     setIntegrationTab(sub);
+    setDetailConnectorId(connectorId);
   }, []);
+
+  const openWeaverConnector = useCallback(() => {
+    const weaver = sources.find(
+      (s) => s.id.includes('weaver') || s.name.includes('泛微') || s.vendor.includes('泛微')
+    );
+    goToIntegration('connectors', weaver?.id ?? null);
+  }, [sources, goToIntegration]);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -272,14 +270,6 @@ export function SystemAdminConsoleView() {
     ? customSkills.find((c) => c.skillName === sandboxSkill.name)
     : undefined;
 
-  const integrationsInnerTab: IntegrationTab | null =
-    integrationTab === 'connectors' ||
-    integrationTab === 'workflows' ||
-    integrationTab === 'mapping' ||
-    integrationTab === 'transactions'
-      ? integrationTab
-      : null;
-
   const agentInnerTab: AgentViewTab | null =
     aiTab === 'agent_dispatch' ? 'dispatch' : aiTab === 'agent_rules' ? 'rules' : null;
 
@@ -355,14 +345,33 @@ export function SystemAdminConsoleView() {
             aria-label="连接器与集成二级导航"
             className="bg-[#F4F7FB] px-5 py-2.5 flex flex-wrap items-center gap-1.5"
           >
-            <SubTabButton active={integrationTab === 'connectors'} label="连接器管理" count={sources.length} onClick={() => setIntegrationTab('connectors')} />
-            <SubTabButton active={integrationTab === 'weaver_oa'} label="泛微 OA 配置" onClick={() => setIntegrationTab('weaver_oa')} />
-            <SubTabButton active={integrationTab === 'tencent_meeting'} label="腾讯会议配置" onClick={() => setIntegrationTab('tencent_meeting')} />
-            <SubTabButton active={integrationTab === 'action_templates'} label="动作模板" count={actionTemplates.length} onClick={() => setIntegrationTab('action_templates')} />
-            <span aria-hidden="true" className="h-4 w-px bg-[#CBD8EA] mx-1 hidden sm:inline-block" />
-            <SubTabButton active={integrationTab === 'workflows'} label="低代码工作流" count={workflows.length} onClick={() => setIntegrationTab('workflows')} />
-            <SubTabButton active={integrationTab === 'mapping'} label="字段映射" onClick={() => setIntegrationTab('mapping')} />
-            <SubTabButton active={integrationTab === 'transactions'} label="跨系统事务" count={transactions.length} onClick={() => setIntegrationTab('transactions')} />
+            <SubTabButton
+              active={integrationTab === 'connectors'}
+              label="外部系统"
+              count={sources.length}
+              onClick={() => {
+                setIntegrationTab('connectors');
+                setDetailConnectorId(null);
+              }}
+            />
+            <SubTabButton
+              active={integrationTab === 'action_templates'}
+              label="动作模板库"
+              count={actionTemplates.length}
+              onClick={() => setIntegrationTab('action_templates')}
+            />
+            <SubTabButton
+              active={integrationTab === 'workflows'}
+              label="低代码工作流"
+              count={workflows.length}
+              onClick={() => setIntegrationTab('workflows')}
+            />
+            <SubTabButton
+              active={integrationTab === 'transactions'}
+              label="跨系统事务"
+              count={transactions.length}
+              onClick={() => setIntegrationTab('transactions')}
+            />
           </div>
         )}
 
@@ -495,7 +504,7 @@ export function SystemAdminConsoleView() {
             <div className="flex flex-wrap gap-2 pt-1">
               <button type="button" onClick={() => navigate('knowledge')} className={btnSecondary}>进入分类知识文档库</button>
               <button type="button" onClick={() => navigate('goalagent')} className={btnSecondary}>进入目标自主智能体</button>
-              <button type="button" onClick={() => goToIntegration('weaver_oa')} className={btnSecondary}>配置泛微 OA 连接器</button>
+              <button type="button" onClick={openWeaverConnector} className={btnSecondary}>配置泛微 OA 连接器</button>
             </div>
           </Card>
         </div>
@@ -616,45 +625,21 @@ export function SystemAdminConsoleView() {
         </Suspense>
       )}
 
-      {domain === 'integrations' && integrationTab === 'weaver_oa' && (
-        <WeaverOaConfigPanel
-          canManage={canManage}
-          onSuccess={(text) => setNotice({ type: 'success', text })}
-          onError={(err) => setNotice({ type: 'error', text: err instanceof Error ? err.message : '操作失败' })}
-          onNavigateActionTemplates={() => goToIntegration('action_templates')}
-        />
-      )}
-
-      {domain === 'integrations' && integrationTab === 'tencent_meeting' && (
-        <TencentMeetingConfigPanel
-          canManage={canManage}
-          onSuccess={(text) => setNotice({ type: 'success', text })}
-          onError={(err) => setNotice({ type: 'error', text: err instanceof Error ? err.message : '操作失败' })}
-        />
-      )}
-
-      {domain === 'integrations' && integrationTab === 'action_templates' && (
-        <ConnectorActionTemplatesPanel
-          canManage={canManage}
-          sources={sources}
-          templates={actionTemplates}
-          onRefresh={loadAll}
-          onSuccess={(text) => setNotice({ type: 'success', text })}
-          onError={(err) => setNotice({ type: 'error', text: err instanceof Error ? err.message : '操作失败' })}
-        />
-      )}
-
-      {domain === 'integrations' && integrationsInnerTab && (
+      {domain === 'integrations' && (
         <Suspense fallback={<div className="p-6 text-sm text-[#465B78]">加载中...</div>}>
           <LazyIntegrationsView
             embedded
-            controlledTab={integrationsInnerTab}
+            controlledTab={integrationTab}
             onTabChange={(next) => {
-              if (next === 'connectors' || next === 'workflows' || next === 'mapping' || next === 'transactions') {
-                setIntegrationTab(next);
-              }
+              setIntegrationTab(next);
+              if (next !== 'connectors') setDetailConnectorId(null);
             }}
-            onOpenVendorConfig={(vendor) => setIntegrationTab(vendor)}
+            actionTemplates={actionTemplates}
+            onRefreshTemplates={loadAll}
+            detailConnectorId={detailConnectorId}
+            onDetailConnectorChange={setDetailConnectorId}
+            onSuccess={(text) => setNotice({ type: 'success', text })}
+            onError={(err) => setNotice({ type: 'error', text: err instanceof Error ? err.message : '操作失败' })}
           />
         </Suspense>
       )}

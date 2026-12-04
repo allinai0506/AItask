@@ -57,6 +57,7 @@ interface ConnectorActionTemplatesPanelProps {
   canManage: boolean;
   sources: Source[];
   templates: ConnectorActionTemplate[];
+  lockedConnectorId?: string;
   onRefresh: () => Promise<void>;
   onSuccess: (message: string) => void;
   onError: (err: unknown) => void;
@@ -108,15 +109,28 @@ export function ConnectorActionTemplatesPanel({
   canManage,
   sources,
   templates,
+  lockedConnectorId,
   onRefresh,
   onSuccess,
   onError,
 }: ConnectorActionTemplatesPanelProps) {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [presets, setPresets] = useState<PresetActionTemplateItem[]>([]);
-  const [showPresetLibrary, setShowPresetLibrary] = useState(templates.length === 0);
+  const [connectorFilter, setConnectorFilter] = useState<string>(lockedConnectorId || 'all');
+  const activeConnectorFilter = lockedConnectorId || connectorFilter;
+  const scopedTemplates =
+    activeConnectorFilter === 'all'
+      ? templates
+      : templates.filter((t) => t.connectorId === activeConnectorFilter);
+  const scopedPresets =
+    activeConnectorFilter === 'all'
+      ? presets
+      : presets.filter((p) => p.preferredConnectorId === activeConnectorFilter);
+  const [showPresetLibrary, setShowPresetLibrary] = useState(() => scopedTemplates.length === 0);
   const [editorOpen, setEditorOpen] = useState(false);
-  const [form, setForm] = useState<ActionForm>(() => makeEmptyForm(sources[0]?.id || ''));
+  const [form, setForm] = useState<ActionForm>(() =>
+    makeEmptyForm(lockedConnectorId || sources[0]?.id || '')
+  );
   const [probeTpl, setProbeTpl] = useState<ConnectorActionTemplate | null>(null);
   const [probeParams, setProbeParams] = useState<Record<string, string>>({});
   const [confirmWrite, setConfirmWrite] = useState(false);
@@ -137,7 +151,11 @@ export function ConnectorActionTemplatesPanel({
     void loadPresets();
   }, [loadPresets, templates.length]);
 
-  const uninstalledCount = presets.filter((p) => !p.installed).length;
+  const uninstalledPresets = scopedPresets.filter((p) => !p.installed);
+  const uninstalledCount = uninstalledPresets.length;
+  const lockedSource = lockedConnectorId
+    ? sources.find((s) => s.id === lockedConnectorId)
+    : undefined;
 
   const handleInstallPresets = async (slugs?: string[], label?: string) => {
     if (!canManage) return;
@@ -170,7 +188,10 @@ export function ConnectorActionTemplatesPanel({
 
   const openEdit = (tpl?: ConnectorActionTemplate) => {
     if (!tpl) {
-      setForm(makeEmptyForm(sources[0]?.id || ''));
+      const defaultConnId =
+        lockedConnectorId ||
+        (activeConnectorFilter !== 'all' ? activeConnectorFilter : sources[0]?.id || '');
+      setForm(makeEmptyForm(defaultConnId));
     } else {
       setForm({
         id: tpl.id,
@@ -311,21 +332,45 @@ export function ConnectorActionTemplatesPanel({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1 min-w-0">
             <h3 className="text-base font-semibold text-[#0D306F]">
-              零代码外部接口动作模板（{templates.length}）
+              {lockedSource
+                ? `${lockedSource.name} · 动作模板（${scopedTemplates.length}）`
+                : `AI 动作模板库（${scopedTemplates.length}）`}
             </h3>
             <p className="text-[13px] text-[#465B78] leading-relaxed">
-              将外部 ERP / OA / 企微的 HTTP 接口封装成标准化只读查询或受控写入模板：密钥仅引用服务端环境变量，所有写入动作强制人工审批，支持一键绑定给「企业技能工厂」供智能体自动调用。
+              {lockedSource
+                ? '将当前系统的 HTTP 接口封装为标准化只读查询或受控写入动作，供「企业技能工厂」绑定后由智能体自动调用。'
+                : '跨系统统一管理可供 AI 智能体调用的外部接口模板：密钥仅引用服务端环境变量，所有写入动作强制人工审批。'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setShowPresetLibrary((v) => !v)}
-              className={btnSecondary}
-            >
-              <Layers className="w-3.5 h-3.5 text-[#21569E]" />
-              {showPresetLibrary ? '收起预置模板库' : `预置模板库 (${presets.length})`}
-            </button>
+            {!lockedConnectorId && (
+              <select
+                aria-label="按外部系统筛选动作模板"
+                value={connectorFilter}
+                onChange={(e) => setConnectorFilter(e.target.value)}
+                className={selectCls}
+              >
+                <option value="all">全部外部系统 ({templates.length})</option>
+                {sources.map((s) => {
+                  const cnt = templates.filter((t) => t.connectorId === s.id).length;
+                  return (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({cnt})
+                    </option>
+                  );
+                })}
+              </select>
+            )}
+            {scopedPresets.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowPresetLibrary((v) => !v)}
+                className={btnSecondary}
+              >
+                <Layers className="w-3.5 h-3.5 text-[#21569E]" />
+                {showPresetLibrary ? '收起预置模板' : `预置模板 (${scopedPresets.length})`}
+              </button>
+            )}
             {canManage && (
               <button type="button" onClick={() => openEdit()} className={btnPrimary}>
                 <Plus className="w-4 h-4" />
@@ -335,34 +380,38 @@ export function ConnectorActionTemplatesPanel({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 border-t border-[#DCE5F2] text-[13px]">
-          <div className="p-3 rounded-lg bg-[#F4F7FB]">
-            <div className="font-semibold text-[#0D306F]">1. 导入或编排接口模板</div>
-            <p className="text-[#465B78] mt-0.5">
-              可一键导入金蝶 / 用友 / SAP / 泛微 OA / 企微预置模板，或按实际网关路径自定义参数与字段提取路径。
-            </p>
+        {!lockedConnectorId && (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 border-t border-[#DCE5F2] text-[13px]">
+            <div className="p-3 rounded-lg bg-[#F4F7FB]">
+              <div className="font-semibold text-[#0D306F]">1. 导入或编排接口模板</div>
+              <p className="text-[#465B78] mt-0.5">
+                可一键导入金蝶 / 用友 / SAP / 泛微 OA / 企微预置模板，或按实际网关路径自定义参数与字段提取路径。
+              </p>
+            </div>
+            <div className="p-3 rounded-lg bg-[#F4F7FB]">
+              <div className="font-semibold text-[#0D306F]">2. 环境变量鉴权与联调</div>
+              <p className="text-[#465B78] mt-0.5">
+                在服务端注入对应环境变量后点击「联调测试」发起真实请求；未配凭据时严格 Fail-Closed，绝不伪造数据。
+              </p>
+            </div>
+            <div className="p-3 rounded-lg bg-[#F4F7FB]">
+              <div className="font-semibold text-[#0D306F]">3. 绑定技能供智能体调度</div>
+              <p className="text-[#465B78] mt-0.5">
+                在「企业技能工厂」创建连接器取数技能并勾选模板，「目标自主智能体」排查时即自动实时取数并提取字段。
+              </p>
+            </div>
           </div>
-          <div className="p-3 rounded-lg bg-[#F4F7FB]">
-            <div className="font-semibold text-[#0D306F]">2. 环境变量鉴权与联调</div>
-            <p className="text-[#465B78] mt-0.5">
-              在服务端注入对应环境变量后点击「联调测试」发起真实请求；未配凭据时严格 Fail-Closed，绝不伪造数据。
-            </p>
-          </div>
-          <div className="p-3 rounded-lg bg-[#F4F7FB]">
-            <div className="font-semibold text-[#0D306F]">3. 绑定技能供智能体调度</div>
-            <p className="text-[#465B78] mt-0.5">
-              在「企业技能工厂」创建连接器取数技能并勾选模板，「目标自主智能体」排查时即自动实时取数并提取字段。
-            </p>
-          </div>
-        </div>
+        )}
       </Card>
 
-      {showPresetLibrary && presets.length > 0 && (
+      {showPresetLibrary && scopedPresets.length > 0 && (
         <Card className="p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#DCE5F2]">
             <div>
               <h4 className="text-sm font-semibold text-[#0D306F]">
-                行业预置动作模板库（{presets.length} 套常用 ERP / OA / 协同接口）
+                {lockedSource
+                  ? `${lockedSource.name} 预置接口模板（${scopedPresets.length} 套）`
+                  : `行业预置动作模板库（${scopedPresets.length} 套常用 ERP / OA / 协同接口）`}
               </h4>
               <p className="text-[13px] text-[#465B78] mt-0.5">
                 导入后写入真实数据库，可按本公司网关地址与环境变量名直接修改、联调或绑定给智能体技能。
@@ -372,19 +421,23 @@ export function ConnectorActionTemplatesPanel({
               <button
                 type="button"
                 disabled={busyKey !== null}
-                onClick={() => void handleInstallPresets()}
+                onClick={() =>
+                  void handleInstallPresets(
+                    lockedConnectorId ? uninstalledPresets.map((p) => p.slug) : undefined
+                  )
+                }
                 className={btnPrimary}
               >
                 <Download className="w-4 h-4" />
                 {busyKey === 'preset-all'
                   ? '正在导入...'
-                  : `一键导入全部未装模板 (${uninstalledCount})`}
+                  : `一键导入未装模板 (${uninstalledCount})`}
               </button>
             )}
           </div>
 
           <div className="divide-y divide-[#DCE5F2] text-[13px]">
-            {presets.map((p) => (
+            {scopedPresets.map((p) => (
               <div
                 key={p.slug}
                 className="py-3 flex flex-wrap items-start justify-between gap-3"
@@ -434,27 +487,35 @@ export function ConnectorActionTemplatesPanel({
         </Card>
       )}
 
-      {templates.length === 0 ? (
+      {scopedTemplates.length === 0 ? (
         <EmptyBox
-          title="尚未配置连接器动作模板"
-          desc="可点击上方「一键导入全部未装模板」快速加载金蝶、用友、SAP、泛微 OA 与企微标准模板，或点击「新建动作模板」自定义接口。"
+          title={lockedSource ? `${lockedSource.name} 暂未配置动作模板` : '尚未配置连接器动作模板'}
+          desc={
+            lockedSource
+              ? '可导入预置接口模板，或点击右上角「新建动作模板」为该系统封装自定义查询/审批接口。'
+              : '可点击上方「预置模板」快速加载金蝶、用友、SAP、泛微 OA 与企微标准模板，或点击「新建动作模板」自定义接口。'
+          }
           action={
             canManage && uninstalledCount > 0 ? (
               <button
                 type="button"
                 disabled={busyKey !== null}
-                onClick={() => void handleInstallPresets()}
+                onClick={() =>
+                  void handleInstallPresets(
+                    lockedConnectorId ? uninstalledPresets.map((p) => p.slug) : undefined
+                  )
+                }
                 className={btnPrimary}
               >
                 <Download className="w-4 h-4" />
-                一键导入 {uninstalledCount} 套企业预置模板
+                一键导入 {uninstalledCount} 套预置模板
               </button>
             ) : undefined
           }
         />
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {templates.map((tpl) => {
+          {scopedTemplates.map((tpl) => {
             const src = sources.find((s) => s.id === tpl.connectorId);
             return (
               <Card key={tpl.id} className="p-4 space-y-2.5 text-[13px]">
@@ -696,7 +757,7 @@ export function ConnectorActionTemplatesPanel({
             )}
             {form.authMode === 'weaver_e9_rsa_env' && (
               <div className="p-2.5 rounded-lg bg-[#F4F7FB] border border-[#DCE5F2] text-[13px] text-[#465B78] self-end">
-                自动复用「泛微 OA 配置」的地址与 AppID，实时完成 RSA 握手并注入 appid/token/userid。
+                自动复用「外部系统 → 泛微 OA → 连接与鉴权」的地址与 AppID，实时完成 RSA 握手并注入 appid/token/userid。
               </div>
             )}
           </div>

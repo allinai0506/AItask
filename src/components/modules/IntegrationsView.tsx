@@ -1,33 +1,44 @@
-import { Play, Plug, Plus, RefreshCw, RotateCcw, Save, Send, Trash2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { ChevronRight, Play, Plug, Plus, RefreshCw, RotateCcw, Save, Search, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiRequest } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
 import {
+  ConnectorActionTemplate,
   ConnectorProtocol,
   ConsistencyCheckReport,
-  FieldMapping,
   TransactionRecord,
   WorkflowDefinition,
 } from '../../types/domain';
 import { btnDanger, btnPrimary, btnSecondary, Card, EmptyBox, Field, inputCls, SectionHeader, selectCls, TabStrip } from '../shared/ui';
-import { BridgeAndStoragePanel } from './BridgeAndStoragePanel';
+import { ConnectorActionTemplatesPanel } from './ConnectorActionTemplatesPanel';
+import { ConnectorDetailWorkspace, resolveNativeAdapter } from './ConnectorDetailWorkspace';
 import { ConnectorOption, WorkflowCanvas } from './WorkflowCanvas';
 
-export type IntegrationTab = 'connectors' | 'workflows' | 'mapping' | 'transactions' | 'bridge_storage';
+export type IntegrationTab = 'connectors' | 'action_templates' | 'workflows' | 'transactions';
 const PROTOCOLS: ConnectorProtocol[] = ['REST API', 'Web Service (SOAP)', 'JDBC', '非侵入式 UI 适配', 'Webhook', '文件上传'];
 
 export interface IntegrationsViewProps {
   embedded?: boolean;
   controlledTab?: IntegrationTab;
   onTabChange?: (tab: IntegrationTab) => void;
-  onOpenVendorConfig?: (vendor: 'weaver_oa' | 'tencent_meeting') => void;
+  actionTemplates?: ConnectorActionTemplate[];
+  onRefreshTemplates?: () => Promise<void>;
+  detailConnectorId?: string | null;
+  onDetailConnectorChange?: (id: string | null) => void;
+  onSuccess?: (message: string) => void;
+  onError?: (err: unknown) => void;
 }
 
 export function IntegrationsView({
   embedded = false,
   controlledTab,
   onTabChange,
-  onOpenVendorConfig,
+  actionTemplates: propTemplates,
+  onRefreshTemplates,
+  detailConnectorId: controlledDetailId,
+  onDetailConnectorChange,
+  onSuccess,
+  onError,
 }: IntegrationsViewProps = {}) {
   const {
     sources,
@@ -38,10 +49,7 @@ export function IntegrationsView({
     busyAction,
     triggerConnectorSync,
     createConnector,
-    updateConnectorConfig,
     deleteConnector,
-    testConnectorMapping,
-    ingestConnectorWebhook,
     saveWorkflow,
     publishWorkflow,
     pauseWorkflow,
@@ -51,6 +59,7 @@ export function IntegrationsView({
     showToast,
   } = useAppStore();
 
+  const canManageAdmin = permissions.includes('org:manage');
   const canManageConnector = permissions.includes('connector:manage');
   const canManageWorkflow = permissions.includes('workflow:manage');
 
@@ -59,26 +68,57 @@ export function IntegrationsView({
   const setTab = (next: IntegrationTab) => {
     setInternalTab(next);
     onTabChange?.(next);
+    if (next === 'connectors') {
+      setDetailId(null);
+    }
   };
-  const [selectedSourceId, setSelectedSourceId] = useState(sources[0]?.id || '');
-  const selectedSource = sources.find((s) => s.id === selectedSourceId) || sources[0];
+
+  const [internalDetailId, setInternalDetailId] = useState<string | null>(null);
+  const activeDetailId = controlledDetailId !== undefined ? controlledDetailId : internalDetailId;
+  const setDetailId = (id: string | null) => {
+    setInternalDetailId(id);
+    onDetailConnectorChange?.(id);
+  };
+
+  const [localTemplates, setLocalTemplates] = useState<ConnectorActionTemplate[]>([]);
+  const templates = propTemplates ?? localTemplates;
+
+  const loadLocalTemplates = useCallback(async () => {
+    if (onRefreshTemplates) {
+      await onRefreshTemplates();
+      return;
+    }
+    try {
+      const res = await apiRequest<{ items?: ConnectorActionTemplate[] }>('/admin/platform/action-templates');
+      setLocalTemplates(Array.isArray(res.items) ? res.items : []);
+    } catch {
+      setLocalTemplates([]);
+    }
+  }, [onRefreshTemplates]);
+
+  useEffect(() => {
+    if (propTemplates === undefined) {
+      void loadLocalTemplates();
+    }
+  }, [propTemplates, loadLocalTemplates]);
+
+  const [searchQuery, setSearchQuery] = useState('');
   const [catalog, setCatalog] = useState<ConnectorOption[]>([]);
   const [liveTx, setLiveTx] = useState<TransactionRecord[]>(transactions);
   const [consistency, setConsistency] = useState<ConsistencyCheckReport | null>(null);
   const [newConnOpen, setNewConnOpen] = useState(false);
-  const [newConn, setNewConn] = useState({ name: '', vendor: '', protocol: 'REST API' as ConnectorProtocol, endpoint: 'https://api.example.com/v1/tasks' });
-  const [webhookSample, setWebhookSample] = useState('{"title":"外部系统待办","summary":"来自外部系统推送的业务事件"}');
+  const [newConn, setNewConn] = useState({
+    name: '',
+    vendor: '',
+    protocol: 'REST API' as ConnectorProtocol,
+    endpoint: 'https://api.example.com/v1/tasks',
+  });
   const [selectedWfId, setSelectedWfId] = useState(workflows[0]?.id || '');
   const [wfDraft, setWfDraft] = useState<WorkflowDefinition | null>(workflows[0] || null);
-  const [mappings, setMappings] = useState<FieldMapping[]>(selectedSource?.fieldMappings || []);
 
   useEffect(() => {
     setLiveTx(transactions);
   }, [transactions]);
-
-  useEffect(() => {
-    if (selectedSource) setMappings(selectedSource.fieldMappings || []);
-  }, [selectedSource]);
 
   useEffect(() => {
     const found = workflows.find((w) => w.id === selectedWfId) || workflows[0] || null;
@@ -90,6 +130,29 @@ export function IntegrationsView({
       .then((r) => setCatalog(r.connectors || []))
       .catch(() => {});
   }, []);
+
+  const filteredSources = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const list = q
+      ? sources.filter(
+          (s) =>
+            s.name.toLowerCase().includes(q) ||
+            s.vendor.toLowerCase().includes(q) ||
+            (s.protocol || '').toLowerCase().includes(q) ||
+            s.endpoint.toLowerCase().includes(q)
+        )
+      : sources;
+    // Place native deep-adapted connectors first for immediate visibility
+    return [...list].sort((a, b) => {
+      const aNative = resolveNativeAdapter(a) ? 0 : 1;
+      const bNative = resolveNativeAdapter(b) ? 0 : 1;
+      return aNative - bNative;
+    });
+  }, [sources, searchQuery]);
+
+  const activeDetailSource = activeDetailId
+    ? sources.find((s) => s.id === activeDetailId) || null
+    : null;
 
   const refreshTx = async () => {
     try {
@@ -119,67 +182,136 @@ export function IntegrationsView({
     }
   };
 
+  const handleSuccess = (msg: string) => {
+    if (onSuccess) onSuccess(msg);
+    else showToast(msg, 'success');
+  };
+
+  const handleError = (err: unknown) => {
+    if (onError) onError(err);
+    else showToast(err instanceof Error ? err.message : '操作失败', 'warning');
+  };
+
   return (
     <div className="space-y-4">
       {!embedded && (
         <Card className="p-4 space-y-3">
           <SectionHeader
-            title="系统集成与跨系统流程"
-            subtitle="连接企业 IM、OA、ERP 与低代码工作流，严格遵守真实凭据校验与事务幂等补偿"
-            icon={<Plug className="w-5 h-5 text-blue-700 shrink-0" />}
+            title="连接器与系统集成"
+            subtitle="统一管理企业外部系统接入、AI 动作模板库、跨系统低代码工作流与幂等事务"
+            icon={<Plug className="w-5 h-5 text-[#21569E] shrink-0" />}
           />
           <TabStrip
             active={tab}
             onChange={setTab}
             tabs={[
-              { id: 'connectors', label: '连接器管理', count: sources.length },
+              { id: 'connectors', label: '外部系统', count: sources.length },
+              { id: 'action_templates', label: '动作模板库', count: templates.length },
               { id: 'workflows', label: '低代码工作流', count: workflows.length },
-              { id: 'mapping', label: '字段映射', count: mappings.length },
               { id: 'transactions', label: '跨系统事务', count: liveTx.length },
-              { id: 'bridge_storage', label: '网桥与存储' },
             ]}
           />
         </Card>
       )}
 
-      {tab === 'connectors' && (
+      {tab === 'connectors' && activeDetailSource && (
+        <ConnectorDetailWorkspace
+          source={activeDetailSource}
+          allSources={sources}
+          actionTemplates={templates}
+          canManageAdmin={canManageAdmin}
+          onBack={() => setDetailId(null)}
+          onRefreshTemplates={loadLocalTemplates}
+          onSuccess={handleSuccess}
+          onError={handleError}
+        />
+      )}
+
+      {tab === 'connectors' && !activeDetailSource && (
         <div className="space-y-4">
-          {canManageConnector && (
-            <div className="flex items-center justify-between gap-2">
-              <div className="text-[13px] text-[#465B78]">
-                共接入 <span className="font-semibold text-[#0D306F] tabular-nums">{sources.length}</span> 个企业外部系统；泛微 OA 与腾讯会议提供专项配置页。
-              </div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="relative flex-1 min-w-[220px] max-w-sm">
+              <Search className="w-4 h-4 text-[#697D9B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="搜索系统名称、厂商或协议..."
+                className={`${inputCls} pl-9`}
+              />
+            </div>
+            {canManageConnector && (
               <button type="button" onClick={() => setNewConnOpen((v) => !v)} className={btnPrimary}>
                 <Plus className="w-4 h-4" />
                 新增自定义连接器
               </button>
-            </div>
-          )}
+            )}
+          </div>
+
           {newConnOpen && (
             <Card className="p-4 space-y-3">
+              <div className="text-sm font-semibold text-[#0D306F]">新增自定义外部系统连接器</div>
               <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-                <Field label="名称"><input value={newConn.name} onChange={(e) => setNewConn({ ...newConn, name: e.target.value })} className={inputCls} /></Field>
-                <Field label="厂商/系统"><input value={newConn.vendor} onChange={(e) => setNewConn({ ...newConn, vendor: e.target.value })} className={inputCls} /></Field>
+                <Field label="名称">
+                  <input
+                    value={newConn.name}
+                    onChange={(e) => setNewConn({ ...newConn, name: e.target.value })}
+                    placeholder="如：自研 MES 系统"
+                    className={inputCls}
+                  />
+                </Field>
+                <Field label="厂商/系统">
+                  <input
+                    value={newConn.vendor}
+                    onChange={(e) => setNewConn({ ...newConn, vendor: e.target.value })}
+                    placeholder="如：MES"
+                    className={inputCls}
+                  />
+                </Field>
                 <Field label="协议">
-                  <select value={newConn.protocol} onChange={(e) => setNewConn({ ...newConn, protocol: e.target.value as ConnectorProtocol })} className={`${selectCls} w-full`}>
-                    {PROTOCOLS.map((p) => <option key={p} value={p}>{p}</option>)}
+                  <select
+                    value={newConn.protocol}
+                    onChange={(e) => setNewConn({ ...newConn, protocol: e.target.value as ConnectorProtocol })}
+                    className={`${selectCls} w-full`}
+                  >
+                    {PROTOCOLS.map((p) => (
+                      <option key={p} value={p}>{p}</option>
+                    ))}
                   </select>
                 </Field>
-                <Field label="端点 URL"><input value={newConn.endpoint} onChange={(e) => setNewConn({ ...newConn, endpoint: e.target.value })} className={inputCls} /></Field>
+                <Field label="端点 URL">
+                  <input
+                    value={newConn.endpoint}
+                    onChange={(e) => setNewConn({ ...newConn, endpoint: e.target.value })}
+                    className={`${inputCls} font-mono`}
+                  />
+                </Field>
               </div>
               <div className="flex justify-end gap-2">
                 <button type="button" onClick={() => setNewConnOpen(false)} className={btnSecondary}>取消</button>
                 <button
                   type="button"
                   onClick={() => {
+                    if (!newConn.name.trim()) {
+                      showToast('请输入连接器名称', 'warning');
+                      return;
+                    }
                     void createConnector({
                       name: newConn.name.trim(),
-                      vendor: newConn.vendor.trim(),
+                      vendor: newConn.vendor.trim() || newConn.name.trim(),
                       protocol: newConn.protocol,
                       endpoint: newConn.endpoint.trim(),
                       supportsWriteback: true,
                       syncIntervalMinutes: 15,
-                    }).then(() => setNewConnOpen(false));
+                    }).then(() => {
+                      setNewConnOpen(false);
+                      setNewConn({
+                        name: '',
+                        vendor: '',
+                        protocol: 'REST API',
+                        endpoint: 'https://api.example.com/v1/tasks',
+                      });
+                    });
                   }}
                   className={btnPrimary}
                 >
@@ -188,101 +320,95 @@ export function IntegrationsView({
               </div>
             </Card>
           )}
-          <Card className="divide-y divide-[#DCE5F2]">
-            {sources.map((src) => {
-              const vendorTarget: 'weaver_oa' | 'tencent_meeting' | null =
-                src.id.includes('weaver') || src.name.includes('泛微') || src.vendor.includes('泛微')
-                  ? 'weaver_oa'
-                  : src.id.includes('meeting') || src.name.includes('腾讯会议') || src.vendor.includes('腾讯会议')
-                    ? 'tencent_meeting'
-                    : null;
 
-              return (
-                <div key={src.id} className="p-4 flex flex-wrap items-center justify-between gap-3 text-[13px]">
-                  <div className="min-w-0 flex-1">
-                    <div className="font-semibold text-[#0F2544]">
-                      {src.name}{' '}
-                      <span className="text-xs font-normal text-[#697D9B]">
-                        · {src.protocol} · {src.connectionStatus}
-                      </span>
+          {filteredSources.length === 0 ? (
+            <EmptyBox title="未找到匹配的外部系统" desc="尝试调整搜索关键词，或点击右上角新增自定义连接器。" />
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {filteredSources.map((src) => {
+                const native = resolveNativeAdapter(src);
+                const tplCount = templates.filter((t) => t.connectorId === src.id).length;
+                const mapCount = src.fieldMappings?.length || 0;
+                const isConnected = src.connectionStatus === '已连接';
+
+                return (
+                  <Card key={src.id} className="p-4 flex flex-col justify-between gap-3 hover:border-[#B8D0EC] transition-colors">
+                    <div className="space-y-1.5 min-w-0">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="font-semibold text-[15px] text-[#0D306F] truncate">{src.name}</div>
+                        <span
+                          className={`text-xs font-medium whitespace-nowrap shrink-0 ${
+                            isConnected ? 'text-[#0D9478]' : 'text-[#697D9B]'
+                          }`}
+                        >
+                          {src.connectionStatus}
+                        </span>
+                      </div>
+
+                      <div className="text-xs text-[#697D9B] tabular-nums">
+                        <span className={native ? 'text-[#21569E] font-medium' : ''}>
+                          {native ? '原生深度适配' : '标准连接器'}
+                        </span>
+                        <span aria-hidden="true" className="mx-1.5 text-[#B8D0EC]">·</span>
+                        <span>{src.protocol}</span>
+                        <span aria-hidden="true" className="mx-1.5 text-[#B8D0EC]">·</span>
+                        <span>动作模板 {tplCount}</span>
+                        <span aria-hidden="true" className="mx-1.5 text-[#B8D0EC]">·</span>
+                        <span>映射 {mapCount}</span>
+                      </div>
+
+                      <div className="text-xs text-[#697D9B] font-mono truncate">{src.endpoint}</div>
                     </div>
-                    <div className="text-xs text-[#697D9B] font-mono truncate mt-0.5">{src.endpoint}</div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {vendorTarget && onOpenVendorConfig && (
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-[#EEF4FB]">
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={busyAction !== null}
+                          onClick={() => void triggerConnectorSync(src.id)}
+                          className={btnSecondary}
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          同步
+                        </button>
+                        {canManageConnector && src.id.startsWith('src-custom-') && (
+                          <button
+                            type="button"
+                            onClick={() => void deleteConnector(src.id)}
+                            className={btnDanger}
+                            aria-label={`删除连接器 ${src.name}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+
                       <button
                         type="button"
-                        onClick={() => onOpenVendorConfig(vendorTarget)}
+                        onClick={() => setDetailId(src.id)}
                         className={btnPrimary}
                       >
-                        专项配置
+                        配置管理
+                        <ChevronRight className="w-3.5 h-3.5" />
                       </button>
-                    )}
-                    <button type="button" disabled={busyAction !== null} onClick={() => void triggerConnectorSync(src.id)} className={btnSecondary}>
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      同步拉取
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedSourceId(src.id);
-                        setTab('mapping');
-                      }}
-                      className={btnSecondary}
-                    >
-                      字段映射
-                    </button>
-                    {canManageConnector && src.id.startsWith('src-custom-') && (
-                      <button type="button" onClick={() => void deleteConnector(src.id)} className={btnDanger}>
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </Card>
-          {selectedSource && (
-            <Card className="p-4">
-              <details open={!embedded} className="space-y-2.5">
-                <summary className="cursor-pointer text-[13px] font-semibold text-[#0D306F] select-none">
-                  联调工具：Webhook 事件入站测试
-                </summary>
-                <div className="pt-2 space-y-2.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs text-[#465B78]">目标连接器：</span>
-                    <select
-                      value={selectedSource.id}
-                      onChange={(e) => setSelectedSourceId(e.target.value)}
-                      className={selectCls}
-                    >
-                      {sources.map((s) => (
-                        <option key={s.id} value={s.id}>{s.name}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <textarea rows={2} value={webhookSample} onChange={(e) => setWebhookSample(e.target.value)} className={`${inputCls} font-mono`} />
-                  <button
-                    type="button"
-                    disabled={busyAction !== null}
-                    onClick={() => {
-                      try {
-                        const parsed = JSON.parse(webhookSample) as Record<string, unknown>;
-                        void ingestConnectorWebhook(selectedSource.id, parsed);
-                      } catch {
-                        showToast('请输入合法 JSON', 'warning');
-                      }
-                    }}
-                    className={btnSecondary}
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    模拟入站推送
-                  </button>
-                </div>
-              </details>
-            </Card>
+                    </div>
+                  </Card>
+                );
+              })}
+            </div>
           )}
         </div>
+      )}
+
+      {tab === 'action_templates' && (
+        <ConnectorActionTemplatesPanel
+          canManage={canManageAdmin}
+          sources={sources}
+          templates={templates}
+          onRefresh={loadLocalTemplates}
+          onSuccess={handleSuccess}
+          onError={handleError}
+        />
       )}
 
       {tab === 'workflows' && (
@@ -319,13 +445,13 @@ export function IntegrationsView({
 
           {workflowRuns.length > 0 && (
             <Card className="p-4 space-y-2 text-[13px]">
-              <div className="font-semibold text-slate-900">近期流程运行记录（{workflowRuns.length}）</div>
-              <div className="divide-y divide-slate-100">
+              <div className="font-semibold text-[#0D306F]">近期流程运行记录（{workflowRuns.length}）</div>
+              <div className="divide-y divide-[#EEF4FB]">
                 {workflowRuns.slice(0, 8).map((r) => (
                   <div key={r.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <span className="font-medium text-slate-800">{r.workflowName}</span>
-                      <span className="text-xs text-slate-500 ml-2">{r.status} · {r.startedAt}</span>
+                      <span className="font-medium text-[#0F2544]">{r.workflowName}</span>
+                      <span className="text-xs text-[#697D9B] ml-2 tabular-nums">{r.status} · {r.startedAt}</span>
                     </div>
                     {r.status === '等待审批' && (
                       <div className="flex gap-2">
@@ -341,54 +467,26 @@ export function IntegrationsView({
         </div>
       )}
 
-      {tab === 'mapping' && selectedSource && (
-        <Card className="p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <select value={selectedSource.id} onChange={(e) => setSelectedSourceId(e.target.value)} className={selectCls}>
-              {sources.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </select>
-            <div className="flex gap-2">
-              <button type="button" onClick={() => void testConnectorMapping(selectedSource.id, { title: '测试单据', priority: 'high' })} className={btnSecondary}>测试映射</button>
-              {canManageConnector && (
-                <button type="button" onClick={() => void updateConnectorConfig(selectedSource.id, { fieldMappings: mappings })} className={btnPrimary}>保存映射</button>
-              )}
-            </div>
-          </div>
-          {mappings.length === 0 ? (
-            <EmptyBox title="暂无字段映射规则" />
-          ) : (
-            <div className="divide-y divide-slate-100 text-[13px]">
-              {mappings.map((m, idx) => (
-                <div key={idx} className="py-2 flex items-center justify-between gap-2">
-                  <span>{m.externalField} → <strong>{m.internalField}</strong></span>
-                  <span className="text-xs text-slate-500">{m.transformRule}{m.required ? ' · 必填' : ''}</span>
-                </div>
-              ))}
-            </div>
-          )}
-        </Card>
-      )}
-
       {tab === 'transactions' && (
         <Card className="p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-sm font-semibold text-slate-900">跨系统幂等事务账本（{liveTx.length}）</div>
+            <div className="text-sm font-semibold text-[#0D306F]">跨系统幂等事务账本（{liveTx.length}）</div>
             <div className="flex gap-2">
               <button type="button" onClick={() => void runConsistencyCheck()} className={btnSecondary}>一致性巡检</button>
               <button type="button" onClick={() => void refreshTx()} className={btnSecondary}><RefreshCw className="w-3.5 h-3.5" />刷新</button>
             </div>
           </div>
           {consistency && (
-            <div className="p-3 rounded bg-slate-50 border border-slate-200 text-xs text-slate-700">
+            <div className="p-3 rounded-lg bg-[#F4F7FB] border border-[#DCE5F2] text-xs text-[#465B78] tabular-nums">
               巡检完成：共 {consistency.totalTransactions} 条事务，需补偿/异常 {consistency.issues.length} 条
             </div>
           )}
-          <div className="divide-y divide-slate-100 text-[13px]">
+          <div className="divide-y divide-[#EEF4FB] text-[13px]">
             {liveTx.slice(0, 20).map((tx) => (
               <div key={tx.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="font-medium text-slate-900">{tx.operation} · {tx.status}</div>
-                  <div className="text-xs text-slate-500">{tx.sourceSystem} → {tx.targetSystem} · {tx.updatedAt}</div>
+                  <div className="font-medium text-[#0F2544]">{tx.operation} · {tx.status}</div>
+                  <div className="text-xs text-[#697D9B] tabular-nums">{tx.sourceSystem} → {tx.targetSystem} · {tx.updatedAt}</div>
                 </div>
                 {tx.status === '失败' && (
                   <button type="button" onClick={() => void reconcileTx(tx.id)} className={btnSecondary}>
@@ -401,8 +499,6 @@ export function IntegrationsView({
           </div>
         </Card>
       )}
-
-      {tab === 'bridge_storage' && <BridgeAndStoragePanel />}
     </div>
   );
 }
