@@ -29,8 +29,15 @@ export interface ParsedDocumentResult {
 
 export function sanitizeDocumentFileName(rawName: string): string {
   const base = rawName.split(/[\\/]/).pop() || 'document.txt';
-  const cleaned = base.replace(/[^a-zA-Z0-9._\-\u4e00-\u9fa5]/g, '_').slice(0, 160);
-  return cleaned || 'document.txt';
+  const cleaned = base
+    .replace(/[^a-zA-Z0-9._\-\u4e00-\u9fa5]/g, '_')
+    .replace(/\.{2,}/g, '_')
+    .replace(/^\.+/, '')
+    .slice(0, 160);
+  if (!cleaned || cleaned === '.' || cleaned === '..' || /^_+$/.test(cleaned)) {
+    return 'document.txt';
+  }
+  return cleaned;
 }
 
 export function detectDocumentExtension(fileName: string): SupportedDocumentFormat {
