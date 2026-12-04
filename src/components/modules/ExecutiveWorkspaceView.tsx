@@ -1,28 +1,22 @@
 import {
-  AlertTriangle,
   ArrowRight,
   BellRing,
+  Bot,
   Check,
   CheckCircle2,
-  ChevronDown,
-  ChevronLeft,
   ChevronRight,
-  ClipboardCheck,
   FileUp,
-  FolderKanban,
   Inbox,
   Send,
   Sparkles,
-  UserCheck,
   Wand2,
   X,
-  XCircle,
 } from 'lucide-react';
-import { FormEvent, ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
-import { useShallow } from 'zustand/react/shallow';
+import { ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { apiRequest } from '../../services/apiClient';
 import { DemoPackId, useAppStore } from '../../store/useAppStore';
 import {
+  ApprovalTargetKind,
   PersonalApprovalPreReviewItem,
   PersonalApprovalPreReviewResponse,
   Priority,
@@ -31,7 +25,8 @@ import {
 } from '../../types/domain';
 import { getTodayStr, isOverdue } from '../../utils/metrics';
 import { NativeDialog } from '../shared/NativeDialog';
-import { PriorityBadge, StatusBadge } from '../shared/StatusLabels';
+import { PriorityBadge } from '../shared/StatusLabels';
+import { btnDanger, btnPrimary, btnSecondary, Card, EmptyBox, inputCls, KpiStrip, selectCls } from '../shared/ui';
 import { DistillApprovalRuleDialog, DistillSeedItem } from './PersonalApprovalAgentPanel';
 
 type ActionCategory = 'all' | 'approval' | 'alert' | 'decision';
@@ -48,11 +43,10 @@ interface ExecutiveActionItem {
   dateLabel: string;
   priority?: Priority;
   urgencyRank: number;
-  overdueDays?: number;
   workItem?: WorkItem;
   signal?: Signal;
   approvalMeta?: {
-    kind: 'work_acceptance' | 'agent_step' | 'workflow_approval' | 'discovery' | 'standalone';
+    kind: ApprovalTargetKind;
     canDirectDecide: boolean;
     detailText: string;
     onApprove?: (note: string) => Promise<void>;
@@ -61,54 +55,13 @@ interface ExecutiveActionItem {
   };
 }
 
-const QUICK_INSTRUCTIONS = [
-  '请今日下班前同步卡点原因与预计闭环时间',
-  '此项为重点优先事项，请加急协调推进',
-  '如有跨部门阻塞，请立即上报需要协调的资源',
-];
-
-const QUICK_GOAL_SUGGESTIONS = [
-  {
-    label: '本月采购与合同全面体检',
-    prompt:
-      '帮我检查一下本月所有正在执行的采购项目，找出存在合同风险、付款异常和进度延期的项目，并给我一份带证据依据的处理建议和待批整改动作。',
-  },
-  {
-    label: '排查当前逾期阻塞与未落地信号',
-    prompt:
-      '跨系统排查当前所有逾期、阻塞任务以及外部系统尚未转化为待办的紧急信号，找出卡点原因并准备督办与整改动作。',
-  },
-];
-
-function getTimeGreeting(): string {
-  const hour = new Date().getHours();
-  if (hour >= 5 && hour < 12) return '早安';
-  if (hour >= 12 && hour < 14) return '中午好';
-  if (hour >= 14 && hour < 19) return '下午好';
-  return '晚上好';
+function getGreeting(): string {
+  const h = new Date().getHours();
+  return h < 12 ? '早安' : h < 14 ? '中午好' : h < 19 ? '下午好' : '晚上好';
 }
 
-function formatChineseDate(isoDate: string): string {
-  const parts = isoDate.split('-');
-  if (parts.length !== 3) return isoDate;
-  const year = Number(parts[0]);
-  const month = Number(parts[1]);
-  const day = Number(parts[2]);
-  if (!year || !month || !day) return isoDate;
-  return `${year}年${month}月${day}日`;
-}
-
-function calcOverdueDays(dueDate: string, today: string): number {
-  const d1 = Date.parse(`${dueDate}T00:00:00`);
-  const d2 = Date.parse(`${today}T00:00:00`);
-  if (Number.isNaN(d1) || Number.isNaN(d2) || d2 <= d1) return 0;
-  return Math.max(1, Math.round((d2 - d1) / 86_400_000));
-}
-
-function getCategoryTextTone(category: ExecutiveActionItem['category']): string {
-  if (category === 'approval') return 'text-blue-700';
-  if (category === 'alert') return 'text-red-700';
-  return 'text-amber-700';
+function progressBarClass(pct: number): string {
+  return pct >= 100 ? 'bg-[#0D9478]' : 'bg-gradient-to-r from-[#21569E] to-[#123E82]';
 }
 
 export function ExecutiveWorkspaceView({
@@ -140,7 +93,6 @@ export function ExecutiveWorkspaceView({
     evidence,
     permissions,
     navigate,
-    setPendingGoalPrompt,
     showToast,
     acceptWorkItem,
     approveExecutionStep,
@@ -148,162 +100,104 @@ export function ExecutiveWorkspaceView({
     addWorkItemComment,
     transferSignalToHuman,
     ignoreSignal,
-  } = useAppStore(
-    useShallow((s) => ({
-      currentUserId: s.currentUserId,
-      users: s.users,
-      projects: s.projects,
-      workItems: s.workItems,
-      signals: s.signals,
-      approvals: s.approvals,
-      executions: s.executions,
-      workflowRuns: s.workflowRuns,
-      workflows: s.workflows,
-      discoveries: s.discoveries,
-      evidence: s.evidence,
-      permissions: s.permissions,
-      navigate: s.navigate,
-      setPendingGoalPrompt: s.setPendingGoalPrompt,
-      showToast: s.showToast,
-      acceptWorkItem: s.acceptWorkItem,
-      approveExecutionStep: s.approveExecutionStep,
-      decideWorkflowApproval: s.decideWorkflowApproval,
-      addWorkItemComment: s.addWorkItemComment,
-      transferSignalToHuman: s.transferSignalToHuman,
-      ignoreSignal: s.ignoreSignal,
-    }))
-  );
+  } = useAppStore();
 
   const [categoryFilter, setCategoryFilter] = useState<ActionCategory>('all');
-  const [sourceFilter, setSourceFilter] = useState<string>('全部');
-  const [queueExpanded, setQueueExpanded] = useState(false);
-  const [showSolarGantt, setShowSolarGantt] = useState(false);
-
-  // Focus card & inline action state
-  const [focusedItemId, setFocusedItemId] = useState<string | null>(null);
-  const [inlineNote, setInlineNote] = useState('');
-  const [inlineTransferOwnerId, setInlineTransferOwnerId] = useState('');
+  const [sourceFilter, setSourceFilter] = useState('全部');
+  const [activeItemId, setActiveItemId] = useState<string | null>(null);
+  const [noteInput, setNoteInput] = useState('');
   const [actingKey, setActingKey] = useState<string | null>(null);
-  const [quickGoalInput, setQuickGoalInput] = useState('');
-
-  // Deep inspection drawer state
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [drawerNote, setDrawerNote] = useState('');
-  const [drawerTransferReviewerId, setDrawerTransferReviewerId] = useState('');
+  const [transferReviewerId, setTransferReviewerId] = useState('');
   const [preReviewMap, setPreReviewMap] = useState<Record<string, PersonalApprovalPreReviewItem>>({});
   const [drawerDistillSeed, setDrawerDistillSeed] = useState<DistillSeedItem | null>(null);
 
   const syncPreReviewMap = useCallback((resp: PersonalApprovalPreReviewResponse) => {
     const next: Record<string, PersonalApprovalPreReviewItem> = {};
-    for (const it of resp.items) {
-      next[it.targetKey] = it;
-    }
+    for (const it of resp.items || []) next[it.targetKey] = it;
     setPreReviewMap(next);
   }, []);
 
-  const refreshPreReviewSilent = useCallback(async () => {
-    try {
-      const resp = await apiRequest<PersonalApprovalPreReviewResponse>('/approval-agent/pre-review', {
-        method: 'POST',
-        body: { useAi: false, persistHits: false },
-      });
-      syncPreReviewMap(resp);
-    } catch {
-      // non-blocking
-    }
-  }, [syncPreReviewMap]);
-
   useEffect(() => {
-    void refreshPreReviewSilent();
-  }, [refreshPreReviewSilent, workItems.length, executions.length, workflowRuns.length]);
+    void apiRequest<PersonalApprovalPreReviewResponse>('/approval-agent/pre-review', {
+      method: 'POST',
+      body: { useAi: false, persistHits: false },
+    })
+      .then(syncPreReviewMap)
+      .catch(() => {});
+  }, [syncPreReviewMap, workItems.length, executions.length, workflowRuns.length]);
 
   const today = serverDate || getTodayStr();
-  const currentUser = useMemo(
-    () => users.find((u) => u.id === currentUserId) || users[0],
-    [users, currentUserId]
-  );
+  const currentUser = users.find((u) => u.id === currentUserId) || users[0];
   const userNameById = useMemo(() => new Map(users.map((u) => [u.id, u.name])), [users]);
   const projectNameById = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
   const workItemById = useMemo(() => new Map(workItems.map((w) => [w.id, w])), [workItems]);
 
   const canApproveWork = permissions.includes('workitem:accept');
   const canApproveHighRisk = permissions.includes('agent:execute_high_risk');
-  const canManageWorkflow =
-    permissions.includes('connector:manage') || permissions.includes('agent:execute_high_risk');
+  const canManageWorkflow = permissions.includes('connector:manage') || canApproveHighRisk;
 
-  // Build unified prioritized executive queue (Approvals -> Red-Light Alerts -> Pending Decisions)
   const allActionItems = useMemo<ExecutiveActionItem[]>(() => {
     const list: ExecutiveActionItem[] = [];
-    const seenApprovalKeys = new Set<string>();
+    const seen = new Set<string>();
 
-    // 1. Approvals: Work item acceptance
     for (const wi of workItems) {
       if (wi.status !== '待验收') continue;
       const key = `work_acceptance:${wi.id}`;
-      seenApprovalKeys.add(key);
+      seen.add(key);
       list.push({
         id: `approval:${key}`,
         category: 'approval',
         badgeLabel: '成果验收',
         title: wi.title,
-        subtitle: wi.acceptanceCriteria || '已完成并提交交付成果，等待最终验收确认',
+        subtitle: wi.acceptanceCriteria || '已提交交付成果，待最终验收确认',
         sourceSystem: wi.sourceSystem || '内部任务',
-        ownerName: wi.ownerId ? userNameById.get(wi.ownerId) || '未指定' : '未指定',
-        projectName: wi.projectId ? projectNameById.get(wi.projectId) || '' : '',
+        ownerName: (wi.ownerId && userNameById.get(wi.ownerId)) || '未指定',
+        projectName: (wi.projectId && projectNameById.get(wi.projectId)) || '',
         dateLabel: wi.dueDate ? `截止 ${wi.dueDate}` : '待验收',
         priority: wi.priority,
-        urgencyRank: wi.priority === 'P0' ? 8 : 10,
+        urgencyRank: wi.priority === 'P0' ? 6 : 10,
         workItem: wi,
         approvalMeta: {
           kind: 'work_acceptance',
           canDirectDecide: canApproveWork,
-          detailText: wi.acceptanceCriteria || '请核验交付材料是否满足既定目标与验收标准。',
-          onApprove: async (note) => {
-            await acceptWorkItem(wi.id, true, note || '经领导工作台核验交付标准通过，批准完成');
-          },
-          onReject: async (note) => {
-            await acceptWorkItem(wi.id, false, note || '交付材料尚需完善，退回责任人补充后重提');
-          },
+          detailText: wi.acceptanceCriteria || '核验交付材料是否满足目标与验收标准。',
+          onApprove: (n) => acceptWorkItem(wi.id, true, n || '经领导工作台核验通过'),
+          onReject: (n) => acceptWorkItem(wi.id, false, n || '退回责任人补充完善后重提'),
           onOpenTarget: () => {
-            setDrawerOpen(false);
+            setActiveItemId(null);
             navigate('workitems', { workItemId: wi.id });
           },
         },
       });
     }
 
-    // 2. Approvals: Automated execution high-risk step gates
     for (const ex of executions) {
       const parentWi = workItemById.get(ex.workItemId);
       for (const st of ex.steps) {
         if (st.status !== '待审批') continue;
         const key = `agent_step:${ex.id}:${st.id}`;
-        seenApprovalKeys.add(key);
+        seen.add(key);
         list.push({
           id: `approval:${key}`,
           category: 'approval',
           badgeLabel: '放行审批',
           title: parentWi ? `${parentWi.title} — ${st.title}` : st.title,
-          subtitle: '涉及关键外部系统写操作，需您审批确认后继续自动推进',
+          subtitle: '涉及关键外部系统写操作，需确认放行',
           sourceSystem: parentWi?.sourceSystem || '自动流程',
-          ownerName: parentWi?.ownerId ? userNameById.get(parentWi.ownerId) || '系统协作' : '系统协作',
-          projectName: parentWi?.projectId ? projectNameById.get(parentWi.projectId) || '' : '',
+          ownerName: (parentWi?.ownerId && userNameById.get(parentWi.ownerId)) || '系统协作',
+          projectName: (parentWi?.projectId && projectNameById.get(parentWi.projectId)) || '',
           dateLabel: st.timestamp ? st.timestamp.slice(5, 16) : '待审批',
           priority: parentWi?.priority,
-          urgencyRank: 11,
+          urgencyRank: 8,
           workItem: parentWi,
           approvalMeta: {
             kind: 'agent_step',
             canDirectDecide: canApproveHighRisk,
-            detailText: st.logDetail || '该执行节点将对外推送或变更业务数据，请确认风险可控后批准放行。',
-            onApprove: async (note) => {
-              await approveExecutionStep(ex.id, st.id, true, note || '经工作台核验风险可控，批准放行执行');
-            },
-            onReject: async (note) => {
-              await approveExecutionStep(ex.id, st.id, false, note || '暂缓执行，驳回本次自动操作申请');
-            },
+            detailText: st.logDetail || '外部系统写入放行节点。',
+            onApprove: (n) => approveExecutionStep(ex.id, st.id, true, n || '批准放行'),
+            onReject: (n) => approveExecutionStep(ex.id, st.id, false, n || '暂缓驳回'),
             onOpenTarget: () => {
-              setDrawerOpen(false);
+              setActiveItemId(null);
               navigate('agents', { executionId: ex.id });
             },
           },
@@ -311,18 +205,17 @@ export function ExecutiveWorkspaceView({
       }
     }
 
-    // 3. Approvals: Cross-system workflow runs waiting for sign-off
     for (const run of workflowRuns) {
       if (run.status !== '等待审批') continue;
       const key = `workflow_approval:${run.id}`;
-      seenApprovalKeys.add(key);
+      seen.add(key);
       const wf = workflows.find((w) => w.id === run.workflowId);
       list.push({
         id: `approval:${key}`,
         category: 'approval',
         badgeLabel: '流程审批',
         title: wf?.name || run.workflowName || '跨系统审批流程',
-        subtitle: '流程已抵达管理审批节点，批准后将自动触发后续系统流转',
+        subtitle: '流程抵达审批节点，批准后自动流转',
         sourceSystem: '跨系统流程',
         ownerName: '流程触发',
         projectName: '',
@@ -331,26 +224,25 @@ export function ExecutiveWorkspaceView({
         approvalMeta: {
           kind: 'workflow_approval',
           canDirectDecide: canManageWorkflow,
-          detailText: '该跨系统业务流程正在等待人工放行，批准后将继续执行下游同步动作。',
-          onApprove: async (note) => {
-            await decideWorkflowApproval(run.id, true, note || '经工作台批准，恢复流程执行');
+          detailText: '跨系统流程等待人工放行。',
+          onApprove: async (n) => {
+            await decideWorkflowApproval(run.id, true, n || '批准恢复流程');
           },
-          onReject: async (note) => {
-            await decideWorkflowApproval(run.id, false, note || '经工作台驳回，终止本次流程');
+          onReject: async (n) => {
+            await decideWorkflowApproval(run.id, false, n || '驳回终止流程');
           },
           onOpenTarget: () => {
-            setDrawerOpen(false);
+            setActiveItemId(null);
             navigate('integrations');
           },
         },
       });
     }
 
-    // 4. Approvals: Strategic discoveries awaiting executive go/no-go
     for (const d of discoveries) {
       if (d.status !== '待评估') continue;
       const key = `discovery:${d.id}`;
-      seenApprovalKeys.add(key);
+      seen.add(key);
       list.push({
         id: `approval:${key}`,
         category: 'approval',
@@ -365,26 +257,23 @@ export function ExecutiveWorkspaceView({
         approvalMeta: {
           kind: 'discovery',
           canDirectDecide: false,
-          detailText: `${d.problemSummary}（需确认项目目标、责任人与排期后正式立项）`,
+          detailText: d.problemSummary,
           onOpenTarget: () => {
-            setDrawerOpen(false);
+            setActiveItemId(null);
             navigate('discovery', { discoveryId: d.id });
           },
         },
       });
     }
 
-    // 5. Remaining standalone pending approvals
     for (const ap of approvals) {
-      if (ap.status !== '待审批') continue;
-      const key = `${ap.targetType}:${ap.targetId}`;
-      if (seenApprovalKeys.has(key)) continue;
+      if (ap.status !== '待审批' || seen.has(`${ap.targetType}:${ap.targetId}`)) continue;
       list.push({
         id: `approval:${ap.id}`,
         category: 'approval',
         badgeLabel: '管理审批',
         title: ap.title,
-        subtitle: '等待管理层核验并确认',
+        subtitle: '等待管理层核验确认',
         sourceSystem: '审批中心',
         ownerName: '待审批',
         projectName: '',
@@ -393,1666 +282,660 @@ export function ExecutiveWorkspaceView({
         approvalMeta: {
           kind: 'standalone',
           canDirectDecide: false,
-          detailText: '请前往关联业务详情页核验完整材料并完成审批。',
+          detailText: '前往业务详情页核验完整材料。',
           onOpenTarget: () => {
-            setDrawerOpen(false);
-            if (ap.targetType === 'discovery') navigate('discovery', { discoveryId: ap.targetId });
-            else if (ap.targetType === 'agent_plan') navigate('agents', { executionId: ap.targetId });
-            else if (ap.targetType === 'workflow_approval') navigate('integrations');
-            else navigate('workitems', { workItemId: ap.targetId });
+            setActiveItemId(null);
+            navigate('workitems', { workItemId: ap.targetId });
           },
         },
       });
     }
 
-    // 6. Red-Light Supervision: Blocked or Overdue active work items
     for (const wi of workItems) {
       if (wi.status === '已完成' || wi.status === '已取消' || wi.status === '待验收') continue;
       const blocked = wi.status === '阻塞';
       const overdue = Boolean(wi.dueDate) && isOverdue(wi, today);
       if (!blocked && !overdue) continue;
-      const overdueDays = overdue && wi.dueDate ? calcOverdueDays(wi.dueDate, today) : 0;
       list.push({
         id: `alert:${wi.id}`,
         category: 'alert',
-        badgeLabel: blocked ? '阻塞卡点' : `超期 ${overdueDays} 天`,
+        badgeLabel: blocked ? '阻塞卡点' : '已超期',
         title: wi.title,
-        subtitle: wi.objective || '当前推进受阻或超出计划节点，需重点督办协调',
+        subtitle: wi.objective || '进度异常，需重点督办',
         sourceSystem: wi.sourceSystem || '内部任务',
-        ownerName: wi.ownerId ? userNameById.get(wi.ownerId) || '待指定' : '待指定',
-        projectName: wi.projectId ? projectNameById.get(wi.projectId) || '' : '',
+        ownerName: (wi.ownerId && userNameById.get(wi.ownerId)) || '待指定',
+        projectName: (wi.projectId && projectNameById.get(wi.projectId)) || '',
         dateLabel: wi.dueDate ? `截止 ${wi.dueDate}` : '未设截止日',
         priority: wi.priority,
-        urgencyRank: blocked ? (wi.priority === 'P0' ? 9 : 20) : 25,
-        overdueDays,
+        urgencyRank: blocked ? 18 : 24,
         workItem: wi,
       });
     }
 
-    // 7. Pending Executive Decisions: Unprocessed meeting minutes / cross-system messages
     for (const sig of signals) {
       if (sig.status !== '待 AI 处理' && sig.status !== '待人工确认') continue;
-      const draftCount = sig.extractedDrafts?.length || 0;
       list.push({
         id: `decision:sig:${sig.id}`,
         category: 'decision',
-        badgeLabel: draftCount > 1 ? `拆出 ${draftCount} 项待办` : '待拍板消息',
+        badgeLabel: '待拍板来源',
         title: sig.title,
         subtitle: sig.aiReasoning || sig.summary,
         sourceSystem: sig.sourceSystem,
-        ownerName: sig.assignedReviewerId
-          ? userNameById.get(sig.assignedReviewerId) || '待分派'
-          : '待分派',
-        projectName: sig.suggestedTargetProjectId
-          ? projectNameById.get(sig.suggestedTargetProjectId) || ''
-          : '',
+        ownerName: (sig.assignedReviewerId && userNameById.get(sig.assignedReviewerId)) || '待分派',
+        projectName: (sig.suggestedTargetProjectId && projectNameById.get(sig.suggestedTargetProjectId)) || '',
         dateLabel: sig.receivedAt ? sig.receivedAt.slice(5, 16) : '',
         urgencyRank: 30,
         signal: sig,
       });
     }
 
-    // 8. Work items staged as '待确认' (missing 7 elements)
-    for (const wi of workItems) {
-      if (wi.status !== '待确认') continue;
-      if (list.some((i) => i.id === `alert:${wi.id}`)) continue;
-      list.push({
-        id: `decision:wi:${wi.id}`,
-        category: 'decision',
-        badgeLabel: '缺项待补全',
-        title: wi.title,
-        subtitle: wi.objective || '要素尚未补齐，需确认责任人或截止时间后正式下发',
-        sourceSystem: wi.sourceSystem || '会议待办',
-        ownerName: wi.ownerId ? userNameById.get(wi.ownerId) || '待指定' : '待指定',
-        projectName: wi.projectId ? projectNameById.get(wi.projectId) || '' : '',
-        dateLabel: wi.dueDate ? `截止 ${wi.dueDate}` : '截止日待定',
-        priority: wi.priority,
-        urgencyRank: 32,
-        workItem: wi,
-      });
-    }
-
     return list.toSorted((a, b) => a.urgencyRank - b.urgencyRank);
   }, [
-    workItems,
-    executions,
-    workflowRuns,
-    workflows,
-    discoveries,
-    approvals,
-    signals,
-    today,
-    userNameById,
-    projectNameById,
-    workItemById,
-    canApproveWork,
-    canApproveHighRisk,
-    canManageWorkflow,
-    acceptWorkItem,
-    approveExecutionStep,
-    decideWorkflowApproval,
-    navigate,
+    workItems, executions, workflowRuns, workflows, discoveries, approvals, signals,
+    today, userNameById, projectNameById, workItemById,
+    canApproveWork, canApproveHighRisk, canManageWorkflow,
+    acceptWorkItem, approveExecutionStep, decideWorkflowApproval, navigate,
   ]);
 
-  const approvalCount = useMemo(
-    () => allActionItems.filter((i) => i.category === 'approval').length,
-    [allActionItems]
-  );
-  const alertCount = useMemo(
-    () => allActionItems.filter((i) => i.category === 'alert').length,
-    [allActionItems]
-  );
-  const decisionCount = useMemo(
-    () => allActionItems.filter((i) => i.category === 'decision').length,
-    [allActionItems]
-  );
-
-  const preReviewSummary = useMemo(() => {
-    let suggestApprove = 0;
-    let mustReview = 0;
-    let suggestReject = 0;
-    for (const item of allActionItems) {
-      if (item.category !== 'approval') continue;
-      const v = preReviewMap[item.id.replace(/^approval:/, '')];
-      if (!v) continue;
-      if (v.decision === 'suggest_approve') suggestApprove += 1;
-      else if (v.decision === 'suggest_reject') suggestReject += 1;
-      else mustReview += 1;
-    }
-    return { suggestApprove, mustReview, suggestReject, total: suggestApprove + mustReview + suggestReject };
-  }, [allActionItems, preReviewMap]);
-
-  const blockedCount = useMemo(
-    () => workItems.filter((w) => w.status === '阻塞').length,
-    [workItems]
-  );
-  const overdueCount = useMemo(
-    () =>
-      workItems.filter(
-        (w) => w.status !== '已完成' && w.status !== '已取消' && w.dueDate && isOverdue(w, today)
-      ).length,
-    [workItems, today]
-  );
-
-  // Portfolio progress & visual workload breakdown
-  const portfolioStats = useMemo(() => {
-    const valid = workItems.filter((w) => w.status !== '已取消');
-    const done = valid.filter((w) => w.status === '已完成');
-    const active = valid.filter((w) => w.status !== '已完成');
-    const completionPct = valid.length > 0 ? Math.round((done.length / valid.length) * 100) : 0;
-
-    // Project progress list (sorted by risk / active volume)
-    const projectRows = projects
-      .map((p) => {
-        const pTasks = valid.filter((w) => w.projectId === p.id);
-        const doneCnt = pTasks.filter((w) => w.status === '已完成').length;
-        const blockedCnt = pTasks.filter((w) => w.status === '阻塞').length;
-        const overdueCnt = pTasks.filter(
-          (w) => w.status !== '已完成' && w.dueDate && isOverdue(w, today)
-        ).length;
-        const pct = pTasks.length > 0 ? Math.round((doneCnt / pTasks.length) * 100) : 0;
-        return {
-          id: p.id,
-          name: p.name,
-          ownerName: userNameById.get(p.ownerId) || '待指定',
-          endDate: p.endDate || '—',
-          total: pTasks.length,
-          done: doneCnt,
-          blocked: blockedCnt,
-          overdue: overdueCnt,
-          pct,
-        };
-      })
-      .toSorted((a, b) => {
-        const riskA = a.blocked * 10 + a.overdue * 5;
-        const riskB = b.blocked * 10 + b.overdue * 5;
-        if (riskB !== riskA) return riskB - riskA;
-        return b.total - a.total;
-      });
-
-    // Team active load list (top 4)
-    const loadMap = new Map<string, { active: number; risk: number }>();
-    for (const w of active) {
-      if (!w.ownerId) continue;
-      const cur = loadMap.get(w.ownerId) || { active: 0, risk: 0 };
-      cur.active += 1;
-      if (w.status === '阻塞' || (w.dueDate && isOverdue(w, today))) {
-        cur.risk += 1;
-      }
-      loadMap.set(w.ownerId, cur);
-    }
-    const teamLoads = Array.from(loadMap.entries())
-      .map(([uid, stats]) => ({
-        userId: uid,
-        name: userNameById.get(uid) || '成员',
-        active: stats.active,
-        risk: stats.risk,
-      }))
-      .toSorted((a, b) => b.active - a.active || b.risk - a.risk)
-      .slice(0, 4);
-    const maxLoad = Math.max(1, ...teamLoads.map((t) => t.active));
-
-    return {
-      totalValid: valid.length,
-      doneCount: done.length,
-      activeCount: active.length,
-      completionPct,
-      projectRows,
-      teamLoads,
-      maxLoad,
-    };
-  }, [workItems, projects, today, userNameById]);
+  const approvalCount = allActionItems.filter((i) => i.category === 'approval').length;
+  const alertCount = allActionItems.filter((i) => i.category === 'alert').length;
+  const decisionCount = allActionItems.filter((i) => i.category === 'decision').length;
+  const validItems = workItems.filter((w) => w.status !== '已取消');
+  const doneCount = validItems.filter((w) => w.status === '已完成').length;
+  const completionPct = validItems.length > 0 ? Math.round((doneCount / validItems.length) * 100) : 0;
 
   const uniqueSources = useMemo(
     () => Array.from(new Set(allActionItems.map((i) => i.sourceSystem))).filter(Boolean),
     [allActionItems]
   );
+  const visibleItems = allActionItems.filter(
+    (i) => (categoryFilter === 'all' || i.category === categoryFilter) && (sourceFilter === '全部' || i.sourceSystem === sourceFilter)
+  );
+  const focusItem = visibleItems[0] || null;
+  const queueItems = focusItem ? visibleItems.slice(1) : [];
+  const activeItem = activeItemId ? allActionItems.find((i) => i.id === activeItemId) || null : null;
 
-  const visibleActionItems = useMemo(() => {
-    return allActionItems.filter((item) => {
-      if (categoryFilter !== 'all' && item.category !== categoryFilter) return false;
-      if (sourceFilter !== '全部' && item.sourceSystem !== sourceFilter) return false;
-      return true;
-    });
-  }, [allActionItems, categoryFilter, sourceFilter]);
+  const preReviewSummary = useMemo(() => {
+    const vals = Object.values(preReviewMap);
+    return {
+      total: vals.length,
+      approve: vals.filter((v) => v.decision === 'suggest_approve').length,
+      reject: vals.filter((v) => v.decision === 'suggest_reject').length,
+      review: vals.filter((v) => v.decision === 'must_review').length,
+    };
+  }, [preReviewMap]);
 
-  // Always keep a valid focused item in the Hero Focus Decision Card
-  const focusedIndex = useMemo(() => {
-    if (visibleActionItems.length === 0) return -1;
-    if (focusedItemId) {
-      const idx = visibleActionItems.findIndex((i) => i.id === focusedItemId);
-      if (idx >= 0) return idx;
-    }
-    return 0;
-  }, [visibleActionItems, focusedItemId]);
+  const projectSummaries = useMemo(
+    () =>
+      projects.map((p) => {
+        const pTasks = workItems.filter((w) => w.projectId === p.id && w.status !== '已取消');
+        const pDone = pTasks.filter((w) => w.status === '已完成').length;
+        const pBlocked = pTasks.filter((w) => w.status === '阻塞' || (Boolean(w.dueDate) && isOverdue(w, today) && w.status !== '已完成')).length;
+        const pct = pTasks.length ? Math.round((pDone / pTasks.length) * 100) : 0;
+        return { project: p, total: pTasks.length, done: pDone, blocked: pBlocked, pct };
+      }),
+    [projects, workItems, today]
+  );
 
-  const focusedItem: ExecutiveActionItem | null =
-    focusedIndex >= 0 ? visibleActionItems[focusedIndex] : null;
-
-  // Keep transfer owner default synced with focused signal
-  useEffect(() => {
-    if (!focusedItem) return;
-    const defaultOwner =
-      focusedItem.signal?.assignedReviewerId ||
-      users.find((u) => u.id !== currentUserId)?.id ||
-      users[0]?.id ||
-      '';
-    setInlineTransferOwnerId(defaultOwner);
-    setInlineNote('');
-  }, [focusedItem?.id, users, currentUserId]);
-
-  const focusedEvidence = useMemo(() => {
-    if (!focusedItem?.workItem) return [];
-    return evidence.filter((e) => e.relatedWorkItemId === focusedItem.workItem?.id).slice(0, 4);
-  }, [focusedItem, evidence]);
-
-  const focusedPreReview = useMemo(() => {
-    if (!focusedItem || focusedItem.category !== 'approval') return null;
-    return preReviewMap[focusedItem.id.replace(/^approval:/, '')] || null;
-  }, [focusedItem, preReviewMap]);
-
-  const selectFocusItem = (item: ExecutiveActionItem) => {
-    setFocusedItemId(item.id);
-    setInlineNote('');
+  const openDrawer = (item: ExecutiveActionItem) => {
+    setActiveItemId(item.id);
+    setNoteInput('');
+    setTransferReviewerId(item.signal?.assignedReviewerId || users.find((u) => u.id !== currentUserId)?.id || users[0]?.id || '');
   };
 
-  const openDeepDrawer = (item: ExecutiveActionItem) => {
-    setFocusedItemId(item.id);
-    setDrawerNote(inlineNote);
-    setDrawerTransferReviewerId(
-      item.signal?.assignedReviewerId ||
-        inlineTransferOwnerId ||
-        users.find((u) => u.id !== currentUserId)?.id ||
-        users[0]?.id ||
-        ''
-    );
-    setDrawerOpen(true);
-  };
-
-  const advanceFocusAfterAction = (completedId: string) => {
-    const idx = visibleActionItems.findIndex((i) => i.id === completedId);
-    const nextItem =
-      idx >= 0 && idx + 1 < visibleActionItems.length
-        ? visibleActionItems[idx + 1]
-        : idx > 0
-          ? visibleActionItems[idx - 1]
-          : null;
-    setInlineNote('');
-    setDrawerNote('');
-    setFocusedItemId(nextItem ? nextItem.id : null);
-    if (!nextItem) setDrawerOpen(false);
-  };
-
-  const handleQuickApprove = async (item: ExecutiveActionItem, approve: boolean, customNote?: string) => {
-    if (!item.approvalMeta) return;
-    const handler = approve ? item.approvalMeta.onApprove : item.approvalMeta.onReject;
-    if (!handler) return;
-    setActingKey(item.id);
+  const runItemAction = async (key: string, fn: () => Promise<void>) => {
+    setActingKey(key);
     try {
-      await handler((customNote ?? '').trim());
-      advanceFocusAfterAction(item.id);
+      await fn();
+      if (activeItemId === key) setActiveItemId(null);
+      setNoteInput('');
     } finally {
       setActingKey(null);
     }
   };
 
-  const handleNudgeWorkItem = async (wi: WorkItem, customInstruction?: string) => {
-    const key = `alert:${wi.id}`;
-    setActingKey(key);
-    try {
-      const instruction =
-        customInstruction?.trim() ||
-        `请责任人尽快同步最新进展与预计闭环时间（截止：${wi.dueDate || '待补齐'}）。`;
-      await addWorkItemComment(wi.id, `[领导督办批示] ${instruction}`);
-      showToast(`已向「${wi.title.slice(0, 18)}」下发督办批示`, 'success');
-      setInlineNote('');
-      setDrawerNote('');
-      if (focusedIndex >= 0 && focusedIndex + 1 < visibleActionItems.length) {
-        setFocusedItemId(visibleActionItems[focusedIndex + 1].id);
-      }
-    } finally {
-      setActingKey(null);
-    }
-  };
-
-  const handleTransferSignal = async (sig: Signal, reviewerId: string, customNote?: string) => {
-    if (!reviewerId) return;
-    const key = `decision:sig:${sig.id}`;
-    setActingKey(key);
-    try {
-      const targetName = userNameById.get(reviewerId) || '负责人';
-      await transferSignalToHuman(
-        sig.id,
-        reviewerId,
-        (customNote ?? '').trim() || `请${targetName}尽快核验补齐任务要素并推进落地`
+  const renderPrimaryQuickAction = (item: ExecutiveActionItem, compact = false) => {
+    const isBusy = actingKey === item.id;
+    if (item.category === 'approval' && item.approvalMeta?.canDirectDecide) {
+      return (
+        <button
+          type="button"
+          disabled={isBusy}
+          onClick={() => void runItemAction(item.id, () => item.approvalMeta!.onApprove!(''))}
+          className={btnPrimary}
+        >
+          <Check className="w-3.5 h-3.5" />
+          {compact ? '批准' : '一键批准'}
+        </button>
       );
-      showToast(`已转交 ${targetName} 处理`, 'success');
-      advanceFocusAfterAction(key);
-    } finally {
-      setActingKey(null);
     }
-  };
-
-  const handleIgnoreSignal = async (sig: Signal, customNote?: string) => {
-    const key = `decision:sig:${sig.id}`;
-    setActingKey(key);
-    try {
-      await ignoreSignal(sig.id, (customNote ?? '').trim() || '经领导确认暂无需转为正式任务');
-      advanceFocusAfterAction(key);
-    } finally {
-      setActingKey(null);
+    if (item.category === 'alert' && item.workItem) {
+      return (
+        <button
+          type="button"
+          disabled={isBusy}
+          onClick={() =>
+            void runItemAction(item.id, async () => {
+              await addWorkItemComment(item.workItem!.id, '[领导督办批示] 请今日下班前同步卡点与预计闭环时间。');
+              showToast('已下发督办批示', 'success');
+            })
+          }
+          className={compact ? btnSecondary : btnPrimary}
+        >
+          <BellRing className="w-3.5 h-3.5" />
+          {compact ? '催办' : '立即督办'}
+        </button>
+      );
     }
+    return null;
   };
-
-  const handleDispatchQuickGoal = (e: FormEvent) => {
-    e.preventDefault();
-    const prompt = quickGoalInput.trim();
-    if (!prompt) {
-      navigate('goalagent');
-      return;
-    }
-    setPendingGoalPrompt(prompt);
-    setQuickGoalInput('');
-    navigate('goalagent');
-  };
-
-  const queueSlice = queueExpanded ? visibleActionItems : visibleActionItems.slice(0, 6);
 
   return (
-    <div className="space-y-6">
-      {/* 1. Calm Executive Header (Single-Row, Zero Clutter) */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="space-y-1">
-          <h1 className="text-[22px] font-bold tracking-[-0.025em] text-[#0D306F]">
-            {getTimeGreeting()}，{currentUser?.name || '管理者'}
+          <h1 className="text-2xl font-bold tracking-tight text-[#0D306F]">
+            {getGreeting()}，{currentUser?.name || '管理者'}
           </h1>
-          <p className="text-[13px] text-slate-500 tabular-nums">
-            {formatChineseDate(today)} ·{' '}
-            {allActionItems.length > 0
-              ? `优先为您排定了 ${allActionItems.length} 项待决焦点，逐项拍板即可清零`
-              : '今日高优审批与异常卡点均已清零，可聚焦中长期项目推进'}
+          <p className="text-[13px] text-[#465B78] tabular-nums">
+            {today}
+            <span aria-hidden="true" className="mx-2 text-[#B8D0EC]">·</span>
+            待审批 <strong className="text-[#21569E] font-semibold">{approvalCount}</strong> 项
+            <span aria-hidden="true" className="mx-2 text-[#B8D0EC]">·</span>
+            红灯督办 <strong className="text-red-700 font-semibold">{alertCount}</strong> 项
+            <span aria-hidden="true" className="mx-2 text-[#B8D0EC]">·</span>
+            待拍板 <strong className="text-amber-700 font-semibold">{decisionCount}</strong> 项
           </p>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2">
           {canDeployDemoPack && (
             <select
               aria-label="切换行业场景"
               disabled={deployingDemoPack}
               value={isSolarPvActive ? 'solar_pv_ci' : 'enterprise_general'}
               onChange={(e) => void onDeployDemoPack(e.target.value as DemoPackId)}
-              className="px-3 py-2 rounded-lg bg-white border border-slate-200 text-slate-700 text-[13px] font-medium focus:outline-none focus:ring-2 focus:ring-blue-700 disabled:opacity-50"
+              className={selectCls}
             >
-              <option value="solar_pv_ci">行业场景：工商业光伏电站</option>
-              <option value="enterprise_general">行业场景：通用企业协同</option>
+              <option value="solar_pv_ci">场景：工商业光伏电站</option>
+              <option value="enterprise_general">场景：通用企业协同</option>
             </select>
           )}
-          <button
-            type="button"
-            onClick={() => navigate('inbox')}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 text-[13px] font-medium transition-colors whitespace-nowrap shrink-0"
-          >
-            <FileUp className="w-4 h-4 text-blue-700 shrink-0" />
-            <span>上传会议纪要</span>
+          <button type="button" onClick={() => navigate('approvalagent')} className={btnSecondary}>
+            <Bot className="w-4 h-4 text-[#21569E]" />
+            我的审批代理
+          </button>
+          <button type="button" onClick={() => navigate('inbox')} className={btnPrimary}>
+            <FileUp className="w-4 h-4" />
+            上传会议纪要
           </button>
         </div>
       </div>
 
-      {/* 2. Compact 4-Indicator Executive Pulse Bar (Visual, Non-Redundant, Click-to-Focus) */}
-      <section
-        aria-label="核心经营脉搏"
-        className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 bg-white border border-slate-200 rounded-xl overflow-hidden"
-      >
-        <button
-          type="button"
-          onClick={() => setCategoryFilter(categoryFilter === 'approval' ? 'all' : 'approval')}
-          className={`px-5 py-4 text-left transition-colors hover:bg-slate-50 ${
-            categoryFilter === 'approval' ? 'bg-blue-50/50' : ''
-          }`}
-        >
-          <div className="flex items-center justify-between text-[13px] font-medium text-slate-500">
-            <span>待批放行</span>
-            <ClipboardCheck className="w-4 h-4 text-blue-700 shrink-0" />
-          </div>
-          <div className="mt-2 flex items-baseline gap-2.5">
-            <span
-              className={`text-[26px] leading-none font-bold tabular-nums ${
-                approvalCount > 0 ? 'text-blue-700' : 'text-emerald-700'
+      <KpiStrip
+        items={[
+          {
+            label: '待我审批',
+            value: approvalCount,
+            sub: approvalCount ? '需确认放行' : '已清零',
+            tone: 'text-[#21569E]',
+            active: categoryFilter === 'approval',
+            onClick: () => setCategoryFilter(categoryFilter === 'approval' ? 'all' : 'approval'),
+          },
+          {
+            label: '红灯督办',
+            value: alertCount,
+            sub: alertCount ? '阻塞或逾期' : '运行平稳',
+            tone: alertCount > 0 ? 'text-red-700' : 'text-[#0D9478]',
+            active: categoryFilter === 'alert',
+            onClick: () => setCategoryFilter(categoryFilter === 'alert' ? 'all' : 'alert'),
+          },
+          {
+            label: '待拍板消息',
+            value: decisionCount,
+            sub: '会议与跨系统',
+            tone: 'text-amber-700',
+            active: categoryFilter === 'decision',
+            onClick: () => setCategoryFilter(categoryFilter === 'decision' ? 'all' : 'decision'),
+          },
+          {
+            label: '全局项目进度',
+            value: `${completionPct}%`,
+            sub: `${projects.length} 个在管项目`,
+            tone: completionPct >= 100 ? 'text-[#0D9478]' : 'text-[#0D306F]',
+            onClick: () => navigate('projects'),
+          },
+        ]}
+      />
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex items-center bg-[#E8EFF8] border border-[#D4E1F2] p-0.5 rounded-lg text-[13px]">
+          {(
+            [
+              ['all', `全部聚焦 (${allActionItems.length})`],
+              ['approval', `待审批 (${approvalCount})`],
+              ['alert', `红灯督办 (${alertCount})`],
+              ['decision', `待拍板 (${decisionCount})`],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setCategoryFilter(id)}
+              className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                categoryFilter === id
+                  ? 'bg-[#21569E] text-white font-semibold'
+                  : 'text-[#465B78] hover:text-[#0F2544] font-medium'
               }`}
             >
-              {approvalCount}
-            </span>
-            <span className="text-[13px] text-slate-500 truncate tabular-nums">
-              {approvalCount === 0
-                ? '已清零'
-                : preReviewSummary.total > 0
-                  ? `建议过 ${preReviewSummary.suggestApprove} · 亲审 ${preReviewSummary.mustReview}`
-                  : '项待签批'}
-            </span>
-          </div>
-        </button>
+              {label}
+            </button>
+          ))}
+        </div>
+        <select aria-label="来源渠道" value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)} className={selectCls}>
+          <option value="全部">全部来源</option>
+          {uniqueSources.map((s) => (
+            <option key={s} value={s}>
+              {s}
+            </option>
+          ))}
+        </select>
+      </div>
 
-        <button
-          type="button"
-          onClick={() => setCategoryFilter(categoryFilter === 'alert' ? 'all' : 'alert')}
-          className={`px-5 py-4 text-left transition-colors hover:bg-slate-50 ${
-            categoryFilter === 'alert' ? 'bg-red-50/45' : ''
-          }`}
-        >
-          <div className="flex items-center justify-between text-[13px] font-medium text-slate-500">
-            <span>红灯督办</span>
-            <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
-          </div>
-          <div className="mt-2 flex items-baseline gap-2.5">
-            <span
-              className={`text-[26px] leading-none font-bold tabular-nums ${
-                alertCount > 0 ? 'text-red-700' : 'text-emerald-700'
-              }`}
-            >
-              {alertCount}
-            </span>
-            <span className="text-[13px] text-slate-500 truncate tabular-nums">
-              {alertCount > 0 ? `阻塞 ${blockedCount} · 超期 ${overdueCount}` : '无异常卡点'}
-            </span>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setCategoryFilter(categoryFilter === 'decision' ? 'all' : 'decision')}
-          className={`px-5 py-4 text-left transition-colors hover:bg-slate-50 ${
-            categoryFilter === 'decision' ? 'bg-amber-50/45' : ''
-          }`}
-        >
-          <div className="flex items-center justify-between text-[13px] font-medium text-slate-500">
-            <span>会议与待拍板</span>
-            <Inbox className="w-4 h-4 text-amber-600 shrink-0" />
-          </div>
-          <div className="mt-2 flex items-baseline gap-2.5">
-            <span
-              className={`text-[26px] leading-none font-bold tabular-nums ${
-                decisionCount > 0 ? 'text-amber-700' : 'text-slate-900'
-              }`}
-            >
-              {decisionCount}
-            </span>
-            <span className="text-[13px] text-slate-500 truncate">
-              {decisionCount > 0 ? '条待确认转派' : '全部已处置'}
-            </span>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => navigate('projects')}
-          className="px-5 py-4 text-left transition-colors hover:bg-slate-50"
-        >
-          <div className="flex items-center justify-between text-[13px] font-medium text-slate-500">
-            <span>项目整体完工</span>
-            <FolderKanban className="w-4 h-4 text-slate-500 shrink-0" />
-          </div>
-          <div className="mt-2 flex items-center gap-3">
-            <span className="text-[26px] leading-none font-bold tabular-nums text-slate-900">
-              {portfolioStats.completionPct}%
-            </span>
-            <div className="flex-1 min-w-0 space-y-1">
-              <div className="h-1.5 w-full bg-[#E8EFF8] rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-gradient-to-r from-[#21569E] to-[#123E82] rounded-full transition-[width]"
-                  style={{ width: `${Math.max(portfolioStats.completionPct > 0 ? 6 : 0, portfolioStats.completionPct)}%` }}
-                />
-              </div>
-              <div className="text-[13px] text-slate-500 tabular-nums truncate">
-                {portfolioStats.doneCount}/{portfolioStats.totalValid} 项 · {projects.length} 个项目
-              </div>
-            </div>
-          </div>
-        </button>
-      </section>
-
-      {/* 3. Asymmetric 12-Column Executive Operating Cockpit */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        {/* LEFT PRIMARY ZONE (8 Cols): Focus Decision Stage + Scannable Queue */}
-        <div className="xl:col-span-8 space-y-5 min-w-0">
-          {/* A. Hero Focus Decision Card — Single Undisputed Focal Anchor */}
-          <section
-            aria-label="当前聚焦待决事项"
-            className="bg-white border border-slate-200 rounded-xl overflow-hidden"
-          >
-            {!focusedItem ? (
-              <div className="px-6 py-14 text-center space-y-3">
-                <CheckCircle2 className="w-9 h-9 text-emerald-600 mx-auto" />
-                <div className="text-base font-semibold text-slate-900">当前筛选分组已全部清零</div>
-                <p className="text-[13px] text-slate-500 max-w-md mx-auto">
-                  暂时没有需要您立即拍板或督办的事项。您可以查看全盘项目推进节奏，或直接向 AI 智能体下达专项排查目标。
-                </p>
-                <div className="pt-2 flex flex-wrap items-center justify-center gap-2.5">
-                  {categoryFilter !== 'all' && (
-                    <button
-                      type="button"
-                      onClick={() => setCategoryFilter('all')}
-                      className="px-3.5 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors"
-                    >
-                      查看全部待办
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => navigate('goalagent')}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors"
-                  >
-                    <Sparkles className="w-4 h-4" />
-                    <span>向 AI 智能体下达目标</span>
-                  </button>
-                </div>
-              </div>
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+        <div className="xl:col-span-8 space-y-4 min-w-0">
+            {!focusItem ? (
+              <Card className="p-6">
+                <EmptyBox title="当前分组已全部清零" desc="暂无待审批、红灯督办或待拍板事项，团队运行平稳。" />
+              </Card>
             ) : (
               <>
-                {/* Focus Card Header Strip */}
-                <div className="px-6 py-3.5 bg-slate-50/75 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex flex-wrap items-center gap-2.5 text-[13px]">
-                    <span className="font-semibold text-slate-500">当前焦点</span>
-                    <span aria-hidden="true" className="text-slate-300">·</span>
-                    <span className={`font-semibold ${getCategoryTextTone(focusedItem.category)}`}>
-                      {focusedItem.badgeLabel}
-                    </span>
-                    {focusedItem.priority && (
-                      <>
-                        <span aria-hidden="true" className="text-slate-300">·</span>
-                        <PriorityBadge priority={focusedItem.priority} />
-                      </>
-                    )}
-                    {focusedPreReview && (
-                      <>
-                        <span aria-hidden="true" className="text-slate-300">·</span>
-                        <span
-                          className={`font-semibold ${
-                            focusedPreReview.decision === 'suggest_approve'
-                              ? 'text-emerald-700'
-                              : focusedPreReview.decision === 'suggest_reject'
-                                ? 'text-red-700'
-                                : 'text-amber-700'
-                          }`}
-                        >
-                          AI 预审：
-                          {focusedPreReview.decision === 'suggest_approve'
-                            ? '建议通过'
-                            : focusedPreReview.decision === 'suggest_reject'
-                              ? '建议退回'
-                              : '必须亲审'}
-                        </span>
-                      </>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <span className="text-[13px] text-slate-500 tabular-nums mr-1">
-                      {focusedIndex + 1} / {visibleActionItems.length}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={focusedIndex <= 0}
-                      onClick={() => {
-                        if (focusedIndex > 0) selectFocusItem(visibleActionItems[focusedIndex - 1]);
-                      }}
-                      aria-label="上一条焦点"
-                      className="p-1.5 rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-35 transition-colors"
-                    >
-                      <ChevronLeft className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={focusedIndex >= visibleActionItems.length - 1}
-                      onClick={() => {
-                        if (focusedIndex < visibleActionItems.length - 1) {
-                          selectFocusItem(visibleActionItems[focusedIndex + 1]);
-                        }
-                      }}
-                      aria-label="下一条焦点"
-                      className="p-1.5 rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-35 transition-colors"
-                    >
-                      <ChevronRight className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-
-                {/* Focus Card Body */}
-                <div className="p-6 space-y-5">
-                  <div className="space-y-2">
-                    <h2 className="text-[19px] font-bold tracking-[-0.015em] text-slate-900 leading-snug">
-                      {focusedItem.title}
-                    </h2>
-                    <p className="text-sm text-slate-600 leading-relaxed line-clamp-2">
-                      {focusedItem.approvalMeta?.detailText || focusedItem.subtitle}
-                    </p>
-                  </div>
-
-                  {/* Structured 4-Fact Grid */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 px-4 py-3.5 rounded-lg bg-slate-50 border border-slate-200/80 text-[13px]">
-                    <div className="min-w-0">
-                      <div className="text-slate-500">责任人</div>
-                      <div className="font-semibold text-slate-900 mt-0.5 truncate">
-                        {focusedItem.ownerName}
-                      </div>
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-slate-500">关联项目</div>
-                      <div className="font-medium text-slate-800 mt-0.5 truncate">
-                        {focusedItem.projectName || '暂未关联'}
-                      </div>
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-slate-500">来源渠道</div>
-                      <div className="font-medium text-slate-800 mt-0.5 truncate">
-                        {focusedItem.sourceSystem}
-                      </div>
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-slate-500">时间节点</div>
-                      <div
-                        className={`font-semibold mt-0.5 tabular-nums truncate ${
-                          focusedItem.category === 'alert' ? 'text-red-700' : 'text-slate-900'
+                <section className="bg-[#EEF4FB] border border-[#B8D0EC] rounded-xl p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2 text-[13px]">
+                      <span className="font-semibold text-[#0D306F]">首要处理焦点</span>
+                      <span aria-hidden="true" className="text-[#87B0DF]">·</span>
+                      <span
+                        className={`font-semibold ${
+                          focusItem.category === 'approval'
+                            ? 'text-[#21569E]'
+                            : focusItem.category === 'alert'
+                              ? 'text-red-700'
+                              : 'text-amber-700'
                         }`}
                       >
-                        {focusedItem.dateLabel || '待定'}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Contextual AI Basis / Evidence Signal (Single Calm Callout) */}
-                  {focusedPreReview ? (
-                    <div
-                      className={`px-4 py-3 rounded-lg border text-[13px] leading-relaxed flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
-                        focusedPreReview.decision === 'suggest_approve'
-                          ? 'bg-emerald-50/55 border-emerald-200 text-emerald-950'
-                          : focusedPreReview.decision === 'suggest_reject'
-                            ? 'bg-red-50/55 border-red-200 text-red-950'
-                            : 'bg-amber-50/55 border-amber-200 text-amber-950'
-                      }`}
-                    >
-                      <span className="line-clamp-2">
-                        <strong className="font-semibold">审批代理依据：</strong>
-                        {focusedPreReview.reason}
-                        {focusedEvidence.length > 0 && `（已附 ${focusedEvidence.length} 份交付佐证）`}
+                        {focusItem.badgeLabel}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => navigate('approvalagent')}
-                        className="text-[13px] font-semibold text-blue-700 hover:underline whitespace-nowrap shrink-0"
-                      >
-                        批量预审处理 →
-                      </button>
-                    </div>
-                  ) : focusedEvidence.length > 0 ? (
-                    <div className="px-4 py-2.5 rounded-lg bg-slate-50 border border-slate-200/80 text-[13px] text-slate-700 flex items-center justify-between gap-2">
-                      <span className="truncate">
-                        已提交 <strong className="text-slate-900 tabular-nums">{focusedEvidence.length}</strong> 份交付佐证：{focusedEvidence[0].title}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => openDeepDrawer(focusedItem)}
-                        className="text-blue-700 font-medium hover:underline whitespace-nowrap shrink-0"
-                      >
-                        核验材料
-                      </button>
-                    </div>
-                  ) : focusedItem.signal?.extractedDrafts && focusedItem.signal.extractedDrafts.length > 0 ? (
-                    <div className="px-4 py-2.5 rounded-lg bg-blue-50/50 border border-blue-200/70 text-[13px] text-slate-700 flex items-center justify-between gap-2">
-                      <span className="truncate">
-                        AI 已拆出{' '}
-                        <strong className="text-slate-900 tabular-nums">
-                          {focusedItem.signal.extractedDrafts.length}
-                        </strong>{' '}
-                        条行动项：{focusedItem.signal.extractedDrafts[0]?.title || '待命名事项'}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => navigate('inbox', { signalId: focusedItem.signal!.id })}
-                        className="text-blue-700 font-medium hover:underline whitespace-nowrap shrink-0"
-                      >
-                        前往逐条确认 →
-                      </button>
-                    </div>
-                  ) : null}
-
-                  {/* Direct 1-Click Executive Decision Controls */}
-                  <div className="pt-2 border-t border-slate-100 space-y-3">
-                    {focusedItem.category === 'approval' && focusedItem.approvalMeta && (
-                      <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-                        {focusedItem.approvalMeta.canDirectDecide ? (
-                          <>
-                            <input
-                              value={inlineNote}
-                              onChange={(e) => setInlineNote(e.target.value)}
-                              placeholder="选填批示意见（直接点右侧按钮即可快速签批并切下一条）"
-                              className="flex-1 min-w-0 px-3.5 py-2 text-[13px] bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-700"
-                            />
-                            <div className="flex items-center gap-2 shrink-0">
-                              <button
-                                type="button"
-                                disabled={actingKey === focusedItem.id}
-                                onClick={() => void handleQuickApprove(focusedItem, false, inlineNote)}
-                                className="inline-flex items-center gap-1 px-3.5 py-2 text-[13px] font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
-                              >
-                                <XCircle className="w-4 h-4 shrink-0" />
-                                <span>退回</span>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={actingKey === focusedItem.id}
-                                onClick={() => void handleQuickApprove(focusedItem, true, inlineNote)}
-                                className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:bg-blue-300 rounded-lg transition-colors whitespace-nowrap"
-                              >
-                                <Check className="w-4 h-4 shrink-0" />
-                                <span>{actingKey === focusedItem.id ? '提交中...' : '批准放行'}</span>
-                              </button>
-                            </div>
-                          </>
-                        ) : (
-                          <div className="w-full flex items-center justify-between gap-3">
-                            <span className="text-[13px] text-slate-500">
-                              需核验完整评估材料后正式立项
-                            </span>
-                            <button
-                              type="button"
-                              onClick={focusedItem.approvalMeta.onOpenTarget}
-                              className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap"
-                            >
-                              <span>前往核验立项</span>
-                              <ArrowRight className="w-4 h-4" />
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {focusedItem.category === 'alert' && focusedItem.workItem && (
-                      <div className="space-y-2.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {QUICK_INSTRUCTIONS.map((phrase) => (
-                            <button
-                              key={phrase}
-                              type="button"
-                              onClick={() => setInlineNote(phrase)}
-                              className={`px-2.5 py-1 text-[13px] rounded-md border transition-colors ${
-                                inlineNote === phrase
-                                  ? 'bg-blue-50 border-blue-200 text-blue-700 font-medium'
-                                  : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
-                              }`}
-                            >
-                              {phrase}
-                            </button>
-                          ))}
-                        </div>
-                        <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-                          <input
-                            value={inlineNote}
-                            onChange={(e) => setInlineNote(e.target.value)}
-                            placeholder="输入督办批示或点击上方常用指令，一键通知责任人..."
-                            className="flex-1 min-w-0 px-3.5 py-2 text-[13px] bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-700"
-                          />
-                          <button
-                            type="button"
-                            disabled={actingKey === focusedItem.id}
-                            onClick={() => void handleNudgeWorkItem(focusedItem.workItem!, inlineNote)}
-                            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-[13px] font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:bg-blue-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                          >
-                            <BellRing className="w-4 h-4 shrink-0" />
-                            <span>{actingKey === focusedItem.id ? '发送中...' : '发送督办催办'}</span>
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {focusedItem.category === 'decision' && focusedItem.signal && (
-                      <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-                        <select
-                          value={inlineTransferOwnerId}
-                          onChange={(e) => setInlineTransferOwnerId(e.target.value)}
-                          aria-label="选择转交负责人"
-                          className="sm:w-52 px-3 py-2 text-[13px] bg-white border border-slate-300 rounded-lg"
-                        >
-                          {users.map((u) => (
-                            <option key={u.id} value={u.id}>
-                              转交：{u.name}（{u.title}）
-                            </option>
-                          ))}
-                        </select>
-                        <input
-                          value={inlineNote}
-                          onChange={(e) => setInlineNote(e.target.value)}
-                          placeholder="选填批示说明..."
-                          className="flex-1 min-w-0 px-3.5 py-2 text-[13px] bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-700"
-                        />
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            disabled={actingKey === focusedItem.id}
-                            onClick={() => void handleIgnoreSignal(focusedItem.signal!, inlineNote)}
-                            className="px-3 py-2 text-[13px] font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap"
-                          >
-                            暂不处理
-                          </button>
-                          <button
-                            type="button"
-                            disabled={actingKey === focusedItem.id || !inlineTransferOwnerId}
-                            onClick={() =>
-                              void handleTransferSignal(
-                                focusedItem.signal!,
-                                inlineTransferOwnerId,
-                                inlineNote
-                              )
-                            }
-                            className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 rounded-lg transition-colors whitespace-nowrap"
-                          >
-                            <UserCheck className="w-4 h-4 shrink-0" />
-                            <span>{actingKey === focusedItem.id ? '转交中...' : '一键转派'}</span>
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {focusedItem.category === 'decision' && !focusedItem.signal && focusedItem.workItem && (
-                      <div className="flex items-center justify-between gap-3">
-                        <span className="text-[13px] text-amber-800">
-                          该事项缺少必填要素（责任人、截止日期或交付标准），暂存待确认
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => navigate('workitems', { workItemId: focusedItem.workItem!.id })}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                        >
-                          <span>前往补全要素</span>
-                          <ArrowRight className="w-4 h-4" />
-                        </button>
-                      </div>
-                    )}
-
-                    <div className="flex items-center justify-between text-[13px] pt-0.5">
-                      <button
-                        type="button"
-                        onClick={() => openDeepDrawer(focusedItem)}
-                        className="text-slate-500 hover:text-blue-700 font-medium inline-flex items-center gap-1 transition-colors"
-                      >
-                        <span>查看完整上下文、佐证材料与历史动态</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </button>
-                      {focusedItem.category === 'approval' && focusedItem.approvalMeta && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDrawerDistillSeed({
-                              title: focusedItem.title,
-                              targetKind: focusedItem.approvalMeta!.kind,
-                              sourceSystem: focusedItem.sourceSystem,
-                              priority: focusedItem.priority,
-                              evidenceCount: focusedEvidence.length,
-                              suggestedDecision: focusedPreReview?.decision || 'suggest_approve',
-                              suggestedNote: inlineNote.trim() || focusedPreReview?.suggestedNote,
-                            })
-                          }
-                          className="text-slate-500 hover:text-blue-700 font-medium inline-flex items-center gap-1 transition-colors whitespace-nowrap"
-                        >
-                          <Wand2 className="w-3.5 h-3.5" />
-                          <span>沉淀为审批规则</span>
-                        </button>
+                      {focusItem.priority && (
+                        <>
+                          <span aria-hidden="true" className="text-[#87B0DF]">·</span>
+                          <PriorityBadge priority={focusItem.priority} />
+                        </>
                       )}
                     </div>
+                    <span className="text-[13px] text-[#465B78] tabular-nums">{focusItem.dateLabel}</span>
                   </div>
-                </div>
-              </>
-            )}
-          </section>
 
-          {/* B. Compact Single-Line Priority Queue (Click Any Row to Promote into Focus) */}
-          <section
-            aria-label="待办优先队列"
-            className="bg-white border border-slate-200 rounded-xl overflow-hidden"
-          >
-            <div className="px-5 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-1">
-                {(
-                  [
-                    { id: 'all', label: '全部焦点', count: allActionItems.length },
-                    { id: 'approval', label: '待批', count: approvalCount },
-                    { id: 'alert', label: '红灯', count: alertCount },
-                    { id: 'decision', label: '待拍板', count: decisionCount },
-                  ] as const
-                ).map((f) => {
-                  const active = categoryFilter === f.id;
-                  return (
-                    <button
-                      key={f.id}
-                      type="button"
-                      onClick={() => {
-                        setCategoryFilter(f.id);
-                        setFocusedItemId(null);
-                      }}
-                      className={`px-3 py-1.5 text-[13px] rounded-md transition-colors whitespace-nowrap tabular-nums ${
-                        active
-                          ? 'bg-[#21569E] text-white font-semibold shadow-xs'
-                          : 'text-slate-600 hover:bg-[#E8EFF8] hover:text-[#0D306F] font-medium'
-                      }`}
-                    >
-                      {f.label} {f.count}
-                    </button>
-                  );
-                })}
-              </div>
+                  <div className="space-y-1">
+                    <h2 className="text-base font-bold text-[#0D306F] leading-snug">{focusItem.title}</h2>
+                    <p className="text-[13px] text-[#465B78] line-clamp-2 leading-relaxed">{focusItem.subtitle}</p>
+                  </div>
 
-              <select
-                value={sourceFilter}
-                onChange={(e) => {
-                  setSourceFilter(e.target.value);
-                  setFocusedItemId(null);
-                }}
-                aria-label="按来源筛选"
-                className="px-3 py-1.5 text-[13px] bg-slate-50 border border-slate-200 rounded-md text-slate-700"
-              >
-                <option value="全部">全部来源</option>
-                {uniqueSources.map((src) => (
-                  <option key={src} value={src}>
-                    {src}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {visibleActionItems.length === 0 ? (
-              <div className="px-5 py-8 text-center text-[13px] text-slate-500">
-                当前条件下暂无待处理事项
-              </div>
-            ) : (
-              <>
-                <div className="divide-y divide-slate-100">
-                  {queueSlice.map((item, idx) => {
-                    const isFocused = focusedItem?.id === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => selectFocusItem(item)}
-                        className={`w-full px-5 py-3 flex items-center justify-between gap-4 text-left transition-colors ${
-                          isFocused ? 'bg-blue-50/70' : 'bg-white hover:bg-slate-50'
-                        }`}
-                      >
-                        <div className="flex items-center gap-3 min-w-0 flex-1">
-                          <span className="text-[13px] tabular-nums text-slate-400 w-5 shrink-0">
-                            {String(idx + 1).padStart(2, '0')}
-                          </span>
-                          <span
-                            className={`text-[13px] font-semibold w-24 shrink-0 truncate ${getCategoryTextTone(
-                              item.category
-                            )}`}
-                          >
-                            {item.badgeLabel}
-                          </span>
-                          <span
-                            className={`text-sm truncate ${
-                              isFocused ? 'font-semibold text-blue-950' : 'font-medium text-slate-900'
-                            }`}
-                          >
-                            {item.title}
-                          </span>
-                        </div>
-
-                        <div className="flex items-center gap-3 shrink-0 text-[13px]">
-                          <span className="hidden sm:inline text-slate-600">{item.ownerName}</span>
-                          <span
-                            className={`hidden md:inline tabular-nums ${
-                              item.category === 'alert' ? 'text-red-700 font-medium' : 'text-slate-500'
-                            }`}
-                          >
-                            {item.dateLabel}
-                          </span>
-                          {isFocused ? (
-                            <span className="text-blue-700 font-semibold whitespace-nowrap">当前聚焦</span>
-                          ) : (
-                            <ChevronRight className="w-4 h-4 text-slate-400" />
-                          )}
-                        </div>
+                  <div className="pt-2 border-t border-[#D4E1F2] flex flex-wrap items-center justify-between gap-3">
+                    <div className="text-[13px] text-[#465B78] tabular-nums">
+                      责任人 <span className="text-[#0F2544] font-medium">{focusItem.ownerName}</span>
+                      <span aria-hidden="true" className="mx-1.5 text-[#87B0DF]">·</span>
+                      {focusItem.sourceSystem}
+                      {focusItem.projectName ? (
+                        <>
+                          <span aria-hidden="true" className="mx-1.5 text-[#87B0DF]">·</span>
+                          {focusItem.projectName}
+                        </>
+                      ) : null}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {renderPrimaryQuickAction(focusItem, false)}
+                      <button type="button" onClick={() => openDrawer(focusItem)} className={btnSecondary}>
+                        展开处置
+                        <ChevronRight className="w-4 h-4 text-[#465B78]" />
                       </button>
-                    );
-                  })}
-                </div>
-
-                {visibleActionItems.length > 6 && (
-                  <div className="px-5 py-2.5 border-t border-slate-100 bg-slate-50/60 flex items-center justify-center">
-                    <button
-                      type="button"
-                      onClick={() => setQueueExpanded((prev) => !prev)}
-                      className="text-[13px] font-medium text-slate-600 hover:text-blue-700 transition-colors tabular-nums"
-                    >
-                      {queueExpanded
-                        ? '收起队列'
-                        : `展开全部 ${visibleActionItems.length} 项待办（还有 ${visibleActionItems.length - 6} 项）`}
-                    </button>
+                    </div>
                   </div>
+                </section>
+
+                {queueItems.length > 0 && (
+                  <Card className="overflow-hidden">
+                    <div className="px-4 py-3 border-b border-[#DCE5F2] flex items-center justify-between bg-[#F4F7FB]/60">
+                      <span className="text-[13px] font-semibold text-[#0D306F]">其余待办队列（{queueItems.length}）</span>
+                      <span className="text-[13px] text-[#697D9B]">点击任意行打开右侧快速处置抽屉</span>
+                    </div>
+                    <div className="divide-y divide-[#DCE5F2]">
+                      {queueItems.map((item) => {
+                        const tone =
+                          item.category === 'approval'
+                            ? 'text-[#21569E]'
+                            : item.category === 'alert'
+                              ? 'text-red-700'
+                              : 'text-amber-700';
+                        const pre = item.id.startsWith('approval:') ? preReviewMap[item.id.slice(9)] : undefined;
+                        return (
+                          <div
+                            key={item.id}
+                            onClick={() => openDrawer(item)}
+                            className="px-4 py-3.5 hover:bg-[#F4F7FB] transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer"
+                          >
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className={`text-[13px] font-semibold whitespace-nowrap ${tone}`}>{item.badgeLabel}</span>
+                                <span aria-hidden="true" className="text-[#B8D0EC]">·</span>
+                                <span className="text-sm font-semibold text-[#0F2544] truncate">{item.title}</span>
+                                {item.priority && <PriorityBadge priority={item.priority} />}
+                                {pre && (
+                                  <span
+                                    className={`text-[13px] font-medium ${
+                                      pre.decision === 'suggest_approve'
+                                        ? 'text-[#0D9478]'
+                                        : pre.decision === 'suggest_reject'
+                                          ? 'text-red-700'
+                                          : 'text-[#21569E]'
+                                    }`}
+                                  >
+                                    · 代理：{pre.decision === 'suggest_approve' ? '建议通过' : pre.decision === 'suggest_reject' ? '建议退回' : '必须亲审'}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[13px] text-[#465B78] line-clamp-1">{item.subtitle}</p>
+                              <div className="text-[13px] text-[#697D9B] tabular-nums">
+                                {item.ownerName}
+                                <span aria-hidden="true" className="mx-1.5 text-[#B8D0EC]">·</span>
+                                {item.sourceSystem}
+                                {item.projectName ? (
+                                  <>
+                                    <span aria-hidden="true" className="mx-1.5 text-[#B8D0EC]">·</span>
+                                    {item.projectName}
+                                  </>
+                                ) : null}
+                                {item.dateLabel ? (
+                                  <>
+                                    <span aria-hidden="true" className="mx-1.5 text-[#B8D0EC]">·</span>
+                                    {item.dateLabel}
+                                  </>
+                                ) : null}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
+                              {renderPrimaryQuickAction(item, true)}
+                              <button type="button" onClick={() => openDrawer(item)} className={btnSecondary}>
+                                详情
+                                <ChevronRight className="w-3.5 h-3.5 text-[#697D9B]" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </Card>
                 )}
               </>
             )}
-          </section>
-        </div>
+          </div>
 
-        {/* RIGHT SITUATION RAIL (4 Cols): Visual Awareness & AI Command */}
-        <aside aria-label="经营态势与快捷指挥" className="xl:col-span-4 space-y-5 min-w-0">
-          {/* 1. Quick AI Goal Command */}
-          <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-blue-700 shrink-0" />
-                <h3 className="text-sm font-semibold text-slate-900">向 AI 智能体下达目标</h3>
+          <div className="xl:col-span-4 space-y-4">
+            <Card className="p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2 text-sm font-semibold text-[#0D306F]">
+                  <Bot className="w-4 h-4 text-[#21569E]" />
+                  <span>审批代理预审脉搏</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigate('approvalagent')}
+                  className="text-[13px] font-medium text-[#21569E] hover:text-[#174A8D] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  管理规则
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
               </div>
+              <div className="grid grid-cols-3 divide-x divide-[#DCE5F2] border border-[#DCE5F2] rounded-lg bg-[#F4F7FB] text-center py-2.5 tabular-nums">
+                <div>
+                  <div className="text-lg font-bold text-[#0D9478]">{preReviewSummary.approve}</div>
+                  <div className="text-[13px] text-[#465B78]">建议通过</div>
+                </div>
+                <div>
+                  <div className="text-lg font-bold text-[#21569E]">{preReviewSummary.review}</div>
+                  <div className="text-[13px] text-[#465B78]">必须亲审</div>
+                </div>
+                <div>
+                  <div className="text-lg font-bold text-red-700">{preReviewSummary.reject}</div>
+                  <div className="text-[13px] text-[#465B78]">建议退回</div>
+                </div>
+              </div>
+            </Card>
+
+            <Card className="p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-[#0D306F]">重点项目进度</h3>
+                <button
+                  type="button"
+                  onClick={() => navigate('projects')}
+                  className="text-[13px] font-medium text-[#21569E] hover:text-[#174A8D] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  全部 ({projects.length})
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="divide-y divide-[#E8EFF8]">
+                {projectSummaries.slice(0, 5).map(({ project, done, total, blocked, pct }) => (
+                  <button
+                    key={project.id}
+                    type="button"
+                    onClick={() => navigate('projects', { projectId: project.id })}
+                    className="w-full py-2.5 text-left space-y-1.5 hover:bg-[#F4F7FB] -mx-1 px-1 rounded-lg transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[13px] font-medium text-[#0F2544] truncate">{project.name}</span>
+                      <span className={`text-[13px] font-semibold tabular-nums shrink-0 ${pct >= 100 ? 'text-[#0D9478]' : 'text-[#0D306F]'}`}>
+                        {pct}%
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 bg-[#E8EFF8] rounded-full overflow-hidden">
+                      <div className={`h-full rounded-full transition-[width] ${progressBarClass(pct)}`} style={{ width: `${Math.max(4, pct)}%` }} />
+                    </div>
+                    <div className="text-[13px] text-[#697D9B] tabular-nums flex items-center justify-between">
+                      <span>已完成 {done}/{total}</span>
+                      {blocked > 0 ? <span className="text-red-700 font-medium">{blocked} 项异常</span> : <span>进度正常</span>}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </Card>
+
+            <Card className="p-4 space-y-2">
+              <h3 className="text-sm font-semibold text-[#0D306F]">高频指挥通道</h3>
+              <button
+                type="button"
+                onClick={() => navigate('inbox')}
+                className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg bg-[#F4F7FB] hover:bg-[#EEF4FB] border border-[#DCE5F2] text-left transition-colors cursor-pointer"
+              >
+                <span className="flex items-center gap-2 text-[13px] font-medium text-[#0F2544]">
+                  <Inbox className="w-4 h-4 text-[#21569E]" />
+                  会议纪要与消息待办
+                </span>
+                <ChevronRight className="w-4 h-4 text-[#697D9B]" />
+              </button>
               <button
                 type="button"
                 onClick={() => navigate('goalagent')}
-                className="text-[13px] font-medium text-blue-700 hover:underline whitespace-nowrap"
+                className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg bg-[#F4F7FB] hover:bg-[#EEF4FB] border border-[#DCE5F2] text-left transition-colors cursor-pointer"
               >
-                进入指挥台 →
+                <span className="flex items-center gap-2 text-[13px] font-medium text-[#0F2544]">
+                  <Sparkles className="w-4 h-4 text-[#21569E]" />
+                  AI 专项排查与对账
+                </span>
+                <ChevronRight className="w-4 h-4 text-[#697D9B]" />
               </button>
-            </div>
-            <form onSubmit={handleDispatchQuickGoal} className="flex items-center gap-2">
-              <input
-                value={quickGoalInput}
-                onChange={(e) => setQuickGoalInput(e.target.value)}
-                placeholder="输入经营目标，AI 跨系统排查..."
-                className="flex-1 min-w-0 px-3 py-2 text-[13px] bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:border-blue-700"
-              />
-              <button
-                type="submit"
-                className="px-3.5 py-2 text-[13px] font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                下达
-              </button>
-            </form>
-            <div className="space-y-1.5">
-              {QUICK_GOAL_SUGGESTIONS.map((item) => (
-                <button
-                  key={item.label}
-                  type="button"
-                  onClick={() => {
-                    setPendingGoalPrompt(item.prompt);
-                    navigate('goalagent');
-                  }}
-                  className="w-full text-left px-3 py-2 rounded-lg bg-slate-50 hover:bg-blue-50/70 text-[13px] text-slate-700 hover:text-blue-700 flex items-center justify-between gap-2 transition-colors"
-                >
-                  <span className="truncate">{item.label}</span>
-                  <ArrowRight className="w-3.5 h-3.5 shrink-0 opacity-60" />
-                </button>
-              ))}
-            </div>
-          </section>
+            </Card>
+          </div>
+        </div>
 
-          {/* 2. Visual Project Progress Bars */}
-          <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-slate-900">重点项目进度</h3>
-              <button
-                type="button"
-                onClick={() => navigate('projects')}
-                className="text-[13px] font-medium text-blue-700 hover:underline whitespace-nowrap"
-              >
-                全部 {projects.length} 个 →
-              </button>
-            </div>
+      {isSolarPvActive && solarGanttNode ? <div>{solarGanttNode}</div> : null}
 
-            {portfolioStats.projectRows.length === 0 ? (
-              <div className="text-[13px] text-slate-500 py-4 text-center">暂无活跃项目</div>
-            ) : (
-              <div className="space-y-4">
-                {portfolioStats.projectRows.slice(0, 4).map((p) => {
-                  const barTone =
-                    p.blocked > 0
-                      ? 'bg-red-600'
-                      : p.overdue > 0
-                        ? 'bg-amber-500'
-                        : p.pct >= 100
-                          ? 'bg-[#0D9478]'
-                          : 'bg-gradient-to-r from-[#21569E] to-[#123E82]';
-                  const healthText =
-                    p.blocked > 0
-                      ? `阻塞 ${p.blocked} 项`
-                      : p.overdue > 0
-                        ? `超期 ${p.overdue} 项`
-                        : '推进正常';
-                  const healthColor =
-                    p.blocked > 0
-                      ? 'text-red-700 font-semibold'
-                      : p.overdue > 0
-                        ? 'text-amber-700 font-medium'
-                        : 'text-emerald-700 font-medium';
-
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => navigate('projects', { projectId: p.id })}
-                      className="w-full text-left space-y-1.5 group"
-                    >
-                      <div className="flex items-center justify-between gap-2 text-[13px]">
-                        <span className="font-semibold text-slate-900 group-hover:text-blue-700 truncate transition-colors">
-                          {p.name}
-                        </span>
-                        <span className="font-bold text-slate-800 tabular-nums shrink-0">{p.pct}%</span>
-                      </div>
-                      <div className="h-2 w-full bg-slate-100 rounded-full overflow-hidden">
-                        <div
-                          className={`h-full rounded-full transition-[width] ${barTone}`}
-                          style={{ width: `${Math.max(p.pct > 0 ? 5 : 2, p.pct)}%` }}
-                        />
-                      </div>
-                      <div className="flex items-center justify-between gap-2 text-[13px] text-slate-500 tabular-nums">
-                        <span className="truncate">
-                          {p.ownerName} · {p.done}/{p.total} 项
-                        </span>
-                        <span className={`shrink-0 ${healthColor}`}>{healthText}</span>
-                      </div>
-                    </button>
-                  );
-                })}
+      <NativeDialog open={Boolean(activeItem)} onClose={() => setActiveItemId(null)} variant="drawer-right" ariaLabel="事项处置抽屉" className="max-w-lg">
+        {activeItem && (
+          <div className="h-full flex flex-col bg-white">
+            <div className="px-5 py-4 border-b border-[#DCE5F2] flex items-center justify-between gap-2 bg-[#F4F7FB]">
+              <div className="min-w-0">
+                <div className="text-[13px] font-semibold text-[#21569E]">{activeItem.badgeLabel}</div>
+                <h3 className="text-base font-bold text-[#0D306F] truncate">{activeItem.title}</h3>
               </div>
-            )}
-
-            {isSolarPvActive && solarGanttNode && (
-              <div className="pt-3 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setShowSolarGantt((prev) => !prev)}
-                  className="w-full py-2 px-3 rounded-lg bg-slate-50 hover:bg-slate-100 text-[13px] font-medium text-slate-700 transition-colors"
-                >
-                  {showSolarGantt ? '收起光伏电站进度甘特图' : '展开光伏电站全景甘特图'}
-                </button>
-              </div>
-            )}
-          </section>
-
-          {/* 3. Visual Team Load Mini-Bars */}
-          <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3.5">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-slate-900">成员在办负荷</h3>
-              <button
-                type="button"
-                onClick={() => navigate('analytics')}
-                className="text-[13px] font-medium text-blue-700 hover:underline whitespace-nowrap"
-              >
-                经营复盘 →
+              <button type="button" onClick={() => setActiveItemId(null)} aria-label="关闭抽屉" className="p-1 text-[#697D9B] hover:text-[#0F2544] cursor-pointer">
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            {portfolioStats.teamLoads.length === 0 ? (
-              <div className="text-[13px] text-slate-500 py-3 text-center">当前团队无在办负荷</div>
-            ) : (
-              <div className="space-y-3">
-                {portfolioStats.teamLoads.map((m) => {
-                  const pct = Math.round((m.active / portfolioStats.maxLoad) * 100);
-                  return (
-                    <button
-                      key={m.userId}
-                      type="button"
-                      onClick={() => navigate('workitems', { filterOwnerId: m.userId })}
-                      className="w-full text-left space-y-1 group"
-                    >
-                      <div className="flex items-center justify-between text-[13px] tabular-nums">
-                        <span className="font-medium text-slate-800 group-hover:text-blue-700 transition-colors">
-                          {m.name}
-                        </span>
-                        <span className="text-slate-600">
-                          <strong className="text-slate-900">{m.active}</strong> 项在办
-                          {m.risk > 0 && <span className="text-red-700 font-semibold ml-1.5">· {m.risk} 异常</span>}
-                        </span>
-                      </div>
-                      <div className="h-1.5 w-full bg-[#E8EFF8] rounded-full overflow-hidden">
-                        <div
-                          className={`h-full rounded-full ${
-                            m.risk > 0 ? 'bg-amber-500' : 'bg-gradient-to-r from-[#21569E] to-[#0D306F]'
-                          }`}
-                          style={{ width: `${Math.max(12, pct)}%` }}
-                        />
-                      </div>
-                    </button>
-                  );
-                })}
+            <div className="p-5 flex-1 overflow-y-auto space-y-4 text-[13px]">
+              <div className="text-[#0F2544] leading-relaxed">{activeItem.approvalMeta?.detailText || activeItem.subtitle}</div>
+              <div className="text-[13px] text-[#697D9B] tabular-nums">
+                责任人 {activeItem.ownerName} · 来源 {activeItem.sourceSystem} {activeItem.dateLabel ? `· ${activeItem.dateLabel}` : ''}
               </div>
-            )}
-          </section>
-        </aside>
-      </div>
 
-      {/* Optional Expandable Solar PV Gantt Section */}
-      {isSolarPvActive && solarGanttNode && showSolarGantt && (
-        <section className="bg-white border border-slate-200 rounded-xl p-5">{solarGanttNode}</section>
-      )}
-
-      {/* 4. Right-Side Deep Inspection Drawer (Full Evidence, History & Rule Distillation) */}
-      <NativeDialog
-        open={drawerOpen && Boolean(focusedItem)}
-        onClose={() => setDrawerOpen(false)}
-        variant="drawer-right"
-        closedBy="any"
-        backdropTone="subtle"
-        ariaLabel="事项详情与快捷批示抽屉"
-        className="max-w-[580px]"
-      >
-        {focusedItem && (
-          <div className="relative w-full h-full bg-white border-l border-slate-200 shadow-2xl flex flex-col">
-            <div className="px-6 py-4 border-b border-slate-200 bg-white shrink-0 flex items-start justify-between gap-4">
-              <div className="min-w-0 space-y-1">
-                <div className="flex flex-wrap items-center gap-2 text-[13px]">
-                  <span className={`font-semibold ${getCategoryTextTone(focusedItem.category)}`}>
-                    {focusedItem.badgeLabel}
-                  </span>
-                  {focusedIndex >= 0 && (
-                    <>
-                      <span aria-hidden="true" className="text-slate-300">·</span>
-                      <span className="text-slate-500 tabular-nums">
-                        第 {focusedIndex + 1} / 共 {visibleActionItems.length} 项
-                      </span>
-                    </>
+              {activeItem.workItem && (
+                <div className="space-y-1.5 pt-2 border-t border-[#E8EFF8]">
+                  <div className="font-semibold text-[#0D306F]">佐证材料</div>
+                  {evidence.filter((e) => e.relatedWorkItemId === activeItem.workItem?.id).length === 0 ? (
+                    <div className="text-[13px] text-[#697D9B]">暂无佐证附件</div>
+                  ) : (
+                    evidence
+                      .filter((e) => e.relatedWorkItemId === activeItem.workItem?.id)
+                      .slice(0, 4)
+                      .map((ev) => (
+                        <div key={ev.id} className="text-[13px] text-[#465B78] flex items-center gap-1.5">
+                          <CheckCircle2 className="w-4 h-4 text-[#0D9478] shrink-0" />
+                          <span>{ev.title}</span>
+                        </div>
+                      ))
                   )}
-                  {focusedItem.priority && <PriorityBadge priority={focusedItem.priority} />}
                 </div>
-                <h2 className="text-base font-semibold text-slate-900 leading-snug">{focusedItem.title}</h2>
-              </div>
+              )}
 
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setDrawerOpen(false)}
-                  aria-label="关闭抽屉"
-                  className="p-1.5 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-md transition-colors"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
+              <textarea
+                rows={3}
+                value={noteInput}
+                onChange={(e) => setNoteInput(e.target.value)}
+                placeholder="输入批示意见或督办要求..."
+                className={inputCls}
+              />
+
+              {activeItem.signal && (
+                <div className="space-y-2">
+                  <select value={transferReviewerId} onChange={(e) => setTransferReviewerId(e.target.value)} className={`${selectCls} w-full`}>
+                    {users.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        转交：{u.name}（{u.title}）
+                      </option>
+                    ))}
+                  </select>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={actingKey !== null}
+                      onClick={() =>
+                        void runItemAction(activeItem.id, async () => {
+                          await transferSignalToHuman(activeItem.signal!.id, transferReviewerId, noteInput.trim() || '请核验补齐要素后推进');
+                          showToast('已转交负责人处理', 'success');
+                        })
+                      }
+                      className={btnPrimary}
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      转交负责人
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actingKey !== null}
+                      onClick={() => void runItemAction(activeItem.id, () => ignoreSignal(activeItem.signal!.id, noteInput.trim() || '暂无需立项'))}
+                      className={btnSecondary}
+                    >
+                      忽略归档
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
-            <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
-              <div className="grid grid-cols-2 gap-3 rounded-lg bg-slate-50 border border-slate-200/80 p-3.5 text-[13px]">
-                <div>
-                  <div className="text-slate-500">责任人</div>
-                  <div className="font-semibold text-slate-900 mt-0.5">{focusedItem.ownerName}</div>
-                </div>
-                <div>
-                  <div className="text-slate-500">来源渠道</div>
-                  <div className="font-medium text-slate-800 mt-0.5">{focusedItem.sourceSystem}</div>
-                </div>
-                <div>
-                  <div className="text-slate-500">时间节点</div>
-                  <div
-                    className={`font-medium mt-0.5 tabular-nums ${
-                      focusedItem.category === 'alert' ? 'text-red-700' : 'text-slate-800'
-                    }`}
-                  >
-                    {focusedItem.dateLabel || '待定'}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-slate-500">关联项目</div>
-                  <div className="font-medium text-slate-800 mt-0.5 truncate">
-                    {focusedItem.projectName || '暂未关联'}
-                  </div>
-                </div>
-              </div>
-
-              {focusedItem.category === 'approval' && focusedItem.approvalMeta && (
-                <div className="space-y-4">
-                  {focusedPreReview && (
-                    <div
-                      className={`rounded-lg border p-3.5 text-[13px] space-y-1 ${
-                        focusedPreReview.decision === 'suggest_approve'
-                          ? 'bg-emerald-50/60 border-emerald-200'
-                          : focusedPreReview.decision === 'suggest_reject'
-                            ? 'bg-red-50/60 border-red-200'
-                            : 'bg-amber-50/60 border-amber-200'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-slate-900">
-                          审批代理预审：
-                          <span
-                            className={
-                              focusedPreReview.decision === 'suggest_approve'
-                                ? 'text-emerald-700'
-                                : focusedPreReview.decision === 'suggest_reject'
-                                  ? 'text-red-700'
-                                  : 'text-amber-700'
-                            }
-                          >
-                            {focusedPreReview.decision === 'suggest_approve'
-                              ? '建议通过'
-                              : focusedPreReview.decision === 'suggest_reject'
-                                ? '建议退回'
-                                : '必须亲审'}
-                          </span>
-                        </span>
+            <div className="px-5 py-3.5 border-t border-[#DCE5F2] flex flex-wrap items-center justify-between gap-2 bg-[#F4F7FB]">
+              {activeItem.approvalMeta ? (
+                <>
+                  <div className="flex gap-2">
+                    {activeItem.approvalMeta.canDirectDecide && (
+                      <>
                         <button
                           type="button"
-                          onClick={() =>
-                            setDrawerDistillSeed({
-                              title: focusedItem.title,
-                              targetKind: focusedItem.approvalMeta!.kind,
-                              sourceSystem: focusedItem.sourceSystem,
-                              priority: focusedItem.priority,
-                              evidenceCount: focusedEvidence.length,
-                              suggestedDecision: focusedPreReview.decision,
-                              suggestedNote: drawerNote.trim() || focusedPreReview.suggestedNote,
-                            })
-                          }
-                          className="inline-flex items-center gap-1 text-[13px] font-medium text-blue-700 hover:underline shrink-0"
+                          disabled={actingKey !== null}
+                          onClick={() => void runItemAction(activeItem.id, () => activeItem.approvalMeta!.onApprove!(noteInput))}
+                          className={btnPrimary}
                         >
-                          <Wand2 className="w-3.5 h-3.5" />
-                          <span>沉淀新规则</span>
+                          批准
                         </button>
-                      </div>
-                      <p className="text-slate-700 leading-relaxed">{focusedPreReview.reason}</p>
-                    </div>
-                  )}
-
-                  <div className="space-y-1.5">
-                    <div className="text-[13px] font-semibold text-slate-800">审批核验要点</div>
-                    <div className="rounded-lg border border-slate-200 bg-white p-3.5 text-sm text-slate-700 leading-relaxed whitespace-pre-wrap">
-                      {focusedItem.approvalMeta.detailText}
-                    </div>
-                  </div>
-
-                  {focusedEvidence.length > 0 && (
-                    <div className="space-y-1.5">
-                      <div className="text-[13px] font-semibold text-slate-800 tabular-nums">
-                        已提交交付佐证（{focusedEvidence.length} 份）
-                      </div>
-                      <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg bg-white">
-                        {focusedEvidence.map((ev) => (
-                          <div key={ev.id} className="px-3.5 py-2.5 text-[13px] space-y-0.5">
-                            <div className="font-medium text-slate-900">{ev.title}</div>
-                            <div className="text-slate-600 line-clamp-2">{ev.summary}</div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {focusedItem.approvalMeta.canDirectDecide && (
-                    <div className="space-y-1.5">
-                      <label htmlFor="exec-drawer-approval-note" className="block text-[13px] font-semibold text-slate-800">
-                        批示意见（选填）
-                      </label>
-                      <textarea
-                        id="exec-drawer-approval-note"
-                        rows={2}
-                        value={drawerNote}
-                        onChange={(e) => setDrawerNote(e.target.value)}
-                        placeholder="可输入同意备注或退回修改要求..."
-                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:outline-none"
-                      />
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {focusedItem.category === 'alert' && focusedItem.workItem && (
-                <div className="space-y-4">
-                  <div className="flex items-center justify-between text-[13px]">
-                    <span className="font-semibold text-slate-800">任务目标与现状</span>
-                    <StatusBadge status={focusedItem.workItem.status} />
-                  </div>
-                  <div className="rounded-lg border border-slate-200 bg-white p-3.5 text-sm text-slate-700 leading-relaxed space-y-2">
-                    <p>{focusedItem.workItem.objective || '暂无详细目标说明'}</p>
-                    {focusedItem.workItem.acceptanceCriteria && (
-                      <div className="pt-2 border-t border-slate-100 text-[13px] text-slate-600">
-                        <span className="font-medium text-slate-800">交付标准：</span>
-                        {focusedItem.workItem.acceptanceCriteria}
-                      </div>
+                        <button
+                          type="button"
+                          disabled={actingKey !== null}
+                          onClick={() => void runItemAction(activeItem.id, () => activeItem.approvalMeta!.onReject!(noteInput))}
+                          className={btnDanger}
+                        >
+                          退回
+                        </button>
+                      </>
                     )}
-                  </div>
-
-                  {focusedItem.workItem.comments.length > 0 && (
-                    <div className="space-y-1.5">
-                      <div className="text-[13px] font-semibold text-slate-800">最近进展与督办记录</div>
-                      <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg bg-slate-50/50">
-                        {focusedItem.workItem.comments.slice(-3).toReversed().map((c) => (
-                          <div key={c.id} className="px-3.5 py-2.5 text-[13px] space-y-0.5">
-                            <div className="flex items-center justify-between text-slate-500">
-                              <span className="font-medium text-slate-800">
-                                {userNameById.get(c.authorId) || '系统记录'}
-                              </span>
-                              <span className="tabular-nums">{c.createdAt.slice(5, 16)}</span>
-                            </div>
-                            <p className="text-slate-700 leading-relaxed">{c.content}</p>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="space-y-2">
-                    <label htmlFor="exec-drawer-nudge-note" className="block text-[13px] font-semibold text-slate-800">
-                      领导批示 / 督办指令
-                    </label>
-                    <textarea
-                      id="exec-drawer-nudge-note"
-                      rows={3}
-                      value={drawerNote}
-                      onChange={(e) => setDrawerNote(e.target.value)}
-                      placeholder="输入具体督办要求，发送后将立即记入任务动态并提醒责任人..."
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:border-blue-700 focus:outline-none"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {focusedItem.category === 'decision' && focusedItem.signal && (
-                <div className="space-y-4">
-                  <div className="rounded-lg bg-blue-50/60 border border-blue-100 p-3.5 space-y-1 text-[13px]">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-blue-950">
-                        智能研判：{focusedItem.signal.aiRecognizedIntent}
-                      </span>
-                      <span className="text-blue-700 font-medium">
-                        建议：{focusedItem.signal.aiSuggestedAction}
-                      </span>
-                    </div>
-                    <p className="text-slate-700 leading-relaxed">{focusedItem.signal.aiReasoning}</p>
-                  </div>
-
-                  {focusedItem.signal.extractedDrafts && focusedItem.signal.extractedDrafts.length > 0 && (
-                    <div className="space-y-1.5">
-                      <div className="text-[13px] font-semibold text-slate-800 tabular-nums">
-                        已识别行动项预览（{focusedItem.signal.extractedDrafts.length} 条）
-                      </div>
-                      <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg bg-white">
-                        {focusedItem.signal.extractedDrafts.slice(0, 5).map((d, idx) => (
-                          <div key={idx} className="px-3.5 py-2.5 text-[13px] flex items-center justify-between gap-2">
-                            <span className="font-medium text-slate-900 truncate">
-                              {idx + 1}. {d.title || '待命名事项'}
-                            </span>
-                            <span className="text-slate-500 shrink-0">
-                              {d.ownerId ? userNameById.get(d.ownerId) || '已指定' : '待指定责任人'}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  <details className="group rounded-lg border border-slate-200 bg-slate-50/50">
-                    <summary className="list-none cursor-pointer px-3.5 py-2.5 flex items-center justify-between text-[13px] font-medium text-slate-700 select-none">
-                      <span>查看原始纪要 / 消息全文</span>
-                      <ChevronDown className="w-3.5 h-3.5 text-slate-500 transition-transform group-open:rotate-180" />
-                    </summary>
-                    <div className="px-3.5 pb-3.5 pt-1 text-sm text-slate-700 whitespace-pre-wrap leading-relaxed max-h-48 overflow-y-auto border-t border-slate-200/70">
-                      {focusedItem.signal.rawContent}
-                    </div>
-                  </details>
-
-                  <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3.5 space-y-2.5">
-                    <div className="flex items-center gap-1.5 text-[13px] font-semibold text-slate-800">
-                      <UserCheck className="w-4 h-4 text-blue-700" />
-                      <span>一键转派负责人补齐要素并落地</span>
-                    </div>
-                    <select
-                      value={drawerTransferReviewerId}
-                      onChange={(e) => setDrawerTransferReviewerId(e.target.value)}
-                      aria-label="选择转派负责人"
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                    >
-                      {users.map((u) => (
-                        <option key={u.id} value={u.id}>
-                          {u.name} · {u.title}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      value={drawerNote}
-                      onChange={(e) => setDrawerNote(e.target.value)}
-                      placeholder="批示说明（选填）"
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                    />
                     <button
                       type="button"
-                      disabled={actingKey === focusedItem.id || !drawerTransferReviewerId}
                       onClick={() =>
-                        void handleTransferSignal(focusedItem.signal!, drawerTransferReviewerId, drawerNote)
+                        setDrawerDistillSeed({
+                          title: activeItem.title,
+                          targetKind: activeItem.approvalMeta!.kind,
+                          sourceSystem: activeItem.sourceSystem,
+                          priority: activeItem.priority,
+                          suggestedDecision: 'must_review',
+                          suggestedNote: noteInput,
+                        })
                       }
-                      className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 rounded-lg transition-colors"
+                      className={btnSecondary}
                     >
-                      <UserCheck className="w-3.5 h-3.5" />
-                      <span>{actingKey === focusedItem.id ? '正在转派...' : '确认转交该负责人处理'}</span>
+                      <Wand2 className="w-3.5 h-3.5 text-[#21569E]" />
+                      沉淀规则
                     </button>
                   </div>
-                </div>
-              )}
-
-              {focusedItem.category === 'decision' && !focusedItem.signal && focusedItem.workItem && (
-                <div className="space-y-3">
-                  <div className="rounded-lg bg-amber-50 border border-amber-200/80 p-3.5 text-[13px] text-amber-900 leading-relaxed">
-                    该任务尚处于「待确认」状态，存在未明确的核心要素（如责任人、截止日期或交付标准）。您可前往任务页直接补全。
-                  </div>
-                  <div className="rounded-lg border border-slate-200 bg-white p-3.5 text-sm text-slate-700 leading-relaxed">
-                    {focusedItem.workItem.objective || '暂未填写目标说明'}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="px-6 py-3.5 border-t border-slate-200 bg-slate-50/90 shrink-0 flex flex-wrap items-center justify-between gap-2">
-              {focusedItem.category === 'approval' && focusedItem.approvalMeta && (
-                <>
-                  <button
-                    type="button"
-                    onClick={focusedItem.approvalMeta.onOpenTarget}
-                    className="text-[13px] font-medium text-slate-600 hover:text-blue-700 inline-flex items-center gap-1"
-                  >
-                    <span>打开原业务页面</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                  {focusedItem.approvalMeta.canDirectDecide ? (
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={actingKey === focusedItem.id}
-                        onClick={() => void handleQuickApprove(focusedItem, false, drawerNote)}
-                        className="inline-flex items-center gap-1 px-3.5 py-2 text-[13px] font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 disabled:opacity-50 rounded-lg transition-colors"
-                      >
-                        <XCircle className="w-3.5 h-3.5" />
-                        <span>退回驳回</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={actingKey === focusedItem.id}
-                        onClick={() => void handleQuickApprove(focusedItem, true, drawerNote)}
-                        className="inline-flex items-center gap-1 px-4 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-blue-300 rounded-lg transition-colors"
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                        <span>{actingKey === focusedItem.id ? '提交中...' : '批准通过'}</span>
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={focusedItem.approvalMeta.onOpenTarget}
-                      className="inline-flex items-center gap-1 px-4 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors"
-                    >
-                      <span>前往核验立项</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </>
-              )}
-
-              {focusedItem.category === 'alert' && focusedItem.workItem && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const id = focusedItem.workItem!.id;
-                      setDrawerOpen(false);
-                      navigate('workitems', { workItemId: id });
-                    }}
-                    className="text-[13px] font-medium text-slate-600 hover:text-blue-700 inline-flex items-center gap-1"
-                  >
-                    <span>查看完整任务</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={actingKey === focusedItem.id}
-                    onClick={() => void handleNudgeWorkItem(focusedItem.workItem!, drawerNote)}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-blue-300 rounded-lg transition-colors"
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    <span>{actingKey === focusedItem.id ? '发送中...' : '发送督办催办'}</span>
+                  <button type="button" onClick={activeItem.approvalMeta.onOpenTarget} className={btnSecondary}>
+                    前往完整详情
                   </button>
                 </>
-              )}
-
-              {focusedItem.category === 'decision' && focusedItem.signal && (
+              ) : activeItem.workItem ? (
                 <>
                   <button
                     type="button"
-                    disabled={actingKey === focusedItem.id}
-                    onClick={() => void handleIgnoreSignal(focusedItem.signal!, drawerNote)}
-                    className="px-3 py-2 text-[13px] font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 rounded-lg transition-colors"
+                    disabled={actingKey !== null}
+                    onClick={() =>
+                      void runItemAction(activeItem.id, async () => {
+                        await addWorkItemComment(activeItem.workItem!.id, `[领导督办批示] ${noteInput.trim() || '请加快推进并同步节点'}`);
+                        showToast('督办批示已发送', 'success');
+                      })
+                    }
+                    className={btnPrimary}
                   >
-                    标记无需处理
+                    发送督办批示
                   </button>
                   <button
                     type="button"
                     onClick={() => {
-                      const sigId = focusedItem.signal!.id;
-                      setDrawerOpen(false);
-                      navigate('inbox', { signalId: sigId });
+                      const wid = activeItem.workItem!.id;
+                      setActiveItemId(null);
+                      navigate('workitems', { workItemId: wid });
                     }}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-medium text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 rounded-lg transition-colors"
+                    className={btnSecondary}
                   >
-                    <span>前往拆单下发</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
+                    查看任务详情
                   </button>
                 </>
-              )}
-
-              {focusedItem.category === 'decision' && !focusedItem.signal && focusedItem.workItem && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setDrawerOpen(false)}
-                    className="px-3 py-2 text-[13px] text-slate-600 hover:text-slate-900 rounded-lg"
-                  >
-                    关闭
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const id = focusedItem.workItem!.id;
-                      setDrawerOpen(false);
-                      navigate('workitems', { workItemId: id });
-                    }}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors"
-                  >
-                    <span>前往补全要素</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                </>
-              )}
+              ) : null}
             </div>
           </div>
         )}
@@ -2062,9 +945,7 @@ export function ExecutiveWorkspaceView({
         open={Boolean(drawerDistillSeed)}
         seed={drawerDistillSeed}
         onClose={() => setDrawerDistillSeed(null)}
-        onSaved={() => {
-          void refreshPreReviewSilent();
-        }}
+        onSaved={() => {}}
       />
     </div>
   );

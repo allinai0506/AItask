@@ -57,7 +57,6 @@ export class EnterpriseLLMClient {
 
     const model = process.env.LLM_MODEL || 'gemini-4-hydrogen';
     const rawKey = (process.env.GEMINI_API_KEY || '').trim();
-    const isPlaceholder = isPlaceholderSecretValue(rawKey);
     const configured = Boolean(readConfiguredSecret('GEMINI_API_KEY'));
     return {
       provider: 'gemini',
@@ -66,7 +65,7 @@ export class EnterpriseLLMClient {
       privateMode: false,
       message: configured
         ? `已配置服务端 Gemini 模型 (${model})`
-        : isPlaceholder
+        : isPlaceholderSecretValue(rawKey)
           ? '检测到 GEMINI_API_KEY 仍为示例占位符，请在运行环境 Secrets 中替换为真实密钥'
           : '服务端未配置 GEMINI_API_KEY，请在运行环境 Secrets 中配置后启用真实 AI 能力',
     };
@@ -74,92 +73,45 @@ export class EnterpriseLLMClient {
 
   public async generateJson<T>(options: LLMCallOptions): Promise<LLMCallResult<T>> {
     const status = this.getStatus();
-    if (!status.configured) {
-      throw new LLMConfigurationError(status.message);
-    }
+    if (!status.configured) throw new LLMConfigurationError(status.message);
 
     const started = Date.now();
     let lastError: unknown;
-    const maxAttempts = 2;
-
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
       try {
-        if (status.provider === 'openai_compatible') {
-          const parsed = await this.callOpenAICompatible<T>(options, status.model);
-          return {
-            data: parsed,
-            model: status.model,
-            provider: 'openai_compatible',
-            latencyMs: Date.now() - started,
-          };
-        }
-
-        const parsed = await this.callGemini<T>(options, status.model);
-        return {
-          data: parsed,
-          model: status.model,
-          provider: 'gemini',
-          latencyMs: Date.now() - started,
-        };
+        const data = status.provider === 'openai_compatible'
+          ? await this.callOpenAICompatible<T>(options, status.model)
+          : await this.callGemini<T>(options, status.model);
+        return { data, model: status.model, provider: status.provider, latencyMs: Date.now() - started };
       } catch (err) {
         lastError = err;
-        if (attempt < maxAttempts) {
-          await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
-        }
+        if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
       }
     }
-
-    const errMsg = lastError instanceof Error ? lastError.message : String(lastError);
-    throw new LLMInvocationError(`大模型调用失败（严禁伪造结果）：${errMsg}`);
+    throw new LLMInvocationError(`大模型调用失败（严禁伪造结果）：${lastError instanceof Error ? lastError.message : String(lastError)}`);
   }
 
   private async callGemini<T>(options: LLMCallOptions, model: string): Promise<T> {
     const apiKey = readConfiguredSecret('GEMINI_API_KEY');
-    if (!apiKey) {
-      throw new LLMConfigurationError('服务端未配置有效的 GEMINI_API_KEY');
-    }
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
-
+    if (!apiKey) throw new LLMConfigurationError('服务端未配置有效的 GEMINI_API_KEY');
+    const ai = new GoogleGenAI({ apiKey, httpOptions: { headers: { 'User-Agent': 'aistudio-build' } } });
     const config: Record<string, unknown> = {
       systemInstruction: options.systemInstruction,
       responseMimeType: 'application/json',
+      ...(options.responseSchema ? { responseSchema: options.responseSchema } : {}),
     };
-    if (options.responseSchema) {
-      config.responseSchema = options.responseSchema;
-    }
-
-    const response = await ai.models.generateContent({
-      model,
-      contents: options.userPrompt,
-      config,
-    });
-
-    const rawText = response.text;
-    if (!rawText) {
-      throw new Error('模型返回空内容');
-    }
-
-    return this.safeParseJson<T>(rawText);
+    const response = await ai.models.generateContent({ model, contents: options.userPrompt, config });
+    if (!response.text) throw new Error('模型返回空内容');
+    return this.safeParseJson<T>(response.text);
   }
 
   private async callOpenAICompatible<T>(options: LLMCallOptions, model: string): Promise<T> {
     const baseUrl = (process.env.LLM_BASE_URL || '').trim().replace(/\/$/, '');
     const apiKey = readConfiguredSecret('LLM_API_KEY');
-
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
+      ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
     };
-    if (apiKey) {
-      headers.Authorization = `Bearer ${apiKey}`;
-    }
-
     const resp = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
       headers,
@@ -172,34 +124,17 @@ export class EnterpriseLLMClient {
         ],
       }),
     });
-
-    if (!resp.ok) {
-      const body = await resp.text().catch(() => '');
-      throw new Error(`私有模型接口返回 HTTP ${resp.status}: ${body.slice(0, 200)}`);
-    }
-
-    const payload = (await resp.json()) as {
-      choices?: { message?: { content?: string } }[];
-    };
+    if (!resp.ok) throw new Error(`私有模型接口返回 HTTP ${resp.status}: ${(await resp.text().catch(() => '')).slice(0, 200)}`);
+    const payload = (await resp.json()) as { choices?: { message?: { content?: string } }[] };
     const content = payload.choices?.[0]?.message?.content;
-    if (!content) {
-      throw new Error('私有模型返回空响应');
-    }
+    if (!content) throw new Error('私有模型返回空响应');
     return this.safeParseJson<T>(content);
   }
 
   private safeParseJson<T>(raw: string): T {
-    const trimmed = raw.trim();
-    const cleaned = trimmed
-      .replace(/^```json\s*/i, '')
-      .replace(/^```\s*/i, '')
-      .replace(/\s*```$/i, '')
-      .trim();
-    try {
-      return JSON.parse(cleaned) as T;
-    } catch (e) {
-      throw new Error(`模型输出非合法 JSON: ${(e as Error).message}`);
-    }
+    const cleaned = raw.trim().replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/\s*```$/i, '').trim();
+    try { return JSON.parse(cleaned) as T; }
+    catch (e) { throw new Error(`模型输出非合法 JSON: ${(e as Error).message}`); }
   }
 }
 

@@ -116,13 +116,7 @@ export interface AuthRuntimeStatus {
   sessionTtlMinutes: number;
   sessionIdleMinutes: number;
   wecomOAuth?: WeComOAuthPublicStatus;
-  demoAccounts?: Array<{
-    id: string;
-    name: string;
-    email: string;
-    title: string;
-    roleName: string;
-  }>;
+  demoAccounts?: Array<{ id: string; name: string; email: string; title: string; roleName: string }>;
 }
 
 export interface RoleMatrixEntry {
@@ -203,6 +197,7 @@ interface BootstrapPayload {
 }
 
 export type WorkspaceMode = 'executive' | 'full';
+type ToastTone = 'info' | 'success' | 'warning';
 
 export interface AppState {
   activeModule: NavModule;
@@ -234,7 +229,7 @@ export interface AppState {
   workItemFilterOwnerId: string | null;
   workItemFilterProjectId: string | null;
   pendingGoalPrompt: string | null;
-  toastMessage: { id: number; text: string; tone: 'info' | 'success' | 'warning' } | null;
+  toastMessage: { id: number; text: string; tone: ToastTone } | null;
 
   organization: Organization;
   departments: Department[];
@@ -258,8 +253,6 @@ export interface AppState {
   workflowRuns: WorkflowRun[];
   transactions: TransactionRecord[];
   personalSummaries: Record<string, PersonalSummaryReport>;
-
-  // Connected extension panels shared state (in-memory Zustand store)
   agentDistilledRules: AgentDistilledRule[];
   promotedCorrectionIds: string[];
   bridgePanelState: BridgePanelState;
@@ -305,10 +298,9 @@ export interface AppState {
   ) => void;
   clearWorkItemFilters: () => void;
   setPendingGoalPrompt: (prompt: string | null) => void;
-  showToast: (text: string, tone?: 'info' | 'success' | 'warning') => void;
+  showToast: (text: string, tone?: ToastTone) => void;
   clearToast: () => void;
 
-  // Signals & Field Info Collection Skill
   parseDocumentFile: (fileName: string, fileBase64: string) => Promise<ParsedDocumentClientResult | null>;
   runAiAnalysisOnSignal: (signalId: string) => Promise<void>;
   uploadMeetingMinutes: (params: {
@@ -327,11 +319,7 @@ export interface AppState {
   ) => Promise<WorkItem | null>;
   batchConvertSignalToWorkItems: (
     signalId: string,
-    items: Array<{
-      draftIndex: number;
-      draft: SevenElementsDraft;
-      allowPendingConfirmation: boolean;
-    }>
+    items: Array<{ draftIndex: number; draft: SevenElementsDraft; allowPendingConfirmation: boolean }>
   ) => Promise<{
     created: WorkItem[];
     createdDraftIndices: Array<{ draftIndex: number; workItemId: string; status: string }>;
@@ -346,7 +334,6 @@ export interface AppState {
   transferSignalToHuman: (signalId: string, reviewerId: string, note: string) => Promise<void>;
   submitManualSignal: (title: string, content: string, priority: Priority, sourceSystem?: SourceSystem) => Promise<void>;
 
-  // Discoveries
   synthesizeDiscoveriesWithAI: () => Promise<void>;
   approveDiscoveryCreateProject: (
     discoveryId: string,
@@ -370,7 +357,6 @@ export interface AppState {
   approveDiscoveryLinkExisting: (discoveryId: string, targetWorkItemId: string, note: string) => Promise<void>;
   ignoreDiscovery: (discoveryId: string, reason: string) => Promise<void>;
 
-  // Projects
   createProject: (input: {
     name: string;
     objective: string;
@@ -391,10 +377,7 @@ export interface AppState {
     patch: Partial<Pick<Project, 'name' | 'objective' | 'ownerId' | 'startDate' | 'endDate' | 'priority' | 'status' | 'strategicGoalId' | 'riskSummary'>>
   ) => Promise<Project | null>;
 
-  // Work Items & Smart Matching / Dynamic Planning
-  createWorkItem: (
-    input: Partial<WorkItem> & { title: string; allowPendingConfirmation?: boolean }
-  ) => Promise<WorkItem | null>;
+  createWorkItem: (input: Partial<WorkItem> & { title: string; allowPendingConfirmation?: boolean }) => Promise<WorkItem | null>;
   updateWorkItem: (workItemId: string, patch: Partial<WorkItem>, auditDetail?: string) => Promise<void>;
   deleteWorkItem: (workItemId: string) => Promise<void>;
   toggleSubtask: (workItemId: string, subtaskId: string) => Promise<void>;
@@ -421,30 +404,14 @@ export interface AppState {
   }) => Promise<AssigneeRecommendationResult | null>;
   generateDynamicPlanForWorkItem: (workItemId: string) => Promise<DynamicPlanDraft | null>;
 
-  // Custom RBAC Roles & Project-Level Cross-Department Membership
-  createCustomRole: (input: {
-    name: string;
-    code: string;
-    description?: string;
-    dataScope: RoleDataScope;
-    permissions: string[];
-  }) => Promise<Role | null>;
-  updateCustomRole: (
-    roleId: string,
-    patch: { name?: string; description?: string; dataScope?: RoleDataScope; permissions?: string[] }
-  ) => Promise<Role | null>;
+  createCustomRole: (input: { name: string; code: string; description?: string; dataScope: RoleDataScope; permissions: string[] }) => Promise<Role | null>;
+  updateCustomRole: (roleId: string, patch: { name?: string; description?: string; dataScope?: RoleDataScope; permissions?: string[] }) => Promise<Role | null>;
   deleteCustomRole: (roleId: string) => Promise<boolean>;
   assignUserRole: (userId: string, roleId: string) => Promise<boolean>;
   updateStrategicGoals: (strategicGoals: Organization['strategicGoals']) => Promise<boolean>;
   updateUserProfile: (
     userId: string,
-    patch: {
-      title?: string;
-      skills?: string[];
-      responsibilities?: string[];
-      weeklyCapacityPoints?: number;
-      availableHoursPerWeek?: number;
-    }
+    patch: { title?: string; skills?: string[]; responsibilities?: string[]; weeklyCapacityPoints?: number; availableHoursPerWeek?: number }
   ) => Promise<boolean>;
   promoteCorrectionToRule: (sampleId: string, rule: Omit<AgentDistilledRule, 'id'>) => Promise<boolean>;
   toggleDistilledRuleStatus: (ruleId: string, nextStatus: AgentDistilledRule['status']) => Promise<boolean>;
@@ -456,7 +423,7 @@ export interface AppState {
   applyDirectorySyncChanges: (payload: {
     providerId: string;
     providerName: string;
-    changes: {
+    changes: Array<{
       id: string;
       changeType: '新增成员' | '部门调动' | '新增部门' | '离职待停用';
       targetName: string;
@@ -464,7 +431,7 @@ export interface AppState {
       detail: string;
       email?: string;
       title?: string;
-    }[];
+    }>;
   }) => Promise<{
     ok: boolean;
     createdDepartments: string[];
@@ -473,23 +440,8 @@ export interface AppState {
     deactivatedUsers: string[];
     appliedIds: string[];
   } | null>;
-  createDepartment: (payload: {
-    name: string;
-    code: string;
-    managerId?: string;
-    description?: string;
-    capacityHoursPerWeek?: number;
-  }) => Promise<Department | null>;
-  updateDepartment: (
-    deptId: string,
-    patch: {
-      name?: string;
-      code?: string;
-      managerId?: string;
-      description?: string;
-      capacityHoursPerWeek?: number;
-    }
-  ) => Promise<Department | null>;
+  createDepartment: (payload: { name: string; code: string; managerId?: string; description?: string; capacityHoursPerWeek?: number }) => Promise<Department | null>;
+  updateDepartment: (deptId: string, patch: { name?: string; code?: string; managerId?: string; description?: string; capacityHoursPerWeek?: number }) => Promise<Department | null>;
   deleteDepartment: (deptId: string) => Promise<boolean>;
   createUser: (payload: {
     name: string;
@@ -503,23 +455,13 @@ export interface AppState {
     responsibilities?: string[];
     initialPassword?: string;
   }) => Promise<User | null>;
-  updateUserOrg: (
-    userId: string,
-    patch: {
-      name?: string;
-      title?: string;
-      departmentId?: string;
-      roleId?: string;
-      active?: boolean;
-    }
-  ) => Promise<User | null>;
+  updateUserOrg: (userId: string, patch: { name?: string; title?: string; departmentId?: string; roleId?: string; active?: boolean }) => Promise<User | null>;
   deleteUser: (userId: string) => Promise<boolean>;
   verifyAuditIntegrity: () => Promise<AuditIntegrityStatus | null>;
   fetchProjectEligibleMembers: (projectId: string) => Promise<EligibleProjectMember[]>;
   addProjectMember: (projectId: string, userId: string, projectRole: ProjectMemberRole) => Promise<boolean>;
   removeProjectMember: (projectId: string, userId: string) => Promise<boolean>;
 
-  // Executions
   startAgentExecution: (workItemId: string, agentId: string, customPlan?: DynamicPlanDraft) => Promise<Execution | null>;
   advanceExecutionStep: (executionId: string) => Promise<void>;
   approveExecutionStep: (executionId: string, stepId: string, approved: boolean, comment?: string) => Promise<void>;
@@ -530,7 +472,6 @@ export interface AppState {
   retryExecution: (executionId: string) => Promise<void>;
   humanTakeoverExecution: (executionId: string, newHumanUserId: string, note: string) => Promise<void>;
 
-  // Risks
   scanRisksAutomated: (autoRemind: boolean, connectorId?: string) => Promise<void>;
   handleRiskAction: (
     riskId: string,
@@ -538,7 +479,6 @@ export interface AppState {
     payload: { note: string; newAssigneeId?: string; acceptanceCriteria?: string; connectorId?: string }
   ) => Promise<void>;
 
-  // Connectors, Mapping, Workflows
   triggerConnectorSync: (sourceId: string) => Promise<void>;
   createConnector: (payload: {
     name: string;
@@ -567,22 +507,14 @@ export interface AppState {
   runWorkflow: (workflowId: string, inputPayload: Record<string, unknown>, simulateTargetFailure?: boolean) => Promise<WorkflowRun | null>;
   decideWorkflowApproval: (runId: string, approved: boolean, comment?: string) => Promise<WorkflowRun | null>;
 
-  // Analytics Personal Summary
   generatePersonalSummaryWithAI: (userId?: string, includeDemo?: boolean) => Promise<PersonalSummaryReport | null>;
-
   deployDemoPack: (packId?: DemoPackId) => Promise<DemoPackDeployResult | null>;
   resetDemoData: () => Promise<void>;
 }
 
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-const EMPTY_ORGANIZATION: Organization = {
-  id: '',
-  name: '',
-  code: '',
-  industry: '',
-  strategicGoals: [],
-};
+const EMPTY_ORGANIZATION: Organization = { id: '', name: '', code: '', industry: '', strategicGoals: [] };
 
 const INITIAL_DISTILLED_RULES: AgentDistilledRule[] = [
   {
@@ -654,7 +586,6 @@ const INITIAL_DIRECTORY_SSO_STATE: DirectorySsoPanelState = {
   defaultRoleId: 'role-member',
 };
 
-// Monotonic session epoch invalidates in-flight async responses after 401/logout/re-login.
 let sessionEpoch = 0;
 let inFlightBootstrap: { epoch: number; token: string | null; promise: Promise<void> } | null = null;
 let trailingBootstrap: { epoch: number; token: string | null; promise: Promise<void> } | null = null;
@@ -663,9 +594,7 @@ function readInitialWorkspaceMode(): WorkspaceMode {
   try {
     const saved = window.localStorage.getItem('haflow_workspace_mode');
     if (saved === 'full' || saved === 'executive') return saved;
-  } catch {
-    // Ignore storage restriction in sandboxed iframes
-  }
+  } catch { /* ignore */ }
   return 'executive';
 }
 
@@ -684,7 +613,6 @@ function createClearedSessionState() {
     isBootstrapping: false,
     busyAction: null as string | null,
     llmStatus: null as LLMStatusInfo | null,
-
     selectedWorkItemId: null as string | null,
     selectedProjectId: null as string | null,
     selectedSignalId: null as string | null,
@@ -699,7 +627,6 @@ function createClearedSessionState() {
     workItemFilterProjectId: null as string | null,
     pendingGoalPrompt: null as string | null,
     toastMessage: null as AppState['toastMessage'],
-
     organization: EMPTY_ORGANIZATION,
     departments: [] as Department[],
     roles: [] as Role[],
@@ -738,25 +665,90 @@ function createClearedSessionState() {
 }
 
 export const useAppStore = create<AppState>()((set, get) => {
-  const notifyActionError = (err: unknown) => {
-    if (isSessionUnauthorizedError(err) || !get().isAuthenticated) {
-      return;
-    }
-    get().showToast(errText(err), 'warning');
+  const notifyErr = (err: unknown) => {
+    if (!isSessionUnauthorizedError(err) && get().isAuthenticated) get().showToast(errText(err), 'warning');
+  };
+  const notifyOk = (text: string, tone: ToastTone = 'success') => {
+    if (get().isAuthenticated) get().showToast(text, tone);
+  };
+  const clearBusy = (key?: string) => {
+    if (key && get().busyAction === key) set({ busyAction: null });
   };
 
-  const notifyActionSuccess = (text: string, tone: 'info' | 'success' | 'warning' = 'success') => {
-    if (!get().isAuthenticated) {
-      return;
+  async function runMut<T, R = T>(opts: {
+    key?: string;
+    path: string;
+    method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+    body?: unknown;
+    refresh?: boolean;
+    fallback: R;
+    map?: (res: T) => R;
+    toast?: string | ((res: T) => { text: string; tone?: ToastTone } | string | null);
+    tone?: ToastTone;
+    after?: (res: T, epoch: number) => void;
+  }): Promise<R> {
+    const epoch = sessionEpoch;
+    if (opts.key) set({ busyAction: opts.key });
+    try {
+      const res = await apiRequest<T>(opts.path, {
+        method: opts.method ?? 'POST',
+        ...(opts.body !== undefined ? { body: opts.body } : {}),
+      });
+      if (opts.refresh !== false) await get().refreshBootstrap();
+      if (opts.after && epoch === sessionEpoch && get().isAuthenticated) opts.after(res, epoch);
+      if (opts.toast) {
+        const msg = typeof opts.toast === 'function' ? opts.toast(res) : opts.toast;
+        if (typeof msg === 'string') notifyOk(msg, opts.tone ?? 'success');
+        else if (msg) notifyOk(msg.text, msg.tone ?? 'success');
+      }
+      return opts.map ? opts.map(res) : (res as unknown as R);
+    } catch (err) {
+      notifyErr(err);
+      return opts.fallback;
+    } finally {
+      clearBusy(opts.key);
     }
-    get().showToast(text, tone);
-  };
+  }
 
-  const clearBusyIfMatches = (actionKey: string) => {
-    if (get().busyAction === actionKey) {
-      set({ busyAction: null });
+  async function completeAuthFlow(
+    actionKey: string,
+    path: string,
+    body: Record<string, unknown>,
+    buildWelcome: (res: { user: User; role: Role; passwordMigrated?: boolean }) => string
+  ): Promise<boolean> {
+    const loginEpoch = ++sessionEpoch;
+    set({ busyAction: actionKey, authError: null });
+    try {
+      const loginRes = await apiRequest<{
+        token: string;
+        user: User;
+        role: Role;
+        permissions: string[];
+        passwordMigrated?: boolean;
+      }>(path, { method: 'POST', body });
+      if (loginEpoch !== sessionEpoch) return false;
+      setMemoryAuthToken(loginRes.token);
+      set({ currentUserId: loginRes.user.id, currentRole: loginRes.role, permissions: loginRes.permissions });
+      await get().refreshBootstrap();
+      if (loginEpoch !== sessionEpoch || getMemoryAuthToken() !== loginRes.token) return false;
+      set({
+        isAuthenticated: true,
+        authError: null,
+        activeModule: 'dashboard',
+        toastMessage: { id: Date.now(), text: buildWelcome(loginRes), tone: 'success' },
+      });
+      return true;
+    } catch (err) {
+      if (loginEpoch === sessionEpoch) {
+        sessionEpoch += 1;
+        setMemoryAuthToken(null);
+        set({ ...createClearedSessionState(), authError: errText(err) });
+      }
+      return false;
+    } finally {
+      clearBusy(actionKey);
     }
-  };
+  }
 
   return {
     ...createClearedSessionState(),
@@ -770,125 +762,52 @@ export const useAppStore = create<AppState>()((set, get) => {
         const status = await apiRequest<AuthRuntimeStatus>('/auth/status');
         if (checkEpoch !== sessionEpoch) return;
         set({ authStatus: status });
-
         if (!get().isAuthenticated) {
           let restoredToken: string | null = null;
           try {
             const sessionRes = await apiRequest<
-              | { authenticated: false }
-              | { authenticated: true; token: string; user: User; role: Role; permissions: string[] }
+              { authenticated: false } | { authenticated: true; token: string; user: User; role: Role; permissions: string[] }
             >('/auth/session');
             if (checkEpoch !== sessionEpoch) return;
             if (sessionRes.authenticated && sessionRes.token && sessionRes.user && sessionRes.role) {
               restoredToken = sessionRes.token;
               set({ busyAction: 'auth:login' });
               setMemoryAuthToken(sessionRes.token);
-              set({
-                currentUserId: sessionRes.user.id,
-                currentRole: sessionRes.role,
-                permissions: sessionRes.permissions,
-              });
+              set({ currentUserId: sessionRes.user.id, currentRole: sessionRes.role, permissions: sessionRes.permissions });
               await get().refreshBootstrap();
-              if (checkEpoch !== sessionEpoch || getMemoryAuthToken() !== sessionRes.token) {
-                return;
-              }
-              set({
-                isAuthenticated: true,
-                authError: null,
-              });
+              if (checkEpoch !== sessionEpoch || getMemoryAuthToken() !== sessionRes.token) return;
+              set({ isAuthenticated: true, authError: null });
             }
           } catch {
             if (restoredToken && checkEpoch === sessionEpoch && getMemoryAuthToken() === restoredToken) {
               setMemoryAuthToken(null);
-              set({
-                currentUserId: '',
-                currentRole: null,
-                permissions: [],
-                isAuthenticated: false,
-              });
+              set({ currentUserId: '', currentRole: null, permissions: [], isAuthenticated: false });
             }
           } finally {
-            clearBusyIfMatches('auth:login');
+            clearBusy('auth:login');
           }
         }
       } catch (err) {
-        set({
-          authError: `无法连接认证服务：${errText(err)}`,
-        });
+        set({ authError: `无法连接认证服务：${errText(err)}` });
       } finally {
         set({ isBootstrapping: false });
       }
     },
 
-    loginWithPassword: async (identifier, password) => {
-      const loginEpoch = ++sessionEpoch;
-      set({ busyAction: 'auth:login', authError: null });
-      try {
-        const loginRes = await apiRequest<{
-          token: string;
-          user: User;
-          role: Role;
-          permissions: string[];
-          passwordMigrated?: boolean;
-        }>('/auth/login', {
-          method: 'POST',
-          body: { identifier, password },
-        });
-        if (loginEpoch !== sessionEpoch) {
-          return false;
-        }
-        setMemoryAuthToken(loginRes.token);
-        set({
-          currentUserId: loginRes.user.id,
-          currentRole: loginRes.role,
-          permissions: loginRes.permissions,
-        });
-        await get().refreshBootstrap();
-        if (loginEpoch !== sessionEpoch || getMemoryAuthToken() !== loginRes.token) {
-          return false;
-        }
-        set({
-          isAuthenticated: true,
-          authError: null,
-          activeModule: 'dashboard',
-          toastMessage: {
-            id: Date.now(),
-            text: loginRes.passwordMigrated
-              ? `欢迎回来，${loginRes.user.name}。您的密码已自动升级为独立随机盐安全哈希。`
-              : `欢迎回来，${loginRes.user.name}（${loginRes.role.name}）`,
-            tone: 'success',
-          },
-        });
-        return true;
-      } catch (err) {
-        if (loginEpoch === sessionEpoch) {
-          sessionEpoch += 1;
-          setMemoryAuthToken(null);
-          set({
-            ...createClearedSessionState(),
-            authError: errText(err),
-          });
-        }
-        return false;
-      } finally {
-        clearBusyIfMatches('auth:login');
-      }
-    },
+    loginWithPassword: (identifier, password) =>
+      completeAuthFlow('auth:login', '/auth/login', { identifier, password }, (r) =>
+        r.passwordMigrated
+          ? `欢迎回来，${r.user.name}。您的密码已自动升级为独立随机盐安全哈希。`
+          : `欢迎回来，${r.user.name}（${r.role.name}）`
+      ),
 
     requestWeComOAuthUrl: async () => {
       try {
-        const openerOrigin = typeof window !== 'undefined' ? window.location.origin : '';
-        const query = openerOrigin ? `?openerOrigin=${encodeURIComponent(openerOrigin)}` : '';
+        const origin = typeof window !== 'undefined' ? window.location.origin : '';
         const res = await apiRequest<{ url: string; embedUrl: string; callbackUrl: string; pollToken: string }>(
-          `/auth/wecom/url${query}`
+          `/auth/wecom/url${origin ? `?openerOrigin=${encodeURIComponent(origin)}` : ''}`
         );
-        return {
-          ok: true,
-          url: res.url,
-          embedUrl: res.embedUrl || res.url,
-          callbackUrl: res.callbackUrl,
-          pollToken: res.pollToken,
-        };
+        return { ok: true, url: res.url, embedUrl: res.embedUrl || res.url, callbackUrl: res.callbackUrl, pollToken: res.pollToken };
       } catch (err) {
         return { ok: false, error: errText(err) };
       }
@@ -908,86 +827,26 @@ export const useAppStore = create<AppState>()((set, get) => {
 
     pollWeComOAuthResult: async (pollToken) => {
       try {
-        return await apiRequest<
-          | { status: 'pending' }
-          | { status: 'success'; exchangeCode: string; userName: string }
-          | { status: 'error'; code: string; error: string }
-          | { status: 'expired' }
-        >(`/auth/wecom/poll?pollToken=${encodeURIComponent(pollToken)}`);
+        return await apiRequest(`/auth/wecom/poll?pollToken=${encodeURIComponent(pollToken)}`);
       } catch {
-        return { status: 'pending' };
+        return { status: 'pending' as const };
       }
     },
 
-    completeWeComOAuthExchange: async (exchangeCode) => {
-      const loginEpoch = ++sessionEpoch;
-      set({ busyAction: 'auth:wecom', authError: null });
-      try {
-        const loginRes = await apiRequest<{
-          token: string;
-          user: User;
-          role: Role;
-          permissions: string[];
-        }>('/auth/wecom/exchange', {
-          method: 'POST',
-          body: { exchangeCode },
-        });
-        if (loginEpoch !== sessionEpoch) {
-          return false;
-        }
-        setMemoryAuthToken(loginRes.token);
-        set({
-          currentUserId: loginRes.user.id,
-          currentRole: loginRes.role,
-          permissions: loginRes.permissions,
-        });
-        await get().refreshBootstrap();
-        if (loginEpoch !== sessionEpoch || getMemoryAuthToken() !== loginRes.token) {
-          return false;
-        }
-        set({
-          isAuthenticated: true,
-          authError: null,
-          activeModule: 'dashboard',
-          toastMessage: {
-            id: Date.now(),
-            text: `企业微信扫码认证成功，欢迎回来，${loginRes.user.name}（${loginRes.role.name}）`,
-            tone: 'success',
-          },
-        });
-        return true;
-      } catch (err) {
-        if (loginEpoch === sessionEpoch) {
-          sessionEpoch += 1;
-          setMemoryAuthToken(null);
-          set({
-            ...createClearedSessionState(),
-            authError: errText(err),
-          });
-        }
-        return false;
-      } finally {
-        clearBusyIfMatches('auth:wecom');
-      }
-    },
+    completeWeComOAuthExchange: (exchangeCode) =>
+      completeAuthFlow('auth:wecom', '/auth/wecom/exchange', { exchangeCode }, (r) =>
+        `企业微信扫码认证成功，欢迎回来，${r.user.name}（${r.role.name}）`
+      ),
 
     logout: async () => {
       sessionEpoch += 1;
       const tokenToRevoke = getMemoryAuthToken();
       setMemoryAuthToken(null);
-      set({
-        ...createClearedSessionState(),
-        authError: null,
-      });
+      set({ ...createClearedSessionState(), authError: null });
       if (tokenToRevoke) {
         try {
-          await apiRequest('/auth/logout', {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${tokenToRevoke}` },
-          });
-        } catch {
-          // Ignore error if session was already expired or revoked server-side
-        }
+          await apiRequest('/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${tokenToRevoke}` } });
+        } catch { /* ignore */ }
       }
       await get().checkAuthStatus();
     },
@@ -1000,31 +859,26 @@ export const useAppStore = create<AppState>()((set, get) => {
         ...createClearedSessionState(),
         authError: !state.isAuthenticated && state.authError ? state.authError : nextError,
       }));
-      if (!get().authStatus) {
-        void get().checkAuthStatus();
-      }
+      if (!get().authStatus) void get().checkAuthStatus();
     },
 
     changePassword: async (currentPassword, newPassword) => {
-      const actionKey = 'auth:change-password';
-      set({ busyAction: actionKey });
+      const key = 'auth:change-password';
+      set({ busyAction: key });
       try {
-        await apiRequest('/auth/change-password', {
-          method: 'POST',
-          body: { currentPassword, newPassword },
-        });
-        notifyActionSuccess('密码已更新，其余历史会话已自动失效', 'success');
+        await apiRequest('/auth/change-password', { method: 'POST', body: { currentPassword, newPassword } });
+        notifyOk('密码已更新，其余历史会话已自动失效', 'success');
         return { ok: true };
       } catch (err) {
         return { ok: false, error: errText(err) };
       } finally {
-        clearBusyIfMatches(actionKey);
+        clearBusy(key);
       }
     },
 
     claimProductionAdmin: async (newPassword) => {
-      const actionKey = 'auth:claim-admin';
-      set({ busyAction: actionKey, authError: null });
+      const key = 'auth:claim-admin';
+      set({ busyAction: key, authError: null });
       try {
         const res = await apiRequest<{ ok: boolean; adminEmail: string }>('/auth/claim-admin', {
           method: 'POST',
@@ -1035,7 +889,7 @@ export const useAppStore = create<AppState>()((set, get) => {
       } catch (err) {
         return { ok: false, error: errText(err) };
       } finally {
-        clearBusyIfMatches(actionKey);
+        clearBusy(key);
       }
     },
 
@@ -1046,1532 +900,577 @@ export const useAppStore = create<AppState>()((set, get) => {
       const executeFetch = (): Promise<void> => {
         const run = (async () => {
           const data = await apiRequest<BootstrapPayload>('/bootstrap');
-          if (epochAtStart !== sessionEpoch || !getMemoryAuthToken() || getMemoryAuthToken() !== tokenAtStart) {
-            return;
-          }
+          if (epochAtStart !== sessionEpoch || !getMemoryAuthToken() || getMemoryAuthToken() !== tokenAtStart) return;
           set((state) => {
-        const liveWorkCount = data.workItems.filter((w) => w.dataOrigin !== 'seed_demo').length;
-        const allowPreview = Boolean(state.authStatus?.allowTestAccounts);
-        const autoIncludeDemo = !state.dashboardDemoToggledByUser
-          ? allowPreview && liveWorkCount === 0
-          : state.dashboardIncludeDemo;
-        return {
-          organization: data.organization,
-          departments: data.departments,
-          roles: data.roles,
-          users: data.users,
-          agents: data.agents,
-          sources: data.sources,
-          signals: data.signals,
-          workItems: data.workItems,
-          projects: data.projects,
-          projectMembers: data.projectMembers || [],
-          dependencies: data.dependencies,
-          executions: data.executions,
-          evidence: data.evidence,
-          approvals: data.approvals,
-          events: data.events,
-          metricDefinitions: data.metricDefinitions,
-          discoveries: data.discoveries,
-          riskAlerts: data.riskAlerts,
-          workflows: data.workflows,
-          workflowRuns: data.workflowRuns,
-          transactions: data.transactions,
-          agentDistilledRules:
-            Array.isArray(data.agentDistilledRules) && data.agentDistilledRules.length > 0
-              ? data.agentDistilledRules
-              : data.agentDistilledRules ?? state.agentDistilledRules,
-          promotedCorrectionIds: Array.isArray(data.agentDistilledRules)
-            ? data.agentDistilledRules
-                .map((r) => r.sourceSampleId)
-                .filter((id): id is string => Boolean(id))
-            : state.promotedCorrectionIds,
-          bridgePanelState: data.bridgePanelConfig
-            ? { ...INITIAL_BRIDGE_PANEL_STATE, ...data.bridgePanelConfig }
-            : state.bridgePanelState,
-          directorySsoPanelState: data.directorySsoConfig
-            ? { ...INITIAL_DIRECTORY_SSO_STATE, ...data.directorySsoConfig }
-            : state.directorySsoPanelState,
-          llmStatus: data.llmStatus,
-          auditIntegrity: data.auditIntegrity ?? null,
-          currentUserId: data.currentUser.id,
-          currentRole: data.currentRole,
-          permissions: data.permissions,
-          rbacMatrix: data.rbacMatrix || [],
-          allPermissionActions: data.allPermissionActions || [],
-          dashboardIncludeDemo: autoIncludeDemo,
-          selectedSignalId:
-            state.selectedSignalId && data.signals.some((s) => s.id === state.selectedSignalId)
-              ? state.selectedSignalId
-              : data.signals[0]?.id || null,
-          selectedDiscoveryId:
-            state.selectedDiscoveryId && data.discoveries.some((d) => d.id === state.selectedDiscoveryId)
-              ? state.selectedDiscoveryId
-              : data.discoveries[0]?.id || null,
-          selectedRiskId:
-            state.selectedRiskId && data.riskAlerts.some((r) => r.id === state.selectedRiskId)
-              ? state.selectedRiskId
-              : data.riskAlerts[0]?.id || null,
-          };
+            const liveWorkCount = data.workItems.filter((w) => w.dataOrigin !== 'seed_demo').length;
+            const allowPreview = Boolean(state.authStatus?.allowTestAccounts);
+            const autoIncludeDemo = !state.dashboardDemoToggledByUser
+              ? allowPreview && liveWorkCount === 0
+              : state.dashboardIncludeDemo;
+            return {
+              organization: data.organization,
+              departments: data.departments,
+              roles: data.roles,
+              users: data.users,
+              agents: data.agents,
+              sources: data.sources,
+              signals: data.signals,
+              workItems: data.workItems,
+              projects: data.projects,
+              projectMembers: data.projectMembers || [],
+              dependencies: data.dependencies,
+              executions: data.executions,
+              evidence: data.evidence,
+              approvals: data.approvals,
+              events: data.events,
+              metricDefinitions: data.metricDefinitions,
+              discoveries: data.discoveries,
+              riskAlerts: data.riskAlerts,
+              workflows: data.workflows,
+              workflowRuns: data.workflowRuns,
+              transactions: data.transactions,
+              agentDistilledRules:
+                Array.isArray(data.agentDistilledRules) && data.agentDistilledRules.length > 0
+                  ? data.agentDistilledRules
+                  : data.agentDistilledRules ?? state.agentDistilledRules,
+              promotedCorrectionIds: Array.isArray(data.agentDistilledRules)
+                ? data.agentDistilledRules.map((r) => r.sourceSampleId).filter((id): id is string => Boolean(id))
+                : state.promotedCorrectionIds,
+              bridgePanelState: data.bridgePanelConfig
+                ? { ...INITIAL_BRIDGE_PANEL_STATE, ...data.bridgePanelConfig }
+                : state.bridgePanelState,
+              directorySsoPanelState: data.directorySsoConfig
+                ? { ...INITIAL_DIRECTORY_SSO_STATE, ...data.directorySsoConfig }
+                : state.directorySsoPanelState,
+              llmStatus: data.llmStatus,
+              auditIntegrity: data.auditIntegrity ?? null,
+              currentUserId: data.currentUser.id,
+              currentRole: data.currentRole,
+              permissions: data.permissions,
+              rbacMatrix: data.rbacMatrix || [],
+              allPermissionActions: data.allPermissionActions || [],
+              dashboardIncludeDemo: autoIncludeDemo,
+              selectedSignalId:
+                state.selectedSignalId && data.signals.some((s) => s.id === state.selectedSignalId)
+                  ? state.selectedSignalId
+                  : data.signals[0]?.id || null,
+              selectedDiscoveryId:
+                state.selectedDiscoveryId && data.discoveries.some((d) => d.id === state.selectedDiscoveryId)
+                  ? state.selectedDiscoveryId
+                  : data.discoveries[0]?.id || null,
+              selectedRiskId:
+                state.selectedRiskId && data.riskAlerts.some((r) => r.id === state.selectedRiskId)
+                  ? state.selectedRiskId
+                  : data.riskAlerts[0]?.id || null,
+            };
           });
         })().finally(() => {
-          if (inFlightBootstrap?.promise === run) {
-            inFlightBootstrap = null;
-          }
+          if (inFlightBootstrap?.promise === run) inFlightBootstrap = null;
         });
 
         inFlightBootstrap = { epoch: epochAtStart, token: tokenAtStart, promise: run };
         return run;
       };
 
-      // Single-flight + trailing refresh (fixes I3 Happens-Before):
-      // If a fetch B1 is already in flight, callers arriving after a new mutation M2 MUST NOT
-      // settle on B1's pre-M2 snapshot. Coalesce all trailing callers onto one fresh fetch B2
-      // that starts strictly AFTER B1 completes.
-      if (
-        inFlightBootstrap &&
-        inFlightBootstrap.epoch === epochAtStart &&
-        inFlightBootstrap.token === tokenAtStart
-      ) {
-        if (
-          trailingBootstrap &&
-          trailingBootstrap.epoch === epochAtStart &&
-          trailingBootstrap.token === tokenAtStart
-        ) {
+      // Single-flight + trailing refresh (I3 Happens-Before)
+      if (inFlightBootstrap && inFlightBootstrap.epoch === epochAtStart && inFlightBootstrap.token === tokenAtStart) {
+        if (trailingBootstrap && trailingBootstrap.epoch === epochAtStart && trailingBootstrap.token === tokenAtStart) {
           return trailingBootstrap.promise;
         }
         const leader = inFlightBootstrap.promise;
-        const trailingPromise = leader
-          .catch(() => {
-            // Still run trailing refresh even if leader failed
-          })
-          .then(() => {
-            if (trailingBootstrap?.promise === trailingPromise) {
-              trailingBootstrap = null;
-            }
-            if (epochAtStart !== sessionEpoch || !getMemoryAuthToken() || getMemoryAuthToken() !== tokenAtStart) {
-              return;
-            }
-            return executeFetch();
-          });
+        const trailingPromise = leader.catch(() => {}).then(() => {
+          if (trailingBootstrap?.promise === trailingPromise) trailingBootstrap = null;
+          if (epochAtStart !== sessionEpoch || !getMemoryAuthToken() || getMemoryAuthToken() !== tokenAtStart) return;
+          return executeFetch();
+        });
         trailingBootstrap = { epoch: epochAtStart, token: tokenAtStart, promise: trailingPromise };
         return trailingPromise;
       }
-
       return executeFetch();
     },
 
-  setViewportMode: (mode) => set({ viewportMode: mode }),
-  setWorkspaceMode: (mode) =>
-    set((state) => {
-      try {
-        window.localStorage.setItem('haflow_workspace_mode', mode);
-      } catch {
-        // Ignore storage restriction
-      }
-      const executiveCoreModules: NavModule[] = ['dashboard', 'approvalagent', 'inbox', 'workitems', 'projects'];
-      const nextModule =
-        mode === 'executive' && !executiveCoreModules.includes(state.activeModule)
-          ? 'dashboard'
-          : state.activeModule;
-      return {
-        workspaceMode: mode,
-        activeModule: nextModule,
-      };
-    }),
-  setDashboardIncludeDemo: (includeDemo) =>
-    set({ dashboardIncludeDemo: includeDemo, dashboardDemoToggledByUser: true }),
+    setViewportMode: (mode) => set({ viewportMode: mode }),
+    setWorkspaceMode: (mode) =>
+      set((state) => {
+        try { window.localStorage.setItem('haflow_workspace_mode', mode); } catch { /* ignore */ }
+        const core: NavModule[] = ['dashboard', 'approvalagent', 'inbox', 'workitems', 'projects'];
+        return { workspaceMode: mode, activeModule: mode === 'executive' && !core.includes(state.activeModule) ? 'dashboard' : state.activeModule };
+      }),
+    setDashboardIncludeDemo: (includeDemo) => set({ dashboardIncludeDemo: includeDemo, dashboardDemoToggledByUser: true }),
 
-  navigate: (module, opts) =>
-    set((state) => ({
-      activeModule: module,
-      selectedWorkItemId:
-        opts && 'workItemId' in opts
-          ? opts.workItemId ?? null
-          : module === 'workitems'
-            ? state.selectedWorkItemId
-            : null,
-      selectedProjectId:
-        opts && 'projectId' in opts
-          ? opts.projectId ?? null
-          : module === 'projects'
-            ? state.selectedProjectId
-            : null,
-      selectedSignalId: opts && 'signalId' in opts ? opts.signalId ?? null : state.selectedSignalId,
-      selectedDiscoveryId: opts && 'discoveryId' in opts ? opts.discoveryId ?? null : state.selectedDiscoveryId,
-      selectedRiskId: opts && 'riskId' in opts ? opts.riskId ?? null : state.selectedRiskId,
-      selectedExecutionId: opts && 'executionId' in opts ? opts.executionId ?? null : state.selectedExecutionId,
-      workItemFilterDeptId:
-        opts && 'filterDeptId' in opts
-          ? opts.filterDeptId ?? null
-          : module === 'workitems'
-            ? state.workItemFilterDeptId
-            : null,
-      workItemFilterOwnerId:
-        opts && 'filterOwnerId' in opts
-          ? opts.filterOwnerId ?? null
-          : module === 'workitems'
-            ? state.workItemFilterOwnerId
-            : null,
-      workItemFilterProjectId:
-        opts && 'filterProjectId' in opts
-          ? opts.filterProjectId ?? null
-          : module === 'workitems'
-            ? state.workItemFilterProjectId
-            : null,
-    })),
+    navigate: (module, opts) =>
+      set((s) => ({
+        activeModule: module,
+        selectedWorkItemId: opts && 'workItemId' in opts ? opts.workItemId ?? null : module === 'workitems' ? s.selectedWorkItemId : null,
+        selectedProjectId: opts && 'projectId' in opts ? opts.projectId ?? null : module === 'projects' ? s.selectedProjectId : null,
+        selectedSignalId: opts && 'signalId' in opts ? opts.signalId ?? null : s.selectedSignalId,
+        selectedDiscoveryId: opts && 'discoveryId' in opts ? opts.discoveryId ?? null : s.selectedDiscoveryId,
+        selectedRiskId: opts && 'riskId' in opts ? opts.riskId ?? null : s.selectedRiskId,
+        selectedExecutionId: opts && 'executionId' in opts ? opts.executionId ?? null : s.selectedExecutionId,
+        workItemFilterDeptId: opts && 'filterDeptId' in opts ? opts.filterDeptId ?? null : module === 'workitems' ? s.workItemFilterDeptId : null,
+        workItemFilterOwnerId: opts && 'filterOwnerId' in opts ? opts.filterOwnerId ?? null : module === 'workitems' ? s.workItemFilterOwnerId : null,
+        workItemFilterProjectId: opts && 'filterProjectId' in opts ? opts.filterProjectId ?? null : module === 'workitems' ? s.workItemFilterProjectId : null,
+      })),
 
-  setPendingGoalPrompt: (prompt) => set({ pendingGoalPrompt: prompt }),
+    setPendingGoalPrompt: (prompt) => set({ pendingGoalPrompt: prompt }),
+    clearWorkItemFilters: () => set({ workItemFilterDeptId: null, workItemFilterOwnerId: null, workItemFilterProjectId: null }),
+    showToast: (text, tone = 'info') => set({ toastMessage: { id: Date.now(), text, tone } }),
+    clearToast: () => set({ toastMessage: null }),
 
-  clearWorkItemFilters: () =>
-    set({ workItemFilterDeptId: null, workItemFilterOwnerId: null, workItemFilterProjectId: null }),
+    // ---- Signals ----
+    parseDocumentFile: (fileName, fileBase64) =>
+      runMut<ParsedDocumentClientResult, ParsedDocumentClientResult | null>({
+        key: 'parse-document', path: '/documents/parse', body: { fileName, fileBase64 }, refresh: false, fallback: null,
+        toast: (p) => `已解析 ${p.fileName}（${p.format.toUpperCase()}，共提取 ${p.text.length} 字${p.pageCount ? ` / ${p.pageCount} 页` : ''}）`,
+      }),
 
-  showToast: (text, tone = 'info') => set({ toastMessage: { id: Date.now(), text, tone } }),
-  clearToast: () => set({ toastMessage: null }),
+    runAiAnalysisOnSignal: (signalId) =>
+      runMut<unknown, void>({ key: `analyze:${signalId}`, path: `/signals/${signalId}/analyze`, fallback: undefined, toast: `已完成 ${signalId} 的真实 AI 解析与严格七要素提取` }),
 
-  // ---- Signals ----
-  parseDocumentFile: async (fileName, fileBase64) => {
-    const actionKey = 'parse-document';
-    set({ busyAction: actionKey });
-    try {
-      const parsed = await apiRequest<ParsedDocumentClientResult>('/documents/parse', {
-        method: 'POST',
-        body: { fileName, fileBase64 },
-      });
-      notifyActionSuccess(
-        `已解析 ${parsed.fileName}（${parsed.format.toUpperCase()}，共提取 ${parsed.text.length} 字${parsed.pageCount ? ` / ${parsed.pageCount} 页` : ''}）`,
-        'success'
-      );
-      return parsed;
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
+    uploadMeetingMinutes: (params) =>
+      runMut<{ signal: Signal }, Signal | null>({
+        key: 'upload-minutes', path: '/signals/upload-minutes', body: params, fallback: null,
+        map: (r) => r.signal,
+        after: (r) => set({ selectedSignalId: r.signal.id }),
+        toast: (r) => (params.autoAnalyze ? `会议纪要已上传并由现场信息采集 Skill 完成 AI 解析 (${r.signal.id})` : `会议纪要已入库收件箱 (${r.signal.id})`),
+      }),
 
-  runAiAnalysisOnSignal: async (signalId) => {
-    const actionKey = `analyze:${signalId}`;
-    set({ busyAction: actionKey });
-    try {
-      await apiRequest(`/signals/${signalId}/analyze`, { method: 'POST' });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已完成 ${signalId} 的真实 AI 解析与严格七要素提取`, 'success');
-    } catch (err) {
-      notifyActionError(err);
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
+    convertSignalToWorkItem: (signalId, draft, projectId, allowPendingConfirmation) =>
+      runMut<{ workItem: WorkItem; pendingConfirmation?: boolean }, WorkItem | null>({
+        path: `/signals/${signalId}/convert`,
+        body: { draft, projectId, allowPendingConfirmation: Boolean(allowPendingConfirmation) },
+        fallback: null,
+        map: (r) => r.workItem,
+        toast: (r) => ({
+          text: r.pendingConfirmation
+            ? `七要素尚不完整，已暂存为「待确认」任务 ${r.workItem.id}（未自动填充缺失项）`
+            : `严格七要素核验通过，已创建正式任务 ${r.workItem.id}`,
+          tone: r.pendingConfirmation ? 'info' : 'success',
+        }),
+      }),
 
-  uploadMeetingMinutes: async (params) => {
-    const epoch = sessionEpoch;
-    const actionKey = 'upload-minutes';
-    set({ busyAction: actionKey });
-    try {
-      const res = await apiRequest<{ signal: Signal }>('/signals/upload-minutes', {
-        method: 'POST',
-        body: params,
-      });
-      await get().refreshBootstrap();
-      if (epoch === sessionEpoch && get().isAuthenticated) {
-        set({ selectedSignalId: res.signal.id });
-      }
-      notifyActionSuccess(
-        params.autoAnalyze
-          ? `会议纪要已上传并由现场信息采集 Skill 完成 AI 解析 (${res.signal.id})`
-          : `会议纪要已入库收件箱 (${res.signal.id})`,
-        'success'
-      );
-      return res.signal;
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
+    batchConvertSignalToWorkItems: (signalId, items) =>
+      runMut({
+        key: `batch-convert:${signalId}`, path: `/signals/${signalId}/convert-batch`, body: { items }, fallback: null,
+        toast: (r: { created: WorkItem[]; formalCount: number; pendingCount: number; skipped: unknown[] }) =>
+          `批量生成 ${r.created.length} 条任务并已关联至同一次会议（正式任务 ${r.formalCount} 条${r.pendingCount > 0 ? `，待确认暂存 ${r.pendingCount} 条` : ''}${r.skipped.length > 0 ? `，跳过 ${r.skipped.length} 条` : ''}）`,
+      }),
 
-  convertSignalToWorkItem: async (signalId, draft, projectId, allowPendingConfirmation) => {
-    try {
-      const res = await apiRequest<{ workItem: WorkItem; pendingConfirmation?: boolean }>(
-        `/signals/${signalId}/convert`,
-        {
-          method: 'POST',
-          body: { draft, projectId, allowPendingConfirmation: Boolean(allowPendingConfirmation) },
-        }
-      );
-      await get().refreshBootstrap();
-      notifyActionSuccess(
-        res.pendingConfirmation
-          ? `七要素尚不完整，已暂存为「待确认」任务 ${res.workItem.id}（未自动填充缺失项）`
-          : `严格七要素核验通过，已创建正式任务 ${res.workItem.id}`,
-        res.pendingConfirmation ? 'info' : 'success'
-      );
-      return res.workItem;
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    }
-  },
+    linkSignalToWorkItem: (signalId, workItemId) =>
+      runMut<unknown, void>({ path: `/signals/${signalId}/link-workitem`, body: { workItemId }, fallback: undefined, toast: `已将 ${signalId} 关联至任务 ${workItemId}` }),
 
-  batchConvertSignalToWorkItems: async (signalId, items) => {
-    const actionKey = `batch-convert:${signalId}`;
-    set({ busyAction: actionKey });
-    try {
-      const res = await apiRequest<{
-        created: WorkItem[];
-        createdDraftIndices: Array<{ draftIndex: number; workItemId: string; status: string }>;
-        formalCount: number;
-        pendingCount: number;
-        skipped: Array<{ draftIndex: number; title: string; reason: string }>;
-      }>(`/signals/${signalId}/convert-batch`, {
-        method: 'POST',
-        body: { items },
-      });
-      await get().refreshBootstrap();
-      notifyActionSuccess(
-        `批量生成 ${res.created.length} 条任务并已关联至同一次会议（正式任务 ${res.formalCount} 条${
-          res.pendingCount > 0 ? `，待确认暂存 ${res.pendingCount} 条` : ''
-        }${res.skipped.length > 0 ? `，跳过 ${res.skipped.length} 条` : ''}）`,
-        'success'
-      );
-      return res;
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
+    linkSignalToProject: (signalId, projectId) =>
+      runMut<unknown, void>({ path: `/signals/${signalId}/link-project`, body: { projectId }, fallback: undefined, toast: `已将信号关联至项目 ${projectId}` }),
 
-  linkSignalToWorkItem: async (signalId, workItemId) => {
-    try {
-      await apiRequest(`/signals/${signalId}/link-workitem`, { method: 'POST', body: { workItemId } });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已将 ${signalId} 关联至任务 ${workItemId}`, 'success');
-    } catch (err) {
-      notifyActionError(err);
-    }
-  },
+    mergeDuplicateSignal: (signalId, targetSignalId) =>
+      runMut<unknown, void>({ path: `/signals/${signalId}/merge`, body: { targetSignalId }, fallback: undefined, toast: `已合并重复信号至 ${targetSignalId}` }),
 
-  linkSignalToProject: async (signalId, projectId) => {
-    try {
-      await apiRequest(`/signals/${signalId}/link-project`, { method: 'POST', body: { projectId } });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已将信号关联至项目 ${projectId}`, 'success');
-    } catch (err) {
-      notifyActionError(err);
-    }
-  },
+    ignoreSignal: (signalId, reason) =>
+      runMut<unknown, void>({ path: `/signals/${signalId}/ignore`, body: { reason }, fallback: undefined, toast: `已将 ${signalId} 标记为无需处理`, tone: 'info' }),
 
-  mergeDuplicateSignal: async (signalId, targetSignalId) => {
-    try {
-      await apiRequest(`/signals/${signalId}/merge`, { method: 'POST', body: { targetSignalId } });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已合并重复信号至 ${targetSignalId}`, 'success');
-    } catch (err) {
-      notifyActionError(err);
-    }
-  },
+    transferSignalToHuman: (signalId, reviewerId, note) =>
+      runMut<unknown, void>({ path: `/signals/${signalId}/transfer`, body: { reviewerId, note }, fallback: undefined, toast: '已转交指定人员进行人工判断', tone: 'info' }),
 
-  ignoreSignal: async (signalId, reason) => {
-    try {
-      await apiRequest(`/signals/${signalId}/ignore`, { method: 'POST', body: { reason } });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已将 ${signalId} 标记为无需处理`, 'info');
-    } catch (err) {
-      notifyActionError(err);
-    }
-  },
+    submitManualSignal: (title, content, _priority, sourceSystem = '人工提交') =>
+      runMut<Signal, void>({
+        path: '/signals/ingest', body: { title, rawContent: content, sourceSystem }, fallback: undefined,
+        map: () => undefined,
+        after: (sig) => set({ selectedSignalId: sig.id }),
+        toast: (sig) => `新信号 ${sig.id} 已持久化进入收件箱`,
+      }),
 
-  transferSignalToHuman: async (signalId, reviewerId, note) => {
-    try {
-      await apiRequest(`/signals/${signalId}/transfer`, { method: 'POST', body: { reviewerId, note } });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已转交指定人员进行人工判断`, 'info');
-    } catch (err) {
-      notifyActionError(err);
-    }
-  },
+    // ---- Discoveries ----
+    synthesizeDiscoveriesWithAI: () =>
+      runMut<{ created: WorkDiscovery[]; rejectedHallucinations?: Array<{ title: string; reason: string }> }, void>({
+        key: 'synthesize-discoveries', path: '/discoveries/synthesize', fallback: undefined,
+        map: () => undefined,
+        after: (res) => { if (res.created[0]) set({ selectedDiscoveryId: res.created[0].id }); },
+        toast: (res) => {
+          const rej = res.rejectedHallucinations?.length || 0;
+          const suffix = rej > 0 ? `（已拦截 ${rej} 条无事实依据建议）` : '';
+          return res.created.length > 0
+            ? `全局调度主 Agent 基于库内真实数据新发现 ${res.created.length} 条建议${suffix}`
+            : `已完成库内信号、任务与依赖分析，暂无新增未覆盖发现${suffix}`;
+        },
+      }),
 
-  submitManualSignal: async (title, content, _priority, sourceSystem = '人工提交') => {
-    const epoch = sessionEpoch;
-    try {
-      const sig = await apiRequest<Signal>('/signals/ingest', {
-        method: 'POST',
-        body: { title, rawContent: content, sourceSystem },
-      });
-      await get().refreshBootstrap();
-      if (epoch === sessionEpoch && get().isAuthenticated) {
-        set({ selectedSignalId: sig.id });
-      }
-      notifyActionSuccess(`新信号 ${sig.id} 已持久化进入收件箱`, 'success');
-    } catch (err) {
-      notifyActionError(err);
-    }
-  },
+    approveDiscoveryCreateProject: (discoveryId, customProject, allowPendingConfirmation) =>
+      runMut<{ project: Project; workItems: WorkItem[] }, Project | null>({
+        path: `/discoveries/${discoveryId}/approve-project`,
+        body: { customProject, allowPendingConfirmation: Boolean(allowPendingConfirmation) },
+        fallback: null,
+        map: (r) => r.project,
+        toast: (r) => `已批准立项 ${r.project.id} 并生成 ${r.workItems.length} 项子任务`,
+      }),
 
-  // ---- Discoveries ----
-  synthesizeDiscoveriesWithAI: async () => {
-    const epoch = sessionEpoch;
-    const actionKey = 'synthesize-discoveries';
-    set({ busyAction: actionKey });
-    try {
-      const res = await apiRequest<{
-        created: WorkDiscovery[];
-        rejectedHallucinations?: Array<{ title: string; reason: string }>;
-        skippedDuplicates?: string[];
-      }>('/discoveries/synthesize', { method: 'POST' });
-      await get().refreshBootstrap();
-      if (res.created[0] && epoch === sessionEpoch && get().isAuthenticated) {
-        set({ selectedDiscoveryId: res.created[0].id });
-      }
-      const rejected = res.rejectedHallucinations?.length || 0;
-      const suffix = rejected > 0 ? `（已拦截 ${rejected} 条无事实依据建议）` : '';
-      notifyActionSuccess(
-        res.created.length > 0
-          ? `全局调度主 Agent 基于库内真实数据新发现 ${res.created.length} 条建议${suffix}`
-          : `已完成库内信号、任务与依赖分析，暂无新增未覆盖发现${suffix}`,
-        'success'
-      );
-    } catch (err) {
-      notifyActionError(err);
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
-
-  approveDiscoveryCreateProject: async (discoveryId, customProject, allowPendingConfirmation) => {
-    try {
-      const res = await apiRequest<{ project: Project; workItems: WorkItem[] }>(
-        `/discoveries/${discoveryId}/approve-project`,
-        { method: 'POST', body: { customProject, allowPendingConfirmation: Boolean(allowPendingConfirmation) } }
-      );
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已批准立项 ${res.project.id} 并生成 ${res.workItems.length} 项子任务`, 'success');
-      return res.project;
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    }
-  },
-
-  approveDiscoveryCreateTask: async (discoveryId, draft, allowPendingConfirmation) => {
-    try {
-      const wi = await apiRequest<WorkItem>(`/discoveries/${discoveryId}/approve-task`, {
-        method: 'POST',
+    approveDiscoveryCreateTask: (discoveryId, draft, allowPendingConfirmation) =>
+      runMut<WorkItem, WorkItem | null>({
+        path: `/discoveries/${discoveryId}/approve-task`,
         body: { draft, allowPendingConfirmation: Boolean(allowPendingConfirmation) },
-      });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已人工审批创建任务 ${wi.id}（状态：${wi.status}）`, 'success');
-      return wi;
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    }
-  },
+        fallback: null,
+        toast: (wi) => `已人工审批创建任务 ${wi.id}（状态：${wi.status}）`,
+      }),
 
-  approveDiscoveryLinkExisting: async (discoveryId, targetWorkItemId, note) => {
-    try {
-      await apiRequest(`/discoveries/${discoveryId}/link-existing`, {
-        method: 'POST',
-        body: { workItemId: targetWorkItemId, note },
-      });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已审批将发现 ${discoveryId} 关联至任务 ${targetWorkItemId} 并归档证据`, 'success');
-    } catch (err) {
-      notifyActionError(err);
-    }
-  },
+    approveDiscoveryLinkExisting: (discoveryId, targetWorkItemId, note) =>
+      runMut<unknown, void>({
+        path: `/discoveries/${discoveryId}/link-existing`, body: { workItemId: targetWorkItemId, note }, fallback: undefined,
+        toast: `已审批将发现 ${discoveryId} 关联至任务 ${targetWorkItemId} 并归档证据`,
+      }),
 
-  ignoreDiscovery: async (discoveryId, reason) => {
-    try {
-      await apiRequest(`/discoveries/${discoveryId}/ignore`, { method: 'POST', body: { reason } });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已驳回/忽略 AI 发现 ${discoveryId}`, 'info');
-    } catch (err) {
-      notifyActionError(err);
-    }
-  },
+    ignoreDiscovery: (discoveryId, reason) =>
+      runMut<unknown, void>({ path: `/discoveries/${discoveryId}/ignore`, body: { reason }, fallback: undefined, toast: `已驳回/忽略 AI 发现 ${discoveryId}`, tone: 'info' }),
 
-  // ---- Projects ----
-  createProject: async (input) => {
-    try {
-      const prj = await apiRequest<Project>('/projects', { method: 'POST', body: input });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已创建项目 ${prj.id}`, 'success');
-      return prj;
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    }
-  },
+    // ---- Projects ----
+    createProject: (input) =>
+      runMut<Project, Project | null>({ path: '/projects', body: input, fallback: null, toast: (p) => `已创建项目 ${p.id}` }),
 
-  createProjectWorkItem: async (projectId, input) => {
-    try {
-      const wi = await apiRequest<WorkItem>(`/projects/${projectId}/workitems`, { method: 'POST', body: input });
-      await get().refreshBootstrap();
-      notifyActionSuccess(
-        wi.status === '待确认'
-          ? `项目子任务 ${wi.id} 已暂存为「待确认」（待补齐七要素）`
-          : `严格七要素核验通过，已创建项目子任务 ${wi.id}`,
-        wi.status === '待确认' ? 'info' : 'success'
-      );
-      return wi;
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    }
-  },
+    createProjectWorkItem: (projectId, input) =>
+      runMut<WorkItem, WorkItem | null>({
+        path: `/projects/${projectId}/workitems`, body: input, fallback: null,
+        toast: (wi) => ({
+          text: wi.status === '待确认' ? `项目子任务 ${wi.id} 已暂存为「待确认」（待补齐七要素）` : `严格七要素核验通过，已创建项目子任务 ${wi.id}`,
+          tone: wi.status === '待确认' ? 'info' : 'success',
+        }),
+      }),
 
-  updateProjectStatus: async (projectId, status) => {
-    try {
-      await apiRequest(`/projects/${projectId}/status`, { method: 'PATCH', body: { status } });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`项目 ${projectId} 状态已更新为「${status}」`, 'info');
-    } catch (err) {
-      notifyActionError(err);
-    }
-  },
+    updateProjectStatus: (projectId, status) =>
+      runMut<unknown, void>({ path: `/projects/${projectId}/status`, method: 'PATCH', body: { status }, fallback: undefined, toast: `项目 ${projectId} 状态已更新为「${status}」`, tone: 'info' }),
 
-  // ---- Work Items ----
-  createWorkItem: async (input) => {
-    try {
-      const wi = await apiRequest<WorkItem>('/workitems', { method: 'POST', body: input });
-      await get().refreshBootstrap();
-      notifyActionSuccess(
-        wi.status === '待确认'
-          ? `已暂存为「待确认」工作事项 ${wi.id}（七要素未齐，未进入正式执行）`
-          : `严格七要素核验通过，已创建正式工作事项 ${wi.id}`,
-        wi.status === '待确认' ? 'info' : 'success'
-      );
-      return wi;
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    }
-  },
+    updateProject: (projectId, patch) =>
+      runMut<Project, Project | null>({
+        key: `project:update:${projectId}`, path: `/projects/${projectId}`, method: 'PATCH', body: patch, fallback: null,
+        toast: (u) => `项目「${u.name}」信息已保存并写入审计日志`,
+      }),
 
-  updateWorkItem: async (workItemId, patch, auditDetail) => {
-    try {
-      await apiRequest(`/workitems/${workItemId}`, { method: 'PATCH', body: { patch, auditDetail } });
-      await get().refreshBootstrap();
-      notifyActionSuccess(auditDetail || `已更新 ${workItemId}`, 'success');
-    } catch (err) {
-      notifyActionError(err);
-    }
-  },
+    // ---- Work Items ----
+    createWorkItem: (input) =>
+      runMut<WorkItem, WorkItem | null>({
+        path: '/workitems', body: input, fallback: null,
+        toast: (wi) => ({
+          text: wi.status === '待确认' ? `已暂存为「待确认」工作事项 ${wi.id}（七要素未齐，未进入正式执行）` : `严格七要素核验通过，已创建正式工作事项 ${wi.id}`,
+          tone: wi.status === '待确认' ? 'info' : 'success',
+        }),
+      }),
 
-  deleteWorkItem: async (workItemId) => {
-    const epoch = sessionEpoch;
-    try {
-      await apiRequest(`/workitems/${workItemId}`, { method: 'DELETE' });
-      if (epoch === sessionEpoch && get().isAuthenticated) {
-        set((s) => ({ selectedWorkItemId: s.selectedWorkItemId === workItemId ? null : s.selectedWorkItemId }));
-      }
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已删除任务 ${workItemId}`, 'info');
-    } catch (err) {
-      notifyActionError(err);
-    }
-  },
+    updateWorkItem: (workItemId, patch, auditDetail) =>
+      runMut<unknown, void>({ path: `/workitems/${workItemId}`, method: 'PATCH', body: { patch, auditDetail }, fallback: undefined, toast: auditDetail || `已更新 ${workItemId}` }),
 
-  toggleSubtask: async (workItemId, subtaskId) => {
-    const wi = get().workItems.find((w) => w.id === workItemId);
-    if (!wi) return;
-    const subtasks = wi.subtasks.map((st) => (st.id === subtaskId ? { ...st, done: !st.done } : st));
-    await get().updateWorkItem(workItemId, { subtasks }, `更新子任务勾选状态`);
-  },
-
-  addSubtask: async (workItemId, title, assigneeType, assigneeId) => {
-    const wi = get().workItems.find((w) => w.id === workItemId);
-    if (!wi) return;
-    const subtasks = [...wi.subtasks, { id: `st-${Date.now()}`, title, done: false, assigneeType, assigneeId }];
-    await get().updateWorkItem(workItemId, { subtasks }, `新增子任务「${title}」`);
-  },
-
-  addWorkItemComment: async (workItemId, content) => {
-    const wi = get().workItems.find((w) => w.id === workItemId);
-    if (!wi) return;
-    const comments = [
-      ...wi.comments,
-      {
-        id: `cm-${Date.now()}`,
-        authorType: 'human' as const,
-        authorId: get().currentUserId,
-        content,
-        createdAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
-      },
-    ];
-    await get().updateWorkItem(workItemId, { comments }, `发表评论`);
-  },
-
-  addDependency: async (fromWorkItemId, toWorkItemId, type, note) => {
-    try {
-      await apiRequest('/dependencies', { method: 'POST', body: { fromWorkItemId, toWorkItemId, type, note } });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已建立依赖关系 ${fromWorkItemId} → ${toWorkItemId}`, 'success');
-    } catch (err) {
-      notifyActionError(err);
-    }
-  },
-
-  removeDependency: async (depId) => {
-    try {
-      await apiRequest(`/dependencies/${depId}`, { method: 'DELETE' });
-      await get().refreshBootstrap();
-    } catch (err) {
-      notifyActionError(err);
-    }
-  },
-
-  acceptWorkItem: async (workItemId, approved, note) => {
-    try {
-      await apiRequest(`/workitems/${workItemId}/accept`, { method: 'POST', body: { approved, note } });
-      await get().refreshBootstrap();
-      notifyActionSuccess(
-        approved ? `任务 ${workItemId} 验收通过并归档证据` : `任务 ${workItemId} 已退回继续修改`,
-        approved ? 'success' : 'warning'
-      );
-    } catch (err) {
-      notifyActionError(err);
-    }
-  },
-
-  uploadWorkItemDeliverable: async (workItemId, params) => {
-    const actionKey = `deliverable:${workItemId}`;
-    set({ busyAction: actionKey });
-    try {
-      const res = await apiRequest<{ evidence: Evidence }>(`/workitems/${workItemId}/deliverables`, {
-        method: 'POST',
-        body: params,
-      });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`交付物「${res.evidence.title}」已归档至任务 ${workItemId}`, 'success');
-      return res.evidence;
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
-
-  runAiAcceptanceReview: async (workItemId, params) => {
-    const actionKey = `ai-review:${workItemId}`;
-    set({ busyAction: actionKey });
-    try {
-      const res = await apiRequest<{ report: DeliverableReviewReport; evidence: Evidence }>(
-        `/workitems/${workItemId}/ai-acceptance-review`,
-        {
-          method: 'POST',
-          body: params || {},
+    deleteWorkItem: async (workItemId) => {
+      const epoch = sessionEpoch;
+      try {
+        await apiRequest(`/workitems/${workItemId}`, { method: 'DELETE' });
+        if (epoch === sessionEpoch && get().isAuthenticated) {
+          set((s) => ({ selectedWorkItemId: s.selectedWorkItemId === workItemId ? null : s.selectedWorkItemId }));
         }
-      );
-      await get().refreshBootstrap();
-      notifyActionSuccess(
-        `AI 验收合规辅审完成：结论「${res.report.verdict}」（${res.report.complianceScore}分）`,
-        res.report.verdict === '建议通过' ? 'success' : 'warning'
-      );
-      return res;
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
-
-  // ---- Custom RBAC Roles & Project Members ----
-  createCustomRole: async (input) => {
-    const actionKey = 'rbac:create-role';
-    set({ busyAction: actionKey });
-    try {
-      const res = await apiRequest<{ role: Role }>('/rbac/roles', { method: 'POST', body: input });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已创建自定义角色「${res.role.name}」(${res.role.code})`, 'success');
-      return res.role;
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
-
-  updateCustomRole: async (roleId, patch) => {
-    const actionKey = `rbac:update-role:${roleId}`;
-    set({ busyAction: actionKey });
-    try {
-      const res = await apiRequest<{ role: Role }>(`/rbac/roles/${roleId}`, { method: 'PATCH', body: patch });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已更新角色「${res.role.name}」权限策略`, 'success');
-      return res.role;
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
-
-  deleteCustomRole: async (roleId) => {
-    const actionKey = `rbac:delete-role:${roleId}`;
-    set({ busyAction: actionKey });
-    try {
-      await apiRequest(`/rbac/roles/${roleId}`, { method: 'DELETE' });
-      await get().refreshBootstrap();
-      notifyActionSuccess('已删除自定义角色', 'info');
-      return true;
-    } catch (err) {
-      notifyActionError(err);
-      return false;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
-
-  assignUserRole: async (userId, roleId) => {
-    const actionKey = `rbac:assign-user:${userId}`;
-    set({ busyAction: actionKey });
-    try {
-      const res = await apiRequest<{ user: User; role: Role }>(`/users/${userId}/role`, {
-        method: 'PATCH',
-        body: { roleId },
-      });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已将 ${res.user.name} 角色调整为「${res.role.name}」`, 'success');
-      return true;
-    } catch (err) {
-      notifyActionError(err);
-      return false;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
-
-  fetchProjectEligibleMembers: async (projectId) => {
-    try {
-      const res = await apiRequest<{ candidates: EligibleProjectMember[] }>(
-        `/projects/${projectId}/eligible-members`
-      );
-      return res.candidates || [];
-    } catch (err) {
-      notifyActionError(err);
-      return [];
-    }
-  },
-
-  addProjectMember: async (projectId, userId, projectRole) => {
-    const actionKey = `project-member:add:${projectId}`;
-    set({ busyAction: actionKey });
-    try {
-      await apiRequest(`/projects/${projectId}/members`, {
-        method: 'POST',
-        body: { userId, projectRole },
-      });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已授予项目 ${projectId} 跨部门成员权限`, 'success');
-      return true;
-    } catch (err) {
-      notifyActionError(err);
-      return false;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
-
-  removeProjectMember: async (projectId, userId) => {
-    const actionKey = `project-member:remove:${projectId}:${userId}`;
-    set({ busyAction: actionKey });
-    try {
-      await apiRequest(`/projects/${projectId}/members/${userId}`, { method: 'DELETE' });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已撤销项目 ${projectId} 成员授权`, 'info');
-      return true;
-    } catch (err) {
-      notifyActionError(err);
-      return false;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
-
-  recommendAssigneesForWorkItem: async (workItemId, requiredSkills) => {
-    try {
-      return await apiRequest<AssigneeRecommendationResult>(`/workitems/${workItemId}/recommend-assignees`, {
-        method: 'POST',
-        body: { requiredSkills },
-      });
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    }
-  },
-
-  recommendAssigneesByDraft: async (params) => {
-    try {
-      return await apiRequest<AssigneeRecommendationResult>('/assignees/recommend', {
-        method: 'POST',
-        body: params,
-      });
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    }
-  },
-
-  generateDynamicPlanForWorkItem: async (workItemId) => {
-    const actionKey = `plan:${workItemId}`;
-    set({ busyAction: actionKey });
-    try {
-      const plan = await apiRequest<DynamicPlanDraft>(`/workitems/${workItemId}/plan`, { method: 'POST' });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`FlowPilot 调度 Skill 已动态拆解 ${plan.planNodes.length} 个 DAG 节点`, 'success');
-      return plan;
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
-
-  // ---- Executions ----
-  startAgentExecution: async (workItemId, agentId, customPlan) => {
-    const actionKey = `start:${workItemId}`;
-    set({ busyAction: actionKey });
-    try {
-      let plan = customPlan;
-      if (!plan) {
-        const generated = await get().generateDynamicPlanForWorkItem(workItemId);
-        if (!generated) return null;
-        plan = generated;
+        await get().refreshBootstrap();
+        notifyOk(`已删除任务 ${workItemId}`, 'info');
+      } catch (err) {
+        notifyErr(err);
       }
-      const exec = await apiRequest<Execution>('/executions/start', {
-        method: 'POST',
-        body: { workItemId, agentId, plan },
-      });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已授权启动 Agent 执行批次 ${exec.id}`, 'success');
-      return exec;
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
+    },
 
-  advanceExecutionStep: async (executionId) => {
-    const actionKey = `advance:${executionId}`;
-    set({ busyAction: actionKey });
-    try {
-      await apiRequest(`/executions/${executionId}/advance`, { method: 'POST' });
-      await get().refreshBootstrap();
-    } catch (err) {
-      notifyActionError(err);
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
+    toggleSubtask: async (workItemId, subtaskId) => {
+      const wi = get().workItems.find((w) => w.id === workItemId);
+      if (!wi) return;
+      await get().updateWorkItem(workItemId, { subtasks: wi.subtasks.map((st) => (st.id === subtaskId ? { ...st, done: !st.done } : st)) }, '更新子任务勾选状态');
+    },
 
-  approveExecutionStep: async (executionId, stepId, approved, comment) => {
-    const actionKey = `approve:${executionId}:${stepId}`;
-    set({ busyAction: actionKey });
-    try {
-      await apiRequest(`/executions/${executionId}/steps/${stepId}/approve`, {
-        method: 'POST',
-        body: { approved, comment },
-      });
-      await get().refreshBootstrap();
-      notifyActionSuccess(
-        approved ? '已批准高风险执行步骤，可继续推进执行' : '已驳回高风险执行步骤并记录审计日志',
-        approved ? 'success' : 'warning'
+    addSubtask: async (workItemId, title, assigneeType, assigneeId) => {
+      const wi = get().workItems.find((w) => w.id === workItemId);
+      if (!wi) return;
+      await get().updateWorkItem(workItemId, { subtasks: [...wi.subtasks, { id: `st-${Date.now()}`, title, done: false, assigneeType, assigneeId }] }, `新增子任务「${title}」`);
+    },
+
+    addWorkItemComment: async (workItemId, content) => {
+      const wi = get().workItems.find((w) => w.id === workItemId);
+      if (!wi) return;
+      await get().updateWorkItem(
+        workItemId,
+        { comments: [...wi.comments, { id: `cm-${Date.now()}`, authorType: 'human' as const, authorId: get().currentUserId, content, createdAt: new Date().toISOString().slice(0, 16).replace('T', ' ') }] },
+        '发表评论'
       );
-    } catch (err) {
-      notifyActionError(err);
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
+    },
 
-  failExecutionStep: async (executionId, reason) => {
-    try {
-      await apiRequest(`/executions/${executionId}/fail`, { method: 'POST', body: { reason } });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已记录执行失败中断，可触发 AI 动态重规划或人工接管`, 'warning');
-    } catch (err) {
-      notifyActionError(err);
-    }
-  },
+    addDependency: (fromWorkItemId, toWorkItemId, type, note) =>
+      runMut<unknown, void>({ path: '/dependencies', body: { fromWorkItemId, toWorkItemId, type, note }, fallback: undefined, toast: `已建立依赖关系 ${fromWorkItemId} → ${toWorkItemId}` }),
 
-  replanFailedExecution: async (executionId) => {
-    const actionKey = `replan:${executionId}`;
-    set({ busyAction: actionKey });
-    try {
-      await apiRequest(`/executions/${executionId}/replan`, { method: 'POST' });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`FlowPilot 调度 Skill 已完成失败动态重规划并恢复执行`, 'success');
-    } catch (err) {
-      notifyActionError(err);
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
+    removeDependency: (depId) =>
+      runMut<unknown, void>({ path: `/dependencies/${depId}`, method: 'DELETE', fallback: undefined }),
 
-  pauseExecution: async (executionId, note) => {
-    try {
-      await apiRequest(`/executions/${executionId}/pause`, { method: 'POST', body: { note } });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已暂停执行 ${executionId}`, 'info');
-    } catch (err) {
-      notifyActionError(err);
-    }
-  },
+    acceptWorkItem: (workItemId, approved, note) =>
+      runMut<unknown, void>({
+        path: `/workitems/${workItemId}/accept`, body: { approved, note }, fallback: undefined,
+        toast: approved ? `任务 ${workItemId} 验收通过并归档证据` : `任务 ${workItemId} 已退回继续修改`,
+        tone: approved ? 'success' : 'warning',
+      }),
 
-  resumeExecution: async (executionId) => {
-    try {
-      await apiRequest(`/executions/${executionId}/resume`, { method: 'POST' });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已恢复执行 ${executionId}`, 'success');
-    } catch (err) {
-      notifyActionError(err);
-    }
-  },
+    uploadWorkItemDeliverable: (workItemId, params) =>
+      runMut<{ evidence: Evidence }, Evidence | null>({
+        key: `deliverable:${workItemId}`, path: `/workitems/${workItemId}/deliverables`, body: params, fallback: null,
+        map: (r) => r.evidence,
+        toast: (r) => `交付物「${r.evidence.title}」已归档至任务 ${workItemId}`,
+      }),
 
-  retryExecution: async (executionId) => {
-    try {
-      await apiRequest(`/executions/${executionId}/retry`, { method: 'POST' });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已触发重试 ${executionId}`, 'success');
-    } catch (err) {
-      notifyActionError(err);
-    }
-  },
+    runAiAcceptanceReview: (workItemId, params) =>
+      runMut<{ report: DeliverableReviewReport; evidence: Evidence }, { report: DeliverableReviewReport; evidence: Evidence } | null>({
+        key: `ai-review:${workItemId}`, path: `/workitems/${workItemId}/ai-acceptance-review`, body: params || {}, fallback: null,
+        toast: (r) => ({
+          text: `AI 验收合规辅审完成：结论「${r.report.verdict}」（${r.report.complianceScore}分）`,
+          tone: r.report.verdict === '建议通过' ? 'success' : 'warning',
+        }),
+      }),
 
-  humanTakeoverExecution: async (executionId, newHumanUserId, note) => {
-    try {
-      await apiRequest(`/executions/${executionId}/takeover`, {
-        method: 'POST',
-        body: { newHumanUserId, note },
+    recommendAssigneesForWorkItem: (workItemId, requiredSkills) =>
+      runMut<AssigneeRecommendationResult, AssigneeRecommendationResult | null>({
+        path: `/workitems/${workItemId}/recommend-assignees`, body: { requiredSkills }, refresh: false, fallback: null,
+      }),
+
+    recommendAssigneesByDraft: (params) =>
+      runMut<AssigneeRecommendationResult, AssigneeRecommendationResult | null>({
+        path: '/assignees/recommend', body: params, refresh: false, fallback: null,
+      }),
+
+    generateDynamicPlanForWorkItem: (workItemId) =>
+      runMut<DynamicPlanDraft, DynamicPlanDraft | null>({
+        key: `plan:${workItemId}`, path: `/workitems/${workItemId}/plan`, fallback: null,
+        toast: (p) => `FlowPilot 调度 Skill 已动态拆解 ${p.planNodes.length} 个 DAG 节点`,
+      }),
+
+    // ---- RBAC, Organization & Rules ----
+    createCustomRole: (input) =>
+      runMut<{ role: Role }, Role | null>({ key: 'rbac:create-role', path: '/rbac/roles', body: input, fallback: null, map: (r) => r.role, toast: (r) => `已创建自定义角色「${r.role.name}」(${r.role.code})` }),
+
+    updateCustomRole: (roleId, patch) =>
+      runMut<{ role: Role }, Role | null>({ key: `rbac:update-role:${roleId}`, path: `/rbac/roles/${roleId}`, method: 'PATCH', body: patch, fallback: null, map: (r) => r.role, toast: (r) => `已更新角色「${r.role.name}」权限策略` }),
+
+    deleteCustomRole: (roleId) =>
+      runMut<unknown, boolean>({ key: `rbac:delete-role:${roleId}`, path: `/rbac/roles/${roleId}`, method: 'DELETE', fallback: false, map: () => true, toast: '已删除自定义角色', tone: 'info' }),
+
+    assignUserRole: (userId, roleId) =>
+      runMut<{ user: User; role: Role }, boolean>({ key: `rbac:assign-user:${userId}`, path: `/users/${userId}/role`, method: 'PATCH', body: { roleId }, fallback: false, map: () => true, toast: (r) => `已将 ${r.user.name} 角色调整为「${r.role.name}」` }),
+
+    fetchProjectEligibleMembers: (projectId) =>
+      runMut<{ candidates: EligibleProjectMember[] }, EligibleProjectMember[]>({ path: `/projects/${projectId}/eligible-members`, method: 'GET', refresh: false, fallback: [], map: (r) => r.candidates || [] }),
+
+    addProjectMember: (projectId, userId, projectRole) =>
+      runMut<unknown, boolean>({ key: `project-member:add:${projectId}`, path: `/projects/${projectId}/members`, body: { userId, projectRole }, fallback: false, map: () => true, toast: `已授予项目 ${projectId} 跨部门成员权限` }),
+
+    removeProjectMember: (projectId, userId) =>
+      runMut<unknown, boolean>({ key: `project-member:remove:${projectId}:${userId}`, path: `/projects/${projectId}/members/${userId}`, method: 'DELETE', fallback: false, map: () => true, toast: `已撤销项目 ${projectId} 成员授权`, tone: 'info' }),
+
+    updateStrategicGoals: (strategicGoals) =>
+      runMut<unknown, boolean>({ key: 'org:strategic-goals', path: '/organization/strategic-goals', method: 'PATCH', body: { strategicGoals }, fallback: false, map: () => true, toast: `企业战略目标已落库保存（共 ${strategicGoals.length} 项）` }),
+
+    updateUserProfile: (userId, patch) =>
+      runMut<{ user: User }, boolean>({ key: `user:profile:${userId}`, path: `/users/${userId}/profile`, method: 'PATCH', body: patch, fallback: false, map: () => true, toast: (r) => `已更新 ${r.user.name} 的技能与周工时能力画像（将实时影响智能选人评分）` }),
+
+    promoteCorrectionToRule: async (sampleId, rule) => {
+      if (get().promotedCorrectionIds.includes(sampleId)) return false;
+      return runMut<AgentDistilledRule, boolean>({
+        key: `agent-rule:promote:${sampleId}`, path: '/agent-rules', body: { ...rule, sourceSampleId: sampleId }, fallback: false,
+        map: () => true, toast: (s) => `已将规则「${s.title}」持久化保存至 SQLite 规则库`,
       });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已将执行 ${executionId} 移交人工接管`, 'warning');
-    } catch (err) {
-      notifyActionError(err);
-    }
-  },
+    },
 
-  // ---- Risks ----
-  scanRisksAutomated: async (autoRemind, connectorId) => {
-    const actionKey = 'risk-scan';
-    set({ busyAction: actionKey });
-    try {
-      const res = await apiRequest<{
-        scannedWorkItems: number;
-        newlyDetectedCount: number;
-        autoActionsExecuted: string[];
-        notificationsDispatched?: Array<{ deliveryStatus: string }>;
-        skippedDuplicateCount?: number;
-      }>('/risks/scan', { method: 'POST', body: { autoRemind, connectorId } });
-      await get().refreshBootstrap();
-      const dispatched = res.notificationsDispatched || [];
-      const okCnt = dispatched.filter((n) => n.deliveryStatus === '发送成功').length;
-      const cfgCnt = dispatched.filter((n) => n.deliveryStatus === '待配置连接器').length;
-      const failCnt = dispatched.filter((n) => n.deliveryStatus === '发送失败').length;
-      const skipCnt = res.skippedDuplicateCount || 0;
-      notifyActionSuccess(
-        `巡检 ${res.scannedWorkItems} 项任务：新发现 ${res.newlyDetectedCount} 条风险；催办/升级送达 ${okCnt}、待配置 ${cfgCnt}、失败 ${failCnt}、防重跳过 ${skipCnt}`,
-        failCnt > 0 || cfgCnt > 0 ? 'warning' : 'success'
-      );
-    } catch (err) {
-      notifyActionError(err);
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
+    toggleDistilledRuleStatus: (ruleId, nextStatus) =>
+      runMut<AgentDistilledRule, boolean>({ key: `agent-rule:status:${ruleId}`, path: `/agent-rules/${ruleId}`, method: 'PATCH', body: { status: nextStatus }, fallback: false, map: () => true, toast: `规则 ${ruleId} 状态已持久化切换为「${nextStatus}」`, tone: 'info' }),
 
-  handleRiskAction: async (riskId, actionType, payload) => {
-    try {
-      const updated = await apiRequest<RiskAlert>(`/risks/${riskId}/action`, {
-        method: 'POST',
-        body: { actionType, ...payload },
-      });
-      await get().refreshBootstrap();
-      const last = updated.actionsTaken[updated.actionsTaken.length - 1];
-      const statusSuffix = last?.deliveryStatus ? `（${last.deliveryStatus}）` : '';
-      const tone =
-        last?.deliveryStatus === '发送失败' || last?.deliveryStatus === '待配置连接器'
-          ? 'warning'
-          : last?.deliveryStatus === '已跳过(防重)'
-            ? 'info'
-            : 'success';
-      notifyActionSuccess(`风险干预「${actionType}」已记录${statusSuffix}`, tone);
-    } catch (err) {
-      notifyActionError(err);
-    }
-  },
+    deleteDistilledRule: (ruleId) =>
+      runMut<unknown, boolean>({ key: `agent-rule:delete:${ruleId}`, path: `/agent-rules/${ruleId}`, method: 'DELETE', fallback: false, map: () => true, toast: `已删除规则 ${ruleId}`, tone: 'info' }),
 
-  // ---- Connectors & Workflows ----
-  triggerConnectorSync: async (sourceId) => {
-    try {
-      const res = await apiRequest<{ message: string; delivered: boolean }>(`/connectors/${sourceId}/writeback`, {
-        method: 'POST',
+    updateBridgePanelState: (patch) => set((s) => ({ bridgePanelState: { ...s.bridgePanelState, ...patch } })),
+    saveBridgePanelConfig: () =>
+      runMut<unknown, boolean>({ key: 'ext-config:bridge_storage', path: '/extension-configs/bridge_storage', method: 'PUT', body: { config: get().bridgePanelState }, fallback: false, map: () => true, toast: '桥接与存储架构非敏感配置已持久化至 SQLite 并记录审计日志' }),
+
+    updateDirectorySsoPanelState: (patch) => set((s) => ({ directorySsoPanelState: { ...s.directorySsoPanelState, ...patch } })),
+    saveDirectorySsoConfig: () =>
+      runMut<unknown, boolean>({ key: 'ext-config:directory_sso', path: '/extension-configs/directory_sso', method: 'PUT', body: { config: get().directorySsoPanelState }, fallback: false, map: () => true, toast: '通讯录同步与 SSO 非敏感策略已持久化至 SQLite 并记录审计日志' }),
+
+    applyDirectorySyncChanges: (payload) =>
+      runMut({
+        key: `directory-sync:apply:${payload.providerId}`, path: '/directory-sync/apply', body: payload, fallback: null,
+        toast: (r: { createdDepartments: string[]; createdUsers: string[]; movedUsers: string[]; deactivatedUsers: string[] }) =>
+          `通讯录增量已真实落库组织架构：新增部门 ${r.createdDepartments.length} 个、新增成员 ${r.createdUsers.length} 人、调动 ${r.movedUsers.length} 人、停用 ${r.deactivatedUsers.length} 人`,
+      }),
+
+    createDepartment: (payload) =>
+      runMut<{ department: Department }, Department | null>({ key: 'dept:create', path: '/departments', body: payload, fallback: null, map: (r) => r.department, toast: (r) => `已新增部门「${r.department.name}」(${r.department.code})` }),
+
+    updateDepartment: (deptId, patch) =>
+      runMut<{ department: Department }, Department | null>({ key: `dept:update:${deptId}`, path: `/departments/${deptId}`, method: 'PATCH', body: patch, fallback: null, map: (r) => r.department, toast: (r) => `已更新部门「${r.department.name}」配置` }),
+
+    deleteDepartment: (deptId) =>
+      runMut<unknown, boolean>({ key: `dept:delete:${deptId}`, path: `/departments/${deptId}`, method: 'DELETE', fallback: false, map: () => true, toast: '已删除空部门并写入审计日志', tone: 'info' }),
+
+    createUser: (payload) =>
+      runMut<{ user: User }, User | null>({ key: 'user:create', path: '/users', body: payload, fallback: null, map: (r) => r.user, toast: (r) => `已新增成员「${r.user.name}」(${r.user.email})` }),
+
+    updateUserOrg: (userId, patch) =>
+      runMut<{ user: User }, User | null>({ key: `user:org:${userId}`, path: `/users/${userId}`, method: 'PATCH', body: patch, fallback: null, map: (r) => r.user, toast: (r) => `已更新成员「${r.user.name}」组织与账号状态` }),
+
+    deleteUser: (userId) =>
+      runMut<unknown, boolean>({ key: `user:delete:${userId}`, path: `/users/${userId}`, method: 'DELETE', fallback: false, map: () => true, toast: '已删除组织成员并写入审计日志', tone: 'info' }),
+
+    verifyAuditIntegrity: () =>
+      runMut<AuditIntegrityStatus, AuditIntegrityStatus | null>({
+        key: 'audit:verify-integrity', path: '/audit-logs/integrity', method: 'GET', refresh: false, fallback: null,
+        after: (i) => set({ auditIntegrity: i }),
+        toast: (i) => ({
+          text: i.chainValid ? `审计哈希链实时校验通过（${i.chainedCount}/${i.totalCount} 条完整上链）` : `警告：审计哈希链检测到 ${i.brokenIds.length} 条异常记录`,
+          tone: i.chainValid ? 'success' : 'warning',
+        }),
+      }),
+
+    // ---- Executions ----
+    startAgentExecution: async (workItemId, agentId, customPlan) => {
+      const key = `start:${workItemId}`;
+      set({ busyAction: key });
+      try {
+        const plan = customPlan || (await get().generateDynamicPlanForWorkItem(workItemId));
+        if (!plan) return null;
+        const exec = await apiRequest<Execution>('/executions/start', { method: 'POST', body: { workItemId, agentId, plan } });
+        await get().refreshBootstrap();
+        notifyOk(`已授权启动 Agent 执行批次 ${exec.id}`, 'success');
+        return exec;
+      } catch (err) {
+        notifyErr(err);
+        return null;
+      } finally {
+        clearBusy(key);
+      }
+    },
+
+    advanceExecutionStep: (executionId) =>
+      runMut<unknown, void>({ key: `advance:${executionId}`, path: `/executions/${executionId}/advance`, fallback: undefined }),
+
+    approveExecutionStep: (executionId, stepId, approved, comment) =>
+      runMut<unknown, void>({
+        key: `approve:${executionId}:${stepId}`, path: `/executions/${executionId}/steps/${stepId}/approve`, body: { approved, comment }, fallback: undefined,
+        toast: approved ? '已批准高风险执行步骤，可继续推进执行' : '已驳回高风险执行步骤并记录审计日志',
+        tone: approved ? 'success' : 'warning',
+      }),
+
+    failExecutionStep: (executionId, reason) =>
+      runMut<unknown, void>({ path: `/executions/${executionId}/fail`, body: { reason }, fallback: undefined, toast: '已记录执行失败中断，可触发 AI 动态重规划或人工接管', tone: 'warning' }),
+
+    replanFailedExecution: (executionId) =>
+      runMut<unknown, void>({ key: `replan:${executionId}`, path: `/executions/${executionId}/replan`, fallback: undefined, toast: 'FlowPilot 调度 Skill 已完成失败动态重规划并恢复执行' }),
+
+    pauseExecution: (executionId, note) =>
+      runMut<unknown, void>({ path: `/executions/${executionId}/pause`, body: { note }, fallback: undefined, toast: `已暂停执行 ${executionId}`, tone: 'info' }),
+
+    resumeExecution: (executionId) =>
+      runMut<unknown, void>({ path: `/executions/${executionId}/resume`, fallback: undefined, toast: `已恢复执行 ${executionId}` }),
+
+    retryExecution: (executionId) =>
+      runMut<unknown, void>({ path: `/executions/${executionId}/retry`, fallback: undefined, toast: `已触发重试 ${executionId}` }),
+
+    humanTakeoverExecution: (executionId, newHumanUserId, note) =>
+      runMut<unknown, void>({ path: `/executions/${executionId}/takeover`, body: { newHumanUserId, note }, fallback: undefined, toast: `已将执行 ${executionId} 移交人工接管`, tone: 'warning' }),
+
+    // ---- Risks ----
+    scanRisksAutomated: (autoRemind, connectorId) =>
+      runMut<{ scannedWorkItems: number; newlyDetectedCount: number; notificationsDispatched?: Array<{ deliveryStatus: string }>; skippedDuplicateCount?: number }, void>({
+        key: 'risk-scan', path: '/risks/scan', body: { autoRemind, connectorId }, fallback: undefined, map: () => undefined,
+        toast: (res) => {
+          const list = res.notificationsDispatched || [];
+          const ok = list.filter((n) => n.deliveryStatus === '发送成功').length;
+          const cfg = list.filter((n) => n.deliveryStatus === '待配置连接器').length;
+          const fail = list.filter((n) => n.deliveryStatus === '发送失败').length;
+          return {
+            text: `巡检 ${res.scannedWorkItems} 项任务：新发现 ${res.newlyDetectedCount} 条风险；催办/升级送达 ${ok}、待配置 ${cfg}、失败 ${fail}、防重跳过 ${res.skippedDuplicateCount || 0}`,
+            tone: fail > 0 || cfg > 0 ? 'warning' : 'success',
+          };
+        },
+      }),
+
+    handleRiskAction: (riskId, actionType, payload) =>
+      runMut<RiskAlert, void>({
+        path: `/risks/${riskId}/action`, body: { actionType, ...payload }, fallback: undefined, map: () => undefined,
+        toast: (u) => {
+          const last = u.actionsTaken[u.actionsTaken.length - 1];
+          const tone: ToastTone = last?.deliveryStatus === '发送失败' || last?.deliveryStatus === '待配置连接器' ? 'warning' : last?.deliveryStatus === '已跳过(防重)' ? 'info' : 'success';
+          return { text: `风险干预「${actionType}」已记录${last?.deliveryStatus ? `（${last.deliveryStatus}）` : ''}`, tone };
+        },
+      }),
+
+    // ---- Connectors & Workflows ----
+    triggerConnectorSync: (sourceId) =>
+      runMut<{ message: string; delivered: boolean }, void>({
+        path: `/connectors/${sourceId}/writeback`,
         body: { entityId: 'SYNC-PROBE', status: '连通性检查', summary: '连接器协议与回写契约验证' },
-      });
-      await get().refreshBootstrap();
-      notifyActionSuccess(res.message, res.delivered ? 'success' : 'info');
-    } catch (err) {
-      notifyActionError(err);
-    }
-  },
+        fallback: undefined, map: () => undefined,
+        toast: (r) => ({ text: r.message, tone: r.delivered ? 'success' : 'info' }),
+      }),
 
-  updateConnectorConfig: async (sourceId, patch) => {
-    try {
-      await apiRequest(`/connectors/${sourceId}`, { method: 'PATCH', body: patch });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`连接器配置已落库保存`, 'success');
-    } catch (err) {
-      notifyActionError(err);
-    }
-  },
+    createConnector: (payload) =>
+      runMut<Source, Source | null>({ key: 'connector:create', path: '/connectors', body: payload, fallback: null, toast: (c) => `已新增自定义连接器「${c.name}」并持久化至 SQLite` }),
 
-  testConnectorMapping: async (sourceId, payload, rules) => {
-    try {
-      return await apiRequest(`/connectors/${sourceId}/test-mapping`, {
-        method: 'POST',
-        body: { payload, rules },
-      });
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    }
-  },
+    updateConnectorConfig: (sourceId, patch) =>
+      runMut<unknown, void>({ path: `/connectors/${sourceId}`, method: 'PATCH', body: patch, fallback: undefined, toast: '连接器配置已落库保存' }),
 
-  ingestConnectorWebhook: async (connectorCode, payload) => {
-    try {
-      const res = await apiRequest<{ signal: Signal; deduplicated: boolean }>(`/webhooks/${connectorCode}`, {
-        method: 'POST',
-        body: payload,
-      });
-      await get().refreshBootstrap();
-      notifyActionSuccess(
-        res.deduplicated
-          ? `幂等命中：已复用既有信号 ${res.signal.id}`
-          : `Webhook 映射成功，已生成收件箱信号 ${res.signal.id}`,
-        'success'
-      );
-    } catch (err) {
-      notifyActionError(err);
-    }
-  },
+    deleteConnector: (sourceId) =>
+      runMut<unknown, boolean>({ key: `connector:delete:${sourceId}`, path: `/connectors/${sourceId}`, method: 'DELETE', fallback: false, map: () => true, toast: '自定义连接器已删除并写入审计日志', tone: 'info' }),
 
-  saveWorkflow: async (wf) => {
-    try {
-      const saved = await apiRequest<WorkflowDefinition>('/workflows', { method: 'POST', body: wf });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`低代码流程「${saved.name}」已保存 (v${saved.version})`, 'success');
-      return saved;
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    }
-  },
+    testConnectorMapping: (sourceId, payload, rules) =>
+      runMut({ path: `/connectors/${sourceId}/test-mapping`, body: { payload, rules }, refresh: false, fallback: null }),
 
-  publishWorkflow: async (workflowId) => {
-    try {
-      await apiRequest(`/workflows/${workflowId}/publish`, { method: 'POST' });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`流程 ${workflowId} 已发布上线`, 'success');
-    } catch (err) {
-      notifyActionError(err);
-    }
-  },
+    ingestConnectorWebhook: (connectorCode, payload) =>
+      runMut<{ signal: Signal; deduplicated: boolean }, void>({
+        path: `/webhooks/${connectorCode}`, body: payload, fallback: undefined, map: () => undefined,
+        toast: (r) => (r.deduplicated ? `幂等命中：已复用既有信号 ${r.signal.id}` : `Webhook 映射成功，已生成收件箱信号 ${r.signal.id}`),
+      }),
 
-  pauseWorkflow: async (workflowId) => {
-    try {
-      await apiRequest(`/workflows/${workflowId}/pause`, { method: 'POST' });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`流程 ${workflowId} 已暂停运行`, 'info');
-    } catch (err) {
-      notifyActionError(err);
-    }
-  },
+    saveWorkflow: (wf) =>
+      runMut<WorkflowDefinition, WorkflowDefinition | null>({ path: '/workflows', body: wf, fallback: null, toast: (s) => `低代码流程「${s.name}」已保存 (v${s.version})` }),
 
-  resumeWorkflow: async (workflowId) => {
-    try {
-      await apiRequest(`/workflows/${workflowId}/resume`, { method: 'POST' });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`流程 ${workflowId} 已恢复发布`, 'success');
-    } catch (err) {
-      notifyActionError(err);
-    }
-  },
+    publishWorkflow: (workflowId) =>
+      runMut<unknown, void>({ path: `/workflows/${workflowId}/publish`, fallback: undefined, toast: `流程 ${workflowId} 已发布上线` }),
 
-  runWorkflow: async (workflowId, inputPayload, simulateTargetFailure = false) => {
-    try {
-      const run = await apiRequest<WorkflowRun>(`/workflows/${workflowId}/run`, {
-        method: 'POST',
-        body: { inputPayload, simulateTargetFailure },
-      });
-      await get().refreshBootstrap();
-      const tone = run.status === '成功' ? 'success' : run.status === '等待审批' ? 'info' : 'warning';
-      notifyActionSuccess(`流程运行记录 (${run.id})：状态 ${run.status}`, tone);
-      return run;
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    }
-  },
+    pauseWorkflow: (workflowId) =>
+      runMut<unknown, void>({ path: `/workflows/${workflowId}/pause`, fallback: undefined, toast: `流程 ${workflowId} 已暂停运行`, tone: 'info' }),
 
-  decideWorkflowApproval: async (runId, approved, comment) => {
-    try {
-      const run = await apiRequest<WorkflowRun>(`/workflow-runs/${runId}/approve`, {
-        method: 'POST',
-        body: { approved, comment },
-      });
-      await get().refreshBootstrap();
-      notifyActionSuccess(
-        approved
-          ? `已批准工作流 ${runId}，后续执行结果：${run.status}`
-          : `已驳回工作流 ${runId}，流程状态：${run.status}`,
-        run.status === '成功' ? 'success' : 'info'
-      );
-      return run;
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    }
-  },
+    resumeWorkflow: (workflowId) =>
+      runMut<unknown, void>({ path: `/workflows/${workflowId}/resume`, fallback: undefined, toast: `流程 ${workflowId} 已恢复发布` }),
 
-  generatePersonalSummaryWithAI: async (userId, includeDemo = false) => {
-    const epoch = sessionEpoch;
-    const actionKey = 'personal-summary';
-    set({ busyAction: actionKey });
-    try {
+    runWorkflow: (workflowId, inputPayload, simulateTargetFailure = false) =>
+      runMut<WorkflowRun, WorkflowRun | null>({
+        path: `/workflows/${workflowId}/run`, body: { inputPayload, simulateTargetFailure }, fallback: null,
+        toast: (r) => ({ text: `流程运行记录 (${r.id})：状态 ${r.status}`, tone: r.status === '成功' ? 'success' : r.status === '等待审批' ? 'info' : 'warning' }),
+      }),
+
+    decideWorkflowApproval: (runId, approved, comment) =>
+      runMut<WorkflowRun, WorkflowRun | null>({
+        path: `/workflow-runs/${runId}/approve`, body: { approved, comment }, fallback: null,
+        toast: (r) => ({
+          text: approved ? `已批准工作流 ${runId}，后续执行结果：${r.status}` : `已驳回工作流 ${runId}，流程状态：${r.status}`,
+          tone: r.status === '成功' ? 'success' : 'info',
+        }),
+      }),
+
+    generatePersonalSummaryWithAI: (userId, includeDemo = false) => {
       const targetId = userId || get().currentUserId;
-      const report = await apiRequest<PersonalSummaryReport>('/analytics/personal-summary', {
-        method: 'POST',
-        body: { userId: targetId, includeDemo },
+      return runMut<PersonalSummaryReport, PersonalSummaryReport | null>({
+        key: 'personal-summary', path: '/analytics/personal-summary', body: { userId: targetId, includeDemo }, refresh: false, fallback: null,
+        after: (report) => set((s) => ({ personalSummaries: { ...s.personalSummaries, [targetId]: report } })),
+        toast: (r) => `已生成真实 AI 个人工作总结与价值台账 (${r.llmModel})`,
       });
-      if (epoch === sessionEpoch && get().isAuthenticated) {
-        set((s) => ({ personalSummaries: { ...s.personalSummaries, [targetId]: report } }));
-      }
-      notifyActionSuccess(`已生成真实 AI 个人工作总结与价值台账 (${report.llmModel})`, 'success');
-      return report;
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
+    },
 
-  updateStrategicGoals: async (strategicGoals) => {
-    const actionKey = 'org:strategic-goals';
-    set({ busyAction: actionKey });
-    try {
-      await apiRequest<{ organization: Organization }>('/organization/strategic-goals', {
-        method: 'PATCH',
-        body: { strategicGoals },
-      });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`企业战略目标已落库保存（共 ${strategicGoals.length} 项）`, 'success');
-      return true;
-    } catch (err) {
-      notifyActionError(err);
-      return false;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
+    deployDemoPack: (packId: DemoPackId = 'enterprise_general') =>
+      runMut<DemoPackDeployResult, DemoPackDeployResult | null>({
+        key: 'admin:deploy-demo-pack', path: '/admin/deploy-demo-pack', body: { packId }, fallback: null,
+        after: (res) => set({ dashboardIncludeDemo: false, dashboardDemoToggledByUser: true, lastDemoPackDeploy: res }),
+        toast: (r) =>
+          `已切换【${r.packName}】：写入 ${r.projectsCount} 个跨部门项目、${r.meetingTasksCount} 条合规任务、${r.strategicGoalsCount} 项战略目标、${r.memberProfilesCount} 名岗位技能画像${r.discoveriesCount ? `、${r.discoveriesCount} 条 AI 业务发现` : ''}`,
+      }),
 
-  updateUserProfile: async (userId, patch) => {
-    const actionKey = `user:profile:${userId}`;
-    set({ busyAction: actionKey });
-    try {
-      const res = await apiRequest<{ user: User }>(`/users/${userId}/profile`, {
-        method: 'PATCH',
-        body: patch,
-      });
-      await get().refreshBootstrap();
-      notifyActionSuccess(
-        `已更新 ${res.user.name} 的技能与周工时能力画像（将实时影响智能选人评分）`,
-        'success'
-      );
-      return true;
-    } catch (err) {
-      notifyActionError(err);
-      return false;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
-
-  updateProject: async (projectId, patch) => {
-    const actionKey = `project:update:${projectId}`;
-    set({ busyAction: actionKey });
-    try {
-      const updated = await apiRequest<Project>(`/projects/${projectId}`, {
-        method: 'PATCH',
-        body: patch,
-      });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`项目「${updated.name}」信息已保存并写入审计日志`, 'success');
-      return updated;
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
-
-  promoteCorrectionToRule: async (sampleId, rule) => {
-    if (get().promotedCorrectionIds.includes(sampleId)) return false;
-    const actionKey = `agent-rule:promote:${sampleId}`;
-    set({ busyAction: actionKey });
-    try {
-      const saved = await apiRequest<AgentDistilledRule>('/agent-rules', {
-        method: 'POST',
-        body: { ...rule, sourceSampleId: sampleId },
-      });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已将规则「${saved.title}」持久化保存至 SQLite 规则库`, 'success');
-      return true;
-    } catch (err) {
-      notifyActionError(err);
-      return false;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
-
-  toggleDistilledRuleStatus: async (ruleId, nextStatus) => {
-    const actionKey = `agent-rule:status:${ruleId}`;
-    set({ busyAction: actionKey });
-    try {
-      await apiRequest<AgentDistilledRule>(`/agent-rules/${ruleId}`, {
-        method: 'PATCH',
-        body: { status: nextStatus },
-      });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`规则 ${ruleId} 状态已持久化切换为「${nextStatus}」`, 'info');
-      return true;
-    } catch (err) {
-      notifyActionError(err);
-      return false;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
-
-  deleteDistilledRule: async (ruleId) => {
-    const actionKey = `agent-rule:delete:${ruleId}`;
-    set({ busyAction: actionKey });
-    try {
-      await apiRequest(`/agent-rules/${ruleId}`, { method: 'DELETE' });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已删除规则 ${ruleId}`, 'info');
-      return true;
-    } catch (err) {
-      notifyActionError(err);
-      return false;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
-
-  updateBridgePanelState: (patch) => {
-    set((s) => ({
-      bridgePanelState: { ...s.bridgePanelState, ...patch },
-    }));
-  },
-
-  saveBridgePanelConfig: async () => {
-    const actionKey = 'ext-config:bridge_storage';
-    set({ busyAction: actionKey });
-    try {
-      await apiRequest('/extension-configs/bridge_storage', {
-        method: 'PUT',
-        body: { config: get().bridgePanelState },
-      });
-      await get().refreshBootstrap();
-      notifyActionSuccess('桥接与存储架构非敏感配置已持久化至 SQLite 并记录审计日志', 'success');
-      return true;
-    } catch (err) {
-      notifyActionError(err);
-      return false;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
-
-  updateDirectorySsoPanelState: (patch) => {
-    set((s) => ({
-      directorySsoPanelState: { ...s.directorySsoPanelState, ...patch },
-    }));
-  },
-
-  saveDirectorySsoConfig: async () => {
-    const actionKey = 'ext-config:directory_sso';
-    set({ busyAction: actionKey });
-    try {
-      await apiRequest('/extension-configs/directory_sso', {
-        method: 'PUT',
-        body: { config: get().directorySsoPanelState },
-      });
-      await get().refreshBootstrap();
-      notifyActionSuccess('通讯录同步与 SSO 非敏感策略已持久化至 SQLite 并记录审计日志', 'success');
-      return true;
-    } catch (err) {
-      notifyActionError(err);
-      return false;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
-
-  applyDirectorySyncChanges: async (payload) => {
-    const actionKey = `directory-sync:apply:${payload.providerId}`;
-    set({ busyAction: actionKey });
-    try {
-      const res = await apiRequest<{
-        ok: boolean;
-        createdDepartments: string[];
-        createdUsers: string[];
-        movedUsers: string[];
-        deactivatedUsers: string[];
-        appliedIds: string[];
-      }>('/directory-sync/apply', {
-        method: 'POST',
-        body: payload,
-      });
-      await get().refreshBootstrap();
-      notifyActionSuccess(
-        `通讯录增量已真实落库组织架构：新增部门 ${res.createdDepartments.length} 个、新增成员 ${res.createdUsers.length} 人、调动 ${res.movedUsers.length} 人、停用 ${res.deactivatedUsers.length} 人`,
-        'success'
-      );
-      return res;
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
-
-  createConnector: async (payload) => {
-    const actionKey = 'connector:create';
-    set({ busyAction: actionKey });
-    try {
-      const created = await apiRequest<Source>('/connectors', {
-        method: 'POST',
-        body: payload,
-      });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已新增自定义连接器「${created.name}」并持久化至 SQLite`, 'success');
-      return created;
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
-
-  deleteConnector: async (sourceId) => {
-    const actionKey = `connector:delete:${sourceId}`;
-    set({ busyAction: actionKey });
-    try {
-      await apiRequest(`/connectors/${sourceId}`, { method: 'DELETE' });
-      await get().refreshBootstrap();
-      notifyActionSuccess('自定义连接器已删除并写入审计日志', 'info');
-      return true;
-    } catch (err) {
-      notifyActionError(err);
-      return false;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
-
-  createDepartment: async (payload) => {
-    const actionKey = 'dept:create';
-    set({ busyAction: actionKey });
-    try {
-      const res = await apiRequest<{ department: Department }>('/departments', {
-        method: 'POST',
-        body: payload,
-      });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已新增部门「${res.department.name}」(${res.department.code})`, 'success');
-      return res.department;
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
-
-  updateDepartment: async (deptId, patch) => {
-    const actionKey = `dept:update:${deptId}`;
-    set({ busyAction: actionKey });
-    try {
-      const res = await apiRequest<{ department: Department }>(`/departments/${deptId}`, {
-        method: 'PATCH',
-        body: patch,
-      });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已更新部门「${res.department.name}」配置`, 'success');
-      return res.department;
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
-
-  deleteDepartment: async (deptId) => {
-    const actionKey = `dept:delete:${deptId}`;
-    set({ busyAction: actionKey });
-    try {
-      await apiRequest(`/departments/${deptId}`, { method: 'DELETE' });
-      await get().refreshBootstrap();
-      notifyActionSuccess('已删除空部门并写入审计日志', 'info');
-      return true;
-    } catch (err) {
-      notifyActionError(err);
-      return false;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
-
-  createUser: async (payload) => {
-    const actionKey = 'user:create';
-    set({ busyAction: actionKey });
-    try {
-      const res = await apiRequest<{ user: User }>('/users', {
-        method: 'POST',
-        body: payload,
-      });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已新增成员「${res.user.name}」(${res.user.email})`, 'success');
-      return res.user;
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
-
-  updateUserOrg: async (userId, patch) => {
-    const actionKey = `user:org:${userId}`;
-    set({ busyAction: actionKey });
-    try {
-      const res = await apiRequest<{ user: User }>(`/users/${userId}`, {
-        method: 'PATCH',
-        body: patch,
-      });
-      await get().refreshBootstrap();
-      notifyActionSuccess(`已更新成员「${res.user.name}」组织与账号状态`, 'success');
-      return res.user;
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
-
-  deleteUser: async (userId) => {
-    const actionKey = `user:delete:${userId}`;
-    set({ busyAction: actionKey });
-    try {
-      await apiRequest(`/users/${userId}`, { method: 'DELETE' });
-      await get().refreshBootstrap();
-      notifyActionSuccess('已删除组织成员并写入审计日志', 'info');
-      return true;
-    } catch (err) {
-      notifyActionError(err);
-      return false;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
-
-  verifyAuditIntegrity: async () => {
-    const actionKey = 'audit:verify-integrity';
-    set({ busyAction: actionKey });
-    try {
-      const integrity = await apiRequest<AuditIntegrityStatus>('/audit-logs/integrity');
-      set({ auditIntegrity: integrity });
-      notifyActionSuccess(
-        integrity.chainValid
-          ? `审计哈希链实时校验通过（${integrity.chainedCount}/${integrity.totalCount} 条完整上链）`
-          : `警告：审计哈希链检测到 ${integrity.brokenIds.length} 条异常记录`,
-        integrity.chainValid ? 'success' : 'warning'
-      );
-      return integrity;
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
-
-  deployDemoPack: async (packId: DemoPackId = 'enterprise_general') => {
-    const actionKey = 'admin:deploy-demo-pack';
-    set({ busyAction: actionKey });
-    try {
-      const res = await apiRequest<DemoPackDeployResult>('/admin/deploy-demo-pack', {
-        method: 'POST',
-        body: { packId },
-      });
-      set({
-        dashboardIncludeDemo: false,
-        dashboardDemoToggledByUser: true,
-        lastDemoPackDeploy: res,
-      });
-      await get().refreshBootstrap();
-      const extraDiscoveryText =
-        res.discoveriesCount && res.discoveriesCount > 0 ? `、${res.discoveriesCount} 条 AI 业务发现` : '';
-      notifyActionSuccess(
-        `已切换【${res.packName}】：写入 ${res.projectsCount} 个跨部门项目、${res.meetingTasksCount} 条合规任务、${res.strategicGoalsCount} 项战略目标、${res.memberProfilesCount} 名岗位技能画像${extraDiscoveryText}`,
-        'success'
-      );
-      return res;
-    } catch (err) {
-      notifyActionError(err);
-      return null;
-    } finally {
-      clearBusyIfMatches(actionKey);
-    }
-  },
-
-  resetDemoData: async () => {
-    try {
-      const res = await apiRequest<{ ok: boolean; preservedAuditCount?: number }>('/admin/reset', {
-        method: 'POST',
-      });
-      set({ dashboardDemoToggledByUser: false, lastDemoPackDeploy: null });
-      await get().refreshBootstrap();
-      notifyActionSuccess(
-        `演示业务数据已重置（${res.preservedAuditCount ?? 0} 条历史审计日志受只追加保护已完整保留）`,
-        'info'
-      );
-    } catch (err) {
-      notifyActionError(err);
-    }
-  },
+    resetDemoData: () =>
+      runMut<{ ok: boolean; preservedAuditCount?: number }, void>({
+        path: '/admin/reset', fallback: undefined, map: () => undefined,
+        after: () => set({ dashboardDemoToggledByUser: false, lastDemoPackDeploy: null }),
+        toast: (r) => ({ text: `演示业务数据已重置（${r.preservedAuditCount ?? 0} 条历史审计日志受只追加保护已完整保留）`, tone: 'info' }),
+      }),
   };
 });
 

@@ -33,6 +33,19 @@
   --color-accent: #21569E;
   --color-accent-hover: #174A8D;
   --color-border-hairline: #DCE5F2;
+
+  /* Harmonize neutral slate ramp to Kármán Line blue-tinted atmospheric spectrum */
+  --color-slate-50: #F4F7FB;
+  --color-slate-100: #E8EFF8;
+  --color-slate-200: #DCE5F2;
+  --color-slate-300: #C5D5EA;
+  --color-slate-400: #8EA3C0;
+  --color-slate-500: #697D9B;
+  --color-slate-600: #465B78;
+  --color-slate-700: #294162;
+  --color-slate-800: #173054;
+  --color-slate-900: #0F2544;
+  --color-slate-950: #081A36;
 }
 
 @layer base {

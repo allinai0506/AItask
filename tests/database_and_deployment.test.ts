@@ -123,7 +123,7 @@ describe('Database Persistence, Migrations, Backup/Restore, Secrets & Production
       const diag2 = db2.getPersistenceDiagnostics({ runIntegrityCheck: true });
       assert.equal(diag2.appliedMigrationsCount, migrationFiles.length);
       assert.equal(diag2.integrityOk, true);
-      assert.equal(db2.getUsers().length, 12);
+      assert.equal(db2.getUsers().length, 13);
       db2.close();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });

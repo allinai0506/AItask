@@ -1,451 +1,136 @@
-import { AlertCircle, CheckCircle2, Sparkles, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { AlertCircle, Sparkles } from 'lucide-react';
+import { FormEvent, useEffect, useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import { AssigneeRecommendationResult, Priority, WorkItem } from '../../types/domain';
 import { NativeDialog } from './NativeDialog';
+import { btnPrimary, btnSecondary, Field, inputCls, selectCls } from './ui';
 
 export function CreateWorkItemModal({
-  open,
-  defaultProjectId,
-  onClose,
-}: {
-  open: boolean;
-  defaultProjectId?: string | null;
-  onClose: () => void;
-}) {
+  open, defaultProjectId, onClose,
+}: { open: boolean; defaultProjectId?: string | null; onClose: () => void }) {
   const { users, agents, projects, createWorkItem, recommendAssigneesByDraft, navigate } = useAppStore();
-  const [title, setTitle] = useState('');
-  const [objective, setObjective] = useState('');
-  const [ownerId, setOwnerId] = useState('');
-  const [assigneeType, setAssigneeType] = useState<'human' | 'agent'>('human');
-  const [assigneeId, setAssigneeId] = useState('');
-  const [startDate, setStartDate] = useState('');
-  const [dueDate, setDueDate] = useState('');
-  const [priority, setPriority] = useState<string>('');
-  const [acceptanceCriteria, setAcceptanceCriteria] = useState('');
-  const [projectId, setProjectId] = useState<string>(defaultProjectId || '');
-  const [complexity, setComplexity] = useState<WorkItem['complexity']>('中');
-  const [requiredSkillsText, setRequiredSkillsText] = useState('');
-  const [recommendation, setRecommendation] = useState<AssigneeRecommendationResult | null>(null);
-  const [matchingBusy, setMatchingBusy] = useState(false);
+  const [f, setF] = useState({
+    title: '', objective: '', ownerId: '', assigneeType: 'human' as 'human' | 'agent', assigneeId: '',
+    startDate: '', dueDate: '', priority: '', acceptanceCriteria: '', projectId: defaultProjectId || '',
+    complexity: '中' as WorkItem['complexity'], requiredSkills: '',
+  });
+  const [rec, setRec] = useState<AssigneeRecommendationResult | null>(null);
+  const [matching, setMatching] = useState(false);
 
   useEffect(() => {
-    if (open) {
-      setProjectId(defaultProjectId || '');
-    }
+    if (open) setF((prev) => ({ ...prev, projectId: defaultProjectId || '' }));
   }, [open, defaultProjectId]);
 
   if (!open) return null;
 
-  const missingElements: string[] = [];
-  if (!objective.trim()) missingElements.push('1.目标');
-  if (!ownerId) missingElements.push('2.责任人');
-  if (!startDate) missingElements.push('3.开始时间');
-  if (!dueDate) missingElements.push('4.截止时间');
-  if (!priority) missingElements.push('5.优先级');
-  if (!acceptanceCriteria.trim()) missingElements.push('6.交付标准');
-  if (!projectId) missingElements.push('7.关联项目');
+  const missing: string[] = [];
+  if (!f.objective.trim()) missing.push('1.目标');
+  if (!f.ownerId) missing.push('2.责任人');
+  if (!f.startDate) missing.push('3.开始时间');
+  if (!f.dueDate) missing.push('4.截止时间');
+  if (!f.priority) missing.push('5.优先级');
+  if (!f.acceptanceCriteria.trim()) missing.push('6.交付标准');
+  if (!f.projectId) missing.push('7.关联项目');
+  const dateInvalid = Boolean(f.startDate && f.dueDate && f.startDate > f.dueDate);
+  const canFormal = Boolean(f.title.trim()) && missing.length === 0 && !dateInvalid;
 
-  const dateInvalid = Boolean(startDate && dueDate && startDate > dueDate);
-  const canCreateFormal = Boolean(title.trim()) && missingElements.length === 0 && !dateInvalid;
-
-  const resetForm = () => {
-    setTitle('');
-    setObjective('');
-    setOwnerId('');
-    setAssigneeType('human');
-    setAssigneeId('');
-    setStartDate('');
-    setDueDate('');
-    setPriority('');
-    setAcceptanceCriteria('');
-    setProjectId(defaultProjectId || '');
-    setRequiredSkillsText('');
-    setRecommendation(null);
-  };
-
-  const handleSmartRecommend = async () => {
-    setMatchingBusy(true);
-    try {
-      const skills = requiredSkillsText
-        .split(/[,，、\s]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const res = await recommendAssigneesByDraft({
-        title,
-        objective,
-        requiredSkills: skills.length ? skills : undefined,
-        projectId: projectId || null,
-        estimatedEffortPoints: complexity === '高' ? 8 : complexity === '中' ? 5 : 3,
-      });
-      if (res) {
-        setRecommendation(res);
-      }
-    } finally {
-      setMatchingBusy(false);
-    }
-  };
-
-  const submitWorkItem = async (allowPendingConfirmation: boolean) => {
-    if (!title.trim() || dateInvalid) return;
-    if (!allowPendingConfirmation && !canCreateFormal) return;
-    const skills = requiredSkillsText
-      .split(/[,，、\s]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+  const submit = async (allowPendingConfirmation: boolean) => {
+    if (!f.title.trim() || dateInvalid) return;
+    if (!allowPendingConfirmation && !canFormal) return;
+    const skills = f.requiredSkills.split(/[,，、\s]+/).map((s) => s.trim()).filter(Boolean);
     const created = await createWorkItem({
-      title: title.trim(),
-      objective: objective.trim(),
-      ownerId: ownerId || undefined,
-      assigneeType,
-      assigneeId: assigneeType === 'agent' ? assigneeId || 'agt-exec' : assigneeId || ownerId || undefined,
-      startDate: startDate || undefined,
-      dueDate: dueDate || undefined,
-      priority: (priority || undefined) as Priority | undefined,
-      acceptanceCriteria: acceptanceCriteria.trim(),
-      projectId: projectId || null,
-      complexity,
-      requiredSkills: skills,
-      effortPoints: complexity === '高' ? 8 : complexity === '中' ? 5 : 3,
+      title: f.title.trim(), objective: f.objective.trim(), ownerId: f.ownerId || undefined,
+      assigneeType: f.assigneeType,
+      assigneeId: f.assigneeType === 'agent' ? f.assigneeId || 'agt-exec' : f.assigneeId || f.ownerId || undefined,
+      startDate: f.startDate || undefined, dueDate: f.dueDate || undefined,
+      priority: (f.priority || undefined) as Priority | undefined,
+      acceptanceCriteria: f.acceptanceCriteria.trim(), projectId: f.projectId || null,
+      complexity: f.complexity, requiredSkills: skills,
+      effortPoints: f.complexity === '高' ? 8 : f.complexity === '中' ? 5 : 3,
       allowPendingConfirmation,
     });
     if (!created) return;
-    resetForm();
+    setF({ title: '', objective: '', ownerId: '', assigneeType: 'human', assigneeId: '', startDate: '', dueDate: '', priority: '', acceptanceCriteria: '', projectId: defaultProjectId || '', complexity: '中', requiredSkills: '' });
+    setRec(null);
     onClose();
     navigate('workitems', { workItemId: created.id });
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await submitWorkItem(false);
+  const handleRecommend = async () => {
+    setMatching(true);
+    try {
+      const skills = f.requiredSkills.split(/[,，、\s]+/).map((s) => s.trim()).filter(Boolean);
+      const r = await recommendAssigneesByDraft({ title: f.title, objective: f.objective, requiredSkills: skills.length ? skills : undefined, projectId: f.projectId || null });
+      if (r) setRec(r);
+    } finally { setMatching(false); }
   };
 
   return (
-    <NativeDialog
-      open={open}
-      onClose={onClose}
-      variant="center"
-      closedBy="closerequest"
-      ariaLabel="新建待办任务"
-      className="max-w-2xl"
-    >
-      <div className="bg-white border border-slate-200 rounded-lg w-full shadow-xl overflow-hidden">
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900">新建待办任务</h2>
-            <p className="text-[13px] text-slate-500 mt-0.5">
-              七要素齐全后可直接下发执行；信息暂缺时可先暂存为「待确认」
-            </p>
+    <NativeDialog open={open} onClose={onClose} title="新建待办任务（七要素校验）" maxWidthClass="max-w-2xl" closedBy="closerequest">
+      <form onSubmit={(e: FormEvent) => { e.preventDefault(); void submit(false); }} className="space-y-3">
+        {(missing.length > 0 || dateInvalid) && (
+          <div className="flex items-start gap-2 bg-amber-50 border border-amber-200 rounded-md p-3 text-xs text-amber-900">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{dateInvalid ? '开始日期不得晚于截止日期' : `尚缺要素：${missing.join('、')}（可先暂存为「待确认」）`}</span>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 text-slate-500 hover:text-slate-900 rounded hover:bg-slate-100"
-            aria-label="关闭"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <form onSubmit={handleSubmit} className="p-5 space-y-4 max-h-[82dvh] overflow-y-auto">
-          {missingElements.length > 0 || dateInvalid ? (
-            <div
-              role="status"
-              aria-live="polite"
-              className="flex items-start gap-2 bg-amber-50 rounded-md p-3 text-[13px] text-amber-900"
-            >
-              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <div>
-                <div className="font-semibold">
-                  当前缺失要素：{missingElements.length > 0 ? missingElements.join('、') : '无'}
-                </div>
-                <div className="mt-0.5">
-                  未补齐全部七要素前禁止创建正式可执行任务，您可先点左下角「暂存为待确认」留痕待补齐。
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div
-              role="status"
-              aria-live="polite"
-              className="flex items-center gap-2 bg-emerald-50 rounded-md px-3 py-2 text-[13px] text-emerald-800"
-            >
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>严格七要素已全部齐全，可通过校验并创建正式任务。</span>
-            </div>
-          )}
-
-          <div>
-            <label className="block text-[13px] font-medium text-slate-700 mb-1">任务标题 *</label>
-            <input
-              required
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="例如：完成华东大客户用友 ERP 对账冲红接口映射与回归"
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-            />
-          </div>
-
-          <div>
-            <label className="block text-[13px] font-medium text-slate-700 mb-1">1. 目标 *</label>
-            <textarea
-              rows={2}
-              value={objective}
-              onChange={(e) => setObjective(e.target.value)}
-              placeholder="明确可衡量的业务结果，禁止留空或填写“待定”"
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-            />
-          </div>
-
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <label className="text-[13px] font-medium text-slate-700">所需能力标签（用于智能匹配责任人）</label>
-              <button
-                type="button"
-                disabled={matchingBusy}
-                onClick={() => void handleSmartRecommend()}
-                className="inline-flex items-center gap-1 text-[13px] font-medium text-blue-700 hover:text-blue-800"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>{matchingBusy ? '计算评分中...' : '算法智能匹配责任人'}</span>
-              </button>
-            </div>
-            <input
-              value={requiredSkillsText}
-              onChange={(e) => setRequiredSkillsText(e.target.value)}
-              placeholder="如：财务对账、用友ERP、API网关（留空则按标题目标自动识别）"
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-            />
-          </div>
-
-          {recommendation && (
-            <div
-              className={`p-3.5 rounded-md text-[13px] space-y-2 ${
-                recommendation.suitable ? 'bg-blue-50/60 text-slate-800' : 'bg-red-50 text-red-800'
-              }`}
-            >
-              {recommendation.suitable ? (
-                <>
-                  <div className="font-semibold text-blue-900">
-                    算法推荐候选排序（综合技能、职责、历史按期率、负载、部门与项目归属）：
-                  </div>
-                  <div className="bg-white rounded-md divide-y divide-slate-200/80 overflow-hidden">
-                    {recommendation.candidates.slice(0, 3).map((c) => (
-                      <div key={c.userId} className="flex items-center justify-between px-3 py-2">
-                        <div>
-                          <span className="font-semibold text-slate-900">{c.userName}</span>
-                          <span className="text-slate-500 ml-1.5">
-                            {c.title} · {c.departmentName} · 负载 {c.currentLoadPercent}%
-                          </span>
-                          <div className="text-[13px] text-slate-600 mt-0.5">{c.reasons.join(' ｜ ')}</div>
-                        </div>
-                        <div className="flex items-center gap-2.5 shrink-0">
-                          <span className="font-semibold text-blue-700 tabular-nums">{c.totalScore} 分</span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setOwnerId(c.userId);
-                              if (assigneeType === 'human') setAssigneeId(c.userId);
-                            }}
-                            className="px-2.5 py-1 text-[13px] font-medium bg-blue-700 hover:bg-blue-800 text-white rounded transition-colors"
-                          >
-                            {ownerId === c.userId ? '已选用' : '选用'}
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </>
-              ) : (
-                <div className="font-medium">{recommendation.noSuitableReason}</div>
-              )}
-            </div>
-          )}
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[13px] font-medium text-slate-700 mb-1">2. 责任人 *</label>
-              <select
-                value={ownerId}
-                onChange={(e) => {
-                  setOwnerId(e.target.value);
-                  if (assigneeType === 'human') setAssigneeId(e.target.value);
-                }}
-                className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-md bg-white"
-              >
-                <option value="">-- 请人工选择责任人 --</option>
-                {users.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.name} · {u.title}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-[13px] font-medium text-slate-700 mb-1">7. 关联项目 *</label>
-              <select
-                value={projectId}
-                onChange={(e) => setProjectId(e.target.value)}
-                className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-md bg-white"
-              >
-                <option value="">-- 请选择关联项目（正式任务必填）--</option>
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[13px] font-medium text-slate-700 mb-1">3. 开始时间 *</label>
-              <input
-                type="date"
-                value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
-                className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="block text-[13px] font-medium text-slate-700 mb-1">4. 截止时间 *</label>
-              <input
-                type="date"
-                value={dueDate}
-                onChange={(e) => setDueDate(e.target.value)}
-                className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
-              />
-            </div>
-          </div>
-          {dateInvalid && (
-            <div className="text-[13px] text-red-600 font-medium">逻辑校验失败：开始时间不能晚于截止时间。</div>
-          )}
-
-          <div className="grid grid-cols-3 gap-3">
-            <div>
-              <label className="block text-[13px] font-medium text-slate-700 mb-1">5. 优先级 *</label>
-              <select
-                value={priority}
-                onChange={(e) => setPriority(e.target.value)}
-                className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-md bg-white"
-              >
-                <option value="">-- 请选择优先级 --</option>
-                <option value="P0">P0 紧急</option>
-                <option value="P1">P1 高优</option>
-                <option value="P2">P2 常规</option>
-                <option value="P3">P3 低优</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-[13px] font-medium text-slate-700 mb-1">执行者类型</label>
-              <div className="flex border border-slate-300 rounded-md overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAssigneeType('human');
-                    setAssigneeId(ownerId);
-                  }}
-                  className={`flex-1 py-2 text-[13px] font-medium transition-colors ${assigneeType === 'human' ? 'bg-blue-700 text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}
-                >
-                  成员
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAssigneeType('agent');
-                    setAssigneeId('agt-exec');
-                  }}
-                  className={`flex-1 py-2 text-[13px] font-medium transition-colors ${assigneeType === 'agent' ? 'bg-blue-700 text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}
-                >
-                  智能助手
-                </button>
-              </div>
-            </div>
-            <div>
-              <label className="block text-[13px] font-medium text-slate-700 mb-1">复杂度</label>
-              <select
-                value={complexity}
-                onChange={(e) => setComplexity(e.target.value as WorkItem['complexity'])}
-                className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-md bg-white"
-              >
-                <option value="低">低 (3pt)</option>
-                <option value="中">中 (5pt)</option>
-                <option value="高">高 (8pt)</option>
-              </select>
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-[13px] font-medium text-slate-700 mb-1">执行主体选择</label>
-            <select
-              value={assigneeId}
-              onChange={(e) => setAssigneeId(e.target.value)}
-              className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-md bg-white"
-            >
-              {assigneeType === 'human' ? (
-                <>
-                  <option value="">-- 默认跟随责任人 --</option>
-                  {users.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.name} ({u.title})
-                    </option>
-                  ))}
-                </>
-              ) : (
-                agents.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name}
-                  </option>
-                ))
-              )}
+        )}
+        <Field label="任务标题 *"><input value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} className={inputCls} required /></Field>
+        <Field label="1. 明确目标"><textarea rows={2} value={f.objective} onChange={(e) => setF({ ...f, objective: e.target.value })} className={inputCls} /></Field>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Field label="2. 责任人">
+            <select value={f.ownerId} onChange={(e) => setF({ ...f, ownerId: e.target.value })} className={selectCls + ' w-full'}>
+              <option value="">请选择责任人</option>
+              {users.map((u) => <option key={u.id} value={u.id}>{u.name} · {u.title}</option>)}
             </select>
-          </div>
-
-          <div>
-            <label className="block text-[13px] font-medium text-slate-700 mb-1">6. 交付标准 *</label>
-            <textarea
-              rows={2}
-              value={acceptanceCriteria}
-              onChange={(e) => setAcceptanceCriteria(e.target.value)}
-              placeholder="明确可核验的验收条件（例如：回归测试通过率 100%，12 家客户核对零差异）"
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-            />
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
-            <div>
-              {!canCreateFormal && (
-                <button
-                  type="button"
-                  disabled={!title.trim() || dateInvalid}
-                  onClick={() => void submitWorkItem(true)}
-                  className="px-3.5 py-2 text-[13px] font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-300 disabled:opacity-50 rounded-md transition-colors"
-                >
-                  暂存为「待确认」任务
-                </button>
+          </Field>
+          <Field label="执行方式">
+            <div className="flex gap-2">
+              <select value={f.assigneeType} onChange={(e) => setF({ ...f, assigneeType: e.target.value as 'human' | 'agent' })} className={selectCls}>
+                <option value="human">人工执行</option>
+                <option value="agent">智能体协同</option>
+              </select>
+              {f.assigneeType === 'agent' && (
+                <select value={f.assigneeId} onChange={(e) => setF({ ...f, assigneeId: e.target.value })} className={selectCls + ' flex-1'}>
+                  {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                </select>
               )}
             </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-4 py-2 text-[13px] font-medium text-slate-600 hover:text-slate-900 rounded-md border border-slate-200 hover:bg-slate-50 transition-colors"
-              >
-                取消
+          </Field>
+          <Field label="3. 开始日期"><input type="date" value={f.startDate} onChange={(e) => setF({ ...f, startDate: e.target.value })} className={inputCls} /></Field>
+          <Field label="4. 截止日期"><input type="date" value={f.dueDate} onChange={(e) => setF({ ...f, dueDate: e.target.value })} className={inputCls} /></Field>
+          <Field label="5. 优先级">
+            <select value={f.priority} onChange={(e) => setF({ ...f, priority: e.target.value })} className={selectCls + ' w-full'}>
+              <option value="">请选择优先级</option>
+              {(['P0', 'P1', 'P2', 'P3'] as Priority[]).map((p) => <option key={p} value={p}>{p}</option>)}
+            </select>
+          </Field>
+          <Field label="7. 关联项目">
+            <select value={f.projectId} onChange={(e) => setF({ ...f, projectId: e.target.value })} className={selectCls + ' w-full'}>
+              <option value="">请选择归属项目</option>
+              {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          </Field>
+        </div>
+        <Field label="6. 交付与验收标准"><input value={f.acceptanceCriteria} onChange={(e) => setF({ ...f, acceptanceCriteria: e.target.value })} className={inputCls} /></Field>
+        <div className="flex items-center justify-between gap-2">
+          <input value={f.requiredSkills} onChange={(e) => setF({ ...f, requiredSkills: e.target.value })} placeholder="所需技能标签（可选，逗号分隔）" className={inputCls + ' max-w-sm'} />
+          <button type="button" disabled={matching} onClick={() => void handleRecommend()} className={btnSecondary}><Sparkles className="w-3.5 h-3.5" /> 智能选人</button>
+        </div>
+        {rec && (
+          <div className="flex flex-wrap gap-1.5 bg-slate-50 border border-slate-200 rounded p-2">
+            {rec.candidates.map((r) => (
+              <button key={r.userId} type="button" onClick={() => setF({ ...f, ownerId: r.userId, assigneeId: r.userId })} className="px-2 py-1 text-xs bg-white border border-slate-200 rounded hover:border-blue-400 cursor-pointer">
+                {r.userName} ({r.totalScore}分)
               </button>
-              <button
-                type="submit"
-                disabled={!canCreateFormal}
-                className="px-4 py-2 text-[13px] font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 rounded-md transition-colors"
-              >
-                通过七要素校验并创建
-              </button>
-            </div>
+            ))}
           </div>
-        </form>
-      </div>
+        )}
+        <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+          <button type="button" onClick={onClose} className={btnSecondary}>取消</button>
+          <button type="button" disabled={!f.title.trim() || dateInvalid} onClick={() => void submit(true)} className={btnSecondary}>缺项暂存待确认</button>
+          <button type="submit" disabled={!canFormal} className={btnPrimary}>校验七要素并创建</button>
+        </div>
+      </form>
     </NativeDialog>
   );
 }
-

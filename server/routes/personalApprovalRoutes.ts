@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import express, { Router } from 'express';
 import {
   PersonalApprovalBatchDecideItemInput,
   PersonalApprovalDecision,
@@ -15,156 +15,103 @@ export function createPersonalApprovalRouter(deps: {
   const router = Router();
   const { security, approvalAgent } = deps;
 
-  // 1. Get current user's personal approval profile + rules
-  router.get('/approval-agent/profile', security.requireAuth, (req, res) => {
-    try {
-      const data = approvalAgent.getOrInitProfileAndRules(req.auth!);
-      res.json(data);
-    } catch (err) {
-      handleRouteError(err, res);
+  const handleRuleOwnershipError = (err: unknown, req: express.Request, res: express.Response, verb: string) => {
+    if (err instanceof Error && /权限不足/.test(err.message)) {
+      security.denyWithAudit(res, req.auth!, {
+        entityType: 'System', entityId: req.params.id,
+        action: `越权${verb}他人个人审批规则被拦截`,
+        detail: `${req.auth!.user.name} 尝试${verb}他人个人审批规则 ${req.params.id}，服务端返回 403。`,
+        message: err.message,
+      });
+      return;
     }
+    handleRouteError(err, res);
+  };
+
+  const buildRulePayload = (body: Record<string, unknown>, defaults: { priority: number; enabled: boolean; sourceOrigin?: unknown }) => ({
+    name: String(body?.name || ''),
+    description: typeof body?.description === 'string' ? body.description : '',
+    enabled: defaults.enabled,
+    priority: body?.priority !== undefined ? Number(body.priority) : defaults.priority,
+    decision: String(body?.decision || 'must_review') as PersonalApprovalDecision,
+    conditions: (body?.conditions || {}) as PersonalApprovalRuleConditions,
+    suggestedNote: typeof body?.suggestedNote === 'string' ? body.suggestedNote : '',
+    sourceOrigin: defaults.sourceOrigin as 'manual' | 'ai_compiled' | 'distilled' | undefined,
   });
 
-  // 2. Update current user's personal approval preferences & plain-language habits
+  router.get('/approval-agent/profile', security.requireAuth, (req, res) => {
+    try { res.json(approvalAgent.getOrInitProfileAndRules(req.auth!)); }
+    catch (err) { handleRouteError(err, res); }
+  });
+
   router.put('/approval-agent/profile', security.requireAuth, (req, res) => {
     try {
+      const b = req.body || {};
       const profile = approvalAgent.updateProfile(req.auth!, {
-        enabled: req.body?.enabled,
-        agentName: req.body?.agentName,
-        autonomyMode: req.body?.autonomyMode,
-        plainLanguagePreferences: req.body?.plainLanguagePreferences,
-        fallbackDecision: req.body?.fallbackDecision,
-        autoApproveMaxAmountWan: req.body?.autoApproveMaxAmountWan,
-        requireEvidenceForAcceptance: req.body?.requireEvidenceForAcceptance,
-        defaultApproveNote: req.body?.defaultApproveNote,
-        defaultRejectNote: req.body?.defaultRejectNote,
+        enabled: b.enabled, agentName: b.agentName, autonomyMode: b.autonomyMode,
+        plainLanguagePreferences: b.plainLanguagePreferences, fallbackDecision: b.fallbackDecision,
+        autoApproveMaxAmountWan: b.autoApproveMaxAmountWan, requireEvidenceForAcceptance: b.requireEvidenceForAcceptance,
+        defaultApproveNote: b.defaultApproveNote, defaultRejectNote: b.defaultRejectNote,
       });
       res.json({ profile });
-    } catch (err) {
-      handleRouteError(err, res);
-    }
+    } catch (err) { handleRouteError(err, res); }
   });
 
-  // 3. Create a personal approval rule (manual / ai_compiled / distilled)
   router.post('/approval-agent/rules', security.requireAuth, (req, res) => {
     try {
-      const rule = approvalAgent.createRule(req.auth!, {
-        name: String(req.body?.name || ''),
-        description: typeof req.body?.description === 'string' ? req.body.description : '',
-        enabled: req.body?.enabled !== false,
-        priority: req.body?.priority !== undefined ? Number(req.body.priority) : 50,
-        decision: String(req.body?.decision || 'must_review') as PersonalApprovalDecision,
-        conditions: (req.body?.conditions || {}) as PersonalApprovalRuleConditions,
-        suggestedNote: typeof req.body?.suggestedNote === 'string' ? req.body.suggestedNote : '',
-        sourceOrigin: req.body?.sourceOrigin,
-      });
+      const rule = approvalAgent.createRule(req.auth!, buildRulePayload(req.body || {}, {
+        priority: 50, enabled: req.body?.enabled !== false, sourceOrigin: req.body?.sourceOrigin,
+      }));
       res.status(201).json({ rule });
-    } catch (err) {
-      handleRouteError(err, res);
-    }
+    } catch (err) { handleRouteError(err, res); }
   });
 
-  // 4. Update a personal approval rule (strictly owner-scoped)
   router.put('/approval-agent/rules/:id', security.requireAuth, (req, res) => {
     try {
+      const b = req.body || {};
       const rule = approvalAgent.updateRule(req.auth!, req.params.id, {
-        name: req.body?.name,
-        description: req.body?.description,
-        enabled: req.body?.enabled,
-        priority: req.body?.priority,
-        decision: req.body?.decision,
-        conditions: req.body?.conditions,
-        suggestedNote: req.body?.suggestedNote,
+        name: b.name, description: b.description, enabled: b.enabled, priority: b.priority,
+        decision: b.decision, conditions: b.conditions, suggestedNote: b.suggestedNote,
       });
       res.json({ rule });
-    } catch (err) {
-      if (err instanceof Error && /权限不足/.test(err.message)) {
-        security.denyWithAudit(res, req.auth!, {
-          entityType: 'System',
-          entityId: req.params.id,
-          action: '越权修改他人个人审批规则被拦截',
-          detail: `${req.auth!.user.name} 尝试修改他人个人审批规则 ${req.params.id}，服务端返回 403。`,
-          message: err.message,
-        });
-        return;
-      }
-      handleRouteError(err, res);
-    }
+    } catch (err) { handleRuleOwnershipError(err, req, res, '修改'); }
   });
 
-  // 5. Delete a personal approval rule (strictly owner-scoped)
   router.delete('/approval-agent/rules/:id', security.requireAuth, (req, res) => {
     try {
       approvalAgent.deleteRule(req.auth!, req.params.id);
       res.json({ ok: true, id: req.params.id });
-    } catch (err) {
-      if (err instanceof Error && /权限不足/.test(err.message)) {
-        security.denyWithAudit(res, req.auth!, {
-          entityType: 'System',
-          entityId: req.params.id,
-          action: '越权删除他人个人审批规则被拦截',
-          detail: `${req.auth!.user.name} 尝试删除他人个人审批规则 ${req.params.id}，服务端返回 403。`,
-          message: err.message,
-        });
-        return;
-      }
-      handleRouteError(err, res);
-    }
+    } catch (err) { handleRuleOwnershipError(err, req, res, '删除'); }
   });
 
-  // 6. Compile plain-language preferences into structured rule drafts via real LLM (Fail-Closed 503 if unset)
   router.post('/approval-agent/compile-preference', security.requireAuth, async (req, res) => {
-    try {
-      const text = String(req.body?.plainLanguagePreferences || '');
-      const compiled = await approvalAgent.compilePreferencesToRules(req.auth!, text);
-      res.json(compiled);
-    } catch (err) {
-      handleRouteError(err, res);
-    }
+    try { res.json(await approvalAgent.compilePreferencesToRules(req.auth!, String(req.body?.plainLanguagePreferences || ''))); }
+    catch (err) { handleRouteError(err, res); }
   });
 
-  // 7. Run rule + optional AI pre-review across all authorized pending approvals
   router.post('/approval-agent/pre-review', security.requireAuth, async (req, res) => {
-    try {
-      const useAi = Boolean(req.body?.useAi);
-      const persistHits = req.body?.persistHits !== false;
-      const result = await approvalAgent.runPreReview(req.auth!, { useAi, persistHits });
-      res.json(result);
-    } catch (err) {
-      handleRouteError(err, res);
-    }
+    try { res.json(await approvalAgent.runPreReview(req.auth!, { useAi: Boolean(req.body?.useAi), persistHits: req.body?.persistHits !== false })); }
+    catch (err) { handleRouteError(err, res); }
   });
 
-  // 8. One-click batch approve / reject selected pending approvals (strict RBAC + audit per item)
   router.post('/approval-agent/batch-decide', security.requireAuth, async (req, res) => {
     try {
-      const action = String(req.body?.action || '') as 'approve' | 'reject';
-      const items = (Array.isArray(req.body?.items) ? req.body.items : []) as PersonalApprovalBatchDecideItemInput[];
-      const noteOverride = typeof req.body?.noteOverride === 'string' ? req.body.noteOverride : undefined;
-      const result = await approvalAgent.batchDecide(req.auth!, { action, items, noteOverride });
+      const result = await approvalAgent.batchDecide(req.auth!, {
+        action: String(req.body?.action || '') as 'approve' | 'reject',
+        items: (Array.isArray(req.body?.items) ? req.body.items : []) as PersonalApprovalBatchDecideItemInput[],
+        noteOverride: typeof req.body?.noteOverride === 'string' ? req.body.noteOverride : undefined,
+      });
       res.json(result);
-    } catch (err) {
-      handleRouteError(err, res);
-    }
+    } catch (err) { handleRouteError(err, res); }
   });
 
-  // 9. One-click distill a leader's actual decision into a permanent personal approval rule
   router.post('/approval-agent/distill-rule', security.requireAuth, (req, res) => {
     try {
-      const rule = approvalAgent.createRule(req.auth!, {
-        name: String(req.body?.name || ''),
-        description: typeof req.body?.description === 'string' ? req.body.description : '',
-        enabled: true,
-        priority: req.body?.priority !== undefined ? Number(req.body.priority) : 25,
-        decision: String(req.body?.decision || 'must_review') as PersonalApprovalDecision,
-        conditions: (req.body?.conditions || {}) as PersonalApprovalRuleConditions,
-        suggestedNote: typeof req.body?.suggestedNote === 'string' ? req.body.suggestedNote : '',
-        sourceOrigin: 'distilled',
-      });
+      const rule = approvalAgent.createRule(req.auth!, buildRulePayload(req.body || {}, {
+        priority: 25, enabled: true, sourceOrigin: 'distilled',
+      }));
       res.status(201).json({ rule });
-    } catch (err) {
-      handleRouteError(err, res);
-    }
+    } catch (err) { handleRouteError(err, res); }
   });
 
   return router;
