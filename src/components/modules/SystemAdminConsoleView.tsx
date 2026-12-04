@@ -107,7 +107,7 @@ export function SystemAdminConsoleView() {
   const [aiTab, setAiTab] = useState<AiSubTab>('skills');
   const [integrationTab, setIntegrationTab] = useState<IntegrationTab>('connectors');
   const [detailConnectorId, setDetailConnectorId] = useState<string | null>(null);
-  const [orgTab, setOrgTab] = useState<OrgTab>('members');
+  const [orgTab, setOrgTab] = useState<OrgTab>('directory');
 
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
@@ -380,11 +380,10 @@ export function SystemAdminConsoleView() {
             aria-label="组织与权限二级导航"
             className="bg-[#F4F7FB] px-5 py-2.5 flex flex-wrap items-center gap-1.5"
           >
-            <SubTabButton active={orgTab === 'members'} label="成员与角色" count={users.length} onClick={() => setOrgTab('members')} />
-            <SubTabButton active={orgTab === 'departments'} label="部门架构" count={departments.length} onClick={() => setOrgTab('departments')} />
-            <SubTabButton active={orgTab === 'roles'} label="RBAC 角色矩阵" count={roles.length} onClick={() => setOrgTab('roles')} />
-            <SubTabButton active={orgTab === 'audit'} label="只追加审计日志" count={events.length} onClick={() => setOrgTab('audit')} />
+            <SubTabButton active={orgTab === 'directory'} label="组织与成员" count={users.length} onClick={() => setOrgTab('directory')} />
+            <SubTabButton active={orgTab === 'roles'} label="角色与权限" count={roles.length} onClick={() => setOrgTab('roles')} />
             <SubTabButton active={orgTab === 'directory_sync'} label="目录同步与 SSO" onClick={() => setOrgTab('directory_sync')} />
+            <SubTabButton active={orgTab === 'audit'} label="审计日志" count={events.length} onClick={() => setOrgTab('audit')} />
           </div>
         )}
       </Card>
