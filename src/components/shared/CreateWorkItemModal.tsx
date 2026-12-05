@@ -1,5 +1,5 @@
 import { AlertCircle, Sparkles } from 'lucide-react';
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import { AssigneeRecommendationResult, Priority, WorkItem } from '../../types/domain';
 import { NativeDialog } from './NativeDialog';
@@ -16,6 +16,8 @@ export function CreateWorkItemModal({
   });
   const [rec, setRec] = useState<AssigneeRecommendationResult | null>(null);
   const [matching, setMatching] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const submissionInFlight = useRef(false);
 
   useEffect(() => {
     if (open) setF((prev) => ({ ...prev, projectId: defaultProjectId || '' }));
@@ -35,25 +37,33 @@ export function CreateWorkItemModal({
   const canFormal = Boolean(f.title.trim()) && missing.length === 0 && !dateInvalid;
 
   const submit = async (allowPendingConfirmation: boolean) => {
-    if (!f.title.trim() || dateInvalid) return;
+    if (submissionInFlight.current || !f.title.trim() || dateInvalid) return;
     if (!allowPendingConfirmation && !canFormal) return;
-    const skills = f.requiredSkills.split(/[,，、\s]+/).map((s) => s.trim()).filter(Boolean);
-    const created = await createWorkItem({
-      title: f.title.trim(), objective: f.objective.trim(), ownerId: f.ownerId || undefined,
-      assigneeType: f.assigneeType,
-      assigneeId: f.assigneeType === 'agent' ? f.assigneeId || 'agt-exec' : f.assigneeId || f.ownerId || undefined,
-      startDate: f.startDate || undefined, dueDate: f.dueDate || undefined,
-      priority: (f.priority || undefined) as Priority | undefined,
-      acceptanceCriteria: f.acceptanceCriteria.trim(), projectId: f.projectId || null,
-      complexity: f.complexity, requiredSkills: skills,
-      effortPoints: f.complexity === '高' ? 8 : f.complexity === '中' ? 5 : 3,
-      allowPendingConfirmation,
-    });
-    if (!created) return;
-    setF({ title: '', objective: '', ownerId: '', assigneeType: 'human', assigneeId: '', startDate: '', dueDate: '', priority: '', acceptanceCriteria: '', projectId: defaultProjectId || '', complexity: '中', requiredSkills: '' });
-    setRec(null);
-    onClose();
-    navigate('workitems', { workItemId: created.id });
+    // Guard synchronously, before React has rendered the disabled buttons.
+    submissionInFlight.current = true;
+    setSubmitting(true);
+    try {
+      const skills = f.requiredSkills.split(/[,，、\s]+/).map((s) => s.trim()).filter(Boolean);
+      const created = await createWorkItem({
+        title: f.title.trim(), objective: f.objective.trim(), ownerId: f.ownerId || undefined,
+        assigneeType: f.assigneeType,
+        assigneeId: f.assigneeType === 'agent' ? f.assigneeId || 'agt-exec' : f.assigneeId || f.ownerId || undefined,
+        startDate: f.startDate || undefined, dueDate: f.dueDate || undefined,
+        priority: (f.priority || undefined) as Priority | undefined,
+        acceptanceCriteria: f.acceptanceCriteria.trim(), projectId: f.projectId || null,
+        complexity: f.complexity, requiredSkills: skills,
+        effortPoints: f.complexity === '高' ? 8 : f.complexity === '中' ? 5 : 3,
+        allowPendingConfirmation,
+      });
+      if (!created) return;
+      setF({ title: '', objective: '', ownerId: '', assigneeType: 'human', assigneeId: '', startDate: '', dueDate: '', priority: '', acceptanceCriteria: '', projectId: defaultProjectId || '', complexity: '中', requiredSkills: '' });
+      setRec(null);
+      onClose();
+      navigate('workitems', { workItemId: created.id });
+    } finally {
+      submissionInFlight.current = false;
+      setSubmitting(false);
+    }
   };
 
   const handleRecommend = async () => {
@@ -127,8 +137,8 @@ export function CreateWorkItemModal({
         )}
         <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
           <button type="button" onClick={onClose} className={btnSecondary}>取消</button>
-          <button type="button" disabled={!f.title.trim() || dateInvalid} onClick={() => void submit(true)} className={btnSecondary}>缺项暂存待确认</button>
-          <button type="submit" disabled={!canFormal} className={btnPrimary}>校验七要素并创建</button>
+          <button type="button" disabled={submitting || !f.title.trim() || dateInvalid} onClick={() => void submit(true)} className={btnSecondary}>缺项暂存待确认</button>
+          <button type="submit" disabled={submitting || !canFormal} className={btnPrimary}>校验七要素并创建</button>
         </div>
       </form>
     </NativeDialog>

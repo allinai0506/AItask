@@ -39,3 +39,12 @@ jobs:
 
       - name: Run all automated unit, integration & E2E tests
         run: npm test
+
+      - name: Install Chromium for browser tests
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Chromium business workflows
+        run: npm run test:browser
+
+      - name: Build and boot the production Docker image
+        run: bash scripts/ci-docker-smoke.sh
