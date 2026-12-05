@@ -8,3 +8,7 @@ coverage/
 !.env.example
 data/*.sqlite*
 data/corrupted-*/
+
+# Browser tests
+/test-results/
+/playwright-report/
