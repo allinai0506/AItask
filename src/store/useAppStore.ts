@@ -13,6 +13,7 @@ import {
   AssigneeRecommendationResult,
   AuditEvent,
   AuditIntegrityStatus,
+  ConfidentialityLevel,
   ConnectorDomainSyncPolicies,
   ConnectorProtocol,
   DeliverableReviewReport,
@@ -404,11 +405,11 @@ export interface AppState {
   }) => Promise<AssigneeRecommendationResult | null>;
   generateDynamicPlanForWorkItem: (workItemId: string) => Promise<DynamicPlanDraft | null>;
 
-  createCustomRole: (input: { name: string; code: string; description?: string; dataScope: RoleDataScope; customDepartmentIds?: string[]; permissions: string[] }) => Promise<Role | null>;
-  updateCustomRole: (roleId: string, patch: { name?: string; description?: string; dataScope?: RoleDataScope; customDepartmentIds?: string[]; permissions?: string[] }) => Promise<Role | null>;
+  createCustomRole: (input: { name: string; code: string; description?: string; dataScope: RoleDataScope; customDepartmentIds?: string[]; maxConfidentialityLevel?: ConfidentialityLevel; permissions: string[] }) => Promise<Role | null>;
+  updateCustomRole: (roleId: string, patch: { name?: string; description?: string; dataScope?: RoleDataScope; customDepartmentIds?: string[]; maxConfidentialityLevel?: ConfidentialityLevel; permissions?: string[] }) => Promise<Role | null>;
   deleteCustomRole: (roleId: string) => Promise<boolean>;
   assignUserRole: (userId: string, roleId: string) => Promise<boolean>;
-  assignUserRoles: (userId: string, roleIds: string[]) => Promise<boolean>;
+  assignUserRoles: (userId: string, roleIds: string[], roleGrants?: Array<{ roleId: string; expiresAt?: string | null }>) => Promise<boolean>;
   updateStrategicGoals: (strategicGoals: Organization['strategicGoals']) => Promise<boolean>;
   updateUserProfile: (
     userId: string,
@@ -1251,8 +1252,16 @@ export const useAppStore = create<AppState>()((set, get) => {
     assignUserRole: (userId, roleId) =>
       runMut<{ user: User; role: Role }, boolean>({ key: `rbac:assign-user:${userId}`, path: `/users/${userId}/role`, method: 'PATCH', body: { roleId }, fallback: false, map: () => true, toast: (r) => `已将 ${r.user.name} 角色调整为「${r.role.name}」` }),
 
-    assignUserRoles: (userId, roleIds) =>
-      runMut<{ user: User; roles: Role[] }, boolean>({ key: `rbac:assign-users-multi:${userId}`, path: `/users/${userId}/roles`, method: 'PATCH', body: { roleIds }, fallback: false, map: () => true, toast: (r) => `已更新 ${r.user.name} 角色权限：${r.roles.map((x) => x.name).join(' + ')}` }),
+    assignUserRoles: (userId, roleIds, roleGrants) =>
+      runMut<{ user: User; roles: Role[] }, boolean>({
+        key: `rbac:assign-users-multi:${userId}`,
+        path: `/users/${userId}/roles`,
+        method: 'PATCH',
+        body: roleGrants && roleGrants.length > 0 ? { roleGrants } : { roleIds },
+        fallback: false,
+        map: () => true,
+        toast: (r) => `已更新 ${r.user.name} 角色权限：${r.roles.map((x) => x.name).join(' + ')}`,
+      }),
 
     fetchProjectEligibleMembers: (projectId) =>
       runMut<{ candidates: EligibleProjectMember[] }, EligibleProjectMember[]>({ path: `/projects/${projectId}/eligible-members`, method: 'GET', refresh: false, fallback: [], map: (r) => r.candidates || [] }),

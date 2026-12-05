@@ -148,7 +148,14 @@ export function createKnowledgeHubRouter(params: {
   router.get('/knowledge/documents', auth, canRead, wrap((req, res) => {
     const rawBucket = String(req.query.bucket || '').trim();
     const bucket = VALID_BUCKETS.includes(rawBucket as KnowledgeBucket) ? (rawBucket as KnowledgeBucket) : undefined;
-    res.json({ documents: knowledge.listDocuments(resolveUserScope(req), { bucket, includeObsolete: String(req.query.includeObsolete || '') !== 'false' }) });
+    const allDocs = knowledge.listDocuments(
+      { isEnterpriseScope: true, userDepartmentId: req.auth!.user.departmentId },
+      { bucket, includeObsolete: String(req.query.includeObsolete || '') !== 'false' }
+    );
+    const visibleDocs = allDocs.filter((doc) =>
+      security.canReadKnowledgeDocument(req.auth!, { id: doc.id, departmentId: doc.departmentId, tags: doc.tags })
+    );
+    res.json({ documents: visibleDocs });
   }));
 
   router.post('/knowledge/documents', auth, canWrite, wrap(async (req, res) => {
@@ -183,7 +190,11 @@ export function createKnowledgeHubRouter(params: {
 
   router.patch('/knowledge/documents/:id', auth, canWrite, wrap((req, res) => {
     const existing = knowledge.getDocumentById(req.params.id);
-    if (!guardDeptAccess(existing, resolveUserScope(req), res, '未找到指定知识文档', '数据权限不足：无权修改跨部门知识文档')) return;
+    if (!existing) { res.status(404).json({ error: '未找到指定知识文档' }); return; }
+    if (!security.canModifyKnowledgeDocument(req.auth!, { id: existing.id, departmentId: existing.departmentId, tags: existing.tags })) {
+      res.status(403).json({ error: '数据权限不足：无权修改该知识文档（受部门范围或资源 ACL/ABAC 策略限制）' });
+      return;
+    }
     const status = req.body?.status;
     if (status !== undefined && status !== '现行有效' && status !== '已废止') { res.status(400).json({ error: '文档状态仅支持：现行有效 / 已废止' }); return; }
     const updated = knowledge.updateDocument(existing.id, {
@@ -203,7 +214,11 @@ export function createKnowledgeHubRouter(params: {
 
   router.delete('/knowledge/documents/:id', auth, canDelete, wrap((req, res) => {
     const existing = knowledge.getDocumentById(req.params.id);
-    if (!guardDeptAccess(existing, resolveUserScope(req), res, '未找到指定知识文档', '数据权限不足：无权删除跨部门知识文档')) return;
+    if (!existing) { res.status(404).json({ error: '未找到指定知识文档' }); return; }
+    if (!security.canModifyKnowledgeDocument(req.auth!, { id: existing.id, departmentId: existing.departmentId, tags: existing.tags })) {
+      res.status(403).json({ error: '数据权限不足：无权删除该知识文档（受部门范围或资源 ACL/ABAC 策略限制）' });
+      return;
+    }
     knowledge.deleteDocument(existing.id);
     auditHuman(security, req, '任务编辑', 'System', existing.id, '删除企业知识文档', `删除文档《${existing.title}》`);
     res.json({ ok: true, id: existing.id });

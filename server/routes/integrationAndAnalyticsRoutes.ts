@@ -1,6 +1,7 @@
 import express, { Router } from 'express';
 import {
   AuditEvent,
+  ConfidentialityLevel,
   ConnectorDomainSyncPolicies,
   ConnectorProtocol,
   DomainSyncDirection,
@@ -33,7 +34,7 @@ import { HAFlowDatabase, ProductionResetForbiddenError } from '../db/database';
 import { nowTimestamp } from '../db/seedBootstrap';
 import { newWorkItemId } from '../db/workItemIdentity';
 import { EnterpriseLLMClient, LLMConfigurationError, LLMInvocationError } from '../llm/llmClient';
-import { SecurityService } from '../security/auditAndRbac';
+import { CONFIDENTIALITY_LABELS, SecurityService } from '../security/auditAndRbac';
 import { recommendAssignees } from '../skills/assigneeMatcher';
 import { DocumentParseError } from '../skills/documentParser';
 import { FieldCollectionSkill } from '../skills/fieldCollectionSkill';
@@ -1060,10 +1061,27 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
     res.json(updated);
   });
 
+  const VALID_CONF_LEVELS = new Set<ConfidentialityLevel>(['public', 'confidential', 'top_secret']);
+  const parseConfLevel = (raw: unknown, fallback: ConfidentialityLevel = 'public'): ConfidentialityLevel | null => {
+    if (raw === undefined || raw === null || raw === '') return fallback;
+    const v = String(raw).trim() as ConfidentialityLevel;
+    return VALID_CONF_LEVELS.has(v) ? v : null;
+  };
+
   // ---- Projects ----
   router.post('/projects', security.requireAuth, security.requirePermission('project:write'), wrap((req, res) => {
     const users = db.getUsers(), departments = db.getDepartments();
     const targetDepartmentId = String(req.body?.departmentId || '').trim();
+    const confidentialityLevel = parseConfLevel(req.body?.confidentialityLevel, 'public');
+    if (!confidentialityLevel) { res.status(400).json({ error: '无效的项目密级（仅支持 public / confidential / top_secret）' }); return; }
+    if (!security.canMeetConfidentiality(req.auth!, confidentialityLevel)) {
+      security.denyWithAudit(res, req.auth!, {
+        entityType: 'Project', entityId: 'NEW', action: '越权创建超密级项目被拦截',
+        detail: `${req.auth!.user.name} 尝试创建「${CONFIDENTIALITY_LABELS[confidentialityLevel]}」项目，超出当前账号密级上限，服务端返回 403。`,
+        message: `密级权限不足：无法创建「${CONFIDENTIALITY_LABELS[confidentialityLevel]}」密级项目`,
+      });
+      return;
+    }
     if (targetDepartmentId && !security.canManageDepartment(req.auth!, targetDepartmentId)) {
       security.denyWithAudit(res, req.auth!, {
         entityType: 'Project', entityId: 'NEW', action: '越权跨部门创建项目被拦截',
@@ -1087,10 +1105,11 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
       ownerId, departmentId: targetDepartmentId, memberIds: [ownerId],
       startDate: String(req.body.startDate).trim(), endDate: String(req.body.endDate).trim(),
       status: '进行中', priority: String(req.body.priority).trim() as Priority,
+      confidentialityLevel,
       strategicGoalId: String(req.body.strategicGoalId || 'sg-1'), riskSummary: '暂无重大风险', deliverables: [],
     };
     db.upsertProject(prj);
-    auditHuman(security, req, '任务创建', 'Project', prj.id, '创建企业项目', `新建项目「${prj.name}」(${prj.startDate} ~ ${prj.endDate})。`);
+    auditHuman(security, req, '任务创建', 'Project', prj.id, '创建企业项目', `新建项目「${prj.name}」（密级：${CONFIDENTIALITY_LABELS[confidentialityLevel]}，${prj.startDate} ~ ${prj.endDate}）。`);
     res.status(201).json(prj);
   }));
 
@@ -1099,10 +1118,20 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
     const prj = projects.find((p) => p.id === req.params.id);
     if (!prj) { res.status(404).json({ error: '未找到目标项目' }); return; }
     const body = (req.body || {}) as Partial<WorkItem> & { allowPendingConfirmation?: boolean };
+    const confidentialityLevel = parseConfLevel(body.confidentialityLevel, prj.confidentialityLevel || 'public');
+    if (!confidentialityLevel) { res.status(400).json({ error: '无效的子任务密级（仅支持 public / confidential / top_secret）' }); return; }
+    if (!security.canMeetConfidentiality(req.auth!, confidentialityLevel)) {
+      security.denyWithAudit(res, req.auth!, {
+        entityType: 'WorkItem', entityId: prj.id, action: '越权创建超密级项目子任务被拦截',
+        detail: `${req.auth!.user.name} 尝试在项目 ${prj.id} 下创建「${CONFIDENTIALITY_LABELS[confidentialityLevel]}」子任务，超出当前账号密级上限，服务端返回 403。`,
+        message: `密级权限不足：无法创建「${CONFIDENTIALITY_LABELS[confidentialityLevel]}」密级子任务`,
+      });
+      return;
+    }
     const validOwner = users.find((u) => u.id === String(body.ownerId || '').trim() && u.active);
     const targetDepartmentId = body.departmentId || validOwner?.departmentId || prj.departmentId;
     const scopeCheck = security.canCreateWorkItemInScope(
-      req.auth!, { departmentId: targetDepartmentId, ownerId: validOwner?.id || req.auth!.user.id, projectId: prj.id }, projects
+      req.auth!, { departmentId: targetDepartmentId, ownerId: validOwner?.id || req.auth!.user.id, projectId: prj.id, confidentialityLevel }, projects
     );
     if (!scopeCheck.allowed) {
       security.denyWithAudit(res, req.auth!, {
@@ -1138,13 +1167,13 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
       assigneeType: body.assigneeType || 'human', assigneeId: String(body.assigneeId || (validOwner ? validOwner.id : '')).trim(),
       departmentId: targetDepartmentId, startDate: String(body.startDate || '').trim(), dueDate: String(body.dueDate || '').trim(),
       priority: sanitizePriority(body.priority), acceptanceCriteria: String(body.acceptanceCriteria || '').trim(),
-      projectId: prj.id, status: finalStatus, complexity: body.complexity || '中',
+      projectId: prj.id, status: finalStatus, confidentialityLevel, complexity: body.complexity || '中',
       effortPoints: Number(body.effortPoints) || 5, businessValueCategory: body.businessValueCategory || '研发效能',
       requiredSkills: body.requiredSkills || [], subtasks: body.subtasks || [], comments: [], attachments: [], evidenceIds: [], lastUpdatedAt: nowTimestamp(),
     };
     db.upsertWorkItem(newWi);
     auditHuman(security, req, '任务创建', 'WorkItem', wiId, finalStatus === '待确认' ? '项目下创建待确认子任务' : '项目下创建正式子任务',
-      `在项目 ${prj.id}（${prj.name}）下创建子任务「${newWi.title}」（状态：${newWi.status}）。`);
+      `在项目 ${prj.id}（${prj.name}）下创建子任务「${newWi.title}」（状态：${newWi.status}，密级：${CONFIDENTIALITY_LABELS[confidentialityLevel]}）。`);
     res.status(201).json(newWi);
   }));
 
@@ -1185,7 +1214,19 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
     const nextStatus = req.body?.status !== undefined ? (String(req.body.status).trim() as Project['status']) : prj.status;
     const nextStrategicGoalId = req.body?.strategicGoalId !== undefined ? String(req.body.strategicGoalId).trim() : prj.strategicGoalId;
     const nextRiskSummary = req.body?.riskSummary !== undefined ? String(req.body.riskSummary).trim().slice(0, 600) : prj.riskSummary;
+    const nextConf = req.body?.confidentialityLevel !== undefined
+      ? parseConfLevel(req.body.confidentialityLevel, 'public')
+      : (prj.confidentialityLevel || 'public');
 
+    if (!nextConf) { res.status(400).json({ error: '无效的项目密级（仅支持 public / confidential / top_secret）' }); return; }
+    if (!security.canMeetConfidentiality(req.auth!, nextConf)) {
+      security.denyWithAudit(res, req.auth!, {
+        entityType: 'Project', entityId: prj.id, action: '越权提高项目密级被拦截',
+        detail: `${req.auth!.user.name} 尝试将项目 ${prj.id} 密级修改为「${CONFIDENTIALITY_LABELS[nextConf]}」，超出当前密级上限，服务端返回 403。`,
+        message: `密级权限不足：无法将项目密级设置为「${CONFIDENTIALITY_LABELS[nextConf]}」`,
+      });
+      return;
+    }
     if (!nextName || nextName.length > 120) { res.status(400).json({ error: '项目名称不能为空且不超过 120 字' }); return; }
     if (!nextObjective || nextObjective.length > 600) { res.status(400).json({ error: '项目目标不能为空且不超过 600 字' }); return; }
     if (!VALID_PRIORITIES.includes(nextPriority)) { res.status(400).json({ error: '优先级仅支持 P0 / P1 / P2 / P3' }); return; }
@@ -1197,10 +1238,10 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
     if (nextStrategicGoalId && !db.getOrganization().strategicGoals.some((g) => g.id === nextStrategicGoalId)) {
       res.status(400).json({ error: '指定的企业战略目标不存在' }); return;
     }
-    const updated: Project = { ...prj, name: nextName, objective: nextObjective, ownerId: nextOwnerId, startDate: nextStartDate, endDate: nextEndDate, priority: nextPriority, status: nextStatus, strategicGoalId: nextStrategicGoalId, riskSummary: nextRiskSummary };
+    const updated: Project = { ...prj, name: nextName, objective: nextObjective, ownerId: nextOwnerId, startDate: nextStartDate, endDate: nextEndDate, priority: nextPriority, status: nextStatus, strategicGoalId: nextStrategicGoalId, riskSummary: nextRiskSummary, confidentialityLevel: nextConf };
     db.upsertProject(updated);
     auditHuman(security, req, '任务编辑', 'Project', prj.id, '更新项目详情',
-      `${req.auth!.user.name} 更新了项目 ${prj.id}（${updated.name}，周期 ${updated.startDate}~${updated.endDate}，状态 ${updated.status}）。`);
+      `${req.auth!.user.name} 更新了项目 ${prj.id}（${updated.name}，密级 ${CONFIDENTIALITY_LABELS[nextConf]}，周期 ${updated.startDate}~${updated.endDate}，状态 ${updated.status}）。`);
     res.json(updated);
   });
 

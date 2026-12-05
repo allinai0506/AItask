@@ -382,6 +382,7 @@ export function SystemAdminConsoleView() {
           >
             <SubTabButton active={orgTab === 'directory'} label="组织与成员" count={users.length} onClick={() => setOrgTab('directory')} />
             <SubTabButton active={orgTab === 'roles'} label="角色与权限" count={roles.length} onClick={() => setOrgTab('roles')} />
+            <SubTabButton active={orgTab === 'governance'} label="权限诊断与委托" onClick={() => setOrgTab('governance')} />
             <SubTabButton active={orgTab === 'directory_sync'} label="目录同步与 SSO" onClick={() => setOrgTab('directory_sync')} />
             <SubTabButton active={orgTab === 'audit'} label="审计日志" count={events.length} onClick={() => setOrgTab('audit')} />
           </div>

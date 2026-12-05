@@ -1,7 +1,7 @@
-import { Check, Plus, RotateCcw, Save, Shield, Trash2, UserMinus, UserPlus } from 'lucide-react';
+import { Check, Clock, Plus, RotateCcw, Save, Shield, Trash2, UserMinus, UserPlus } from 'lucide-react';
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
-import { Department, Role, RoleDataScope, User } from '../../types/domain';
+import { ConfidentialityLevel, Department, Role, RoleDataScope, User } from '../../types/domain';
 import { NativeDialog } from '../shared/NativeDialog';
 import { btnDanger, btnPrimary, btnSecondary, Card, EmptyBox, Field, inputCls, selectCls } from '../shared/ui';
 
@@ -81,6 +81,7 @@ const PERMISSION_GROUPS: ReadonlyArray<PermissionGroup> = [
       { code: 'analytics:enterprise', label: '全企业经营看板' },
       { code: 'audit:read', label: '查看审计日志（审计员）' },
       { code: 'data:export', label: '导出数据与报表' },
+      { code: 'field:sensitive_read', label: '查看敏感字段（邮箱明文）' },
       { code: 'role:manage', label: '角色与授权管理（安全保密员）' },
       { code: 'org:manage', label: '组织架构与平台参数（系统管理员）' },
     ],
@@ -109,6 +110,25 @@ const LEGACY_SCOPE_LABELS: Partial<Record<RoleDataScope, { label: string; desc: 
   },
 };
 
+const CONFIDENTIALITY_OPTIONS: ReadonlyArray<{ value: ConfidentialityLevel; label: string; desc: string }> = [
+  { value: 'public', label: '普通（内部公开）', desc: '仅可访问普通公开事项与项目，机密/绝密内容自动屏蔽' },
+  { value: 'confidential', label: '机密（部门受控）', desc: '可访问普通与机密事项，绝密内容仍受拦截保护' },
+  { value: 'top_secret', label: '绝密（核心机密）', desc: '具备最高密级准入资格，可查阅绝密级任务与项目' },
+];
+
+export function getConfidentialityLabel(level?: ConfidentialityLevel): string {
+  if (level === 'top_secret') return '绝密';
+  if (level === 'confidential') return '机密';
+  return '普通';
+}
+
+function defaultClearanceForRole(r?: Role): ConfidentialityLevel {
+  if (r?.maxConfidentialityLevel) return r.maxConfidentialityLevel;
+  if (r?.code === 'EXECUTIVE') return 'top_secret';
+  if (r?.code === 'MEMBER') return 'public';
+  return 'confidential';
+}
+
 interface RolePresetTemplate {
   id: string;
   label: string;
@@ -116,6 +136,7 @@ interface RolePresetTemplate {
   code: string;
   description: string;
   dataScope: RoleDataScope;
+  maxConfidentialityLevel: ConfidentialityLevel;
   permissions: string[];
 }
 
@@ -127,7 +148,8 @@ const ENTERPRISE_ROLE_PRESETS: ReadonlyArray<RolePresetTemplate> = [
     code: 'SECURITY_OFFICER',
     description: '三员分立安全保密员：专责角色定义、数据边界与成员授权，不可修改平台参数或查看独立审计日志',
     dataScope: 'enterprise',
-    permissions: ['role:manage', 'workitem:read', 'project:read', 'knowledge:read', 'analytics:self'],
+    maxConfidentialityLevel: 'confidential',
+    permissions: ['role:manage', 'workitem:read', 'project:read', 'knowledge:read', 'analytics:self', 'field:sensitive_read'],
   },
   {
     id: 'sys_admin',
@@ -136,6 +158,7 @@ const ENTERPRISE_ROLE_PRESETS: ReadonlyArray<RolePresetTemplate> = [
     code: 'SYS_ADMIN',
     description: '三员分立系统管理员：专责部门组织、连接器、工作流与平台运维，无权自行给自己授予角色',
     dataScope: 'enterprise',
+    maxConfidentialityLevel: 'confidential',
     permissions: [
       'org:manage',
       'connector:read',
@@ -153,9 +176,11 @@ const ENTERPRISE_ROLE_PRESETS: ReadonlyArray<RolePresetTemplate> = [
     code: 'SECURITY_AUDITOR',
     description: '三员分立审计员：具备全企业审计日志核验、风险只读与合规导出权限，无业务修改与授权权限',
     dataScope: 'enterprise',
+    maxConfidentialityLevel: 'top_secret',
     permissions: [
       'audit:read',
       'data:export',
+      'field:sensitive_read',
       'transaction:read',
       'risk:read',
       'analytics:enterprise',
@@ -169,6 +194,7 @@ const ENTERPRISE_ROLE_PRESETS: ReadonlyArray<RolePresetTemplate> = [
     code: 'BU_DIRECTOR',
     description: '分管本部门及全部下级子部门的任务交付、项目立项、知识文档与部门效能看板',
     dataScope: 'dept_and_sub',
+    maxConfidentialityLevel: 'confidential',
     permissions: [
       'workitem:read',
       'workitem:write',
@@ -195,6 +221,7 @@ const ENTERPRISE_ROLE_PRESETS: ReadonlyArray<RolePresetTemplate> = [
       'analytics:department',
       'analytics:self',
       'data:export',
+      'field:sensitive_read',
     ],
   },
   {
@@ -204,6 +231,7 @@ const ENTERPRISE_ROLE_PRESETS: ReadonlyArray<RolePresetTemplate> = [
     code: 'STRICT_SPECIALIST',
     description: '严格项目级隔离：仅可见本人已加入项目与本人任务，屏蔽同部门其他同事数据',
     dataScope: 'project',
+    maxConfidentialityLevel: 'confidential',
     permissions: [
       'workitem:read',
       'workitem:write',
@@ -275,8 +303,11 @@ export function OrgRolesMatrixPanel() {
   const [draftDesc, setDraftDesc] = useState('');
   const [draftScope, setDraftScope] = useState<RoleDataScope>('department');
   const [draftCustomDeptIds, setDraftCustomDeptIds] = useState<string[]>([]);
+  const [draftClearance, setDraftClearance] = useState<ConfidentialityLevel>('confidential');
   const [draftPerms, setDraftPerms] = useState<string[]>([]);
   const [addMemberUserId, setAddMemberUserId] = useState('');
+  const [grantDuration, setGrantDuration] = useState<'permanent' | '7d' | '30d' | 'custom'>('permanent');
+  const [customExpiresDate, setCustomExpiresDate] = useState('');
 
   const [createOpen, setCreateOpen] = useState(false);
   const [newRoleForm, setNewRoleForm] = useState({
@@ -285,6 +316,7 @@ export function OrgRolesMatrixPanel() {
     description: '',
     dataScope: 'department' as RoleDataScope,
     customDepartmentIds: [] as string[],
+    maxConfidentialityLevel: 'confidential' as ConfidentialityLevel,
     permissions: ['workitem:read', 'workitem:write', 'project:read', 'knowledge:read', 'doc:read', 'signal:read', 'analytics:self'] as string[],
   });
 
@@ -301,6 +333,7 @@ export function OrgRolesMatrixPanel() {
       setDraftDesc(selectedRole.description || '');
       setDraftScope(selectedRole.dataScope || 'department');
       setDraftCustomDeptIds([...(selectedRole.customDepartmentIds || [])]);
+      setDraftClearance(defaultClearanceForRole(selectedRole));
       setDraftPerms([...selectedRole.permissions]);
     }
   }, [selectedRole]);
@@ -320,6 +353,7 @@ export function OrgRolesMatrixPanel() {
     if (draftName.trim() !== selectedRole.name) return true;
     if (draftDesc.trim() !== (selectedRole.description || '')) return true;
     if (draftScope !== (selectedRole.dataScope || 'department')) return true;
+    if (draftClearance !== defaultClearanceForRole(selectedRole)) return true;
     const origDepts = selectedRole.customDepartmentIds || [];
     if (draftCustomDeptIds.length !== origDepts.length) return true;
     const origDeptSet = new Set(origDepts);
@@ -327,7 +361,7 @@ export function OrgRolesMatrixPanel() {
     if (draftPerms.length !== selectedRole.permissions.length) return true;
     const orig = new Set(selectedRole.permissions);
     return draftPerms.some((p) => !orig.has(p));
-  }, [selectedRole, draftName, draftDesc, draftScope, draftCustomDeptIds, draftPerms]);
+  }, [selectedRole, draftName, draftDesc, draftScope, draftClearance, draftCustomDeptIds, draftPerms]);
 
   const isExecutiveRole = selectedRole?.code === 'EXECUTIVE';
   const isLockedExecPerm = (code: string) => isExecutiveRole && (code === 'org:manage' || code === 'role:manage');
@@ -371,6 +405,7 @@ export function OrgRolesMatrixPanel() {
       description: draftDesc.trim(),
       dataScope: isExecutiveRole ? 'enterprise' : draftScope,
       customDepartmentIds: draftScope === 'custom_departments' ? draftCustomDeptIds : [],
+      maxConfidentialityLevel: isExecutiveRole ? 'top_secret' : draftClearance,
       permissions: draftPerms,
     });
   };
@@ -381,6 +416,7 @@ export function OrgRolesMatrixPanel() {
     setDraftDesc(selectedRole.description || '');
     setDraftScope(selectedRole.dataScope || 'department');
     setDraftCustomDeptIds([...(selectedRole.customDepartmentIds || [])]);
+    setDraftClearance(defaultClearanceForRole(selectedRole));
     setDraftPerms([...selectedRole.permissions]);
   };
 
@@ -391,6 +427,7 @@ export function OrgRolesMatrixPanel() {
       description: preset.description,
       dataScope: preset.dataScope,
       customDepartmentIds: [],
+      maxConfidentialityLevel: preset.maxConfidentialityLevel,
       permissions: [...preset.permissions],
     });
   };
@@ -405,6 +442,7 @@ export function OrgRolesMatrixPanel() {
       dataScope: newRoleForm.dataScope,
       customDepartmentIds:
         newRoleForm.dataScope === 'custom_departments' ? newRoleForm.customDepartmentIds : [],
+      maxConfidentialityLevel: newRoleForm.maxConfidentialityLevel,
       permissions: newRoleForm.permissions,
     });
     if (created) {
@@ -416,6 +454,7 @@ export function OrgRolesMatrixPanel() {
         description: '',
         dataScope: 'department',
         customDepartmentIds: [],
+        maxConfidentialityLevel: 'confidential',
         permissions: ['workitem:read', 'workitem:write', 'project:read', 'knowledge:read', 'doc:read', 'signal:read', 'analytics:self'],
       });
     }
@@ -430,22 +469,49 @@ export function OrgRolesMatrixPanel() {
     }
   };
 
+  const buildUserGrantsPayload = (target: User): Array<{ roleId: string; expiresAt: string | null }> => {
+    if (target.roleGrants && target.roleGrants.length > 0) {
+      return target.roleGrants.map((g) => ({ roleId: g.roleId, expiresAt: g.expiresAt ?? null }));
+    }
+    return getUserRoleIds(target).map((rid) => ({ roleId: rid, expiresAt: null }));
+  };
+
   const handleGrantRoleToMember = async () => {
     if (!selectedRole || !addMemberUserId) return;
     const target = users.find((u) => u.id === addMemberUserId);
     if (!target) return;
-    const existing = getUserRoleIds(target);
-    const next = Array.from(new Set([...existing, selectedRole.id]));
-    const ok = await assignUserRoles(addMemberUserId, next);
-    if (ok) setAddMemberUserId('');
+    let expiresAt: string | null = null;
+    if (grantDuration === '7d') {
+      expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+    } else if (grantDuration === '30d') {
+      expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+    } else if (grantDuration === 'custom' && customExpiresDate) {
+      expiresAt = new Date(`${customExpiresDate}T23:59:59`).toISOString();
+    }
+    const existingGrants = buildUserGrantsPayload(target).filter((g) => g.roleId !== selectedRole.id);
+    const nextGrants = [...existingGrants, { roleId: selectedRole.id, expiresAt }];
+    const ok = await assignUserRoles(
+      addMemberUserId,
+      nextGrants.map((g) => g.roleId),
+      nextGrants
+    );
+    if (ok) {
+      setAddMemberUserId('');
+      setGrantDuration('permanent');
+      setCustomExpiresDate('');
+    }
   };
 
   const handleRevokeRoleFromMember = async (target: User) => {
     if (!selectedRole) return;
-    const existing = getUserRoleIds(target);
-    if (existing.length <= 1) return;
-    const next = existing.filter((id) => id !== selectedRole.id);
-    await assignUserRoles(target.id, next);
+    const existingGrants = buildUserGrantsPayload(target);
+    if (existingGrants.length <= 1) return;
+    const nextGrants = existingGrants.filter((g) => g.roleId !== selectedRole.id);
+    await assignUserRoles(
+      target.id,
+      nextGrants.map((g) => g.roleId),
+      nextGrants
+    );
   };
 
   return (
@@ -487,7 +553,7 @@ export function OrgRolesMatrixPanel() {
                   <span className="text-xs text-[#697D9B] tabular-nums shrink-0">{memberCnt} 人</span>
                 </div>
                 <div className="text-xs text-[#697D9B] mt-0.5 truncate tabular-nums">
-                  {r.isSystem !== false ? '系统内置' : '自定义'} · {getDataScopeLabel(r.dataScope)} · {r.permissions.length} 项
+                  {getDataScopeLabel(r.dataScope)} · {getConfidentialityLabel(defaultClearanceForRole(r))}级 · {r.permissions.length} 项
                 </div>
               </button>
             );
@@ -650,7 +716,47 @@ export function OrgRolesMatrixPanel() {
                 )}
               </div>
 
-              {/* 37-Action Permission Matrix */}
+              {/* 3-Tier Confidentiality Clearance */}
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[13px] font-semibold text-[#0D306F]">数据密级访问上限（分级保密控制）</div>
+                    <div className="text-xs text-[#697D9B]">
+                      超出该角色密级上限的工作事项与项目将在服务端强制拦截（直接责任人除外）
+                    </div>
+                  </div>
+                  {isExecutiveRole && (
+                    <span className="text-xs text-[#697D9B]">企业高管固定为绝密上限</span>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {CONFIDENTIALITY_OPTIONS.map((opt) => {
+                    const checked = draftClearance === opt.value;
+                    const disabled = !canManageRoles || isExecutiveRole;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => setDraftClearance(opt.value)}
+                        className={`text-left p-2.5 rounded-lg border transition-colors ${
+                          checked
+                            ? 'bg-[#EEF4FB] border-[#21569E] text-[#0D306F]'
+                            : 'bg-white border-[#DCE5F2] text-[#0F2544] hover:border-[#B8D0EC]'
+                        } ${disabled ? 'opacity-70 cursor-not-allowed' : 'cursor-pointer'}`}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[13px] font-medium">
+                          <span>{opt.label}</span>
+                          {checked && <Check className="w-3.5 h-3.5 text-[#21569E] shrink-0" />}
+                        </div>
+                        <div className="text-xs text-[#697D9B] mt-0.5 leading-snug">{opt.desc}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 38-Action Permission Matrix */}
               <div className="space-y-2">
                 <div className="text-[13px] font-semibold text-[#0D306F]">功能权限矩阵（细粒度动作级控制）</div>
                 <div className="border border-[#DCE5F2] rounded-lg overflow-hidden divide-y divide-[#DCE5F2]">
@@ -748,7 +854,7 @@ export function OrgRolesMatrixPanel() {
                   <select
                     value={addMemberUserId}
                     onChange={(e) => setAddMemberUserId(e.target.value)}
-                    className={`${selectCls} min-w-[220px]`}
+                    className={`${selectCls} min-w-[200px]`}
                   >
                     <option value="">选择成员（支持一人多角色并集）...</option>
                     {nonRoleMembers.map((u) => {
@@ -760,9 +866,30 @@ export function OrgRolesMatrixPanel() {
                       );
                     })}
                   </select>
+                  <select
+                    value={grantDuration}
+                    onChange={(e) => setGrantDuration(e.target.value as 'permanent' | '7d' | '30d' | 'custom')}
+                    className={selectCls}
+                    aria-label="授权有效期"
+                  >
+                    <option value="permanent">永久有效</option>
+                    <option value="7d">7 天临时授权</option>
+                    <option value="30d">30 天临时授权</option>
+                    <option value="custom">指定到期日期</option>
+                  </select>
+                  {grantDuration === 'custom' && (
+                    <input
+                      type="date"
+                      value={customExpiresDate}
+                      min={new Date(Date.now() + 86400_000).toISOString().slice(0, 10)}
+                      onChange={(e) => setCustomExpiresDate(e.target.value)}
+                      className={inputCls}
+                      aria-label="临时授权到期日"
+                    />
+                  )}
                   <button
                     type="button"
-                    disabled={!addMemberUserId || busyAction !== null}
+                    disabled={!addMemberUserId || (grantDuration === 'custom' && !customExpiresDate) || busyAction !== null}
                     onClick={() => void handleGrantRoleToMember()}
                     className={btnPrimary}
                   >
@@ -773,7 +900,7 @@ export function OrgRolesMatrixPanel() {
               )}
 
               {roleMembers.length === 0 ? (
-                <EmptyBox title="该角色暂无成员" desc="可通过上方选择器为成员叠加授予当前角色，单人支持同时拥有多个角色。" />
+                <EmptyBox title="该角色暂无成员" desc="可通过上方选择器为成员叠加授予当前角色，支持永久授权或限时临时授权。" />
               ) : (
                 <div className="border border-[#DCE5F2] rounded-lg overflow-x-auto">
                   <table className="w-full text-left text-[13px]">
@@ -782,6 +909,7 @@ export function OrgRolesMatrixPanel() {
                         <th className="px-4 py-2.5 font-medium">成员</th>
                         <th className="px-4 py-2.5 font-medium">部门与职务</th>
                         <th className="px-4 py-2.5 font-medium">已持全部角色</th>
+                        <th className="px-4 py-2.5 font-medium">本角色有效期</th>
                         <th className="px-4 py-2.5 font-medium">状态</th>
                         {canManageRoles && <th className="px-4 py-2.5 font-medium text-right">操作</th>}
                       </tr>
@@ -790,6 +918,7 @@ export function OrgRolesMatrixPanel() {
                       {roleMembers.map((u) => {
                         const deptName = departments.find((d) => d.id === u.departmentId)?.name || '未分配部门';
                         const memberRoleIds = getUserRoleIds(u);
+                        const grantForSelected = u.roleGrants?.find((g) => g.roleId === selectedRole.id);
                         const memberRoleNames = memberRoleIds
                           .map((rid, idx) => {
                             const rn = roles.find((r) => r.id === rid)?.name || rid;
@@ -807,6 +936,18 @@ export function OrgRolesMatrixPanel() {
                             </td>
                             <td className="px-4 py-2.5 text-xs text-[#0D306F] font-medium">
                               {memberRoleNames}
+                            </td>
+                            <td className="px-4 py-2.5 text-xs whitespace-nowrap tabular-nums">
+                              {grantForSelected?.expiresAt ? (
+                                <span className={`inline-flex items-center gap-1 ${grantForSelected.expired ? 'text-rose-700 font-medium' : 'text-[#21569E] font-medium'}`}>
+                                  <Clock className="w-3 h-3" />
+                                  {grantForSelected.expired
+                                    ? `已到期 (${grantForSelected.expiresAt.slice(0, 10)})`
+                                    : `临时至 ${grantForSelected.expiresAt.slice(0, 10)}`}
+                                </span>
+                              ) : (
+                                <span className="text-[#697D9B]">永久有效</span>
+                              )}
                             </td>
                             <td className="px-4 py-2.5 whitespace-nowrap">
                               <span className={u.active ? 'text-[#0D9478] font-medium' : 'text-[#697D9B]'}>
@@ -896,26 +1037,46 @@ export function OrgRolesMatrixPanel() {
               className={inputCls}
             />
           </Field>
-          <Field label="数据可见范围（6 档企业隔离）">
-            <select
-              value={newRoleForm.dataScope}
-              onChange={(e) =>
-                setNewRoleForm({
-                  ...newRoleForm,
-                  dataScope: e.target.value as RoleDataScope,
-                  customDepartmentIds:
-                    e.target.value === 'custom_departments' ? newRoleForm.customDepartmentIds : [],
-                })
-              }
-              className={`${selectCls} w-full`}
-            >
-              {DATA_SCOPE_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label} — {opt.desc}
-                </option>
-              ))}
-            </select>
-          </Field>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Field label="数据可见范围（6 档企业隔离）">
+              <select
+                value={newRoleForm.dataScope}
+                onChange={(e) =>
+                  setNewRoleForm({
+                    ...newRoleForm,
+                    dataScope: e.target.value as RoleDataScope,
+                    customDepartmentIds:
+                      e.target.value === 'custom_departments' ? newRoleForm.customDepartmentIds : [],
+                  })
+                }
+                className={`${selectCls} w-full`}
+              >
+                {DATA_SCOPE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="密级访问上限">
+              <select
+                value={newRoleForm.maxConfidentialityLevel}
+                onChange={(e) =>
+                  setNewRoleForm({
+                    ...newRoleForm,
+                    maxConfidentialityLevel: e.target.value as ConfidentialityLevel,
+                  })
+                }
+                className={`${selectCls} w-full`}
+              >
+                {CONFIDENTIALITY_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          </div>
 
           {newRoleForm.dataScope === 'custom_departments' && (
             <div className="p-3 rounded-lg bg-[#F7FAFE] border border-[#C6D8EE] space-y-2">

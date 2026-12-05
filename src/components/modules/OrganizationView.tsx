@@ -30,9 +30,10 @@ import {
   TabStrip,
 } from '../shared/ui';
 import { DirectorySyncAndSsoPanel } from './DirectorySyncAndSsoPanel';
+import { OrgAccessGovernancePanel } from './OrgAccessGovernancePanel';
 import { getDataScopeLabel, getUserRoleIds, OrgRolesMatrixPanel } from './OrgRolesMatrixPanel';
 
-export type OrgTab = 'directory' | 'roles' | 'directory_sync' | 'audit';
+export type OrgTab = 'directory' | 'roles' | 'governance' | 'directory_sync' | 'audit';
 
 export interface OrganizationViewProps {
   embedded?: boolean;
@@ -502,6 +503,7 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
             tabs={[
               { id: 'directory', label: '组织与成员', count: users.length },
               { id: 'roles', label: '角色与权限', count: roles.length },
+              { id: 'governance', label: '权限诊断与委托' },
               { id: 'directory_sync', label: '目录同步与 SSO' },
               { id: 'audit', label: '审计日志', count: events.length },
             ]}
@@ -834,7 +836,10 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
       {/* Tab 2: Roles & Interactive Chinese Permission Matrix */}
       {tab === 'roles' && <OrgRolesMatrixPanel />}
 
-      {/* Tab 3: Directory Sync & SSO */}
+      {/* Tab 3: Effective Access Inspector, Simulator & Acting Delegations */}
+      {tab === 'governance' && <OrgAccessGovernancePanel />}
+
+      {/* Tab 4: Directory Sync & SSO */}
       {tab === 'directory_sync' && <DirectorySyncAndSsoPanel />}
 
       {/* Tab 4: Append-Only Audit Logs */}

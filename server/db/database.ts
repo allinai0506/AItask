@@ -4,12 +4,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
-  Agent, AgentDistilledRule, Approval, AuditEvent, AuditIntegrityStatus, ConnectorDomainSyncPolicies,
-  DeliverableReviewReport, Department, Evidence, Execution, ExecutionStepInvocation, ExtensionConfigKey,
-  MetricDefinition, Organization, PersonalApprovalDecision, PersonalApprovalProfile, PersonalApprovalRule,
-  PersonalApprovalRuleConditions, PersonalApprovalRuleOrigin, Project, ProjectMember, ProjectMemberRole,
-  RiskAlert, RiskNotificationRecord, Role, RoleDataScope, Signal, Source, TaskDependency, TencentMeetingConfig,
-  TransactionRecord, User, WeaverOaConfig, WeaverRsaEncoding, WorkDiscovery, WorkItem, WorkflowDefinition, WorkflowRun,
+  AbacPolicy, AbacPolicyConditions, AccessReviewCampaign, AccessReviewDecision, AccessReviewItem,
+  AccessReviewItemType, AccessReviewScopeType, Agent, AgentDistilledRule, Approval, AuditEvent,
+  AuditIntegrityStatus, ConfidentialityLevel, ConnectorDomainSyncPolicies, DelegatedSubAdmin,
+  DelegationScopeType, DeliverableReviewReport, Department, Evidence, Execution, ExecutionStepInvocation,
+  ExtensionConfigKey, MetricDefinition, Organization, PermissionChangeRequest, PermissionChangeRequestType,
+  PermissionChangeRiskLevel, PermissionChangeStatus, PermissionDelegation, PersonalApprovalDecision,
+  PersonalApprovalProfile, PersonalApprovalRule, PersonalApprovalRuleConditions, PersonalApprovalRuleOrigin,
+  Project, ProjectMember, ProjectMemberRole, RbacGovernanceSettings, ResourceAccessRule,
+  ResourceAclAccessLevel, ResourceAclEffect, ResourceAclResourceType, ResourceAclSubjectType, RiskAlert,
+  RiskNotificationRecord, Role, RoleDataScope, Signal, Source, TaskDependency, TencentMeetingConfig,
+  TransactionRecord, User, UserRoleGrant, WeaverOaConfig, WeaverRsaEncoding, WorkDiscovery, WorkItem,
+  WorkflowDefinition, WorkflowRun,
 } from '../../src/types/domain';
 import { buildRebasedSeedBundle, nowTimestamp } from './seedBootstrap';
 import { isProductionMode, resolveBackupDir, resolveBackupRetentionCount, resolveDbPath } from '../security/runtimeConfig';
@@ -54,18 +60,24 @@ type IdempotencyStatus = 'IN_PROGRESS' | 'COMPLETED' | 'PENDING_CONFIG' | 'FAILE
 const BACKUP_FILE_REGEX = /^[a-zA-Z0-9._-]+\.sqlite$/;
 const REQUIRED_CORE_TABLES = ['schema_migrations', 'organizations', 'departments', 'roles', 'users', 'projects', 'work_items', 'audit_logs'];
 const RESET_TABLES = [
+  'access_review_items', 'access_review_campaigns', 'permission_change_requests', 'rbac_governance_settings',
+  'abac_policies', 'resource_access_rules', 'delegated_sub_admins',
   'agent_distilled_rules', 'system_extension_configs', 'auth_login_attempts', 'workflow_runs', 'workflows',
   'idempotency_keys', 'transaction_journal', 'metric_definitions', 'risk_notifications', 'risk_alerts',
   'discoveries', 'approvals', 'evidence_meta', 'evidence', 'execution_step_invocations', 'executions',
-  'task_dependencies', 'work_items', 'signals', 'project_members', 'projects', 'sources', 'agents', 'user_roles', 'users',
+  'task_dependencies', 'work_items', 'signals', 'project_members', 'projects', 'sources', 'agents',
+  'permission_delegations', 'user_roles', 'users',
   'role_policies', 'roles', 'departments', 'organizations',
 ];
-const BUILTIN_ROLE_DEFAULTS: Record<string, { dataScope: RoleDataScope; dataScopeLabel: string }> = {
-  EXECUTIVE: { dataScope: 'enterprise', dataScopeLabel: '全企业授权范围' },
-  DEPT_LEAD: { dataScope: 'department', dataScopeLabel: '仅授权所属部门范围' },
-  INTEGRATION_ADMIN: { dataScope: 'integration', dataScopeLabel: '仅系统集成管理 + 本人任务协同' },
-  MEMBER: { dataScope: 'self_department', dataScopeLabel: '仅本部门只读 + 本人任务执行（严禁跨部门读取）' },
+const BUILTIN_ROLE_DEFAULTS: Record<string, { dataScope: RoleDataScope; dataScopeLabel: string; maxConfidentialityLevel: ConfidentialityLevel }> = {
+  EXECUTIVE: { dataScope: 'enterprise', dataScopeLabel: '全企业授权范围', maxConfidentialityLevel: 'top_secret' },
+  DEPT_LEAD: { dataScope: 'department', dataScopeLabel: '仅授权所属部门范围', maxConfidentialityLevel: 'confidential' },
+  INTEGRATION_ADMIN: { dataScope: 'integration', dataScopeLabel: '仅系统集成管理 + 本人任务协同', maxConfidentialityLevel: 'confidential' },
+  MEMBER: { dataScope: 'self_department', dataScopeLabel: '仅本部门只读 + 本人任务执行（严禁跨部门读取）', maxConfidentialityLevel: 'public' },
 };
+
+const normalizeConfidentialityLevel = (v: unknown, fallback: ConfidentialityLevel = 'public'): ConfidentialityLevel =>
+  v === 'top_secret' || v === 'confidential' || v === 'public' ? v : fallback;
 
 const optStr = (v: unknown): string | undefined => (v ? String(v) : undefined);
 const dataOrigin = (v: unknown): 'seed_demo' | 'runtime_real' => (v === 'seed_demo' ? 'seed_demo' : 'runtime_real');
@@ -505,7 +517,9 @@ export class HAFlowDatabase {
   public getRoles(): Role[] {
     const rows = this.db.prepare(
       `SELECT r.*, rp.data_scope AS policy_data_scope, rp.data_scope_label AS policy_data_scope_label,
-              rp.custom_department_ids_json AS policy_custom_department_ids_json, rp.is_system AS policy_is_system
+              rp.custom_department_ids_json AS policy_custom_department_ids_json,
+              rp.max_confidentiality_level AS policy_max_confidentiality_level,
+              rp.is_system AS policy_is_system
        FROM roles r LEFT JOIN role_policies rp ON rp.role_id = r.id ORDER BY r.id`
     ).all() as SqlRow[];
     return rows.map((r) => {
@@ -521,6 +535,10 @@ export class HAFlowDatabase {
         dataScope: (r.policy_data_scope ? String(r.policy_data_scope) : builtin?.dataScope || 'self_department') as RoleDataScope,
         dataScopeLabel: r.policy_data_scope_label ? String(r.policy_data_scope_label) : builtin?.dataScopeLabel || '按角色数据范围授权',
         customDepartmentIds: customDeptIds,
+        maxConfidentialityLevel: normalizeConfidentialityLevel(
+          r.policy_max_confidentiality_level,
+          builtin?.maxConfidentialityLevel || 'confidential'
+        ),
         isSystem: r.policy_is_system !== null && r.policy_is_system !== undefined ? Boolean(r.policy_is_system) : Boolean(builtin),
       };
     });
@@ -529,6 +547,11 @@ export class HAFlowDatabase {
   public upsertRole(role: Role) {
     const ts = nowTimestamp();
     const customDeptIds = Array.from(new Set((role.customDepartmentIds || []).map((id) => String(id).trim()).filter(Boolean)));
+    const builtin = BUILTIN_ROLE_DEFAULTS[role.code];
+    const maxClearance = normalizeConfidentialityLevel(
+      role.maxConfidentialityLevel,
+      builtin?.maxConfidentialityLevel || 'confidential'
+    );
     this.inTx(() => {
       this.upsertConflict(
         'roles',
@@ -538,8 +561,8 @@ export class HAFlowDatabase {
       );
       this.upsertConflict(
         'role_policies',
-        ['role_id', 'data_scope', 'data_scope_label', 'custom_department_ids_json', 'is_system', 'updated_at'],
-        [role.id, role.dataScope || 'self_department', role.dataScopeLabel || '自定义数据范围', JSON.stringify(customDeptIds), role.isSystem ? 1 : 0, ts],
+        ['role_id', 'data_scope', 'data_scope_label', 'custom_department_ids_json', 'max_confidentiality_level', 'is_system', 'updated_at'],
+        [role.id, role.dataScope || 'self_department', role.dataScopeLabel || '自定义数据范围', JSON.stringify(customDeptIds), maxClearance, role.isSystem ? 1 : 0, ts],
         'role_id'
       );
     });
@@ -549,23 +572,58 @@ export class HAFlowDatabase {
     return Number(this.db.prepare('DELETE FROM roles WHERE id = ?').run(roleId).changes || 0) > 0;
   }
 
-  public getUserRolesMap(): Map<string, string[]> {
-    const rows = this.db.prepare('SELECT user_id, role_id FROM user_roles ORDER BY assigned_at ASC, role_id ASC').all() as SqlRow[];
-    const map = new Map<string, string[]>();
+  public getUserRoleGrantsMap(nowMs = Date.now()): Map<string, UserRoleGrant[]> {
+    const rows = this.db.prepare(
+      'SELECT user_id, role_id, assigned_by, assigned_at, expires_at FROM user_roles ORDER BY assigned_at ASC, role_id ASC'
+    ).all() as SqlRow[];
+    const map = new Map<string, UserRoleGrant[]>();
     for (const row of rows) {
       const uid = String(row.user_id);
       const rid = String(row.role_id);
+      const expiresAt = row.expires_at ? String(row.expires_at) : null;
+      const expMs = expiresAt ? Date.parse(expiresAt) : NaN;
+      const expired = Boolean(expiresAt && Number.isFinite(expMs) && expMs <= nowMs);
       const list = map.get(uid) || [];
-      if (!list.includes(rid)) list.push(rid);
+      if (!list.some((g) => g.roleId === rid)) {
+        list.push({
+          roleId: rid,
+          assignedBy: row.assigned_by ? String(row.assigned_by) : 'system',
+          assignedAt: row.assigned_at ? String(row.assigned_at) : undefined,
+          expiresAt,
+          expired,
+        });
+      }
       map.set(uid, list);
     }
     return map;
   }
 
-  public setUserRoles(userId: string, roleIds: string[], assignedBy = 'system'): boolean {
-    const uniqueIds = Array.from(new Set(roleIds.map((id) => String(id).trim()).filter(Boolean)));
-    if (uniqueIds.length === 0) return false;
-    const primaryRoleId = uniqueIds[0];
+  public getUserRolesMap(): Map<string, string[]> {
+    const grantsMap = this.getUserRoleGrantsMap();
+    const map = new Map<string, string[]>();
+    for (const [uid, grants] of grantsMap.entries()) {
+      const activeIds = grants.filter((g) => !g.expired).map((g) => g.roleId);
+      map.set(uid, activeIds.length > 0 ? activeIds : grants.map((g) => g.roleId));
+    }
+    return map;
+  }
+
+  public setUserRoles(
+    userId: string,
+    rolesOrGrants: Array<string | { roleId: string; expiresAt?: string | null }>,
+    assignedBy = 'system'
+  ): boolean {
+    const normalized: Array<{ roleId: string; expiresAt: string | null }> = [];
+    const seen = new Set<string>();
+    for (const item of rolesOrGrants) {
+      const roleId = typeof item === 'string' ? item.trim() : String(item?.roleId || '').trim();
+      if (!roleId || seen.has(roleId)) continue;
+      seen.add(roleId);
+      const rawExp = typeof item === 'string' ? null : (item?.expiresAt ? String(item.expiresAt).trim() : null);
+      normalized.push({ roleId, expiresAt: rawExp || null });
+    }
+    if (normalized.length === 0) return false;
+    const primaryRoleId = normalized.find((g) => !g.expiresAt)?.roleId || normalized[0].roleId;
     const ts = nowTimestamp();
     let changed = false;
     this.inTx(() => {
@@ -573,9 +631,11 @@ export class HAFlowDatabase {
       changed = Number(info.changes || 0) > 0;
       if (!changed) return;
       this.db.prepare('DELETE FROM user_roles WHERE user_id = ?').run(userId);
-      const ins = this.db.prepare('INSERT OR IGNORE INTO user_roles (user_id, role_id, assigned_by, assigned_at) VALUES (?, ?, ?, ?)');
-      for (const rid of uniqueIds) {
-        ins.run(userId, rid, assignedBy, ts);
+      const ins = this.db.prepare(
+        'INSERT OR IGNORE INTO user_roles (user_id, role_id, assigned_by, assigned_at, expires_at) VALUES (?, ?, ?, ?, ?)'
+      );
+      for (const g of normalized) {
+        ins.run(userId, g.roleId, assignedBy, ts, g.expiresAt);
       }
     });
     if (changed) this.checkpointWal();
@@ -584,6 +644,592 @@ export class HAFlowDatabase {
 
   public updateUserRole(userId: string, roleId: string, assignedBy = 'system'): boolean {
     return this.setUserRoles(userId, [roleId], assignedBy);
+  }
+
+  public getDelegations(opts?: { userId?: string; onlyActiveAtMs?: number }): PermissionDelegation[] {
+    const rows = (opts?.userId
+      ? this.db.prepare(
+          'SELECT * FROM permission_delegations WHERE delegator_user_id = ? OR delegate_user_id = ? ORDER BY created_at DESC, id DESC'
+        ).all(opts.userId, opts.userId)
+      : this.db.prepare('SELECT * FROM permission_delegations ORDER BY created_at DESC, id DESC').all()) as SqlRow[];
+    const nowMs = opts?.onlyActiveAtMs ?? Date.now();
+    const mapped: PermissionDelegation[] = rows.map((r) => {
+      const rawStatus = String(r.status) as PermissionDelegation['status'];
+      const expMs = Date.parse(String(r.expires_at));
+      const effectiveStatus: PermissionDelegation['status'] =
+        rawStatus === 'active' && Number.isFinite(expMs) && expMs <= nowMs ? 'expired' : rawStatus;
+      return {
+        id: String(r.id),
+        delegatorUserId: String(r.delegator_user_id),
+        delegateUserId: String(r.delegate_user_id),
+        scopeType: String(r.scope_type) as DelegationScopeType,
+        roleId: r.role_id ? String(r.role_id) : null,
+        reason: String(r.reason || ''),
+        startsAt: String(r.starts_at),
+        expiresAt: String(r.expires_at),
+        status: effectiveStatus,
+        createdBy: String(r.created_by),
+        createdAt: String(r.created_at),
+        revokedBy: r.revoked_by ? String(r.revoked_by) : null,
+        revokedAt: r.revoked_at ? String(r.revoked_at) : null,
+      };
+    });
+    if (opts?.onlyActiveAtMs !== undefined) {
+      return mapped.filter((d) => {
+        if (d.status !== 'active') return false;
+        const startMs = Date.parse(d.startsAt);
+        const endMs = Date.parse(d.expiresAt);
+        return Number.isFinite(startMs) && Number.isFinite(endMs) && startMs <= nowMs && endMs > nowMs;
+      });
+    }
+    return mapped;
+  }
+
+  public getActiveDelegationsForDelegate(delegateUserId: string, nowMs = Date.now()): PermissionDelegation[] {
+    return this.getDelegations({ userId: delegateUserId, onlyActiveAtMs: nowMs })
+      .filter((d) => d.delegateUserId === delegateUserId);
+  }
+
+  public createDelegation(d: PermissionDelegation): PermissionDelegation {
+    this.db.prepare(
+      `INSERT INTO permission_delegations (
+         id, delegator_user_id, delegate_user_id, scope_type, role_id, reason,
+         starts_at, expires_at, status, created_by, created_at, revoked_by, revoked_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      d.id, d.delegatorUserId, d.delegateUserId, d.scopeType, d.roleId ?? null, d.reason,
+      d.startsAt, d.expiresAt, d.status, d.createdBy, d.createdAt, d.revokedBy ?? null, d.revokedAt ?? null
+    );
+    this.checkpointWal();
+    return this.getDelegations().find((item) => item.id === d.id)!;
+  }
+
+  public revokeDelegation(id: string, revokedBy: string): PermissionDelegation | null {
+    const revokedAt = new Date().toISOString();
+    const info = this.db.prepare(
+      "UPDATE permission_delegations SET status = 'revoked', revoked_by = ?, revoked_at = ? WHERE id = ? AND status = 'active'"
+    ).run(revokedBy, revokedAt, id);
+    if (Number(info.changes || 0) === 0) return null;
+    this.checkpointWal();
+    return this.getDelegations().find((item) => item.id === id) || null;
+  }
+
+  // ---- Delegated Subsidiary / Scoped Sub-Admins ----
+  public getSubAdmins(opts?: { userId?: string; onlyActive?: boolean }): DelegatedSubAdmin[] {
+    const rows = (opts?.userId
+      ? this.db.prepare('SELECT * FROM delegated_sub_admins WHERE user_id = ? ORDER BY created_at DESC, id DESC').all(opts.userId)
+      : this.db.prepare('SELECT * FROM delegated_sub_admins ORDER BY created_at DESC, id DESC').all()) as SqlRow[];
+    const mapped: DelegatedSubAdmin[] = rows.map((r) => ({
+      id: String(r.id),
+      userId: String(r.user_id),
+      scopeRootDepartmentIds: parseJson<string[]>(r.scope_root_department_ids_json, []),
+      canManageDepartments: Boolean(r.can_manage_departments),
+      canManageUsers: Boolean(r.can_manage_users),
+      canAssignRoles: Boolean(r.can_assign_roles),
+      allowedRoleIds: parseJson<string[]>(r.allowed_role_ids_json, []),
+      maxAssignableClearance: r.max_assignable_clearance === 'public' ? 'public' : 'confidential',
+      status: r.status === 'revoked' ? 'revoked' : 'active',
+      notes: String(r.notes || ''),
+      grantedBy: String(r.granted_by),
+      createdAt: String(r.created_at),
+      revokedBy: r.revoked_by ? String(r.revoked_by) : null,
+      revokedAt: r.revoked_at ? String(r.revoked_at) : null,
+    }));
+    return opts?.onlyActive ? mapped.filter((s) => s.status === 'active') : mapped;
+  }
+
+  public getActiveSubAdminsForUser(userId: string): DelegatedSubAdmin[] {
+    return this.getSubAdmins({ userId, onlyActive: true });
+  }
+
+  public createSubAdmin(s: DelegatedSubAdmin): DelegatedSubAdmin {
+    this.db.prepare(
+      `INSERT INTO delegated_sub_admins (
+         id, user_id, scope_root_department_ids_json, can_manage_departments, can_manage_users, can_assign_roles,
+         allowed_role_ids_json, max_assignable_clearance, status, notes, granted_by, created_at, revoked_by, revoked_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      s.id,
+      s.userId,
+      JSON.stringify(Array.from(new Set(s.scopeRootDepartmentIds))),
+      s.canManageDepartments ? 1 : 0,
+      s.canManageUsers ? 1 : 0,
+      s.canAssignRoles ? 1 : 0,
+      JSON.stringify(Array.from(new Set(s.allowedRoleIds))),
+      s.maxAssignableClearance === 'public' ? 'public' : 'confidential',
+      s.status,
+      s.notes || '',
+      s.grantedBy,
+      s.createdAt,
+      s.revokedBy ?? null,
+      s.revokedAt ?? null
+    );
+    this.checkpointWal();
+    return this.getSubAdmins().find((item) => item.id === s.id)!;
+  }
+
+  public revokeSubAdmin(id: string, revokedBy: string): DelegatedSubAdmin | null {
+    const revokedAt = new Date().toISOString();
+    const info = this.db.prepare(
+      "UPDATE delegated_sub_admins SET status = 'revoked', revoked_by = ?, revoked_at = ? WHERE id = ? AND status = 'active'"
+    ).run(revokedBy, revokedAt, id);
+    if (Number(info.changes || 0) === 0) return null;
+    this.checkpointWal();
+    return this.getSubAdmins().find((item) => item.id === id) || null;
+  }
+
+  // ---- Resource-Level Allowlist / Denylist ACLs ----
+  public getResourceAccessRules(opts?: {
+    resourceType?: ResourceAclResourceType;
+    resourceId?: string;
+    onlyActiveAtMs?: number;
+  }): ResourceAccessRule[] {
+    let rows: SqlRow[];
+    if (opts?.resourceType && opts?.resourceId) {
+      rows = this.db.prepare(
+        'SELECT * FROM resource_access_rules WHERE resource_type = ? AND resource_id = ? ORDER BY created_at DESC, id DESC'
+      ).all(opts.resourceType, opts.resourceId) as SqlRow[];
+    } else if (opts?.resourceType) {
+      rows = this.db.prepare(
+        'SELECT * FROM resource_access_rules WHERE resource_type = ? ORDER BY created_at DESC, id DESC'
+      ).all(opts.resourceType) as SqlRow[];
+    } else {
+      rows = this.db.prepare('SELECT * FROM resource_access_rules ORDER BY created_at DESC, id DESC').all() as SqlRow[];
+    }
+    const mapped: ResourceAccessRule[] = rows.map((r) => ({
+      id: String(r.id),
+      resourceType: String(r.resource_type) as ResourceAclResourceType,
+      resourceId: String(r.resource_id),
+      subjectType: String(r.subject_type) as ResourceAclSubjectType,
+      subjectId: String(r.subject_id),
+      effect: (String(r.effect) === 'deny' ? 'deny' : 'allow') as ResourceAclEffect,
+      accessLevel: (String(r.access_level) === 'write' ? 'write' : 'read') as ResourceAclAccessLevel,
+      reason: String(r.reason || ''),
+      expiresAt: r.expires_at ? String(r.expires_at) : null,
+      createdBy: String(r.created_by),
+      createdAt: String(r.created_at),
+    }));
+    if (opts?.onlyActiveAtMs !== undefined) {
+      const nowMs = opts.onlyActiveAtMs;
+      return mapped.filter((rule) => {
+        if (!rule.expiresAt) return true;
+        const expMs = Date.parse(rule.expiresAt);
+        return Number.isFinite(expMs) && expMs > nowMs;
+      });
+    }
+    return mapped;
+  }
+
+  public createResourceAccessRule(rule: ResourceAccessRule): ResourceAccessRule {
+    this.db.prepare(
+      `INSERT INTO resource_access_rules (
+         id, resource_type, resource_id, subject_type, subject_id, effect, access_level, reason, expires_at, created_by, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      rule.id,
+      rule.resourceType,
+      rule.resourceId,
+      rule.subjectType,
+      rule.subjectId,
+      rule.effect,
+      rule.accessLevel,
+      rule.reason || '',
+      rule.expiresAt ?? null,
+      rule.createdBy,
+      rule.createdAt
+    );
+    this.checkpointWal();
+    return this.getResourceAccessRules({ resourceType: rule.resourceType, resourceId: rule.resourceId })
+      .find((item) => item.id === rule.id)!;
+  }
+
+  public deleteResourceAccessRule(id: string): boolean {
+    const info = this.db.prepare('DELETE FROM resource_access_rules WHERE id = ?').run(id);
+    if (Number(info.changes || 0) === 0) return false;
+    this.checkpointWal();
+    return true;
+  }
+
+  // ---- Structured ABAC Policies ----
+  public getAbacPolicies(opts?: { onlyEnabled?: boolean; resourceType?: ResourceAclResourceType | 'all' }): AbacPolicy[] {
+    const rows = this.db.prepare('SELECT * FROM abac_policies ORDER BY priority ASC, created_at ASC, id ASC').all() as SqlRow[];
+    let mapped: AbacPolicy[] = rows.map((r) => ({
+      id: String(r.id),
+      name: String(r.name),
+      description: String(r.description || ''),
+      resourceType: String(r.resource_type) as ResourceAclResourceType | 'all',
+      effect: (String(r.effect) === 'deny' ? 'deny' : 'allow') as ResourceAclEffect,
+      priority: Number(r.priority ?? 100),
+      enabled: Boolean(r.enabled),
+      conditions: parseJson<AbacPolicyConditions>(r.conditions_json, {}),
+      createdBy: String(r.created_by),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    }));
+    if (opts?.onlyEnabled) mapped = mapped.filter((p) => p.enabled);
+    if (opts?.resourceType && opts.resourceType !== 'all') {
+      mapped = mapped.filter((p) => p.resourceType === 'all' || p.resourceType === opts.resourceType);
+    }
+    return mapped;
+  }
+
+  public createAbacPolicy(policy: AbacPolicy): AbacPolicy {
+    this.db.prepare(
+      `INSERT INTO abac_policies (
+         id, name, description, resource_type, effect, priority, enabled, conditions_json, created_by, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      policy.id,
+      policy.name,
+      policy.description || '',
+      policy.resourceType,
+      policy.effect,
+      Math.round(policy.priority),
+      policy.enabled ? 1 : 0,
+      JSON.stringify(policy.conditions || {}),
+      policy.createdBy,
+      policy.createdAt,
+      policy.updatedAt
+    );
+    this.checkpointWal();
+    return this.getAbacPolicies().find((p) => p.id === policy.id)!;
+  }
+
+  public updateAbacPolicy(
+    id: string,
+    patch: Partial<Pick<AbacPolicy, 'name' | 'description' | 'resourceType' | 'effect' | 'priority' | 'enabled' | 'conditions'>>
+  ): AbacPolicy | null {
+    const existing = this.getAbacPolicies().find((p) => p.id === id);
+    if (!existing) return null;
+    const now = new Date().toISOString();
+    this.db.prepare(
+      `UPDATE abac_policies
+       SET name = ?, description = ?, resource_type = ?, effect = ?, priority = ?, enabled = ?, conditions_json = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(
+      patch.name ?? existing.name,
+      patch.description ?? existing.description,
+      patch.resourceType ?? existing.resourceType,
+      patch.effect ?? existing.effect,
+      patch.priority !== undefined ? Math.round(patch.priority) : existing.priority,
+      patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : (existing.enabled ? 1 : 0),
+      JSON.stringify(patch.conditions ?? existing.conditions),
+      now,
+      id
+    );
+    this.checkpointWal();
+    return this.getAbacPolicies().find((p) => p.id === id) || null;
+  }
+
+  public deleteAbacPolicy(id: string): boolean {
+    const info = this.db.prepare('DELETE FROM abac_policies WHERE id = ?').run(id);
+    if (Number(info.changes || 0) === 0) return false;
+    this.checkpointWal();
+    return true;
+  }
+
+  // ---- RBAC Governance Settings (Dual-Control Toggle) ----
+  public getRbacGovernanceSettings(): RbacGovernanceSettings {
+    const row = this.db.prepare('SELECT setting_value_json, updated_by, updated_at FROM rbac_governance_settings WHERE setting_key = ?')
+      .get('global_policy') as SqlRow | undefined;
+    if (!row) {
+      return { requireDualApprovalForHighRisk: false, quarterlyReviewReminderDays: 90 };
+    }
+    const parsed = parseJson<Partial<RbacGovernanceSettings>>(row.setting_value_json, {});
+    return {
+      requireDualApprovalForHighRisk: Boolean(parsed.requireDualApprovalForHighRisk),
+      quarterlyReviewReminderDays: Number.isFinite(Number(parsed.quarterlyReviewReminderDays))
+        ? Math.max(7, Math.min(365, Math.round(Number(parsed.quarterlyReviewReminderDays))))
+        : 90,
+      updatedBy: row.updated_by ? String(row.updated_by) : undefined,
+      updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+    };
+  }
+
+  public updateRbacGovernanceSettings(
+    patch: Partial<Pick<RbacGovernanceSettings, 'requireDualApprovalForHighRisk' | 'quarterlyReviewReminderDays'>>,
+    updatedBy: string
+  ): RbacGovernanceSettings {
+    const current = this.getRbacGovernanceSettings();
+    const next: RbacGovernanceSettings = {
+      requireDualApprovalForHighRisk:
+        patch.requireDualApprovalForHighRisk !== undefined
+          ? Boolean(patch.requireDualApprovalForHighRisk)
+          : current.requireDualApprovalForHighRisk,
+      quarterlyReviewReminderDays:
+        patch.quarterlyReviewReminderDays !== undefined
+          ? Math.max(7, Math.min(365, Math.round(Number(patch.quarterlyReviewReminderDays))))
+          : current.quarterlyReviewReminderDays,
+    };
+    const now = new Date().toISOString();
+    this.db.prepare(
+      `INSERT INTO rbac_governance_settings (setting_key, setting_value_json, updated_by, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(setting_key) DO UPDATE SET
+         setting_value_json = excluded.setting_value_json,
+         updated_by = excluded.updated_by,
+         updated_at = excluded.updated_at`
+    ).run('global_policy', JSON.stringify(next), updatedBy, now);
+    this.checkpointWal();
+    return this.getRbacGovernanceSettings();
+  }
+
+  // ---- Dual-Control Permission Change Requests ----
+  public getPermissionChangeRequests(status?: PermissionChangeStatus): PermissionChangeRequest[] {
+    const rows = (status
+      ? this.db.prepare('SELECT * FROM permission_change_requests WHERE status = ? ORDER BY created_at DESC, id DESC').all(status)
+      : this.db.prepare('SELECT * FROM permission_change_requests ORDER BY created_at DESC, id DESC').all()) as SqlRow[];
+    return rows.map((r) => ({
+      id: String(r.id),
+      requestType: String(r.request_type) as PermissionChangeRequestType,
+      targetUserId: r.target_user_id ? String(r.target_user_id) : null,
+      targetRoleId: r.target_role_id ? String(r.target_role_id) : null,
+      title: String(r.title),
+      reason: String(r.reason),
+      payload: parseJson<Record<string, unknown>>(r.payload_json, {}),
+      riskLevel: (String(r.risk_level) as PermissionChangeRiskLevel) || 'medium',
+      status: (String(r.status) as PermissionChangeStatus) || 'pending',
+      requesterId: String(r.requester_id),
+      requesterName: String(r.requester_name),
+      reviewerId: r.reviewer_id ? String(r.reviewer_id) : null,
+      reviewerName: r.reviewer_name ? String(r.reviewer_name) : null,
+      reviewComment: r.review_comment ? String(r.review_comment) : null,
+      createdAt: String(r.created_at),
+      reviewedAt: r.reviewed_at ? String(r.reviewed_at) : null,
+      executedAt: r.executed_at ? String(r.executed_at) : null,
+    }));
+  }
+
+  public getPermissionChangeRequestById(id: string): PermissionChangeRequest | null {
+    return this.getPermissionChangeRequests().find((r) => r.id === id) || null;
+  }
+
+  public createPermissionChangeRequest(req: PermissionChangeRequest): PermissionChangeRequest {
+    this.db.prepare(
+      `INSERT INTO permission_change_requests (
+         id, request_type, target_user_id, target_role_id, title, reason, payload_json, risk_level,
+         status, requester_id, requester_name, reviewer_id, reviewer_name, review_comment, created_at, reviewed_at, executed_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      req.id,
+      req.requestType,
+      req.targetUserId ?? null,
+      req.targetRoleId ?? null,
+      req.title,
+      req.reason,
+      JSON.stringify(req.payload || {}),
+      req.riskLevel,
+      req.status,
+      req.requesterId,
+      req.requesterName,
+      req.reviewerId ?? null,
+      req.reviewerName ?? null,
+      req.reviewComment ?? null,
+      req.createdAt,
+      req.reviewedAt ?? null,
+      req.executedAt ?? null
+    );
+    this.checkpointWal();
+    return this.getPermissionChangeRequestById(req.id)!;
+  }
+
+  public updatePermissionChangeRequestDecision(
+    id: string,
+    patch: {
+      status: Exclude<PermissionChangeStatus, 'pending'>;
+      reviewerId: string;
+      reviewerName: string;
+      reviewComment: string;
+      executedAt?: string | null;
+    }
+  ): PermissionChangeRequest | null {
+    const reviewedAt = new Date().toISOString();
+    const info = this.db.prepare(
+      `UPDATE permission_change_requests
+       SET status = ?, reviewer_id = ?, reviewer_name = ?, review_comment = ?, reviewed_at = ?, executed_at = ?
+       WHERE id = ? AND status = 'pending'`
+    ).run(patch.status, patch.reviewerId, patch.reviewerName, patch.reviewComment, reviewedAt, patch.executedAt ?? null, id);
+    if (Number(info.changes || 0) === 0) return null;
+    this.checkpointWal();
+    return this.getPermissionChangeRequestById(id);
+  }
+
+  // ---- Quarterly Access Recertification Campaigns & Items ----
+  public getAccessReviewItems(campaignId: string): AccessReviewItem[] {
+    const rows = this.db.prepare(
+      'SELECT * FROM access_review_items WHERE campaign_id = ? ORDER BY decision ASC, user_name ASC, id ASC'
+    ).all(campaignId) as SqlRow[];
+    return rows.map((r) => ({
+      id: String(r.id),
+      campaignId: String(r.campaign_id),
+      userId: String(r.user_id),
+      userName: String(r.user_name),
+      departmentId: String(r.department_id),
+      departmentName: String(r.department_name),
+      itemType: String(r.item_type) as AccessReviewItemType,
+      targetRefId: String(r.target_ref_id),
+      targetLabel: String(r.target_label),
+      riskFlags: parseJson<string[]>(r.risk_flags_json, []),
+      decision: (String(r.decision) as AccessReviewDecision) || 'pending',
+      reviewerId: r.reviewer_id ? String(r.reviewer_id) : null,
+      reviewerName: r.reviewer_name ? String(r.reviewer_name) : null,
+      decisionComment: r.decision_comment ? String(r.decision_comment) : null,
+      decidedAt: r.decided_at ? String(r.decided_at) : null,
+      revokedExecuted: Boolean(r.revoked_executed),
+    }));
+  }
+
+  public getAccessReviewItemById(itemId: string): AccessReviewItem | null {
+    const r = this.db.prepare('SELECT * FROM access_review_items WHERE id = ?').get(itemId) as SqlRow | undefined;
+    if (!r) return null;
+    return {
+      id: String(r.id),
+      campaignId: String(r.campaign_id),
+      userId: String(r.user_id),
+      userName: String(r.user_name),
+      departmentId: String(r.department_id),
+      departmentName: String(r.department_name),
+      itemType: String(r.item_type) as AccessReviewItemType,
+      targetRefId: String(r.target_ref_id),
+      targetLabel: String(r.target_label),
+      riskFlags: parseJson<string[]>(r.risk_flags_json, []),
+      decision: (String(r.decision) as AccessReviewDecision) || 'pending',
+      reviewerId: r.reviewer_id ? String(r.reviewer_id) : null,
+      reviewerName: r.reviewer_name ? String(r.reviewer_name) : null,
+      decisionComment: r.decision_comment ? String(r.decision_comment) : null,
+      decidedAt: r.decided_at ? String(r.decided_at) : null,
+      revokedExecuted: Boolean(r.revoked_executed),
+    };
+  }
+
+  public getAccessReviewCampaigns(): AccessReviewCampaign[] {
+    const rows = this.db.prepare('SELECT * FROM access_review_campaigns ORDER BY created_at DESC, id DESC').all() as SqlRow[];
+    return rows.map((r) => {
+      const id = String(r.id);
+      const items = this.getAccessReviewItems(id);
+      return {
+        id,
+        title: String(r.title),
+        quarter: String(r.quarter),
+        scopeType: String(r.scope_type) as AccessReviewScopeType,
+        departmentId: r.department_id ? String(r.department_id) : null,
+        dueDate: String(r.due_date),
+        status: (String(r.status) as AccessReviewCampaign['status']) || 'in_progress',
+        createdBy: String(r.created_by),
+        createdByName: String(r.created_by_name),
+        createdAt: String(r.created_at),
+        completedAt: r.completed_at ? String(r.completed_at) : null,
+        stats: {
+          total: items.length,
+          pending: items.filter((i) => i.decision === 'pending').length,
+          retained: items.filter((i) => i.decision === 'retained').length,
+          revoked: items.filter((i) => i.decision === 'revoked').length,
+          highRiskCount: items.filter((i) => i.riskFlags.length > 0).length,
+        },
+      };
+    });
+  }
+
+  public getAccessReviewCampaignById(id: string): AccessReviewCampaign | null {
+    return this.getAccessReviewCampaigns().find((c) => c.id === id) || null;
+  }
+
+  public createAccessReviewCampaign(
+    campaign: Omit<AccessReviewCampaign, 'stats'>,
+    items: AccessReviewItem[]
+  ): AccessReviewCampaign {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare(
+        `INSERT INTO access_review_campaigns (
+           id, title, quarter, scope_type, department_id, due_date, status, created_by, created_by_name, created_at, completed_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        campaign.id,
+        campaign.title,
+        campaign.quarter,
+        campaign.scopeType,
+        campaign.departmentId ?? null,
+        campaign.dueDate,
+        campaign.status,
+        campaign.createdBy,
+        campaign.createdByName,
+        campaign.createdAt,
+        campaign.completedAt ?? null
+      );
+      const insItem = this.db.prepare(
+        `INSERT INTO access_review_items (
+           id, campaign_id, user_id, user_name, department_id, department_name, item_type,
+           target_ref_id, target_label, risk_flags_json, decision, reviewer_id, reviewer_name,
+           decision_comment, decided_at, revoked_executed
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const it of items) {
+        insItem.run(
+          it.id,
+          campaign.id,
+          it.userId,
+          it.userName,
+          it.departmentId,
+          it.departmentName,
+          it.itemType,
+          it.targetRefId,
+          it.targetLabel,
+          JSON.stringify(it.riskFlags || []),
+          it.decision,
+          it.reviewerId ?? null,
+          it.reviewerName ?? null,
+          it.decisionComment ?? null,
+          it.decidedAt ?? null,
+          it.revokedExecuted ? 1 : 0
+        );
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    this.checkpointWal();
+    return this.getAccessReviewCampaignById(campaign.id)!;
+  }
+
+  public decideAccessReviewItem(
+    itemId: string,
+    patch: {
+      decision: 'retained' | 'revoked';
+      reviewerId: string;
+      reviewerName: string;
+      decisionComment: string;
+      revokedExecuted: boolean;
+    }
+  ): AccessReviewItem | null {
+    const decidedAt = new Date().toISOString();
+    const info = this.db.prepare(
+      `UPDATE access_review_items
+       SET decision = ?, reviewer_id = ?, reviewer_name = ?, decision_comment = ?, decided_at = ?, revoked_executed = ?
+       WHERE id = ? AND decision = 'pending'`
+    ).run(
+      patch.decision,
+      patch.reviewerId,
+      patch.reviewerName,
+      patch.decisionComment || '',
+      decidedAt,
+      patch.revokedExecuted ? 1 : 0,
+      itemId
+    );
+    if (Number(info.changes || 0) === 0) return null;
+    this.checkpointWal();
+    return this.getAccessReviewItemById(itemId);
+  }
+
+  public completeAccessReviewCampaign(campaignId: string): AccessReviewCampaign | null {
+    const completedAt = new Date().toISOString();
+    const info = this.db.prepare(
+      "UPDATE access_review_campaigns SET status = 'completed', completed_at = ? WHERE id = ? AND status = 'in_progress'"
+    ).run(completedAt, campaignId);
+    if (Number(info.changes || 0) === 0) return null;
+    this.checkpointWal();
+    return this.getAccessReviewCampaignById(campaignId);
   }
 
   public updateOrganizationStrategicGoals(orgId: string, strategicGoals: Organization['strategicGoals']): Organization {
@@ -672,6 +1318,7 @@ export class HAFlowDatabase {
   public deleteUser(userId: string): boolean {
     this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
     this.db.prepare('DELETE FROM project_members WHERE user_id = ?').run(userId);
+    this.db.prepare('DELETE FROM permission_delegations WHERE delegator_user_id = ? OR delegate_user_id = ?').run(userId, userId);
     this.db.prepare('DELETE FROM user_roles WHERE user_id = ?').run(userId);
     if (Number(this.db.prepare('DELETE FROM users WHERE id = ?').run(userId).changes || 0) > 0) {
       this.checkpointWal();
@@ -972,12 +1619,19 @@ export class HAFlowDatabase {
   }
 
   public getUsers(): User[] {
-    const rolesMap = this.getUserRolesMap();
+    const grantsMap = this.getUserRoleGrantsMap();
     return (this.db.prepare('SELECT * FROM users ORDER BY id').all() as SqlRow[]).map((r) => {
       const user = mapUserRow(r);
-      const fromTable = rolesMap.get(user.id) || [];
-      const merged = Array.from(new Set([user.roleId, ...fromTable].filter(Boolean)));
-      return { ...user, roleIds: merged };
+      const grants = grantsMap.get(user.id) || [];
+      const activeGrantIds = grants.filter((g) => !g.expired).map((g) => g.roleId);
+      const merged = activeGrantIds.length > 0
+        ? Array.from(new Set(activeGrantIds))
+        : Array.from(new Set([user.roleId, ...grants.map((g) => g.roleId)].filter(Boolean)));
+      return {
+        ...user,
+        roleIds: merged,
+        roleGrants: grants.length > 0 ? grants : [{ roleId: user.roleId, expiresAt: null, expired: false }],
+      };
     });
   }
 
@@ -987,11 +1641,15 @@ export class HAFlowDatabase {
     const r = this.db.prepare('SELECT * FROM users WHERE id = ? OR lower(email) = lower(?) LIMIT 1').get(identifier, identifier) as SqlRow | undefined;
     if (!r) return null;
     const user = mapUserRow(r);
-    const fromTable = this.getUserRolesMap().get(user.id) || [];
-    const merged = Array.from(new Set([user.roleId, ...fromTable].filter(Boolean)));
+    const grants = this.getUserRoleGrantsMap().get(user.id) || [];
+    const activeGrantIds = grants.filter((g) => !g.expired).map((g) => g.roleId);
+    const merged = activeGrantIds.length > 0
+      ? Array.from(new Set(activeGrantIds))
+      : Array.from(new Set([user.roleId, ...grants.map((g) => g.roleId)].filter(Boolean)));
     return {
       ...user,
       roleIds: merged,
+      roleGrants: grants.length > 0 ? grants : [{ roleId: user.roleId, expiresAt: null, expired: false }],
       passwordHash: String(r.password_hash ?? ''),
       isDemoAccount: Boolean(r.is_demo_account),
       mustChangePassword: Boolean(r.must_change_password),
@@ -1069,7 +1727,9 @@ export class HAFlowDatabase {
       id: String(r.id), code: String(r.code), name: String(r.name), objective: String(r.objective),
       ownerId: String(r.owner_id), departmentId: String(r.department_id), memberIds: parseJson(r.member_ids_json, []),
       startDate: String(r.start_date), endDate: String(r.end_date), status: r.status as Project['status'],
-      priority: r.priority as Project['priority'], strategicGoalId: String(r.strategic_goal_id),
+      priority: r.priority as Project['priority'],
+      confidentialityLevel: normalizeConfidentialityLevel(r.confidentiality_level, 'public'),
+      strategicGoalId: String(r.strategic_goal_id),
       riskSummary: String(r.risk_summary), deliverables: parseJson(r.deliverables_json, []),
       originDiscoveryId: optStr(r.origin_discovery_id), dataOrigin: dataOrigin(r.data_origin),
     }));
@@ -1101,6 +1761,7 @@ export class HAFlowDatabase {
       assigneeType: r.assignee_type as WorkItem['assigneeType'], assigneeId: String(r.assignee_id),
       departmentId: String(r.department_id), startDate: String(r.start_date), dueDate: String(r.due_date),
       completedAt: optStr(r.completed_at), priority: r.priority as WorkItem['priority'],
+      confidentialityLevel: normalizeConfidentialityLevel(r.confidentiality_level, 'public'),
       acceptanceCriteria: String(r.acceptance_criteria), projectId: r.project_id ? String(r.project_id) : null,
       status: r.status as WorkItem['status'], complexity: r.complexity as WorkItem['complexity'],
       effortPoints: Number(r.effort_points), businessValueCategory: r.business_value_category as WorkItem['businessValueCategory'],
@@ -1383,8 +2044,8 @@ export class HAFlowDatabase {
   public upsertProject(p: Project) {
     this.upsertConflict(
       'projects',
-      ['id', 'code', 'name', 'objective', 'owner_id', 'department_id', 'member_ids_json', 'start_date', 'end_date', 'status', 'priority', 'strategic_goal_id', 'risk_summary', 'deliverables_json', 'origin_discovery_id', 'data_origin'],
-      [p.id, p.code, p.name, p.objective, p.ownerId, p.departmentId, JSON.stringify(p.memberIds), p.startDate, p.endDate, p.status, p.priority, p.strategicGoalId, p.riskSummary, JSON.stringify(p.deliverables), p.originDiscoveryId ?? null, dataOrigin(p.dataOrigin)],
+      ['id', 'code', 'name', 'objective', 'owner_id', 'department_id', 'member_ids_json', 'start_date', 'end_date', 'status', 'priority', 'confidentiality_level', 'strategic_goal_id', 'risk_summary', 'deliverables_json', 'origin_discovery_id', 'data_origin'],
+      [p.id, p.code, p.name, p.objective, p.ownerId, p.departmentId, JSON.stringify(p.memberIds), p.startDate, p.endDate, p.status, p.priority, normalizeConfidentialityLevel(p.confidentialityLevel, 'public'), p.strategicGoalId, p.riskSummary, JSON.stringify(p.deliverables), p.originDiscoveryId ?? null, dataOrigin(p.dataOrigin)],
       'id'
     );
   }
@@ -1400,8 +2061,8 @@ export class HAFlowDatabase {
   public upsertWorkItem(w: WorkItem) {
     this.replaceRow(
       'work_items',
-      ['id', 'title', 'description', 'source_system', 'source_external_id', 'source_signal_id', 'objective', 'owner_id', 'assignee_type', 'assignee_id', 'department_id', 'start_date', 'due_date', 'completed_at', 'priority', 'acceptance_criteria', 'project_id', 'status', 'complexity', 'effort_points', 'business_value_category', 'required_skills_json', 'subtasks_json', 'comments_json', 'attachments_json', 'evidence_ids_json', 'acceptance_note', 'accepted_by', 'accepted_at', 'last_updated_at', 'data_origin'],
-      [w.id, w.title, w.description, w.sourceSystem, w.sourceExternalId, w.sourceSignalId ?? null, w.objective, w.ownerId, w.assigneeType, w.assigneeId, w.departmentId, w.startDate, w.dueDate, w.completedAt ?? null, w.priority, w.acceptanceCriteria, w.projectId ?? null, w.status, w.complexity, w.effortPoints, w.businessValueCategory, JSON.stringify(w.requiredSkills ?? []), JSON.stringify(w.subtasks), JSON.stringify(w.comments), JSON.stringify(w.attachments), JSON.stringify(w.evidenceIds), w.acceptanceNote ?? null, w.acceptedBy ?? null, w.acceptedAt ?? null, w.lastUpdatedAt, dataOrigin(w.dataOrigin)]
+      ['id', 'title', 'description', 'source_system', 'source_external_id', 'source_signal_id', 'objective', 'owner_id', 'assignee_type', 'assignee_id', 'department_id', 'start_date', 'due_date', 'completed_at', 'priority', 'confidentiality_level', 'acceptance_criteria', 'project_id', 'status', 'complexity', 'effort_points', 'business_value_category', 'required_skills_json', 'subtasks_json', 'comments_json', 'attachments_json', 'evidence_ids_json', 'acceptance_note', 'accepted_by', 'accepted_at', 'last_updated_at', 'data_origin'],
+      [w.id, w.title, w.description, w.sourceSystem, w.sourceExternalId, w.sourceSignalId ?? null, w.objective, w.ownerId, w.assigneeType, w.assigneeId, w.departmentId, w.startDate, w.dueDate, w.completedAt ?? null, w.priority, normalizeConfidentialityLevel(w.confidentialityLevel, 'public'), w.acceptanceCriteria, w.projectId ?? null, w.status, w.complexity, w.effortPoints, w.businessValueCategory, JSON.stringify(w.requiredSkills ?? []), JSON.stringify(w.subtasks), JSON.stringify(w.comments), JSON.stringify(w.attachments), JSON.stringify(w.evidenceIds), w.acceptanceNote ?? null, w.acceptedBy ?? null, w.acceptedAt ?? null, w.lastUpdatedAt, dataOrigin(w.dataOrigin)]
     );
   }
 

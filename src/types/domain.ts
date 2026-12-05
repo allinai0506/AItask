@@ -100,6 +100,8 @@ export interface Department {
   capacityHoursPerWeek: number;
 }
 
+export type ConfidentialityLevel = 'public' | 'confidential' | 'top_secret';
+
 export type RoleDataScope =
   | 'enterprise'
   | 'dept_and_sub'
@@ -121,7 +123,244 @@ export interface Role {
   dataScope?: RoleDataScope;
   dataScopeLabel?: string;
   customDepartmentIds?: string[];
+  maxConfidentialityLevel?: ConfidentialityLevel;
   isSystem?: boolean;
+}
+
+export interface UserRoleGrant {
+  roleId: string;
+  assignedBy?: string;
+  assignedAt?: string;
+  expiresAt?: string | null;
+  expired?: boolean;
+}
+
+export type DelegationScopeType = 'all_approvals' | 'department_management' | 'role_permissions';
+
+export interface PermissionDelegation {
+  id: string;
+  delegatorUserId: string;
+  delegateUserId: string;
+  scopeType: DelegationScopeType;
+  roleId?: string | null;
+  reason: string;
+  startsAt: string;
+  expiresAt: string;
+  status: 'active' | 'revoked' | 'expired';
+  createdBy: string;
+  createdAt: string;
+  revokedBy?: string | null;
+  revokedAt?: string | null;
+}
+
+export interface SubAdminScopeSummary {
+  assignmentIds: string[];
+  scopeRootDepartmentIds: string[];
+  scopeDepartmentIds: string[];
+  scopeDepartments: Array<{ id: string; name: string; code: string }>;
+  canManageDepartments: boolean;
+  canManageUsers: boolean;
+  canAssignRoles: boolean;
+  allowedRoleIds: string[];
+  maxAssignableClearance: 'public' | 'confidential';
+}
+
+export interface DelegatedSubAdmin {
+  id: string;
+  userId: string;
+  scopeRootDepartmentIds: string[];
+  canManageDepartments: boolean;
+  canManageUsers: boolean;
+  canAssignRoles: boolean;
+  allowedRoleIds: string[];
+  maxAssignableClearance: 'public' | 'confidential';
+  status: 'active' | 'revoked';
+  notes: string;
+  grantedBy: string;
+  createdAt: string;
+  revokedBy?: string | null;
+  revokedAt?: string | null;
+}
+
+export type ResourceAclResourceType = 'workitem' | 'project' | 'knowledge_doc';
+export type ResourceAclSubjectType = 'user' | 'department';
+export type ResourceAclEffect = 'allow' | 'deny';
+export type ResourceAclAccessLevel = 'read' | 'write';
+
+export interface ResourceAccessRule {
+  id: string;
+  resourceType: ResourceAclResourceType;
+  resourceId: string;
+  subjectType: ResourceAclSubjectType;
+  subjectId: string;
+  effect: ResourceAclEffect;
+  accessLevel: ResourceAclAccessLevel;
+  reason: string;
+  expiresAt?: string | null;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface AbacPolicyConditions {
+  userDepartmentIds?: string[];
+  includeSubDepartments?: boolean;
+  userRoleCodes?: string[];
+  userSkillsAny?: string[];
+  minClearance?: ConfidentialityLevel;
+  resourceConfidentialityIn?: ConfidentialityLevel[];
+  resourceDepartmentIds?: string[];
+  resourcePrioritiesIn?: string[];
+  resourceTagsAny?: string[];
+  accessModes?: Array<'read' | 'write'>;
+}
+
+export interface AbacPolicy {
+  id: string;
+  name: string;
+  description: string;
+  resourceType: ResourceAclResourceType | 'all';
+  effect: ResourceAclEffect;
+  priority: number;
+  enabled: boolean;
+  conditions: AbacPolicyConditions;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RbacGovernanceSettings {
+  requireDualApprovalForHighRisk: boolean;
+  quarterlyReviewReminderDays: number;
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+export type PermissionChangeRequestType =
+  | 'assign_user_roles'
+  | 'update_role_policy'
+  | 'grant_sub_admin'
+  | 'grant_resource_acl';
+
+export type PermissionChangeRiskLevel = 'medium' | 'high' | 'critical';
+export type PermissionChangeStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
+
+export interface PermissionChangeRequest {
+  id: string;
+  requestType: PermissionChangeRequestType;
+  targetUserId?: string | null;
+  targetRoleId?: string | null;
+  title: string;
+  reason: string;
+  payload: Record<string, unknown>;
+  riskLevel: PermissionChangeRiskLevel;
+  status: PermissionChangeStatus;
+  requesterId: string;
+  requesterName: string;
+  reviewerId?: string | null;
+  reviewerName?: string | null;
+  reviewComment?: string | null;
+  createdAt: string;
+  reviewedAt?: string | null;
+  executedAt?: string | null;
+}
+
+export type AccessReviewScopeType = 'all_users' | 'all_privileged' | 'department';
+export type AccessReviewItemType = 'role_grant' | 'delegation' | 'sub_admin' | 'resource_acl';
+export type AccessReviewDecision = 'pending' | 'retained' | 'revoked';
+
+export interface AccessReviewCampaign {
+  id: string;
+  title: string;
+  quarter: string;
+  scopeType: AccessReviewScopeType;
+  departmentId?: string | null;
+  dueDate: string;
+  status: 'in_progress' | 'completed' | 'archived';
+  createdBy: string;
+  createdByName: string;
+  createdAt: string;
+  completedAt?: string | null;
+  stats?: {
+    total: number;
+    pending: number;
+    retained: number;
+    revoked: number;
+    highRiskCount: number;
+  };
+}
+
+export interface AccessReviewItem {
+  id: string;
+  campaignId: string;
+  userId: string;
+  userName: string;
+  departmentId: string;
+  departmentName: string;
+  itemType: AccessReviewItemType;
+  targetRefId: string;
+  targetLabel: string;
+  riskFlags: string[];
+  decision: AccessReviewDecision;
+  reviewerId?: string | null;
+  reviewerName?: string | null;
+  decisionComment?: string | null;
+  decidedAt?: string | null;
+  revokedExecuted: boolean;
+}
+
+export interface EffectiveAccessReport {
+  user: {
+    id: string;
+    name: string;
+    email: string;
+    title: string;
+    departmentId: string;
+    departmentName: string;
+    active: boolean;
+  };
+  activeRoles: Array<{
+    id: string;
+    name: string;
+    code: string;
+    dataScope: RoleDataScope;
+    dataScopeLabel: string;
+    maxConfidentialityLevel: ConfidentialityLevel;
+    expiresAt?: string | null;
+    source: 'direct' | 'delegated';
+    delegatorName?: string;
+  }>;
+  expiredGrants: Array<{
+    roleId: string;
+    roleName: string;
+    expiresAt: string;
+  }>;
+  incomingDelegations: Array<{
+    id: string;
+    delegatorUserId: string;
+    delegatorName: string;
+    scopeType: DelegationScopeType;
+    roleName?: string | null;
+    reason: string;
+    startsAt: string;
+    expiresAt: string;
+  }>;
+  subAdminScope?: SubAdminScopeSummary | null;
+  permissions: string[];
+  maxConfidentialityLevel: ConfidentialityLevel;
+  canViewSensitiveFields: boolean;
+  isEnterpriseScope: boolean;
+  isStrictSelfOnly: boolean;
+  manageableDepartments: Array<{ id: string; name: string; code: string }>;
+  readableDepartments: Array<{ id: string; name: string; code: string }>;
+}
+
+export interface AccessSimulationResult {
+  allowed: boolean;
+  targetType: 'permission' | 'department' | 'workitem' | 'project' | 'knowledge_doc';
+  summary: string;
+  reasons: string[];
+  effectiveClearance: ConfidentialityLevel;
+  effectiveScopes: string[];
 }
 
 export type ProjectMemberRole = 'project_admin' | 'project_editor' | 'project_viewer';
@@ -143,6 +382,7 @@ export interface User {
   departmentId: string;
   roleId: string;
   roleIds?: string[];
+  roleGrants?: UserRoleGrant[];
   initials: string;
   avatarColor: string;
   weeklyCapacityPoints: number;
@@ -348,6 +588,7 @@ export interface WorkItem {
   dueDate: string;
   completedAt?: string;
   priority: Priority;
+  confidentialityLevel?: ConfidentialityLevel;
   acceptanceCriteria: string;
   projectId: string | null;
   status: WorkItemStatus;
@@ -355,6 +596,7 @@ export interface WorkItem {
   effortPoints: number;
   businessValueCategory: '营收增长' | '客户留存' | '研发效能' | '合规风控' | '成本优化';
   requiredSkills?: string[];
+  tags?: string[];
   subtasks: WorkItemSubtask[];
   comments: WorkItemComment[];
   attachments: WorkItemAttachment[];
@@ -378,6 +620,7 @@ export interface Project {
   endDate: string;
   status: '规划中' | '进行中' | '有风险' | '已完成';
   priority: Priority;
+  confidentialityLevel?: ConfidentialityLevel;
   strategicGoalId: string;
   riskSummary: string;
   deliverables: {

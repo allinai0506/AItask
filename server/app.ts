@@ -5,9 +5,12 @@ import zlib from 'node:zlib';
 import { newWorkItemId } from './db/workItemIdentity';
 import {
   AgentDistilledRule,
+  ConfidentialityLevel,
+  DelegationScopeType,
   Department,
   Evidence,
   ExtensionConfigKey,
+  PermissionDelegation,
   Priority,
   Project,
   ProjectMemberRole,
@@ -47,12 +50,15 @@ import {
 import { createKnowledgeHubRouter } from './routes/knowledgeRoutes';
 import { createPersonalApprovalRouter } from './routes/personalApprovalRoutes';
 import { createPlatformAdminRouter } from './routes/platformAdminRoutes';
+import { createRbacGovernanceRouter } from './routes/rbacGovernanceRoutes';
 import {
   ALL_PERMISSION_ACTIONS,
   clearSessionCookie,
+  CONFIDENTIALITY_LABELS,
   DATA_SCOPE_LABELS,
   extractSessionTokenFromRequest,
   isProductionEnv,
+  maskEmailAddress,
   PermissionAction,
   SecurityService,
   setSessionCookie,
@@ -90,6 +96,21 @@ const VALID_RULE_STATUSES = new Set<AgentDistilledRule['status']>(['已发布生
 const ALLOWED_EXTENSION_KEYS = new Set<ExtensionConfigKey>(['bridge_storage', 'directory_sso']);
 const FORBIDDEN_SECRET_KEY_REGEX = /(secret|password|passwd|token|apikey|api_key|privatekey|private_key|accesskey|access_key)/i;
 const VALID_PROJECT_ROLES = new Set<ProjectMemberRole>(['project_admin', 'project_editor', 'project_viewer']);
+const VALID_CONFIDENTIALITY_LEVELS = new Set<ConfidentialityLevel>(['public', 'confidential', 'top_secret']);
+const VALID_DELEGATION_SCOPES = new Set<DelegationScopeType>(['all_approvals', 'department_management', 'role_permissions']);
+const DELEGATION_SCOPE_LABELS: Record<DelegationScopeType, string> = {
+  all_approvals: '审批代签（任务/流程/高风险审批）',
+  department_management: '部门日常管理代管',
+  role_permissions: '指定角色权限代理',
+};
+const MAX_DELEGATION_DAYS = 90;
+const MAX_TEMP_GRANT_DAYS = 366;
+
+function parseConfidentialityLevel(raw: unknown, fallback: ConfidentialityLevel = 'public'): ConfidentialityLevel | null {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  const val = String(raw).trim() as ConfidentialityLevel;
+  return VALID_CONFIDENTIALITY_LEVELS.has(val) ? val : null;
+}
 
 /** RFC 9110 §12.5.3 compliant Accept-Encoding parser for gzip negotiation (fixes I6b). */
 export function acceptsGzipEncoding(header: string | undefined): boolean {
@@ -367,10 +388,13 @@ export function createHAFlowApp(options?: {
     return { ok: true, ids: cleaned };
   };
 
-  const countActiveExecUsers = (excludeUserId?: string): number => {
+  const countPermanentActiveExecUsers = (excludeUserId?: string): number => {
     const execRoleIds = new Set(db.getRoles().filter((r) => r.code === 'EXECUTIVE').map((r) => r.id));
     return db.getUsers().filter((u) => {
       if (!u.active || (excludeUserId && u.id === excludeUserId)) return false;
+      if (u.roleGrants && u.roleGrants.length > 0) {
+        return u.roleGrants.some((g) => execRoleIds.has(g.roleId) && !g.expiresAt);
+      }
       const rids = u.roleIds && u.roleIds.length > 0 ? u.roleIds : [u.roleId];
       return rids.some((rid) => execRoleIds.has(rid));
     }).length;
@@ -381,10 +405,12 @@ export function createHAFlowApp(options?: {
     const code = String(req.body?.code || '').trim().toUpperCase();
     const description = String(req.body?.description || '').trim();
     const dataScope = String(req.body?.dataScope || 'department').trim() as RoleDataScope;
+    const maxConfidentialityLevel = parseConfidentialityLevel(req.body?.maxConfidentialityLevel, 'confidential');
     const rawPerms = Array.isArray(req.body?.permissions) ? req.body.permissions : [];
     if (!name || name.length > 40) { res.status(400).json({ error: '角色名称不能为空且不超过 40 字' }); return; }
     if (!ROLE_CODE_PATTERN.test(code)) { res.status(400).json({ error: '角色编码须为 3-32 位大写字母、数字或下划线（以字母开头，如 PROJECT_PMO）' }); return; }
     if (!VALID_DATA_SCOPES.has(dataScope)) { res.status(400).json({ error: '无效的数据隔离范围' }); return; }
+    if (!maxConfidentialityLevel) { res.status(400).json({ error: '无效的密级访问上限（仅支持 public / confidential / top_secret）' }); return; }
     const customDeptCheck = normalizeCustomDeptIds(req.body?.customDepartmentIds, dataScope);
     if (!customDeptCheck.ok) { res.status(400).json({ error: customDeptCheck.error }); return; }
     if (db.getRoles().some((r) => r.code.toUpperCase() === code)) { res.status(409).json({ error: `角色编码 ${code} 已存在` }); return; }
@@ -395,12 +421,13 @@ export function createHAFlowApp(options?: {
     const role: Role = {
       id: `role-custom-${Date.now().toString(36)}`, name, code, description: description || `${name}（自定义角色）`,
       permissions, dataScope, dataScopeLabel: DATA_SCOPE_LABELS[dataScope], customDepartmentIds: customDeptCheck.ids,
+      maxConfidentialityLevel,
       canApproveHighRiskAgent: permissions.includes('agent:execute_high_risk'),
       canApproveDiscovery: permissions.includes('discovery:approve'), isSystem: false,
     };
     db.upsertRole(role);
     auditHuman(security, req, '权限变更', 'Auth', role.id, '新建自定义 RBAC 角色',
-      `${req.auth!.user.name} 创建自定义角色「${role.name}」(${role.code}，数据域：${role.dataScopeLabel}${customDeptCheck.ids.length ? ` [${customDeptCheck.ids.join(',')}]` : ''}，共 ${permissions.length} 项权限)。`);
+      `${req.auth!.user.name} 创建自定义角色「${role.name}」(${role.code}，数据域：${role.dataScopeLabel}${customDeptCheck.ids.length ? ` [${customDeptCheck.ids.join(',')}]` : ''}，密级上限：${CONFIDENTIALITY_LABELS[maxConfidentialityLevel]}，共 ${permissions.length} 项权限)。`);
     res.status(201).json({ role, matrix: security.getPolicyMatrix() });
   }));
 
@@ -410,9 +437,14 @@ export function createHAFlowApp(options?: {
     const name = req.body?.name !== undefined ? String(req.body.name).trim() : existing.name;
     const description = req.body?.description !== undefined ? String(req.body.description).trim() : existing.description;
     const dataScope = (req.body?.dataScope !== undefined ? String(req.body.dataScope).trim() : existing.dataScope || 'department') as RoleDataScope;
+    const parsedClearance = req.body?.maxConfidentialityLevel !== undefined
+      ? parseConfidentialityLevel(req.body.maxConfidentialityLevel, 'confidential')
+      : (existing.maxConfidentialityLevel || (existing.code === 'EXECUTIVE' ? 'top_secret' : existing.code === 'MEMBER' ? 'public' : 'confidential'));
     if (!name || name.length > 40) { res.status(400).json({ error: '角色名称不能为空且不超过 40 字' }); return; }
     if (!VALID_DATA_SCOPES.has(dataScope)) { res.status(400).json({ error: '无效的数据隔离范围' }); return; }
+    if (!parsedClearance) { res.status(400).json({ error: '无效的密级访问上限（仅支持 public / confidential / top_secret）' }); return; }
     const finalScope: RoleDataScope = existing.code === 'EXECUTIVE' ? 'enterprise' : dataScope;
+    const finalClearance: ConfidentialityLevel = existing.code === 'EXECUTIVE' ? 'top_secret' : parsedClearance;
     const rawCustomDepts = req.body?.customDepartmentIds !== undefined ? req.body.customDepartmentIds : existing.customDepartmentIds;
     const customDeptCheck = normalizeCustomDeptIds(rawCustomDepts, finalScope);
     if (!customDeptCheck.ok) { res.status(400).json({ error: customDeptCheck.error }); return; }
@@ -429,12 +461,12 @@ export function createHAFlowApp(options?: {
     }
     const updated: Role = {
       ...existing, name, description, dataScope: finalScope, dataScopeLabel: DATA_SCOPE_LABELS[finalScope],
-      customDepartmentIds: customDeptCheck.ids, permissions,
+      customDepartmentIds: customDeptCheck.ids, maxConfidentialityLevel: finalClearance, permissions,
       canApproveHighRiskAgent: permissions.includes('agent:execute_high_risk'), canApproveDiscovery: permissions.includes('discovery:approve'),
     };
     db.upsertRole(updated);
     auditHuman(security, req, '权限变更', 'Auth', updated.id, '更新 RBAC 角色权限策略',
-      `${req.auth!.user.name} 更新角色「${updated.name}」(${updated.code})，数据域：${updated.dataScopeLabel}${customDeptCheck.ids.length ? ` [${customDeptCheck.ids.join(',')}]` : ''}，权限数 ${updated.permissions.length}。`);
+      `${req.auth!.user.name} 更新角色「${updated.name}」(${updated.code})，数据域：${updated.dataScopeLabel}${customDeptCheck.ids.length ? ` [${customDeptCheck.ids.join(',')}]` : ''}，密级上限：${CONFIDENTIALITY_LABELS[finalClearance]}，权限数 ${updated.permissions.length}。`);
     res.json({ role: updated, matrix: security.getPolicyMatrix() });
   }));
 
@@ -452,55 +484,328 @@ export function createHAFlowApp(options?: {
     res.json({ ok: true, matrix: security.getPolicyMatrix() });
   }));
 
-  api.patch('/users/:id/role', auth, roleAdmin, wrap((req, res) => {
+  const parseRoleGrantsInput = (
+    body: Record<string, unknown>,
+    roleMap: Map<string, Role>
+  ): { ok: true; grants: Array<{ roleId: string; expiresAt: string | null }>; roles: Role[] } | { ok: false; error: string } => {
+    const rawGrants: Array<{ roleId: string; expiresAt: string | null }> = [];
+    if (Array.isArray(body?.roleGrants) && body.roleGrants.length > 0) {
+      for (const item of body.roleGrants as Array<Record<string, unknown>>) {
+        const rid = String(item?.roleId || '').trim();
+        if (!rid) continue;
+        const rawExp = item?.expiresAt;
+        const expiresAt = rawExp === null || rawExp === undefined || String(rawExp).trim() === '' ? null : String(rawExp).trim();
+        rawGrants.push({ roleId: rid, expiresAt });
+      }
+    } else if (Array.isArray(body?.roleIds) && body.roleIds.length > 0) {
+      for (const x of body.roleIds as unknown[]) {
+        const rid = String(x || '').trim();
+        if (rid) rawGrants.push({ roleId: rid, expiresAt: null });
+      }
+    } else if (typeof body?.roleId === 'string' && body.roleId.trim()) {
+      rawGrants.push({ roleId: body.roleId.trim(), expiresAt: null });
+    }
+    const dedup = new Map<string, string | null>();
+    const nowMs = Date.now();
+    const maxFutureMs = nowMs + MAX_TEMP_GRANT_DAYS * 24 * 60 * 60 * 1000;
+    for (const g of rawGrants) {
+      if (g.expiresAt !== null) {
+        const parsedMs = Date.parse(g.expiresAt);
+        if (!Number.isFinite(parsedMs)) return { ok: false, error: `临时授权到期时间格式无效：${g.expiresAt}` };
+        if (parsedMs <= nowMs) return { ok: false, error: '临时授权到期时间必须晚于当前时间' };
+        if (parsedMs > maxFutureMs) return { ok: false, error: '临时角色授权有效期最长不超过 365 天' };
+        dedup.set(g.roleId, new Date(parsedMs).toISOString());
+      } else {
+        dedup.set(g.roleId, null);
+      }
+    }
+    const grants = Array.from(dedup.entries()).map(([roleId, expiresAt]) => ({ roleId, expiresAt }));
+    if (grants.length === 0 || grants.length > 10) return { ok: false, error: '每名成员须绑定 1 ~ 10 个有效角色' };
+    const roles = grants.map((g) => roleMap.get(g.roleId)).filter((r): r is Role => Boolean(r));
+    if (roles.length !== grants.length) return { ok: false, error: '包含不存在的角色 ID' };
+    return { ok: true, grants, roles };
+  };
+
+  const handleAssignUserRoles = (req: express.Request, res: express.Response, mode: 'single' | 'multi') => {
+    const authz = security.checkOrgOrSubAdminAuthority(req.auth!, 'roles');
+    if (!authz.allowed) {
+      security.denyWithAudit(res, req.auth!, {
+        entityType: 'Auth', entityId: req.params.id, action: '越权调整成员角色被拦截',
+        detail: `${req.auth!.user.name} 尝试调整成员 ${req.params.id} 的角色，既无全局 role:manage 也无有效子管理员角色委派权。`,
+        message: '权限不足：需要「角色与权限策略管理 (role:manage)」或子公司分级子管理员角色授权权限',
+      });
+      return;
+    }
     const targetUser = db.getUsers().find((u) => u.id === req.params.id);
     if (!targetUser) { res.status(404).json({ error: '未找到目标成员' }); return; }
-    const allRoles = db.getRoles();
-    const roleMap = new Map(allRoles.map((r) => [r.id, r]));
-    const rawRoleIds: string[] = Array.isArray(req.body?.roleIds)
-      ? (req.body.roleIds as unknown[]).map((x) => String(x || '').trim()).filter(Boolean)
-      : [String(req.body?.roleId || '').trim()].filter(Boolean);
-    const nextRoleIds = Array.from(new Set(rawRoleIds));
-    if (nextRoleIds.length === 0) { res.status(400).json({ error: '至少需要为成员指定 1 个角色' }); return; }
-    const nextRoles = nextRoleIds.map((id) => roleMap.get(id)).filter((r): r is Role => Boolean(r));
-    if (nextRoles.length !== nextRoleIds.length) { res.status(400).json({ error: '指定的目标角色不存在' }); return; }
-    const hadExec = (targetUser.roleIds || [targetUser.roleId]).some((id) => roleMap.get(id)?.code === 'EXECUTIVE');
-    const keepsExec = nextRoles.some((r) => r.code === 'EXECUTIVE');
-    if (hadExec && !keepsExec && countActiveExecUsers(targetUser.id) === 0) {
-      res.status(400).json({ error: '系统至少需要保留一名启用状态的企业高管（EXECUTIVE）账号，防止权限锁死' }); return;
+    const roleMap = new Map(db.getRoles().map((r) => [r.id, r]));
+    const parsed = parseRoleGrantsInput((req.body || {}) as Record<string, unknown>, roleMap);
+    if (!parsed.ok) { res.status(400).json({ error: parsed.error }); return; }
+
+    if (!authz.isGlobal) {
+      if (targetUser.id === req.auth!.user.id) {
+        security.denyWithAudit(res, req.auth!, {
+          entityType: 'Auth', entityId: targetUser.id, action: '分级子管理员禁止自我赋权拦截',
+          detail: `子管理员 ${req.auth!.user.name} 尝试修改自身角色集合，已拒绝。`,
+          message: '权限不足：分级子管理员禁止修改本人角色（防自我提权）',
+        });
+        return;
+      }
+      if (!authz.scope.scopeDepartmentIds.includes(targetUser.departmentId)) {
+        security.denyWithAudit(res, req.auth!, {
+          entityType: 'Auth', entityId: targetUser.id, action: '分级子管理员越界授权拦截',
+          detail: `子管理员 ${req.auth!.user.name} 尝试调整非管辖子公司部门（${targetUser.departmentId}）成员 ${targetUser.name} 的角色，已拒绝。`,
+          message: '子公司分级边界拦截：目标成员不在您管辖的子公司/部门子树内',
+        });
+        return;
+      }
+      if (security.isGlobalGovernanceUser(targetUser)) {
+        security.denyWithAudit(res, req.auth!, {
+          entityType: 'Auth', entityId: targetUser.id, action: '分级子管理员禁止修改全局管理员拦截',
+          detail: `子管理员 ${req.auth!.user.name} 尝试修改全局治理账号 ${targetUser.name} 的角色，已拒绝。`,
+          message: '权限不足：分级子管理员禁止修改全局高管或三员治理账号的角色',
+        });
+        return;
+      }
+      for (const r of parsed.roles) {
+        const check = security.canSubAdminAssignRole(authz.scope, r);
+        if (!check.allowed) {
+          security.denyWithAudit(res, req.auth!, {
+            entityType: 'Auth', entityId: targetUser.id, action: '分级子管理员超权授角拦截',
+            detail: `子管理员 ${req.auth!.user.name} 尝试授予成员 ${targetUser.name} 角色「${r.name}」：${check.reason}`,
+            message: check.reason || '分级子管理员无权授予该角色',
+          });
+          return;
+        }
+      }
     }
-    db.setUserRoles(targetUser.id, nextRoleIds, req.auth!.user.id);
+
+    const govSettings = db.getRbacGovernanceSettings();
+    if (govSettings.requireDualApprovalForHighRisk) {
+      const touchesHighRisk = parsed.roles.some((r) => {
+        const perms = security.resolvePermissionsForRole(r);
+        return (
+          r.code === 'EXECUTIVE' ||
+          security.resolveRoleClearance(r) === 'top_secret' ||
+          perms.some((p) => p === 'org:manage' || p === 'role:manage' || p === 'audit:read')
+        );
+      });
+      if (touchesHighRisk) {
+        res.status(409).json({
+          code: 'APPROVAL_REQUIRED',
+          error: '企业已开启「高危权限变更双人复核」开关：涉及高管/三员治理/绝密密级的角色授权禁止直接生效，请通过「权限变更审批单」提交双人复核',
+        });
+        return;
+      }
+    }
+
+    const hadPermExec = (targetUser.roleGrants && targetUser.roleGrants.length > 0)
+      ? targetUser.roleGrants.some((g) => roleMap.get(g.roleId)?.code === 'EXECUTIVE' && !g.expiresAt)
+      : (targetUser.roleIds || [targetUser.roleId]).some((id) => roleMap.get(id)?.code === 'EXECUTIVE');
+    const keepsPermExec = parsed.grants.some((g) => roleMap.get(g.roleId)?.code === 'EXECUTIVE' && !g.expiresAt);
+    if (hadPermExec && !keepsPermExec && countPermanentActiveExecUsers(targetUser.id) === 0) {
+      res.status(400).json({ error: '系统至少需要保留一名永久有效的启用状态企业高管（EXECUTIVE）账号，防止到期后权限锁死' }); return;
+    }
+    db.setUserRoles(targetUser.id, parsed.grants, req.auth!.user.id);
     const updatedUser = db.getUsers().find((u) => u.id === targetUser.id)!;
-    auditHuman(security, req, '权限变更', 'Auth', targetUser.id, '变更成员 RBAC 角色',
-      `${req.auth!.user.name} 将成员 ${targetUser.name} 的角色调整为「${nextRoles.map((r) => r.name).join(' + ')}」。`);
-    res.json({ user: updatedUser, role: nextRoles[0], roles: nextRoles });
+    auditHuman(
+      security, req, '权限变更', 'Auth', targetUser.id,
+      mode === 'single' ? '变更成员 RBAC 角色' : '配置成员多角色权限叠加',
+      `${req.auth!.user.name}${authz.isGlobal ? '' : '（子公司分级子管理员）'} 为成员 ${targetUser.name} 配置角色集合：${parsed.grants.map((g) => {
+        const r = roleMap.get(g.roleId)!;
+        return g.expiresAt ? `${r.name}(${r.code}·临时至 ${g.expiresAt.slice(0, 16).replace('T', ' ')})` : `${r.name}(${r.code})`;
+      }).join(' + ')}。`
+    );
+    res.json({ user: updatedUser, role: parsed.roles[0], roles: parsed.roles });
+  };
+
+  api.patch('/users/:id/role', auth, wrap((req, res) => handleAssignUserRoles(req, res, 'single')));
+  api.patch('/users/:id/roles', auth, wrap((req, res) => handleAssignUserRoles(req, res, 'multi')));
+
+  // ---- Phase 2: Acting Permission Delegations (代理委托) ----
+  api.get('/rbac/delegations', auth, (req, res) => {
+    const canViewAll = security.hasPermission(req.auth!, 'role:manage') || security.hasPermission(req.auth!, 'audit:read');
+    const raw = canViewAll ? db.getDelegations() : db.getDelegations({ userId: req.auth!.user.id });
+    const userMap = new Map(db.getUsers().map((u) => [u.id, u]));
+    const deptMap = new Map(db.getDepartments().map((d) => [d.id, d.name]));
+    const roleMap = new Map(db.getRoles().map((r) => [r.id, r]));
+    const nowMs = Date.now();
+    const delegations = raw.map((d) => {
+      const delegator = userMap.get(d.delegatorUserId);
+      const delegate = userMap.get(d.delegateUserId);
+      const startsMs = Date.parse(d.startsAt);
+      const expiresMs = Date.parse(d.expiresAt);
+      let effectiveStatus: 'active' | 'scheduled' | 'expired' | 'revoked' = 'active';
+      if (d.status !== 'active') effectiveStatus = 'revoked';
+      else if (Number.isFinite(expiresMs) && expiresMs <= nowMs) effectiveStatus = 'expired';
+      else if (Number.isFinite(startsMs) && startsMs > nowMs) effectiveStatus = 'scheduled';
+      return {
+        ...d,
+        effectiveStatus,
+        scopeLabel: DELEGATION_SCOPE_LABELS[d.scopeType] || d.scopeType,
+        delegatorName: delegator?.name || d.delegatorUserId,
+        delegatorTitle: delegator?.title || '',
+        delegatorDepartmentName: delegator ? (deptMap.get(delegator.departmentId) || delegator.departmentId) : '',
+        delegateName: delegate?.name || d.delegateUserId,
+        delegateTitle: delegate?.title || '',
+        delegateDepartmentName: delegate ? (deptMap.get(delegate.departmentId) || delegate.departmentId) : '',
+        roleName: d.roleId ? (roleMap.get(d.roleId)?.name || d.roleId) : null,
+      };
+    });
+    res.json({ delegations });
+  });
+
+  api.post('/rbac/delegations', auth, wrap((req, res) => {
+    const delegatorUserId = String(req.body?.delegatorUserId || req.auth!.user.id).trim();
+    const delegateUserId = String(req.body?.delegateUserId || '').trim();
+    const scopeType = String(req.body?.scopeType || 'all_approvals').trim() as DelegationScopeType;
+    const roleId = req.body?.roleId ? String(req.body.roleId).trim() : null;
+    const reason = String(req.body?.reason || '').trim();
+    const startsAtRaw = req.body?.startsAt ? String(req.body.startsAt).trim() : new Date().toISOString();
+    const expiresAtRaw = String(req.body?.expiresAt || '').trim();
+
+    const isRoleManager = security.hasPermission(req.auth!, 'role:manage');
+    if (!isRoleManager && delegatorUserId !== req.auth!.user.id) {
+      security.denyWithAudit(res, req.auth!, {
+        entityType: 'Auth', entityId: delegatorUserId, action: '越权替他人创建代理委托被拦截',
+        detail: `${req.auth!.user.name} 尝试替 ${delegatorUserId} 创建权限代理委托，缺少 role:manage 权限，服务端返回 403。`,
+        message: '权限不足：仅权限管理员可替他人配置代理委托，普通成员仅可委托本人权限',
+      });
+      return;
+    }
+    if (!delegateUserId) { res.status(400).json({ error: '必须指定受托人（delegateUserId）' }); return; }
+    if (delegatorUserId === delegateUserId) { res.status(400).json({ error: '不能将权限代理委托给自己' }); return; }
+    if (!VALID_DELEGATION_SCOPES.has(scopeType)) { res.status(400).json({ error: '无效的代理范围类型' }); return; }
+    if (reason.length < 2 || reason.length > 200) { res.status(400).json({ error: '请填写 2~200 字的代理委托事由（如请假/出差代管）' }); return; }
+
+    const users = db.getUsers();
+    const delegator = users.find((u) => u.id === delegatorUserId && u.active);
+    const delegate = users.find((u) => u.id === delegateUserId && u.active);
+    if (!delegator) { res.status(404).json({ error: '委托人不存在或已停用' }); return; }
+    if (!delegate) { res.status(404).json({ error: '受托人不存在或已停用' }); return; }
+
+    const startsMs = Date.parse(startsAtRaw);
+    const expiresMs = Date.parse(expiresAtRaw);
+    const nowMs = Date.now();
+    if (!Number.isFinite(startsMs) || !Number.isFinite(expiresMs)) {
+      res.status(400).json({ error: '起止时间格式无效，请提供标准 ISO 时间' }); return;
+    }
+    if (startsMs >= expiresMs) { res.status(400).json({ error: '代理结束时间必须晚于开始时间' }); return; }
+    if (expiresMs <= nowMs) { res.status(400).json({ error: '代理结束时间必须晚于当前时间' }); return; }
+    if (expiresMs - startsMs > MAX_DELEGATION_DAYS * 24 * 60 * 60 * 1000) {
+      res.status(400).json({ error: `单次代理委托有效期最长不超过 ${MAX_DELEGATION_DAYS} 天` }); return;
+    }
+
+    // Prevent circular active delegation (B already delegates to A)
+    const reverseActive = db.getActiveDelegationsForDelegate(delegator.id, nowMs).some((d) => d.delegatorUserId === delegate.id);
+    if (reverseActive) {
+      res.status(400).json({ error: '检测到循环代理委托：受托人当前已将权限委托给委托人，禁止形成代理闭环' }); return;
+    }
+
+    let verifiedRoleId: string | null = null;
+    if (scopeType === 'role_permissions') {
+      if (!roleId) { res.status(400).json({ error: '选择「指定角色权限代理」时必须指定 roleId' }); return; }
+      const targetRole = db.getRoles().find((r) => r.id === roleId);
+      if (!targetRole) { res.status(400).json({ error: '指定的代理角色不存在' }); return; }
+      const delegatorDirectRoles = security.resolveDirectRolesForUser(delegator, undefined, nowMs).activeBindings.map((x) => x.role.id);
+      if (!delegatorDirectRoles.includes(targetRole.id)) {
+        res.status(400).json({ error: `委托人「${delegator.name}」当前并未持有生效中的角色「${targetRole.name}」，禁止超权委托` }); return;
+      }
+      verifiedRoleId = targetRole.id;
+    }
+
+    const delegation: PermissionDelegation = {
+      id: `del-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      delegatorUserId: delegator.id,
+      delegateUserId: delegate.id,
+      scopeType,
+      roleId: verifiedRoleId,
+      reason,
+      startsAt: new Date(startsMs).toISOString(),
+      expiresAt: new Date(expiresMs).toISOString(),
+      status: 'active',
+      createdBy: req.auth!.user.id,
+      createdAt: new Date().toISOString(),
+      revokedBy: null,
+      revokedAt: null,
+    };
+    const saved = db.createDelegation(delegation);
+    auditHuman(security, req, '权限变更', 'Auth', saved.id, '创建代理委托',
+      `${req.auth!.user.name} 创建代理委托：由「${delegator.name}」委托给「${delegate.name}」，范围「${DELEGATION_SCOPE_LABELS[scopeType]}」，有效期 ${saved.startsAt.slice(0, 16).replace('T', ' ')} ~ ${saved.expiresAt.slice(0, 16).replace('T', ' ')}，事由：${reason}（自动排除三员治理权限且密级封顶为机密、单跳不传递）。`);
+    res.status(201).json({ delegation: saved });
   }));
 
-  api.patch('/users/:id/roles', auth, roleAdmin, wrap((req, res) => {
-    const targetUser = db.getUsers().find((u) => u.id === req.params.id);
-    if (!targetUser) { res.status(404).json({ error: '未找到目标成员' }); return; }
-    if (!Array.isArray(req.body?.roleIds) || req.body.roleIds.length === 0) {
-      res.status(400).json({ error: 'roleIds 必须为非空角色 ID 数组' }); return;
+  api.post('/rbac/delegations/:id/revoke', auth, wrap((req, res) => {
+    const existing = db.getDelegations().find((d) => d.id === req.params.id);
+    if (!existing) { res.status(404).json({ error: '未找到指定代理委托记录' }); return; }
+    const canRevoke = security.hasPermission(req.auth!, 'role:manage') ||
+      existing.delegatorUserId === req.auth!.user.id ||
+      existing.createdBy === req.auth!.user.id;
+    if (!canRevoke) {
+      security.denyWithAudit(res, req.auth!, {
+        entityType: 'Auth', entityId: existing.id, action: '越权撤销代理委托被拦截',
+        detail: `${req.auth!.user.name} 尝试撤销他人代理委托 ${existing.id}，服务端返回 403。`,
+        message: '权限不足：仅委托人本人或权限管理员可提前撤销代理委托',
+      });
+      return;
     }
-    const allRoles = db.getRoles();
-    const roleMap = new Map(allRoles.map((r) => [r.id, r]));
-    const nextRoleIds = Array.from(new Set((req.body.roleIds as unknown[]).map((x) => String(x || '').trim()).filter(Boolean)));
-    if (nextRoleIds.length === 0 || nextRoleIds.length > 10) {
-      res.status(400).json({ error: '每名成员须绑定 1 ~ 10 个有效角色' }); return;
-    }
-    const nextRoles = nextRoleIds.map((id) => roleMap.get(id)).filter((r): r is Role => Boolean(r));
-    if (nextRoles.length !== nextRoleIds.length) { res.status(400).json({ error: '包含不存在的角色 ID' }); return; }
-    const hadExec = (targetUser.roleIds || [targetUser.roleId]).some((id) => roleMap.get(id)?.code === 'EXECUTIVE');
-    const keepsExec = nextRoles.some((r) => r.code === 'EXECUTIVE');
-    if (hadExec && !keepsExec && countActiveExecUsers(targetUser.id) === 0) {
-      res.status(400).json({ error: '系统至少需要保留一名启用状态的企业高管（EXECUTIVE）账号，防止权限锁死' }); return;
-    }
-    db.setUserRoles(targetUser.id, nextRoleIds, req.auth!.user.id);
-    const updatedUser = db.getUsers().find((u) => u.id === targetUser.id)!;
-    auditHuman(security, req, '权限变更', 'Auth', targetUser.id, '配置成员多角色权限叠加',
-      `${req.auth!.user.name} 为成员 ${targetUser.name} 配置角色集合：${nextRoles.map((r) => `${r.name}(${r.code})`).join(' + ')}。`);
-    res.json({ user: updatedUser, role: nextRoles[0], roles: nextRoles });
+    if (existing.status !== 'active') { res.status(400).json({ error: '该代理委托已处于非生效状态，无需重复撤销' }); return; }
+    const revoked = db.revokeDelegation(existing.id, req.auth!.user.id);
+    auditHuman(security, req, '权限变更', 'Auth', existing.id, '撤销代理委托',
+      `${req.auth!.user.name} 提前撤销了代理委托 ${existing.id}（委托人 ${existing.delegatorUserId} -> 受托人 ${existing.delegateUserId}），代理权限已立即失效。`);
+    res.json({ delegation: revoked });
   }));
+
+  // ---- Phase 2: Effective Access Inspector & Simulator (有效权限全景诊断与访问模拟) ----
+  api.get('/rbac/effective-access/:userId', auth, (req, res) => {
+    const targetUserId = String(req.params.userId || '').trim();
+    const canInspectAny = security.hasPermission(req.auth!, 'role:manage') || security.hasPermission(req.auth!, 'audit:read');
+    if (!canInspectAny && targetUserId !== req.auth!.user.id) {
+      security.denyWithAudit(res, req.auth!, {
+        entityType: 'Auth', entityId: targetUserId, action: '越权查看他人有效权限诊断被拦截',
+        detail: `${req.auth!.user.name} 尝试查询成员 ${targetUserId} 的有效权限诊断报告，缺少 role:manage 或 audit:read 权限，服务端返回 403。`,
+        message: '权限不足：仅权限管理员或安全审计员可诊断其他成员的有效权限',
+      });
+      return;
+    }
+    const targetUser = db.getUsers().find((u) => u.id === targetUserId);
+    if (!targetUser) { res.status(404).json({ error: '未找到目标成员' }); return; }
+    res.json({ report: security.buildEffectiveAccessReport(targetUser) });
+  });
+
+  api.post('/rbac/simulate-access', auth, (req, res) => {
+    const targetUserId = String(req.body?.userId || req.auth!.user.id).trim();
+    const canInspectAny = security.hasPermission(req.auth!, 'role:manage') || security.hasPermission(req.auth!, 'audit:read');
+    if (!canInspectAny && targetUserId !== req.auth!.user.id) {
+      security.denyWithAudit(res, req.auth!, {
+        entityType: 'Auth', entityId: targetUserId, action: '越权模拟他人访问权限被拦截',
+        detail: `${req.auth!.user.name} 尝试模拟成员 ${targetUserId} 的资源访问判定，缺少 role:manage 或 audit:read 权限，服务端返回 403。`,
+        message: '权限不足：仅权限管理员或安全审计员可模拟其他成员的权限访问',
+      });
+      return;
+    }
+    const targetUser = db.getUsers().find((u) => u.id === targetUserId);
+    if (!targetUser) { res.status(404).json({ error: '未找到目标成员' }); return; }
+    const targetType = String(req.body?.targetType || 'permission').trim() as 'permission' | 'department' | 'workitem' | 'project' | 'knowledge_doc';
+    if (!['permission', 'department', 'workitem', 'project', 'knowledge_doc'].includes(targetType)) {
+      res.status(400).json({ error: 'targetType 仅支持 permission / department / workitem / project / knowledge_doc' }); return;
+    }
+    const mode = req.body?.mode === 'write' ? 'write' : 'read';
+    const result = security.simulateAccess(targetUser, {
+      targetType,
+      permission: typeof req.body?.permission === 'string' ? req.body.permission : undefined,
+      departmentId: typeof req.body?.departmentId === 'string' ? req.body.departmentId : undefined,
+      workItemId: typeof req.body?.workItemId === 'string' ? req.body.workItemId : undefined,
+      projectId: typeof req.body?.projectId === 'string' ? req.body.projectId : undefined,
+      knowledgeDocId: typeof req.body?.knowledgeDocId === 'string' ? req.body.knowledgeDocId : undefined,
+      mode,
+    });
+    // Prevent non-privileged self-probe from leaking titles of unreadable confidential/top_secret resources
+    if (!canInspectAny && !result.allowed && (targetType === 'workitem' || targetType === 'project' || targetType === 'knowledge_doc')) {
+      result.summary = `拒绝${mode === 'write' ? '编辑' : '查看'}指定${targetType === 'workitem' ? '工作事项' : targetType === 'project' ? '项目' : '知识文档'}`;
+    }
+    res.json({ result });
+  });
 
   api.patch('/organization/strategic-goals', auth, orgAdmin, wrap((req, res) => {
     const rawGoals = req.body?.strategicGoals;
@@ -583,8 +888,17 @@ export function createHAFlowApp(options?: {
     res.json({ user: updatedUser });
   }));
 
-  // ---- Departments CRUD (支持多级组织架构树 + 防环校验) ----
-  api.post('/departments', auth, orgAdmin, wrap((req, res) => {
+  // ---- Departments CRUD (支持多级组织架构树 + 防环校验 + 子公司分级子管理员边界) ----
+  api.post('/departments', auth, wrap((req, res) => {
+    const authz = security.checkOrgOrSubAdminAuthority(req.auth!, 'departments');
+    if (!authz.allowed) {
+      security.denyWithAudit(res, req.auth!, {
+        entityType: 'Auth', entityId: 'departments', action: '越权新增组织部门被拦截',
+        detail: `${req.auth!.user.name} 尝试新增部门，缺少 org:manage 或子管理员部门管理权。`,
+        message: '权限不足：需要「组织架构管理 (org:manage)」或子公司分级子管理员权限',
+      });
+      return;
+    }
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
     const code = typeof req.body?.code === 'string' ? req.body.code.trim().toUpperCase() : '';
     const managerId = typeof req.body?.managerId === 'string' ? req.body.managerId.trim() : '';
@@ -599,6 +913,16 @@ export function createHAFlowApp(options?: {
     const allDepts = db.getDepartments();
     if (allDepts.some((d) => d.code.toUpperCase() === code || d.name === name)) { res.status(409).json({ error: `部门名称「${name}」或编码「${code}」已存在` }); return; }
     if (parentDepartmentId && !allDepts.some((d) => d.id === parentDepartmentId)) { res.status(400).json({ error: '指定的上级部门不存在' }); return; }
+    if (!authz.isGlobal) {
+      if (!parentDepartmentId || !authz.scope.scopeDepartmentIds.includes(parentDepartmentId)) {
+        security.denyWithAudit(res, req.auth!, {
+          entityType: 'System', entityId: parentDepartmentId || 'ROOT', action: '分级子管理员越界建部门拦截',
+          detail: `子管理员 ${req.auth!.user.name} 尝试在非管辖节点（${parentDepartmentId || '顶级'}）下创建部门「${name}」，已拒绝。`,
+          message: '子公司分级边界拦截：分级子管理员仅可在管辖子公司/部门子树下创建下级部门',
+        });
+        return;
+      }
+    }
     if (managerId && !db.getUsers().some((u) => u.id === managerId)) { res.status(400).json({ error: '指定的部门负责人不存在' }); return; }
     const saved = db.upsertDepartment({
       id: `dept-${code.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now().toString().slice(-3)}`,
@@ -606,11 +930,20 @@ export function createHAFlowApp(options?: {
       description: description || `${name}业务协同与任务交付团队`, capacityHoursPerWeek: Math.round(cap),
     });
     auditHuman(security, req, '权限变更', 'System', saved.id, '新增组织部门',
-      `${req.auth!.user.name} 新增部门「${saved.name}」(${saved.code}${saved.parentDepartmentId ? `，上级部门 ${saved.parentDepartmentId}` : '，一级部门'})，周容量 ${saved.capacityHoursPerWeek}h。`);
+      `${req.auth!.user.name}${authz.isGlobal ? '' : '（分级子管理员）'} 新增部门「${saved.name}」(${saved.code}${saved.parentDepartmentId ? `，上级部门 ${saved.parentDepartmentId}` : '，一级部门'})，周容量 ${saved.capacityHoursPerWeek}h。`);
     res.status(201).json({ department: saved });
   }));
 
-  api.patch('/departments/:id', auth, orgAdmin, wrap((req, res) => {
+  api.patch('/departments/:id', auth, wrap((req, res) => {
+    const authz = security.checkOrgOrSubAdminAuthority(req.auth!, 'departments');
+    if (!authz.allowed) {
+      security.denyWithAudit(res, req.auth!, {
+        entityType: 'Auth', entityId: req.params.id, action: '越权编辑组织部门被拦截',
+        detail: `${req.auth!.user.name} 尝试编辑部门 ${req.params.id}，缺少 org:manage 或子管理员部门管理权。`,
+        message: '权限不足：需要「组织架构管理 (org:manage)」或子公司分级子管理员权限',
+      });
+      return;
+    }
     const allDepts = db.getDepartments();
     const target = allDepts.find((d) => d.id === req.params.id);
     if (!target) { res.status(404).json({ error: '未找到指定部门' }); return; }
@@ -622,6 +955,25 @@ export function createHAFlowApp(options?: {
       : (target.parentDepartmentId ?? null);
     const nextDesc = req.body?.description !== undefined ? String(req.body.description).trim().slice(0, 300) : target.description;
     const nextCap = req.body?.capacityHoursPerWeek !== undefined ? Number(req.body.capacityHoursPerWeek) : target.capacityHoursPerWeek;
+    if (!authz.isGlobal) {
+      if (!authz.scope.scopeDepartmentIds.includes(target.id)) {
+        security.denyWithAudit(res, req.auth!, {
+          entityType: 'System', entityId: target.id, action: '分级子管理员越界编辑部门拦截',
+          detail: `子管理员 ${req.auth!.user.name} 尝试编辑管辖边界外部门 ${target.id}，已拒绝。`,
+          message: '子公司分级边界拦截：无权编辑管辖子公司以外的部门',
+        });
+        return;
+      }
+      const parentChanged = nextParentId !== (target.parentDepartmentId ?? null);
+      if (parentChanged) {
+        if (authz.scope.scopeRootDepartmentIds.includes(target.id)) {
+          res.status(403).json({ error: '子公司分级边界拦截：禁止调整管辖根部门的上级归属' }); return;
+        }
+        if (!nextParentId || !authz.scope.scopeDepartmentIds.includes(nextParentId)) {
+          res.status(403).json({ error: '子公司分级边界拦截：不能将下属部门移出管辖子公司子树' }); return;
+        }
+      }
+    }
     if (!nextName || nextName.length > 60) { res.status(400).json({ error: '部门名称不能为空且不超过 60 字' }); return; }
     if (!nextCode || !/^[A-Z0-9_-]{2,24}$/.test(nextCode)) { res.status(400).json({ error: '部门编码须为 2~24 位大写字母、数字或连字符' }); return; }
     if (!Number.isFinite(nextCap) || nextCap < 10 || nextCap > 5000) { res.status(400).json({ error: '部门周容量工时须在 10 ~ 5000 小时之间' }); return; }
@@ -641,10 +993,27 @@ export function createHAFlowApp(options?: {
     res.json({ department: saved });
   }));
 
-  api.delete('/departments/:id', auth, orgAdmin, wrap((req, res) => {
+  api.delete('/departments/:id', auth, wrap((req, res) => {
+    const authz = security.checkOrgOrSubAdminAuthority(req.auth!, 'departments');
+    if (!authz.allowed) {
+      security.denyWithAudit(res, req.auth!, {
+        entityType: 'Auth', entityId: req.params.id, action: '越权删除组织部门被拦截',
+        detail: `${req.auth!.user.name} 尝试删除部门 ${req.params.id}，缺少 org:manage 或子管理员部门管理权。`,
+        message: '权限不足：需要「组织架构管理 (org:manage)」或子公司分级子管理员权限',
+      });
+      return;
+    }
     const allDepts = db.getDepartments();
     const target = allDepts.find((d) => d.id === req.params.id);
     if (!target) { res.status(404).json({ error: '未找到指定部门' }); return; }
+    if (!authz.isGlobal) {
+      if (!authz.scope.scopeDepartmentIds.includes(target.id)) {
+        res.status(403).json({ error: '子公司分级边界拦截：无权删除管辖子公司以外的部门' }); return;
+      }
+      if (authz.scope.scopeRootDepartmentIds.includes(target.id)) {
+        res.status(403).json({ error: '子公司分级边界拦截：分级子管理员禁止删除自身管辖根部门' }); return;
+      }
+    }
     const childDepts = allDepts.filter((d) => d.parentDepartmentId === target.id);
     if (childDepts.length > 0) { res.status(409).json({ error: `部门「${target.name}」下仍有 ${childDepts.length} 个下级子部门（如 ${childDepts[0].name}），请先调整或删除子部门` }); return; }
     const boundUsers = db.getUsers().filter((u) => u.departmentId === target.id);
@@ -658,8 +1027,17 @@ export function createHAFlowApp(options?: {
     res.json({ ok: true, id: target.id });
   }));
 
-  // ---- Users CRUD & Directory Sync ----
-  api.post('/users', auth, orgAdmin, wrap((req, res) => {
+  // ---- Users CRUD & Directory Sync (含子公司分级子管理员边界与防提权保护) ----
+  api.post('/users', auth, wrap((req, res) => {
+    const authz = security.checkOrgOrSubAdminAuthority(req.auth!, 'users');
+    if (!authz.allowed) {
+      security.denyWithAudit(res, req.auth!, {
+        entityType: 'Auth', entityId: 'users', action: '越权新增成员被拦截',
+        detail: `${req.auth!.user.name} 尝试新增组织成员，缺少 org:manage 或子管理员成员管理权。`,
+        message: '权限不足：需要「组织架构管理 (org:manage)」或子公司分级子管理员权限',
+      });
+      return;
+    }
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
@@ -680,8 +1058,29 @@ export function createHAFlowApp(options?: {
     if (!title || title.length > 60) { res.status(400).json({ error: '岗位头衔为必填项且不超过 60 字' }); return; }
     if (!db.getDepartments().some((d) => d.id === departmentId)) { res.status(400).json({ error: '所选所属部门不存在' }); return; }
     const allRoles = db.getRoles();
-    const validRoleIds = new Set(allRoles.map((r) => r.id));
-    if (roleIds.length === 0 || roleIds.some((rid) => !validRoleIds.has(rid))) { res.status(400).json({ error: '所选 RBAC 角色不存在' }); return; }
+    const roleMap = new Map(allRoles.map((r) => [r.id, r]));
+    if (roleIds.length === 0 || roleIds.some((rid) => !roleMap.has(rid))) { res.status(400).json({ error: '所选 RBAC 角色不存在' }); return; }
+    if (!authz.isGlobal) {
+      if (!authz.scope.scopeDepartmentIds.includes(departmentId)) {
+        security.denyWithAudit(res, req.auth!, {
+          entityType: 'Auth', entityId: departmentId, action: '分级子管理员越界新增成员拦截',
+          detail: `子管理员 ${req.auth!.user.name} 尝试在非管辖部门 ${departmentId} 新增成员 ${name}，已拒绝。`,
+          message: '子公司分级边界拦截：仅允许在管辖子公司/部门子树内新增成员',
+        });
+        return;
+      }
+      for (const rid of roleIds) {
+        const check = security.canSubAdminAssignRole(authz.scope, roleMap.get(rid)!);
+        if (!check.allowed) {
+          security.denyWithAudit(res, req.auth!, {
+            entityType: 'Auth', entityId: rid, action: '分级子管理员新增成员超权授角拦截',
+            detail: `子管理员 ${req.auth!.user.name} 尝试为新成员 ${name} 分配受限角色 ${rid}：${check.reason}`,
+            message: check.reason || '分级子管理员无权授予该角色',
+          });
+          return;
+        }
+      }
+    }
     if (db.getUsers().some((u) => u.email.toLowerCase() === email)) { res.status(409).json({ error: `邮箱 ${email} 已被其他成员使用` }); return; }
     if (!Number.isFinite(wPts) || wPts < 1 || wPts > 60) { res.status(400).json({ error: '周容量点数须在 1 ~ 60 之间' }); return; }
     if (!Number.isFinite(hrs) || hrs < 1 || hrs > 80) { res.status(400).json({ error: '每周可用工时须在 1 ~ 80 之间' }); return; }
@@ -695,11 +1094,20 @@ export function createHAFlowApp(options?: {
       skills, responsibilities, active: true, mustChangePassword: true,
     });
     auditHuman(security, req, '权限变更', 'Auth', created.id, '新增组织成员',
-      `${req.auth!.user.name} 新增成员 ${created.name}（${created.email}，部门 ${created.departmentId}，角色 ${roleIds.join(',')}）。`);
+      `${req.auth!.user.name}${authz.isGlobal ? '' : '（分级子管理员）'} 新增成员 ${created.name}（${created.email}，部门 ${created.departmentId}，角色 ${roleIds.join(',')}）。`);
     res.status(201).json({ user: created });
   }));
 
-  api.patch('/users/:id', auth, orgAdmin, wrap((req, res) => {
+  api.patch('/users/:id', auth, wrap((req, res) => {
+    const authz = security.checkOrgOrSubAdminAuthority(req.auth!, 'users');
+    if (!authz.allowed) {
+      security.denyWithAudit(res, req.auth!, {
+        entityType: 'Auth', entityId: req.params.id, action: '越权编辑成员信息被拦截',
+        detail: `${req.auth!.user.name} 尝试编辑成员 ${req.params.id}，缺少 org:manage 或子管理员成员管理权。`,
+        message: '权限不足：需要「组织架构管理 (org:manage)」或子公司分级子管理员权限',
+      });
+      return;
+    }
     const target = db.getUsers().find((u) => u.id === req.params.id);
     if (!target) { res.status(404).json({ error: '未找到目标成员' }); return; }
     const nextName = req.body?.name !== undefined ? String(req.body.name).trim() : target.name;
@@ -720,7 +1128,28 @@ export function createHAFlowApp(options?: {
     const roleMap = new Map(allRoles.map((r) => [r.id, r]));
     if (nextRoleIds.length === 0 || nextRoleIds.some((rid) => !roleMap.has(rid))) { res.status(400).json({ error: '所选 RBAC 角色不存在' }); return; }
     const rolesChanged = nextRoleIds.length !== currentRoleIds.length || nextRoleIds.some((id, idx) => currentRoleIds[idx] !== id);
-    if (hasRoleMutation && rolesChanged && !security.hasPermission(req.auth!, 'role:manage')) {
+    if (!authz.isGlobal) {
+      if (!authz.scope.scopeDepartmentIds.includes(target.departmentId) || !authz.scope.scopeDepartmentIds.includes(nextDept)) {
+        security.denyWithAudit(res, req.auth!, {
+          entityType: 'Auth', entityId: target.id, action: '分级子管理员越界编辑成员拦截',
+          detail: `子管理员 ${req.auth!.user.name} 尝试编辑或调离管辖子树外成员 ${target.name}（${target.departmentId} -> ${nextDept}），已拒绝。`,
+          message: '子公司分级边界拦截：仅可管理管辖子公司/部门子树内的成员，且禁止跨子公司调动',
+        });
+        return;
+      }
+      if (security.isGlobalGovernanceUser(target)) {
+        res.status(403).json({ error: '权限不足：分级子管理员禁止修改或停用全局管理员账号' }); return;
+      }
+      if (hasRoleMutation && rolesChanged) {
+        if (!authz.scope.canAssignRoles || target.id === req.auth!.user.id) {
+          res.status(403).json({ error: '权限不足：当前子管理员无权修改该成员角色' }); return;
+        }
+        for (const rid of nextRoleIds) {
+          const check = security.canSubAdminAssignRole(authz.scope, roleMap.get(rid)!);
+          if (!check.allowed) { res.status(403).json({ error: check.reason || '分级子管理员无权授予该角色' }); return; }
+        }
+      }
+    } else if (hasRoleMutation && rolesChanged && !security.hasPermission(req.auth!, 'role:manage')) {
       security.denyWithAudit(res, req.auth!, {
         entityType: 'Auth', entityId: target.id, action: '三员分立拦截：缺少 role:manage 越权修改成员角色',
         detail: `${req.auth!.user.name} 仅具备 org:manage 但缺少 role:manage，尝试修改 ${target.name} 的角色集合，已拒绝。`,
@@ -730,7 +1159,7 @@ export function createHAFlowApp(options?: {
     }
     const hadExec = currentRoleIds.some((rid) => roleMap.get(rid)?.code === 'EXECUTIVE');
     const keepsExec = nextRoleIds.some((rid) => roleMap.get(rid)?.code === 'EXECUTIVE');
-    if (hadExec && !(keepsExec && nextActive) && countActiveExecUsers(target.id) === 0) {
+    if (hadExec && !(keepsExec && nextActive) && countPermanentActiveExecUsers(target.id) === 0) {
       res.status(400).json({ error: '系统至少须保留一名启用的企业高管/管理员，禁止停用或降权最后一名管理员' }); return;
     }
     if (target.id === req.auth!.user.id && !nextActive) { res.status(400).json({ error: '不能停用当前正在登录的管理员账号' }); return; }
@@ -746,13 +1175,30 @@ export function createHAFlowApp(options?: {
     res.json({ user: updated });
   }));
 
-  api.delete('/users/:id', auth, orgAdmin, wrap((req, res) => {
+  api.delete('/users/:id', auth, wrap((req, res) => {
+    const authz = security.checkOrgOrSubAdminAuthority(req.auth!, 'users');
+    if (!authz.allowed) {
+      security.denyWithAudit(res, req.auth!, {
+        entityType: 'Auth', entityId: req.params.id, action: '越权删除成员被拦截',
+        detail: `${req.auth!.user.name} 尝试删除成员 ${req.params.id}，缺少 org:manage 或子管理员成员管理权。`,
+        message: '权限不足：需要「组织架构管理 (org:manage)」或子公司分级子管理员权限',
+      });
+      return;
+    }
     const target = db.getUsers().find((u) => u.id === req.params.id);
     if (!target) { res.status(404).json({ error: '未找到目标成员' }); return; }
     if (target.id === req.auth!.user.id) { res.status(400).json({ error: '禁止删除当前登录账号' }); return; }
+    if (!authz.isGlobal) {
+      if (!authz.scope.scopeDepartmentIds.includes(target.departmentId)) {
+        res.status(403).json({ error: '子公司分级边界拦截：无权删除管辖子公司以外的成员' }); return;
+      }
+      if (security.isGlobalGovernanceUser(target)) {
+        res.status(403).json({ error: '权限不足：分级子管理员禁止删除全局管理员账号' }); return;
+      }
+    }
     const roleMap = new Map(db.getRoles().map((r) => [r.id, r]));
     const targetIsExec = (target.roleIds || [target.roleId]).some((rid) => roleMap.get(rid)?.code === 'EXECUTIVE');
-    if (targetIsExec && countActiveExecUsers(target.id) === 0) {
+    if (targetIsExec && countPermanentActiveExecUsers(target.id) === 0) {
       res.status(400).json({ error: '禁止删除最后一名活跃企业管理员' }); return;
     }
     const hasWork = db.getWorkItems().some((w) => w.ownerId === target.id || (w.assigneeType === 'human' && w.assigneeId === target.id)) ||
@@ -843,11 +1289,14 @@ export function createHAFlowApp(options?: {
   api.get('/auth/directory', auth, (req, res) => {
     const roles = db.getRoles(), departments = db.getDepartments();
     const isEnterprise = security.isEnterpriseScope(req.auth!);
+    const canSeeSensitive = security.hasPermission(req.auth!, 'field:sensitive_read');
     const users = db.getUsers().filter((u) => isEnterprise || security.canAccessDepartmentScope(req.auth!, u.departmentId) || u.id === req.auth!.user.id).map((u) => {
       const roleIds = u.roleIds && u.roleIds.length > 0 ? u.roleIds : [u.roleId];
       const primaryRole = roles.find((r) => r.id === roleIds[0]);
       return {
-        id: u.id, name: u.name, email: u.email, title: u.title, departmentId: u.departmentId,
+        id: u.id, name: u.name,
+        email: canSeeSensitive || u.id === req.auth!.user.id ? u.email : maskEmailAddress(u.email),
+        title: u.title, departmentId: u.departmentId,
         departmentName: departments.find((d) => d.id === u.departmentId)?.name || u.departmentId,
         roleId: roleIds[0], roleIds,
         roleName: primaryRole?.name || roleIds[0],
@@ -883,7 +1332,13 @@ export function createHAFlowApp(options?: {
   });
 
   api.get('/auth/me', auth, (req, res) => {
-    res.json({ user: req.auth!.user, role: req.auth!.role, roles: req.auth!.roles, permissions: req.auth!.permissions });
+    res.json({
+      user: req.auth!.user,
+      role: req.auth!.role,
+      roles: req.auth!.roles,
+      permissions: req.auth!.permissions,
+      subAdminScope: security.resolveSubAdminScope(req.auth!.user.id),
+    });
   });
 
   // ---- Bootstrap & Search ----
@@ -1417,7 +1872,7 @@ export function createHAFlowApp(options?: {
   api.post('/signals/:id/link-workitem', auth, security.requirePermission('signal:write'), (req, res) => {
     const sig = db.getSignals().find((s) => s.id === req.params.id), wi = db.getWorkItems().find((w) => w.id === req.body?.workItemId);
     if (!sig || !wi) { res.status(404).json({ error: '未找到信号或目标任务' }); return; }
-    if (!security.canReadSignal(req.auth!, sig, db.getUsers(), db.getWorkItems(), db.getProjects()) || !security.canModifyWorkItem(req.auth!, wi.ownerId, wi.assigneeId, wi.departmentId, wi.projectId)) {
+    if (!security.canReadSignal(req.auth!, sig, db.getUsers(), db.getWorkItems(), db.getProjects()) || !security.canModifyWorkItem(req.auth!, wi.ownerId, wi.assigneeId, wi.departmentId, wi.projectId, wi.confidentialityLevel, { workItemId: wi.id, priority: wi.priority, tags: wi.tags })) {
       security.denyWithAudit(res, req.auth!, { entityType: 'Signal', entityId: sig.id, action: '越权关联信号至任务被拦截', detail: `${req.auth!.user.name} 尝试将信号 ${sig.id} 关联至无权限任务 ${wi.id}，服务端返回 403。`, message: '数据权限不足：无权修改目标工作事项或操作该信号' });
       return;
     }
@@ -1504,8 +1959,18 @@ export function createHAFlowApp(options?: {
     if (subtaskErrors.length > 0) { res.status(400).json({ error: '子任务项校验未通过', validationErrors: subtaskErrors }); return; }
     const validOwner = users.find((u) => u.id === String(body.ownerId || '').trim() && u.active);
     const validProject = rawProjectId ? projects.find((p) => p.id === rawProjectId) : undefined;
+    const confidentialityLevel = parseConfidentialityLevel(body.confidentialityLevel, 'public');
+    if (!confidentialityLevel) { res.status(400).json({ error: '无效的事项密级（仅支持 public / confidential / top_secret）' }); return; }
+    if (!security.canMeetConfidentiality(req.auth!, confidentialityLevel)) {
+      security.denyWithAudit(res, req.auth!, {
+        entityType: 'WorkItem', entityId: 'NEW', action: '越权创建超密级工作事项被拦截',
+        detail: `${req.auth!.user.name} 尝试创建密级为「${CONFIDENTIALITY_LABELS[confidentialityLevel]}」的工作事项，超出当前账号密级上限，服务端返回 403。`,
+        message: `密级权限不足：无法创建高于当前账号密级上限的「${CONFIDENTIALITY_LABELS[confidentialityLevel]}」工作事项`,
+      });
+      return;
+    }
     const targetDepartmentId = body.departmentId || validOwner?.departmentId || validProject?.departmentId || req.auth!.user.departmentId;
-    const createScope = security.canCreateWorkItemInScope(req.auth!, { departmentId: targetDepartmentId, ownerId: validOwner?.id || req.auth!.user.id, projectId: validProject ? validProject.id : null }, projects);
+    const createScope = security.canCreateWorkItemInScope(req.auth!, { departmentId: targetDepartmentId, ownerId: validOwner?.id || req.auth!.user.id, projectId: validProject ? validProject.id : null, confidentialityLevel }, projects);
     if (!createScope.allowed) {
       security.denyWithAudit(res, req.auth!, { entityType: 'WorkItem', entityId: 'NEW', action: '越权跨部门创建任务被拦截', detail: `${req.auth!.user.name}（${req.auth!.role.name}）尝试在未授权部门/项目创建任务：${createScope.reason}`, message: createScope.reason || '数据权限不足：禁止跨部门创建任务' });
       return;
@@ -1521,25 +1986,39 @@ export function createHAFlowApp(options?: {
       departmentId: targetDepartmentId, startDate: String(body.startDate || '').trim(), dueDate: String(body.dueDate || '').trim(),
       priority: sanitizePriority(body.priority), acceptanceCriteria: String(body.acceptanceCriteria || '').trim(),
       projectId: validProject ? validProject.id : null, status: check.valid ? (body.status || '待开始') : '待确认',
+      confidentialityLevel,
       complexity: body.complexity || '中', effortPoints: Number(body.effortPoints) || 5, businessValueCategory: body.businessValueCategory || '研发效能',
       requiredSkills: body.requiredSkills || [], subtasks: body.subtasks || [], comments: [], attachments: [], evidenceIds: [], lastUpdatedAt: nowTimestamp(),
     };
     db.upsertWorkItem(newWi);
     auditHuman(security, req, '任务创建', 'WorkItem', wiId, newWi.status === '待确认' ? '创建待确认工作事项' : '创建工作事项',
-      `创建任务「${newWi.title}」（状态：${newWi.status}，周期：${newWi.startDate || '未填'} ~ ${newWi.dueDate || '未填'}）。`);
+      `创建任务「${newWi.title}」（状态：${newWi.status}，密级：${CONFIDENTIALITY_LABELS[confidentialityLevel]}，周期：${newWi.startDate || '未填'} ~ ${newWi.dueDate || '未填'}）。`);
     res.status(201).json(newWi);
   }));
 
   api.patch('/workitems/:id', auth, security.requirePermission('workitem:write'), wrap((req, res) => {
     const wi = db.getWorkItems().find((w) => w.id === req.params.id);
     if (!wi) { res.status(404).json({ error: '未找到工作事项' }); return; }
-    if (!security.canModifyWorkItem(req.auth!, wi.ownerId, wi.assigneeId, wi.departmentId, wi.projectId)) {
-      auditHuman(security, req, '权限变更', 'WorkItem', wi.id, '越权编辑任务被拦截', `${req.auth!.user.name} 尝试编辑跨部门/非本人负责任务 ${wi.id}，服务端返回 403。`, '拒绝');
-      res.status(403).json({ error: '数据权限不足：仅任务责任人、执行人、项目编辑成员、所属部门主管或高管可修改此任务' });
+    if (!security.canModifyWorkItem(req.auth!, wi.ownerId, wi.assigneeId, wi.departmentId, wi.projectId, wi.confidentialityLevel, { workItemId: wi.id, priority: wi.priority, tags: wi.tags })) {
+      auditHuman(security, req, '权限变更', 'WorkItem', wi.id, '越权编辑任务被拦截', `${req.auth!.user.name} 尝试编辑跨部门/超密级/非本人负责任务 ${wi.id}，服务端返回 403。`, '拒绝');
+      res.status(403).json({ error: '数据权限不足或密级不达标：无权修改此工作事项' });
       return;
     }
     const patch = (req.body?.patch || req.body) as Partial<WorkItem>;
     const users = db.getUsers(), projects = db.getProjects();
+    if (patch.confidentialityLevel !== undefined) {
+      const nextLevel = parseConfidentialityLevel(patch.confidentialityLevel, 'public');
+      if (!nextLevel) { res.status(400).json({ error: '无效的事项密级（仅支持 public / confidential / top_secret）' }); return; }
+      if (!security.canMeetConfidentiality(req.auth!, nextLevel)) {
+        security.denyWithAudit(res, req.auth!, {
+          entityType: 'WorkItem', entityId: wi.id, action: '越权提高工作事项密级被拦截',
+          detail: `${req.auth!.user.name} 尝试将任务 ${wi.id} 密级修改为「${CONFIDENTIALITY_LABELS[nextLevel]}」，超出当前密级上限，服务端返回 403。`,
+          message: `密级权限不足：无法将任务密级设置为「${CONFIDENTIALITY_LABELS[nextLevel]}」`,
+        });
+        return;
+      }
+      patch.confidentialityLevel = nextLevel;
+    }
     if (patch.departmentId && !security.canManageDepartment(req.auth!, patch.departmentId)) {
       security.denyWithAudit(res, req.auth!, { entityType: 'WorkItem', entityId: wi.id, action: '越权篡改任务所属部门被拦截', detail: `${req.auth!.user.name} 尝试将任务 ${wi.id} 转移至未授权部门 ${patch.departmentId}，服务端返回 403。`, message: '数据权限不足：无权将任务转移至其他部门' });
       return;
@@ -1577,8 +2056,8 @@ export function createHAFlowApp(options?: {
   api.delete('/workitems/:id', auth, security.requirePermission('workitem:delete'), (req, res) => {
     const wi = db.getWorkItems().find((w) => w.id === req.params.id);
     if (!wi) { res.status(404).json({ error: '未找到工作事项' }); return; }
-    if (!security.canManageDepartment(req.auth!, wi.departmentId)) {
-      security.denyWithAudit(res, req.auth!, { entityType: 'WorkItem', entityId: wi.id, action: '越权删除跨部门任务被拦截', detail: `${req.auth!.user.name} 尝试删除跨部门任务 ${wi.id}，服务端返回 403。`, message: '权限不足：无权删除其他部门的工作事项' });
+    if (!security.canManageDepartment(req.auth!, wi.departmentId) || !security.canMeetConfidentiality(req.auth!, wi.confidentialityLevel)) {
+      security.denyWithAudit(res, req.auth!, { entityType: 'WorkItem', entityId: wi.id, action: '越权删除跨部门/超密级任务被拦截', detail: `${req.auth!.user.name} 尝试删除跨部门或超密级任务 ${wi.id}，服务端返回 403。`, message: '权限不足：无权删除其他部门或超出密级的工作事项' });
       return;
     }
     db.deleteWorkItem(wi.id);
@@ -1616,7 +2095,7 @@ export function createHAFlowApp(options?: {
   api.post('/workitems/:id/deliverables', auth, security.requirePermission('workitem:write'), wrap(async (req, res) => {
     const wi = db.getWorkItems().find((w) => w.id === req.params.id);
     if (!wi) { res.status(404).json({ error: '未找到工作事项' }); return; }
-    if (!security.canModifyWorkItem(req.auth!, wi.ownerId, wi.assigneeId, wi.departmentId, wi.projectId)) {
+    if (!security.canModifyWorkItem(req.auth!, wi.ownerId, wi.assigneeId, wi.departmentId, wi.projectId, wi.confidentialityLevel, { workItemId: wi.id, priority: wi.priority, tags: wi.tags })) {
       security.denyWithAudit(res, req.auth!, { entityType: 'WorkItem', entityId: wi.id, action: '越权提交任务交付物被拦截', detail: `${req.auth!.user.name} 尝试向未授权任务 ${wi.id} 提交交付物，服务端返回 403。`, message: '数据权限不足：无权向该工作事项提交交付物' });
       return;
     }
@@ -1664,7 +2143,7 @@ export function createHAFlowApp(options?: {
   api.post('/workitems/:id/ai-acceptance-review', auth, wrap(async (req, res) => {
     const wi = db.getWorkItems().find((w) => w.id === req.params.id);
     if (!wi) { res.status(404).json({ error: '未找到工作事项' }); return; }
-    if (!security.canAcceptWorkItem(req.auth!, wi) && !security.canModifyWorkItem(req.auth!, wi.ownerId, wi.assigneeId, wi.departmentId, wi.projectId)) {
+    if (!security.canAcceptWorkItem(req.auth!, wi) && !security.canModifyWorkItem(req.auth!, wi.ownerId, wi.assigneeId, wi.departmentId, wi.projectId, wi.confidentialityLevel, { workItemId: wi.id, priority: wi.priority, tags: wi.tags })) {
       security.denyWithAudit(res, req.auth!, { entityType: 'WorkItem', entityId: wi.id, action: '越权发起交付物 AI 验收辅审被拦截', detail: `${req.auth!.user.name} 尝试对未授权任务 ${wi.id} 发起 AI 验收辅审，服务端返回 403。`, message: '数据权限不足：无权对该工作事项发起 AI 验收辅审' });
       return;
     }
@@ -1711,7 +2190,7 @@ export function createHAFlowApp(options?: {
     if (!fromWorkItemId || !toWorkItemId || fromWorkItemId === toWorkItemId) { res.status(400).json({ error: '依赖任务参数无效' }); return; }
     const allWis = db.getWorkItems(), fromWi = allWis.find((w) => w.id === fromWorkItemId), toWi = allWis.find((w) => w.id === toWorkItemId);
     if (!fromWi || !toWi) { res.status(404).json({ error: '未找到关联的工作事项' }); return; }
-    if (!security.canModifyWorkItem(req.auth!, fromWi.ownerId, fromWi.assigneeId, fromWi.departmentId, fromWi.projectId) && !security.canModifyWorkItem(req.auth!, toWi.ownerId, toWi.assigneeId, toWi.departmentId, toWi.projectId)) {
+    if (!security.canModifyWorkItem(req.auth!, fromWi.ownerId, fromWi.assigneeId, fromWi.departmentId, fromWi.projectId, fromWi.confidentialityLevel, { workItemId: fromWi.id, priority: fromWi.priority, tags: fromWi.tags }) && !security.canModifyWorkItem(req.auth!, toWi.ownerId, toWi.assigneeId, toWi.departmentId, toWi.projectId, toWi.confidentialityLevel, { workItemId: toWi.id, priority: toWi.priority, tags: toWi.tags })) {
       security.denyWithAudit(res, req.auth!, { entityType: 'WorkItem', entityId: `${fromWorkItemId}->${toWorkItemId}`, action: '越权创建任务依赖被拦截', detail: `${req.auth!.user.name} 尝试为无权限任务 ${fromWorkItemId} -> ${toWorkItemId} 建立依赖，服务端返回 403。`, message: '数据权限不足：无权修改他部门或他人负责任务的依赖关系' });
       return;
     }
@@ -1729,8 +2208,8 @@ export function createHAFlowApp(options?: {
     const dep = db.getDependencies().find((d) => d.id === req.params.id);
     if (!dep) { res.status(404).json({ error: '未找到依赖关系' }); return; }
     const allWis = db.getWorkItems(), fromWi = allWis.find((w) => w.id === dep.fromWorkItemId), toWi = allWis.find((w) => w.id === dep.toWorkItemId);
-    const allowed = (fromWi && security.canModifyWorkItem(req.auth!, fromWi.ownerId, fromWi.assigneeId, fromWi.departmentId, fromWi.projectId)) ||
-      (toWi && security.canModifyWorkItem(req.auth!, toWi.ownerId, toWi.assigneeId, toWi.departmentId, toWi.projectId));
+    const allowed = (fromWi && security.canModifyWorkItem(req.auth!, fromWi.ownerId, fromWi.assigneeId, fromWi.departmentId, fromWi.projectId, fromWi.confidentialityLevel, { workItemId: fromWi.id, priority: fromWi.priority, tags: fromWi.tags })) ||
+      (toWi && security.canModifyWorkItem(req.auth!, toWi.ownerId, toWi.assigneeId, toWi.departmentId, toWi.projectId, toWi.confidentialityLevel, { workItemId: toWi.id, priority: toWi.priority, tags: toWi.tags }));
     if (!allowed) {
       security.denyWithAudit(res, req.auth!, { entityType: 'WorkItem', entityId: dep.id, action: '越权删除任务依赖被拦截', detail: `${req.auth!.user.name} 尝试删除无权限依赖 ${dep.id}，服务端返回 403。`, message: '数据权限不足：无权删除该任务依赖关系' });
       return;
@@ -1830,6 +2309,7 @@ export function createHAFlowApp(options?: {
   api.use(createGoalAgentRouter({ security, skills: enterpriseSkills, goalAgent }));
   api.use(createPlatformAdminRouter({ security, platformAdmin, skills: enterpriseSkills, connectorActions }));
   api.use(createPersonalApprovalRouter({ security, approvalAgent }));
+  api.use(createRbacGovernanceRouter({ db, security, countPermanentActiveExecUsers }));
 
   api.use((_req, res) => { res.status(404).json({ error: 'API 接口不存在，请检查路径或刷新页面后重试', code: 'API_NOT_FOUND' }); });
   app.use('/api', api);
