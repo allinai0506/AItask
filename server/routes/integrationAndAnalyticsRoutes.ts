@@ -31,6 +31,7 @@ import { WeaverOaService } from '../connectors/weaverOaService';
 import { evaluateOutboundUrlPolicy } from '../connectors/urlPolicy';
 import { HAFlowDatabase, ProductionResetForbiddenError } from '../db/database';
 import { nowTimestamp } from '../db/seedBootstrap';
+import { newWorkItemId } from '../db/workItemIdentity';
 import { EnterpriseLLMClient, LLMConfigurationError, LLMInvocationError } from '../llm/llmClient';
 import { SecurityService } from '../security/auditAndRbac';
 import { recommendAssignees } from '../skills/assigneeMatcher';
@@ -896,11 +897,10 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
     };
     db.upsertEvidence(discoveryEvidence);
 
-    const existingItems = db.getWorkItems();
     const createdItems: WorkItem[] = subtaskValidations.map(({ st, stPriority, check }, idx) => {
       const validOwner = users.find((u) => u.id === String(st.ownerId || '').trim() && u.active);
       const wi: WorkItem = {
-        id: `WI-${1015 + existingItems.length + idx}`, title: String(st.title || '').trim(),
+        id: newWorkItemId(), title: String(st.title || '').trim(),
         description: `由 AI 工作发现 ${disc.id} 经 ${req.auth!.user.name} 审批立项（${prjId}）后生成的协同子任务。`,
         sourceSystem: '人工提交', sourceExternalId: `${disc.id}-SUB-${idx + 1}`,
         objective: String(st.objective || '').trim(), ownerId: validOwner ? validOwner.id : '',
@@ -977,7 +977,7 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
       }
     }
     const ts = nowTimestamp();
-    const wiId = `WI-${1015 + db.getWorkItems().length}`;
+    const wiId = newWorkItemId();
     const evId = `EV-${300 + db.getEvidence().length + 1}`;
     const wiStatus: WorkItemStatus = check.valid ? '待开始' : '待确认';
     db.upsertEvidence({
@@ -1130,7 +1130,7 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
     if (subtaskErrors.length > 0) { res.status(400).json({ error: '子项明细校验未通过', validationErrors: subtaskErrors }); return; }
 
     const finalStatus: WorkItemStatus = check.valid ? (body.status || '待开始') : '待确认';
-    const wiId = `WI-${1015 + db.getWorkItems().length}`;
+    const wiId = newWorkItemId();
     const newWi: WorkItem = {
       id: wiId, title, description: String(body.description || body.objective || '').trim(),
       sourceSystem: body.sourceSystem || '人工提交', sourceExternalId: body.sourceExternalId || `${prj.id}-SUB-${Date.now().toString().slice(-5)}`,

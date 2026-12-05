@@ -95,3 +95,7 @@ PR #1 审核发现的 2 处失实表述，逐条对照代码验证后修正：
 ## [2026-12-04] update | 落地大型企业级 RBAC 权限体系一期（6 档数据域、多级部门树、一人多角色与三员分立）
 
 新增迁移 `db/migrations/022_enterprise_rbac_phase1.sql`（`departments.parent_department_id`、`role_policies.custom_department_ids_json` 与 6 档 `data_scope`、`user_roles` 多对多表），同步升级 `server/security/auditAndRbac.ts`、`server/db/database.ts`、`server/app.ts`、`server/analytics/analyticsService.ts`、各业务路由与前端 `OrganizationView.tsx` / `OrgRolesMatrixPanel.tsx`：修复内置角色修改不生效、`project`/`self` 同部门泄露及自定义全企业角色被硬编码拦截 3 处鉴权缺口；落地 `enterprise`/`dept_and_sub`/`department`/`custom_departments`/`project`/`self` 6 档数据域、多级组织树递归隔离与环校验、一人多角色并集授权（`PATCH /api/users/:id/roles`）、三员分立（`role:manage` 与 `org:manage`/`audit:read` 解耦）及知识库/智能文档/数据导出 37 项细粒度动作权限，通过 `tests/enterprise_rbac_phase1.test.ts` 与既有 7 套安全/业务测试全量验证。
+
+## [2026-12-05] fix | 删除任务后不再复用任务 ID
+
+手工建单、信号转单（单条和批量）、发现转单和项目子任务不再用当前任务数推算新编号。新记录使用 `WI-` 加 UUID，存量 ID 不变。回归见 `tests/workitem_id_regression.test.ts`。
