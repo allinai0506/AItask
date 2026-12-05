@@ -487,25 +487,31 @@ export function createHAFlowApp(options?: {
   const parseRoleGrantsInput = (
     body: Record<string, unknown>,
     roleMap: Map<string, Role>
-  ): { ok: true; grants: Array<{ roleId: string; expiresAt: string | null }>; roles: Role[] } | { ok: false; error: string } => {
-    const rawGrants: Array<{ roleId: string; expiresAt: string | null }> = [];
+  ): { ok: true; grants: Array<{ roleId: string; expiresAt: string | null; scopeDepartmentIds: string[] }>; roles: Role[] } | { ok: false; error: string } => {
+    const validDeptIds = new Set(db.getDepartments().map((d) => d.id));
+    const rawGrants: Array<{ roleId: string; expiresAt: string | null; scopeDepartmentIds: string[] }> = [];
     if (Array.isArray(body?.roleGrants) && body.roleGrants.length > 0) {
       for (const item of body.roleGrants as Array<Record<string, unknown>>) {
         const rid = String(item?.roleId || '').trim();
         if (!rid) continue;
         const rawExp = item?.expiresAt;
         const expiresAt = rawExp === null || rawExp === undefined || String(rawExp).trim() === '' ? null : String(rawExp).trim();
-        rawGrants.push({ roleId: rid, expiresAt });
+        const rawScopes = Array.isArray(item?.scopeDepartmentIds)
+          ? Array.from(new Set((item.scopeDepartmentIds as unknown[]).map((x) => String(x || '').trim()).filter(Boolean)))
+          : [];
+        const invalidScopeDept = rawScopes.find((did) => !validDeptIds.has(did));
+        if (invalidScopeDept) return { ok: false, error: `角色作用域中指定的部门不存在：${invalidScopeDept}` };
+        rawGrants.push({ roleId: rid, expiresAt, scopeDepartmentIds: rawScopes });
       }
     } else if (Array.isArray(body?.roleIds) && body.roleIds.length > 0) {
       for (const x of body.roleIds as unknown[]) {
         const rid = String(x || '').trim();
-        if (rid) rawGrants.push({ roleId: rid, expiresAt: null });
+        if (rid) rawGrants.push({ roleId: rid, expiresAt: null, scopeDepartmentIds: [] });
       }
     } else if (typeof body?.roleId === 'string' && body.roleId.trim()) {
-      rawGrants.push({ roleId: body.roleId.trim(), expiresAt: null });
+      rawGrants.push({ roleId: body.roleId.trim(), expiresAt: null, scopeDepartmentIds: [] });
     }
-    const dedup = new Map<string, string | null>();
+    const dedup = new Map<string, { expiresAt: string | null; scopeDepartmentIds: string[] }>();
     const nowMs = Date.now();
     const maxFutureMs = nowMs + MAX_TEMP_GRANT_DAYS * 24 * 60 * 60 * 1000;
     for (const g of rawGrants) {
@@ -514,12 +520,16 @@ export function createHAFlowApp(options?: {
         if (!Number.isFinite(parsedMs)) return { ok: false, error: `临时授权到期时间格式无效：${g.expiresAt}` };
         if (parsedMs <= nowMs) return { ok: false, error: '临时授权到期时间必须晚于当前时间' };
         if (parsedMs > maxFutureMs) return { ok: false, error: '临时角色授权有效期最长不超过 365 天' };
-        dedup.set(g.roleId, new Date(parsedMs).toISOString());
+        dedup.set(g.roleId, { expiresAt: new Date(parsedMs).toISOString(), scopeDepartmentIds: g.scopeDepartmentIds });
       } else {
-        dedup.set(g.roleId, null);
+        dedup.set(g.roleId, { expiresAt: null, scopeDepartmentIds: g.scopeDepartmentIds });
       }
     }
-    const grants = Array.from(dedup.entries()).map(([roleId, expiresAt]) => ({ roleId, expiresAt }));
+    const grants = Array.from(dedup.entries()).map(([roleId, cfg]) => ({
+      roleId,
+      expiresAt: cfg.expiresAt,
+      scopeDepartmentIds: cfg.scopeDepartmentIds,
+    }));
     if (grants.length === 0 || grants.length > 10) return { ok: false, error: '每名成员须绑定 1 ~ 10 个有效角色' };
     const roles = grants.map((g) => roleMap.get(g.roleId)).filter((r): r is Role => Boolean(r));
     if (roles.length !== grants.length) return { ok: false, error: '包含不存在的角色 ID' };
@@ -578,6 +588,35 @@ export function createHAFlowApp(options?: {
           return;
         }
       }
+      // Scoped Role Binding boundary check for sub-admins: every scopeDepartmentId must stay inside sub-admin subtree
+      for (const g of parsed.grants) {
+        const outOfBoundsDept = g.scopeDepartmentIds.find((did) => !authz.scope.scopeDepartmentIds.includes(did));
+        if (outOfBoundsDept) {
+          security.denyWithAudit(res, req.auth!, {
+            entityType: 'Auth', entityId: targetUser.id, action: '分级子管理员越界角色作用域绑定拦截',
+            detail: `子管理员 ${req.auth!.user.name} 尝试为成员 ${targetUser.name} 绑定超出管辖子树的部门作用域 ${outOfBoundsDept}，已拒绝。`,
+            message: '子公司分级边界拦截：角色绑定的部门作用域必须全部位于您管辖的子公司子树内',
+          });
+          return;
+        }
+      }
+    }
+
+    // Separation of Duties (SoD) hard mutual exclusion check
+    const sodViolations = security.evaluateSodConflicts(parsed.roles);
+    if (sodViolations.length > 0) {
+      auditHuman(
+        security, req, '权限变更', 'Auth', targetUser.id,
+        '角色互斥拦截（SoD）：禁止兼任冲突角色',
+        `${req.auth!.user.name} 尝试为成员 ${targetUser.name} 配置互斥角色组合，系统已拦截：${sodViolations.map((v) => v.reason).join('；')}`,
+        '拒绝'
+      );
+      res.status(409).json({
+        code: 'SOD_CONFLICT',
+        error: sodViolations[0].reason,
+        violations: sodViolations,
+      });
+      return;
     }
 
     const govSettings = db.getRbacGovernanceSettings();
@@ -613,7 +652,10 @@ export function createHAFlowApp(options?: {
       mode === 'single' ? '变更成员 RBAC 角色' : '配置成员多角色权限叠加',
       `${req.auth!.user.name}${authz.isGlobal ? '' : '（子公司分级子管理员）'} 为成员 ${targetUser.name} 配置角色集合：${parsed.grants.map((g) => {
         const r = roleMap.get(g.roleId)!;
-        return g.expiresAt ? `${r.name}(${r.code}·临时至 ${g.expiresAt.slice(0, 16).replace('T', ' ')})` : `${r.name}(${r.code})`;
+        const scopeNote = g.scopeDepartmentIds.length > 0 ? `·作用域[${g.scopeDepartmentIds.join(',')}]` : '';
+        return g.expiresAt
+          ? `${r.name}(${r.code}${scopeNote}·临时至 ${g.expiresAt.slice(0, 16).replace('T', ' ')})`
+          : `${r.name}(${r.code}${scopeNote})`;
       }).join(' + ')}。`
     );
     res.json({ user: updatedUser, role: parsed.roles[0], roles: parsed.roles });
@@ -710,6 +752,23 @@ export function createHAFlowApp(options?: {
       const delegatorDirectRoles = security.resolveDirectRolesForUser(delegator, undefined, nowMs).activeBindings.map((x) => x.role.id);
       if (!delegatorDirectRoles.includes(targetRole.id)) {
         res.status(400).json({ error: `委托人「${delegator.name}」当前并未持有生效中的角色「${targetRole.name}」，禁止超权委托` }); return;
+      }
+      // Prevent indirect SoD conflict via role delegation
+      const delegateDirectRoles = security.resolveDirectRolesForUser(delegate, undefined, nowMs).activeBindings.map((x) => x.role);
+      const delegationSod = security.evaluateSodConflicts([...delegateDirectRoles, targetRole]);
+      if (delegationSod.length > 0) {
+        auditHuman(
+          security, req, '权限变更', 'Auth', delegate.id,
+          '代理委托触碰角色互斥拦截（SoD）',
+          `${req.auth!.user.name} 尝试将角色「${targetRole.name}」代理给 ${delegate.name}，触碰互斥规则：${delegationSod[0].reason}`,
+          '拒绝'
+        );
+        res.status(409).json({
+          code: 'SOD_CONFLICT',
+          error: `代理委托被互斥规则拦截：${delegationSod[0].reason}`,
+          violations: delegationSod,
+        });
+        return;
       }
       verifiedRoleId = targetRole.id;
     }
@@ -1027,7 +1086,25 @@ export function createHAFlowApp(options?: {
     res.json({ ok: true, id: target.id });
   }));
 
-  // ---- Users CRUD & Directory Sync (含子公司分级子管理员边界与防提权保护) ----
+  // ---- Users CRUD, JML Derived-Access Preview & Directory Sync (含多部门/汇报线/外包隔离/SoD/JML 联动) ----
+  api.get('/users/:id/derived-access', auth, wrap((req, res) => {
+    const authz = security.checkOrgOrSubAdminAuthority(req.auth!, 'users');
+    const canView = authz.allowed || security.hasPermission(req.auth!, 'role:manage') || security.hasPermission(req.auth!, 'audit:read');
+    if (!canView) {
+      res.status(403).json({ error: '权限不足：无权查看成员派生权限摘要' });
+      return;
+    }
+    const target = db.getUsers().find((u) => u.id === req.params.id);
+    if (!target) { res.status(404).json({ error: '未找到目标成员' }); return; }
+    if (authz.allowed && !authz.isGlobal && !security.hasPermission(req.auth!, 'role:manage') && !security.hasPermission(req.auth!, 'audit:read')) {
+      if (!authz.scope.scopeDepartmentIds.includes(target.departmentId)) {
+        res.status(403).json({ error: '子公司分级边界拦截：无权查看管辖子树外成员的派生权限' });
+        return;
+      }
+    }
+    res.json({ summary: db.getUserDerivedAccessSummary(target.id) });
+  }));
+
   api.post('/users', auth, wrap((req, res) => {
     const authz = security.checkOrgOrSubAdminAuthority(req.auth!, 'users');
     if (!authz.allowed) {
@@ -1042,6 +1119,13 @@ export function createHAFlowApp(options?: {
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
     const departmentId = typeof req.body?.departmentId === 'string' ? req.body.departmentId.trim() : '';
+    const rawSecondaryDepts = Array.isArray(req.body?.secondaryDepartmentIds)
+      ? Array.from(new Set((req.body.secondaryDepartmentIds as unknown[]).map((x) => String(x || '').trim()).filter((id) => id && id !== departmentId)))
+      : [];
+    const directManagerId = typeof req.body?.directManagerId === 'string' && req.body.directManagerId.trim()
+      ? req.body.directManagerId.trim()
+      : null;
+    const employmentType = req.body?.employmentType === 'external' ? 'external' : 'internal';
     const rawRoleIds: string[] = Array.isArray(req.body?.roleIds) && req.body.roleIds.length > 0
       ? (req.body.roleIds as unknown[]).map((x) => String(x || '').trim()).filter(Boolean)
       : [typeof req.body?.roleId === 'string' && req.body.roleId.trim() ? req.body.roleId.trim() : 'role-ic'];
@@ -1056,16 +1140,19 @@ export function createHAFlowApp(options?: {
     if (!name || name.length > 40) { res.status(400).json({ error: '成员姓名为必填项且不超过 40 字' }); return; }
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { res.status(400).json({ error: '请输入合法的企业邮箱地址' }); return; }
     if (!title || title.length > 60) { res.status(400).json({ error: '岗位头衔为必填项且不超过 60 字' }); return; }
-    if (!db.getDepartments().some((d) => d.id === departmentId)) { res.status(400).json({ error: '所选所属部门不存在' }); return; }
+    const validDeptIds = new Set(db.getDepartments().map((d) => d.id));
+    if (!validDeptIds.has(departmentId)) { res.status(400).json({ error: '所选所属部门不存在' }); return; }
+    if (rawSecondaryDepts.some((did) => !validDeptIds.has(did))) { res.status(400).json({ error: '所选兼职部门包含不存在的部门 ID' }); return; }
+    if (directManagerId && !db.getUsers().some((u) => u.id === directManagerId)) { res.status(400).json({ error: '所选直属汇报上级不存在' }); return; }
     const allRoles = db.getRoles();
     const roleMap = new Map(allRoles.map((r) => [r.id, r]));
     if (roleIds.length === 0 || roleIds.some((rid) => !roleMap.has(rid))) { res.status(400).json({ error: '所选 RBAC 角色不存在' }); return; }
     if (!authz.isGlobal) {
-      if (!authz.scope.scopeDepartmentIds.includes(departmentId)) {
+      if (!authz.scope.scopeDepartmentIds.includes(departmentId) || rawSecondaryDepts.some((did) => !authz.scope.scopeDepartmentIds.includes(did))) {
         security.denyWithAudit(res, req.auth!, {
           entityType: 'Auth', entityId: departmentId, action: '分级子管理员越界新增成员拦截',
-          detail: `子管理员 ${req.auth!.user.name} 尝试在非管辖部门 ${departmentId} 新增成员 ${name}，已拒绝。`,
-          message: '子公司分级边界拦截：仅允许在管辖子公司/部门子树内新增成员',
+          detail: `子管理员 ${req.auth!.user.name} 尝试在非管辖部门 ${departmentId}（或兼职部门）新增成员 ${name}，已拒绝。`,
+          message: '子公司分级边界拦截：主部门与兼职部门均须位于您管辖的子公司/部门子树内',
         });
         return;
       }
@@ -1081,6 +1168,11 @@ export function createHAFlowApp(options?: {
         }
       }
     }
+    const sodViolations = security.evaluateSodConflicts(roleIds.map((rid) => roleMap.get(rid)!));
+    if (sodViolations.length > 0) {
+      res.status(409).json({ code: 'SOD_CONFLICT', error: sodViolations[0].reason, violations: sodViolations });
+      return;
+    }
     if (db.getUsers().some((u) => u.email.toLowerCase() === email)) { res.status(409).json({ error: `邮箱 ${email} 已被其他成员使用` }); return; }
     if (!Number.isFinite(wPts) || wPts < 1 || wPts > 60) { res.status(400).json({ error: '周容量点数须在 1 ~ 60 之间' }); return; }
     if (!Number.isFinite(hrs) || hrs < 1 || hrs > 80) { res.status(400).json({ error: '每周可用工时须在 1 ~ 80 之间' }); return; }
@@ -1088,13 +1180,15 @@ export function createHAFlowApp(options?: {
 
     const created = db.createUser({
       id: `usr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-      name, email, passwordHash: hashPasswordWithSalt(defaultPwd), title, departmentId, roleId, roleIds,
+      name, email, passwordHash: hashPasswordWithSalt(defaultPwd), title, departmentId,
+      secondaryDepartmentIds: rawSecondaryDepts, directManagerId, employmentType,
+      roleId, roleIds,
       initials: name.slice(0, 1), avatarColor: AVATAR_PALETTE[db.getUsers().length % AVATAR_PALETTE.length],
       weeklyCapacityPoints: Math.round(wPts), availableHoursPerWeek: Math.round(hrs * 10) / 10,
       skills, responsibilities, active: true, mustChangePassword: true,
     });
     auditHuman(security, req, '权限变更', 'Auth', created.id, '新增组织成员',
-      `${req.auth!.user.name}${authz.isGlobal ? '' : '（分级子管理员）'} 新增成员 ${created.name}（${created.email}，部门 ${created.departmentId}，角色 ${roleIds.join(',')}）。`);
+      `${req.auth!.user.name}${authz.isGlobal ? '' : '（分级子管理员）'} 新增成员 ${created.name}（${created.email}，身份=${employmentType === 'external' ? '外包/外部协作者' : '内部员工'}，主部门=${created.departmentId}${rawSecondaryDepts.length > 0 ? `，兼职部门=${rawSecondaryDepts.join(',')}` : ''}，角色=${roleIds.join(',')}）。`);
     res.status(201).json({ user: created });
   }));
 
@@ -1108,11 +1202,23 @@ export function createHAFlowApp(options?: {
       });
       return;
     }
-    const target = db.getUsers().find((u) => u.id === req.params.id);
+    const allUsers = db.getUsers();
+    const target = allUsers.find((u) => u.id === req.params.id);
     if (!target) { res.status(404).json({ error: '未找到目标成员' }); return; }
     const nextName = req.body?.name !== undefined ? String(req.body.name).trim() : target.name;
     const nextTitle = req.body?.title !== undefined ? String(req.body.title).trim() : target.title;
     const nextDept = req.body?.departmentId !== undefined ? String(req.body.departmentId).trim() : target.departmentId;
+    const nextSecondaryDepts = req.body?.secondaryDepartmentIds !== undefined
+      ? (Array.isArray(req.body.secondaryDepartmentIds)
+          ? Array.from(new Set((req.body.secondaryDepartmentIds as unknown[]).map((x) => String(x || '').trim()).filter((id) => id && id !== nextDept)))
+          : [])
+      : (target.secondaryDepartmentIds || []).filter((id) => id !== nextDept);
+    const nextDirectManagerId = req.body?.directManagerId !== undefined
+      ? (typeof req.body.directManagerId === 'string' && req.body.directManagerId.trim() ? req.body.directManagerId.trim() : null)
+      : (target.directManagerId ?? null);
+    const nextEmploymentType = req.body?.employmentType !== undefined
+      ? (req.body.employmentType === 'external' ? 'external' : 'internal')
+      : (target.employmentType || 'internal');
     const currentRoleIds = target.roleIds && target.roleIds.length > 0 ? target.roleIds : [target.roleId];
     const hasRoleMutation = req.body?.roleIds !== undefined || req.body?.roleId !== undefined;
     const nextRoleIds = Array.isArray(req.body?.roleIds)
@@ -1123,17 +1229,36 @@ export function createHAFlowApp(options?: {
     const nextActive = req.body?.active !== undefined ? Boolean(req.body.active) : target.active;
     if (!nextName || nextName.length > 40) { res.status(400).json({ error: '成员姓名不能为空且不超过 40 字' }); return; }
     if (!nextTitle || nextTitle.length > 60) { res.status(400).json({ error: '岗位头衔不能为空且不超过 60 字' }); return; }
-    if (!db.getDepartments().some((d) => d.id === nextDept)) { res.status(400).json({ error: '所选所属部门不存在' }); return; }
+    const validDeptIds = new Set(db.getDepartments().map((d) => d.id));
+    if (!validDeptIds.has(nextDept)) { res.status(400).json({ error: '所选所属部门不存在' }); return; }
+    if (nextSecondaryDepts.some((did) => !validDeptIds.has(did))) { res.status(400).json({ error: '所选兼职部门包含不存在的部门 ID' }); return; }
+    if (nextDirectManagerId) {
+      if (nextDirectManagerId === target.id) { res.status(400).json({ error: '直属汇报上级不可设为成员本人' }); return; }
+      const userMap = new Map(allUsers.map((u) => [u.id, u]));
+      if (!userMap.has(nextDirectManagerId)) { res.status(400).json({ error: '所选直属汇报上级不存在' }); return; }
+      // Prevent reporting line cycles
+      let cursor: string | null | undefined = nextDirectManagerId;
+      const visited = new Set<string>([target.id]);
+      while (cursor) {
+        if (visited.has(cursor)) { res.status(400).json({ error: '直属汇报线检测到循环上级关系，请重新指定汇报人' }); return; }
+        visited.add(cursor);
+        cursor = userMap.get(cursor)?.directManagerId;
+      }
+    }
     const allRoles = db.getRoles();
     const roleMap = new Map(allRoles.map((r) => [r.id, r]));
     if (nextRoleIds.length === 0 || nextRoleIds.some((rid) => !roleMap.has(rid))) { res.status(400).json({ error: '所选 RBAC 角色不存在' }); return; }
     const rolesChanged = nextRoleIds.length !== currentRoleIds.length || nextRoleIds.some((id, idx) => currentRoleIds[idx] !== id);
     if (!authz.isGlobal) {
-      if (!authz.scope.scopeDepartmentIds.includes(target.departmentId) || !authz.scope.scopeDepartmentIds.includes(nextDept)) {
+      if (
+        !authz.scope.scopeDepartmentIds.includes(target.departmentId) ||
+        !authz.scope.scopeDepartmentIds.includes(nextDept) ||
+        nextSecondaryDepts.some((did) => !authz.scope.scopeDepartmentIds.includes(did))
+      ) {
         security.denyWithAudit(res, req.auth!, {
           entityType: 'Auth', entityId: target.id, action: '分级子管理员越界编辑成员拦截',
           detail: `子管理员 ${req.auth!.user.name} 尝试编辑或调离管辖子树外成员 ${target.name}（${target.departmentId} -> ${nextDept}），已拒绝。`,
-          message: '子公司分级边界拦截：仅可管理管辖子公司/部门子树内的成员，且禁止跨子公司调动',
+          message: '子公司分级边界拦截：仅可管理管辖子公司/部门子树内的成员，且主/兼职部门均禁止跨子公司调动',
         });
         return;
       }
@@ -1157,22 +1282,67 @@ export function createHAFlowApp(options?: {
       });
       return;
     }
+    if (hasRoleMutation && rolesChanged) {
+      const sodViolations = security.evaluateSodConflicts(nextRoleIds.map((rid) => roleMap.get(rid)!));
+      if (sodViolations.length > 0) {
+        res.status(409).json({ code: 'SOD_CONFLICT', error: sodViolations[0].reason, violations: sodViolations });
+        return;
+      }
+    }
     const hadExec = currentRoleIds.some((rid) => roleMap.get(rid)?.code === 'EXECUTIVE');
     const keepsExec = nextRoleIds.some((rid) => roleMap.get(rid)?.code === 'EXECUTIVE');
     if (hadExec && !(keepsExec && nextActive) && countPermanentActiveExecUsers(target.id) === 0) {
       res.status(400).json({ error: '系统至少须保留一名启用的企业高管/管理员，禁止停用或降权最后一名管理员' }); return;
     }
     if (target.id === req.auth!.user.id && !nextActive) { res.status(400).json({ error: '不能停用当前正在登录的管理员账号' }); return; }
+
+    const isDeactivating = target.active && !nextActive;
+    const isDepartmentTransfer = nextDept !== target.departmentId;
+    const wantsTransferCleanup = Boolean(req.body?.cleanupDerivedAccess);
+
     const updated = db.updateUserOrg(
       target.id,
-      { name: nextName, title: nextTitle, departmentId: nextDept, roleId: nextRoleIds[0], roleIds: nextRoleIds, active: nextActive },
+      {
+        name: nextName,
+        title: nextTitle,
+        departmentId: nextDept,
+        secondaryDepartmentIds: nextSecondaryDepts,
+        directManagerId: nextDirectManagerId,
+        employmentType: nextEmploymentType,
+        ...(hasRoleMutation && rolesChanged ? { roleId: nextRoleIds[0], roleIds: nextRoleIds } : {}),
+        active: nextActive,
+      },
       req.auth!.user.id
     );
     if (!updated) { res.status(404).json({ error: '未找到目标成员' }); return; }
-    if (!nextActive) security.revokeAllSessionsForUser(target.id);
-    auditHuman(security, req, '权限变更', 'Auth', updated.id, '变更成员组织归属/角色/状态',
-      `${req.auth!.user.name} 更新成员 ${updated.name}：部门=${updated.departmentId}，角色=${nextRoleIds.map((rid) => roleMap.get(rid)?.name || rid).join(' + ')}，状态=${updated.active ? '启用' : '已停用'}。`);
-    res.json({ user: updated });
+
+    let jmlCleanup = null;
+    if (!nextActive) {
+      security.revokeAllSessionsForUser(target.id);
+    }
+    if (isDeactivating) {
+      jmlCleanup = db.cleanupUserDerivedAccess(target.id, req.auth!.user.id, {
+        revokeSubAdmins: true,
+        revokeDelegations: true,
+        deleteResourceAllowlists: req.body?.cleanupDerivedAccess !== false,
+        clearScopedRoles: false,
+      });
+    } else if (isDepartmentTransfer && wantsTransferCleanup) {
+      jmlCleanup = db.cleanupUserDerivedAccess(target.id, req.auth!.user.id, {
+        revokeSubAdmins: true,
+        revokeDelegations: true,
+        deleteResourceAllowlists: true,
+        clearScopedRoles: true,
+      });
+    }
+
+    const jmlSummaryText = jmlCleanup
+      ? `；JML 自动清权（撤销子管理员=${jmlCleanup.revokedSubAdminCount}，撤销代理=${jmlCleanup.revokedDelegationCount}，清理资源白名单=${jmlCleanup.deletedResourceAllowlistCount}，清空作用域绑定=${jmlCleanup.clearedScopedRoleCount}）`
+      : '';
+    auditHuman(security, req, '权限变更', 'Auth', updated.id,
+      isDeactivating ? '停用账号并执行离职自动清权（JML）' : isDepartmentTransfer && wantsTransferCleanup ? '跨部门调岗并自动清理原部门派生权限（JML）' : '变更成员组织归属/角色/状态',
+      `${req.auth!.user.name} 更新成员 ${updated.name}：主部门=${updated.departmentId}${nextSecondaryDepts.length > 0 ? `，兼职部门=${nextSecondaryDepts.join(',')}` : ''}，身份=${nextEmploymentType === 'external' ? '外包/外部协作者' : '内部员工'}，状态=${updated.active ? '启用' : '已停用'}${jmlSummaryText}。`);
+    res.json({ user: db.getUsers().find((u) => u.id === updated.id) || updated, jmlCleanup });
   }));
 
   api.delete('/users/:id', auth, wrap((req, res) => {

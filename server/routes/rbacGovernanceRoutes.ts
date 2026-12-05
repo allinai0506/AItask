@@ -15,6 +15,8 @@ import {
   ResourceAclResourceType,
   ResourceAclSubjectType,
   RoleDataScope,
+  SodConflictRule,
+  SodRuleType,
   UserRoleGrant,
 } from '../../src/types/domain';
 import { HAFlowDatabase } from '../db/database';
@@ -651,15 +653,42 @@ export function createRbacGovernanceRouter(params: {
         return;
       }
       const rawGrants = Array.isArray(payload.roleGrants)
-        ? (payload.roleGrants as Array<{ roleId?: string; expiresAt?: string | null }>)
+        ? (payload.roleGrants as Array<{ roleId?: string; expiresAt?: string | null; scopeDepartmentIds?: unknown[] }>)
         : Array.isArray(payload.roleIds)
-          ? (payload.roleIds as unknown[]).map((rid) => ({ roleId: String(rid || ''), expiresAt: null }))
+          ? (payload.roleIds as unknown[]).map((rid) => ({ roleId: String(rid || ''), expiresAt: null, scopeDepartmentIds: [] as unknown[] }))
           : [];
+      const validDeptIds = new Set(db.getDepartments().map((d) => d.id));
       const cleanedGrants = rawGrants
-        .map((g) => ({ roleId: String(g.roleId || '').trim(), expiresAt: g.expiresAt ? String(g.expiresAt).trim() : null }))
+        .map((g) => ({
+          roleId: String(g.roleId || '').trim(),
+          expiresAt: g.expiresAt ? String(g.expiresAt).trim() : null,
+          scopeDepartmentIds: Array.isArray(g.scopeDepartmentIds)
+            ? Array.from(new Set(g.scopeDepartmentIds.map((x) => String(x || '').trim()).filter((id) => id && validDeptIds.has(id))))
+            : [],
+        }))
         .filter((g) => g.roleId);
       if (cleanedGrants.length === 0 || cleanedGrants.some((g) => !rolesMap.has(g.roleId))) {
         res.status(400).json({ error: '请提供合法的目标角色集合' });
+        return;
+      }
+      const candidateRoles = cleanedGrants.map((g) => rolesMap.get(g.roleId)!);
+      const sodViolations = security.evaluateSodConflicts(candidateRoles);
+      if (sodViolations.length > 0) {
+        auditHuman(
+          security,
+          req,
+          '权限变更',
+          'Auth',
+          targetUser.id,
+          '角色互斥拦截（SoD）：审批单提交被拒绝',
+          `${req.auth!.user.name} 申请为 ${targetUser.name} 配置冲突角色组合，触发互斥规则：${sodViolations.map((v) => v.reason).join('；')}`,
+          '拒绝'
+        );
+        res.status(409).json({
+          code: 'SOD_CONFLICT',
+          error: sodViolations[0].reason,
+          violations: sodViolations,
+        });
         return;
       }
       payload.userId = targetUser.id;
@@ -830,9 +859,19 @@ export function createRbacGovernanceRouter(params: {
           return;
         }
         const grants = Array.isArray(p.roleGrants)
-          ? (p.roleGrants as Array<{ roleId: string; expiresAt?: string | null }>)
+          ? (p.roleGrants as Array<{ roleId: string; expiresAt?: string | null; scopeDepartmentIds?: string[] }>)
           : [];
         const rolesMap = new Map(db.getRoles().map((r) => [r.id, r]));
+        const resolvedRoles = grants.map((g) => rolesMap.get(g.roleId)).filter((r): r is NonNullable<typeof r> => Boolean(r));
+        const sodViolations = security.evaluateSodConflicts(resolvedRoles);
+        if (sodViolations.length > 0) {
+          res.status(409).json({
+            code: 'SOD_CONFLICT',
+            error: `审批执行拦截：${sodViolations[0].reason}`,
+            violations: sodViolations,
+          });
+          return;
+        }
         const hadPermExec = (targetUser.roleGrants || (targetUser.roleIds || [targetUser.roleId]).map((rid) => ({ roleId: rid, expiresAt: null })))
           .some((g) => !g.expiresAt && rolesMap.get(g.roleId)?.code === 'EXECUTIVE');
         const keepsPermExec = grants.some((g) => !g.expiresAt && rolesMap.get(g.roleId)?.code === 'EXECUTIVE');
@@ -1246,6 +1285,135 @@ export function createRbacGovernanceRouter(params: {
       `${req.auth!.user.name} 完成并归档权限复核计划「${campaign.title}」。`
     );
     res.json({ campaign: completed });
+  }));
+
+  // ==================== 6. SEPARATION OF DUTIES (SoD) MUTUAL EXCLUSION RULES ====================
+  router.get('/rbac/sod-rules', auth, wrap((req, res) => {
+    const canView =
+      security.hasPermission(req.auth!, 'role:manage') ||
+      security.hasPermission(req.auth!, 'org:manage') ||
+      security.hasPermission(req.auth!, 'audit:read');
+    if (!canView) {
+      res.status(403).json({ error: '权限不足：仅管理员或审计员可查看角色互斥规则' });
+      return;
+    }
+    const rolesMap = new Map(db.getRoles().map((r) => [r.id, r]));
+    const rolesByCode = new Map(db.getRoles().map((r) => [r.code, r]));
+    const rules = db.getSodConflictRules().map((r) => ({
+      ...r,
+      leftLabel:
+        r.ruleType === 'role_pair'
+          ? rolesMap.get(r.leftValue)?.name || rolesByCode.get(r.leftValue)?.name || r.leftValue
+          : r.leftValue,
+      rightLabel:
+        r.ruleType === 'role_pair'
+          ? rolesMap.get(r.rightValue)?.name || rolesByCode.get(r.rightValue)?.name || r.rightValue
+          : r.rightValue,
+    }));
+    res.json({ rules });
+  }));
+
+  router.post('/rbac/sod-rules', auth, roleAdmin, wrap((req, res) => {
+    const name = String(req.body?.name || '').trim();
+    const description = typeof req.body?.description === 'string' ? req.body.description.trim().slice(0, 240) : '';
+    const ruleType: SodRuleType = req.body?.ruleType === 'role_pair' ? 'role_pair' : 'permission_pair';
+    const leftValue = String(req.body?.leftValue || '').trim();
+    const rightValue = String(req.body?.rightValue || '').trim();
+    const enabled = req.body?.enabled !== false;
+
+    if (!name || name.length > 80) {
+      res.status(400).json({ error: '互斥规则名称必填且不超过 80 字' });
+      return;
+    }
+    if (!leftValue || !rightValue || leftValue === rightValue) {
+      res.status(400).json({ error: '互斥双方不可为空且不可相同' });
+      return;
+    }
+    if (ruleType === 'permission_pair') {
+      if (!VALID_PERM_SET.has(leftValue) || !VALID_PERM_SET.has(rightValue)) {
+        res.status(400).json({ error: '权限互斥规则中的左右权限码必须为系统合法权限动作' });
+        return;
+      }
+    } else {
+      const roles = db.getRoles();
+      const leftRole = roles.find((r) => r.id === leftValue || r.code === leftValue);
+      const rightRole = roles.find((r) => r.id === rightValue || r.code === rightValue);
+      if (!leftRole || !rightRole || leftRole.id === rightRole.id) {
+        res.status(400).json({ error: '角色互斥规则必须指定两个不同的有效角色' });
+        return;
+      }
+    }
+
+    const rule: SodConflictRule = {
+      id: `sod-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      description,
+      ruleType,
+      leftValue,
+      rightValue,
+      severity: 'hard_block',
+      enabled,
+      isSystem: false,
+      createdBy: req.auth!.user.id,
+      createdAt: new Date().toISOString(),
+    };
+    const saved = db.createSodConflictRule(rule);
+    auditHuman(
+      security,
+      req,
+      '权限变更',
+      'Auth',
+      saved.id,
+      '新建角色互斥合规规则（SoD）',
+      `${req.auth!.user.name} 新建互斥规则「${saved.name}」（${saved.ruleType}: ${saved.leftValue} ⊥ ${saved.rightValue}）。`
+    );
+    res.status(201).json({ rule: saved });
+  }));
+
+  router.patch('/rbac/sod-rules/:id', auth, roleAdmin, wrap((req, res) => {
+    const existing = db.getSodConflictRules().find((r) => r.id === req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: '未找到指定互斥规则' });
+      return;
+    }
+    const updated = db.updateSodConflictRule(existing.id, {
+      name: typeof req.body?.name === 'string' && req.body.name.trim() ? req.body.name.trim().slice(0, 80) : existing.name,
+      description: typeof req.body?.description === 'string' ? req.body.description.trim().slice(0, 240) : existing.description,
+      enabled: req.body?.enabled !== undefined ? Boolean(req.body.enabled) : existing.enabled,
+    });
+    auditHuman(
+      security,
+      req,
+      '权限变更',
+      'Auth',
+      existing.id,
+      '更新角色互斥合规规则（SoD）',
+      `${req.auth!.user.name} 更新互斥规则「${updated?.name}」（启用=${updated?.enabled}）。`
+    );
+    res.json({ rule: updated });
+  }));
+
+  router.delete('/rbac/sod-rules/:id', auth, roleAdmin, wrap((req, res) => {
+    const existing = db.getSodConflictRules().find((r) => r.id === req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: '未找到指定互斥规则' });
+      return;
+    }
+    if (existing.isSystem) {
+      res.status(400).json({ error: '系统内置三员互斥规则不可删除（如需临时调整可切换停用状态）' });
+      return;
+    }
+    db.deleteSodConflictRule(existing.id);
+    auditHuman(
+      security,
+      req,
+      '权限变更',
+      'Auth',
+      existing.id,
+      '删除自定义角色互斥规则（SoD）',
+      `${req.auth!.user.name} 删除了自定义互斥规则「${existing.name}」。`
+    );
+    res.json({ ok: true, id: existing.id });
   }));
 
   return router;

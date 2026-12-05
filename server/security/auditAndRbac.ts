@@ -3,7 +3,7 @@ import type { NextFunction, Request, Response } from 'express';
 import {
   AbacPolicy, AccessSimulationResult, Approval, AuditEvent, ConfidentialityLevel, DelegationScopeType, Department,
   EffectiveAccessReport, Evidence, Execution, PermissionDelegation, Project, ProjectMember, ProjectMemberRole,
-  ResourceAclResourceType, RiskAlert, Role, RoleDataScope, Signal, Source, SubAdminScopeSummary, TaskDependency,
+  ResourceAclResourceType, RiskAlert, Role, RoleDataScope, Signal, SodConflictViolation, Source, SubAdminScopeSummary, TaskDependency,
   TransactionRecord, User, WorkDiscovery, WorkItem, WorkflowDefinition, WorkflowRun,
 } from '../../src/types/domain';
 import { HAFlowDatabase, isProductionRuntime } from '../db/database';
@@ -194,6 +194,8 @@ export const ROLE_PERMISSION_MATRIX: Record<string, PermissionAction[]> = {
 export interface EffectiveRoleBinding {
   role: Role;
   anchorDepartmentId: string;
+  anchorDepartmentIds?: string[];
+  scopeDepartmentIds?: string[];
   source: 'direct' | 'delegated';
   expiresAt?: string | null;
   delegatorUserId?: string;
@@ -460,6 +462,10 @@ export class SecurityService {
     const expiredGrants: Array<{ roleId: string; roleName: string; expiresAt: string }> = [];
     const seen = new Set<string>();
 
+    const userAnchorDepts = Array.from(
+      new Set([user.departmentId, ...(user.secondaryDepartmentIds || [])].map((d) => String(d || '').trim()).filter(Boolean))
+    );
+
     for (const g of grants) {
       if (!g.roleId || seen.has(g.roleId)) continue;
       seen.add(g.roleId);
@@ -470,9 +476,14 @@ export class SecurityService {
         expiredGrants.push({ roleId: role.id, roleName: role.name, expiresAt: g.expiresAt });
         continue;
       }
+      const scopeDepartmentIds = Array.isArray(g.scopeDepartmentIds)
+        ? Array.from(new Set(g.scopeDepartmentIds.map((d) => String(d || '').trim()).filter(Boolean)))
+        : [];
       activeBindings.push({
         role,
         anchorDepartmentId: user.departmentId,
+        anchorDepartmentIds: userAnchorDepts,
+        scopeDepartmentIds,
         source: 'direct',
         expiresAt: g.expiresAt ?? null,
         effectivePermissions: this.resolvePermissionsForRole(role),
@@ -487,6 +498,8 @@ export class SecurityService {
         activeBindings.push({
           role: fallbackRole,
           anchorDepartmentId: user.departmentId,
+          anchorDepartmentIds: userAnchorDepts,
+          scopeDepartmentIds: [],
           source: 'direct',
           expiresAt: null,
           effectivePermissions: this.resolvePermissionsForRole(fallbackRole),
@@ -504,7 +517,6 @@ export class SecurityService {
     incomingDelegations: Array<{ delegation: PermissionDelegation; delegator: User; role?: Role }>;
   } {
     const roles = allRoles || this.db.getRoles();
-    const roleMap = new Map(roles.map((r) => [r.id, r]));
     const { activeBindings, expiredGrants } = this.resolveDirectRolesForUser(user, roles, nowMs);
     const bindings: EffectiveRoleBinding[] = [...activeBindings];
     const incomingDelegations: Array<{ delegation: PermissionDelegation; delegator: User; role?: Role }> = [];
@@ -522,6 +534,9 @@ export class SecurityService {
         // Strictly 1-hop: compute delegator's DIRECT active bindings only
         const delegatorDirect = this.resolveDirectRolesForUser(delegator, roles, nowMs).activeBindings;
         if (delegatorDirect.length === 0) continue;
+        const delegatorAnchorDepts = Array.from(
+          new Set([delegator.departmentId, ...(delegator.secondaryDepartmentIds || [])].map((d) => String(d || '').trim()).filter(Boolean))
+        );
 
         if (del.scopeType === 'role_permissions' && del.roleId) {
           const matched = delegatorDirect.find((b) => b.role.id === del.roleId);
@@ -531,6 +546,8 @@ export class SecurityService {
           bindings.push({
             role: matched.role,
             anchorDepartmentId: delegator.departmentId,
+            anchorDepartmentIds: delegatorAnchorDepts,
+            scopeDepartmentIds: matched.scopeDepartmentIds || [],
             source: 'delegated',
             expiresAt: del.expiresAt,
             delegatorUserId: delegator.id,
@@ -563,6 +580,8 @@ export class SecurityService {
           bindings.push({
             role: delegatedRoleView,
             anchorDepartmentId: delegator.departmentId,
+            anchorDepartmentIds: delegatorAnchorDepts,
+            scopeDepartmentIds: delegatorDirect[0].scopeDepartmentIds || [],
             source: 'delegated',
             expiresAt: del.expiresAt,
             delegatorUserId: delegator.id,
@@ -594,6 +613,8 @@ export class SecurityService {
       bindings.push({
         role: expiredPlaceholder,
         anchorDepartmentId: user.departmentId,
+        anchorDepartmentIds: [user.departmentId],
+        scopeDepartmentIds: [],
         source: 'direct',
         expiresAt: null,
         effectivePermissions: [],
@@ -993,6 +1014,71 @@ export class SecurityService {
     return CONFIDENTIALITY_RANK[this.resolveEffectiveClearance(ctx)] >= CONFIDENTIALITY_RANK[required];
   }
 
+  public evaluateSodConflicts(roles: Role[]): SodConflictViolation[] {
+    const uniqueRoles: Role[] = [];
+    const seen = new Set<string>();
+    for (const r of roles) {
+      if (!r || seen.has(r.id)) continue;
+      seen.add(r.id);
+      uniqueRoles.push(r);
+    }
+    if (uniqueRoles.length < 2) return [];
+    const enabledRules = this.db.getSodConflictRules({ onlyEnabled: true });
+    if (enabledRules.length === 0) return [];
+    const permsByRoleId = new Map<string, Set<string>>();
+    for (const r of uniqueRoles) {
+      permsByRoleId.set(r.id, new Set(this.resolvePermissionsForRole(r)));
+    }
+    const violations: SodConflictViolation[] = [];
+
+    for (const rule of enabledRules) {
+      if (rule.ruleType === 'role_pair') {
+        const leftMatch = uniqueRoles.find((r) => r.id === rule.leftValue || r.code === rule.leftValue);
+        const rightMatch = uniqueRoles.find(
+          (r) => (r.id === rule.rightValue || r.code === rule.rightValue) && r.id !== leftMatch?.id
+        );
+        if (leftMatch && rightMatch) {
+          violations.push({
+            ruleId: rule.id,
+            ruleName: rule.name,
+            ruleType: rule.ruleType,
+            leftRoleName: leftMatch.name,
+            rightRoleName: rightMatch.name,
+            reason: `触碰角色互斥规则「${rule.name}」：成员不可同时兼任「${leftMatch.name}」与「${rightMatch.name}」`,
+          });
+        }
+      } else {
+        // permission_pair: detect two distinct roles where one grants leftValue and the other grants rightValue
+        let found: { left: Role; right: Role } | null = null;
+        for (let i = 0; i < uniqueRoles.length && !found; i++) {
+          for (let j = i + 1; j < uniqueRoles.length && !found; j++) {
+            const rA = uniqueRoles[i];
+            const rB = uniqueRoles[j];
+            const pA = permsByRoleId.get(rA.id)!;
+            const pB = permsByRoleId.get(rB.id)!;
+            if (pA.has(rule.leftValue) && pB.has(rule.rightValue)) {
+              found = { left: rA, right: rB };
+            } else if (pB.has(rule.leftValue) && pA.has(rule.rightValue)) {
+              found = { left: rB, right: rA };
+            }
+          }
+        }
+        if (found) {
+          violations.push({
+            ruleId: rule.id,
+            ruleName: rule.name,
+            ruleType: rule.ruleType,
+            leftRoleName: found.left.name,
+            rightRoleName: found.right.name,
+            reason: `触碰权限互斥规则「${rule.name}」：角色「${found.left.name}」(${rule.leftValue}) 与「${found.right.name}」(${rule.rightValue}) 不可叠加授予同一成员`,
+          });
+        }
+      }
+    }
+
+    return violations;
+  }
+
   public resolveEffectiveDataAccess(ctx: AuthContext): {
     isEnterprise: boolean;
     manageDeptIds: Set<string>;
@@ -1002,12 +1088,22 @@ export class SecurityService {
     hasIntegrationScope: boolean;
     maxConfidentialityLevel: ConfidentialityLevel;
   } {
-    const bindings: Array<{ role: Role; anchorDepartmentId: string }> =
+    const defaultUserAnchors = Array.from(
+      new Set([ctx.user.departmentId, ...(ctx.user.secondaryDepartmentIds || [])].filter(Boolean))
+    );
+    const bindings: Array<{
+      role: Role;
+      anchorDepartmentId: string;
+      anchorDepartmentIds?: string[];
+      scopeDepartmentIds?: string[];
+    }> =
       ctx.roleBindings && ctx.roleBindings.length > 0
         ? ctx.roleBindings
         : (ctx.roles && ctx.roles.length > 0 ? ctx.roles : [ctx.role]).map((r) => ({
             role: r,
             anchorDepartmentId: ctx.user.departmentId,
+            anchorDepartmentIds: defaultUserAnchors,
+            scopeDepartmentIds: [],
           }));
     let isEnterprise = false;
     let hasNonSelfScope = false;
@@ -1020,34 +1116,61 @@ export class SecurityService {
       return validDeptIdsCache;
     };
 
-    for (const { role: r, anchorDepartmentId } of bindings) {
+    for (const binding of bindings) {
+      const r = binding.role;
       const scope = this.resolveDataScopeForRole(r);
+      const validIds = getValidDeptIds();
+      const explicitScopeIds = (binding.scopeDepartmentIds || []).filter((did) => validIds.has(did));
+      const baseAnchors =
+        binding.anchorDepartmentIds && binding.anchorDepartmentIds.length > 0
+          ? binding.anchorDepartmentIds
+          : [binding.anchorDepartmentId];
+      const effectiveAnchors = explicitScopeIds.length > 0 ? explicitScopeIds : baseAnchors;
+
       if (scope !== 'self') hasNonSelfScope = true;
       if (scope === 'enterprise') {
-        isEnterprise = true;
+        if (explicitScopeIds.length > 0) {
+          // Per-user scoped binding narrows an enterprise template to specified subsidiary/department subtrees
+          for (const did of explicitScopeIds) {
+            for (const desc of this.db.getDepartmentDescendantIds(did)) {
+              manageDeptIds.add(desc);
+              readDeptIds.add(desc);
+            }
+          }
+        } else {
+          isEnterprise = true;
+        }
       } else if (scope === 'dept_and_sub') {
-        for (const did of this.db.getDepartmentDescendantIds(anchorDepartmentId)) {
-          manageDeptIds.add(did);
-          readDeptIds.add(did);
+        for (const anchor of effectiveAnchors) {
+          for (const did of this.db.getDepartmentDescendantIds(anchor)) {
+            manageDeptIds.add(did);
+            readDeptIds.add(did);
+          }
         }
       } else if (scope === 'department') {
-        manageDeptIds.add(anchorDepartmentId);
-        readDeptIds.add(anchorDepartmentId);
+        for (const anchor of effectiveAnchors) {
+          manageDeptIds.add(anchor);
+          readDeptIds.add(anchor);
+        }
       } else if (scope === 'custom_departments') {
-        const validIds = getValidDeptIds();
-        for (const did of r.customDepartmentIds || []) {
+        const targetDepts = explicitScopeIds.length > 0 ? explicitScopeIds : (r.customDepartmentIds || []);
+        for (const did of targetDepts) {
           if (validIds.has(did)) {
             manageDeptIds.add(did);
             readDeptIds.add(did);
           }
         }
       } else if (scope === 'self_department') {
-        readDeptIds.add(anchorDepartmentId);
+        for (const anchor of effectiveAnchors) {
+          readDeptIds.add(anchor);
+        }
       } else if (scope === 'integration') {
-        readDeptIds.add(anchorDepartmentId);
+        for (const anchor of effectiveAnchors) {
+          readDeptIds.add(anchor);
+        }
         hasIntegrationScope = true;
       }
-      // 'project' and 'self' intentionally do NOT add anchorDepartmentId to readDeptIds
+      // 'project' and 'self' intentionally do NOT expand into department scope even if scopeDepartmentIds were provided
     }
 
     return {
@@ -1556,9 +1679,14 @@ export class SecurityService {
     );
     if (acl.decision === 'deny') return false;
     if (acl.decision === 'allow') return true;
-    if (!doc.departmentId) return true;
     const access = this.resolveEffectiveDataAccess(ctx);
-    return access.isEnterprise || access.readDeptIds.has(doc.departmentId) || doc.departmentId === ctx.user.departmentId;
+    if (!doc.departmentId) {
+      // External contractors are isolated from global company-wide public knowledge docs unless enterprise scope or explicit ACL allow
+      if (ctx.user.employmentType === 'external' && !access.isEnterprise) return false;
+      return true;
+    }
+    const userOwnDepts = new Set([ctx.user.departmentId, ...(ctx.user.secondaryDepartmentIds || [])]);
+    return access.isEnterprise || access.readDeptIds.has(doc.departmentId) || userOwnDepts.has(doc.departmentId);
   }
 
   public canModifyKnowledgeDocument(
@@ -1708,15 +1836,40 @@ export class SecurityService {
     const subAdminScope = this.resolveSubAdminScope(ctx.user.id);
     const subAdminDeptIds = subAdminScope ? subAdminScope.scopeDepartmentIds : [];
     const subAdminDeptSet = new Set(subAdminDeptIds);
-    const visibleDeptIds = new Set<string>([ctx.user.departmentId, ...access.readDeptIds, ...subAdminDeptIds, ...projects.map((p) => p.departmentId)]);
+    const userSecondaryDepts = ctx.user.secondaryDepartmentIds || [];
+    const visibleDeptIds = new Set<string>([
+      ctx.user.departmentId,
+      ...userSecondaryDepts,
+      ...access.readDeptIds,
+      ...subAdminDeptIds,
+      ...projects.map((p) => p.departmentId),
+    ]);
     const memberUserIds = new Set(projectMembers.map((m) => m.userId));
     const workItems = raw.workItems.filter((w) => this.canReadWorkItem(ctx, w));
     const workItemIds = new Set(workItems.map((w) => w.id));
     const discoveries = raw.discoveries.filter((d) => this.canReadDiscovery(ctx, d, raw.signals, raw.workItems, raw.projects, raw.users));
     const discoveryIds = new Set(discoveries.map((d) => d.id));
+    const isExternal = ctx.user.employmentType === 'external';
+    const userOwnDepts = new Set([ctx.user.departmentId, ...userSecondaryDepts]);
     const visibleUsers = access.isStrictSelfOnly && subAdminDeptSet.size === 0
-      ? raw.users.filter((u) => u.id === ctx.user.id)
-      : raw.users.filter((u) => u.id === ctx.user.id || access.readDeptIds.has(u.departmentId) || subAdminDeptSet.has(u.departmentId) || memberUserIds.has(u.id));
+      ? raw.users.filter((u) => u.id === ctx.user.id || (ctx.user.directManagerId && u.id === ctx.user.directManagerId))
+      : isExternal
+        ? raw.users.filter(
+            (u) =>
+              u.id === ctx.user.id ||
+              (ctx.user.directManagerId && u.id === ctx.user.directManagerId) ||
+              userOwnDepts.has(u.departmentId) ||
+              memberUserIds.has(u.id)
+          )
+        : raw.users.filter(
+            (u) =>
+              u.id === ctx.user.id ||
+              (ctx.user.directManagerId && u.id === ctx.user.directManagerId) ||
+              access.readDeptIds.has(u.departmentId) ||
+              (u.secondaryDepartmentIds || []).some((sd) => access.readDeptIds.has(sd)) ||
+              subAdminDeptSet.has(u.departmentId) ||
+              memberUserIds.has(u.id)
+          );
     return {
       departments: raw.departments.filter((d) => visibleDeptIds.has(d.id)),
       users: visibleUsers.map((u) => this.sanitizeUserForAuth(ctx, u)),
@@ -1753,6 +1906,11 @@ export class SecurityService {
     const readableDepartments = (access.isEnterprise ? allDepts : allDepts.filter((d) => access.readDeptIds.has(d.id)))
       .map((d) => ({ id: d.id, name: d.name, code: d.code }));
 
+    const directManager = targetUser.directManagerId
+      ? this.db.getUsers().find((u) => u.id === targetUser.directManagerId) || null
+      : null;
+    const secondaryDeptIds = targetUser.secondaryDepartmentIds || [];
+
     return {
       user: {
         id: targetUser.id,
@@ -1761,10 +1919,16 @@ export class SecurityService {
         title: targetUser.title,
         departmentId: targetUser.departmentId,
         departmentName: deptMap.get(targetUser.departmentId)?.name || targetUser.departmentId,
+        secondaryDepartmentIds: secondaryDeptIds,
+        secondaryDepartmentNames: secondaryDeptIds.map((id) => deptMap.get(id)?.name || id),
+        directManagerId: targetUser.directManagerId ?? null,
+        directManagerName: directManager?.name ?? null,
+        employmentType: targetUser.employmentType || 'internal',
         active: targetUser.active,
       },
       activeRoles: bindings.map((b) => {
         const scope = this.resolveDataScopeForRole(b.role);
+        const scopeDeptIds = b.scopeDepartmentIds || [];
         return {
           id: b.role.id,
           name: b.role.name,
@@ -1773,6 +1937,8 @@ export class SecurityService {
           dataScopeLabel: b.role.dataScopeLabel || DATA_SCOPE_LABELS[scope],
           maxConfidentialityLevel: b.effectiveClearance,
           expiresAt: b.expiresAt ?? null,
+          scopeDepartmentIds: scopeDeptIds,
+          scopeDepartmentNames: scopeDeptIds.map((id) => deptMap.get(id)?.name || id),
           source: b.source,
           delegatorName: b.delegatorName,
         };

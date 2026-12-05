@@ -127,12 +127,59 @@ export interface Role {
   isSystem?: boolean;
 }
 
+export type EmploymentType = 'internal' | 'external';
+
 export interface UserRoleGrant {
   roleId: string;
   assignedBy?: string;
   assignedAt?: string;
   expiresAt?: string | null;
   expired?: boolean;
+  scopeDepartmentIds?: string[];
+}
+
+export type SodRuleType = 'permission_pair' | 'role_pair';
+
+export interface SodConflictRule {
+  id: string;
+  name: string;
+  description: string;
+  ruleType: SodRuleType;
+  leftValue: string;
+  rightValue: string;
+  severity: 'hard_block';
+  enabled: boolean;
+  isSystem: boolean;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface SodConflictViolation {
+  ruleId: string;
+  ruleName: string;
+  ruleType: SodRuleType;
+  leftRoleName: string;
+  rightRoleName: string;
+  reason: string;
+}
+
+export interface DerivedAccessSummary {
+  userId: string;
+  activeSubAdminCount: number;
+  activeDelegationCount: number;
+  activeResourceAllowlistCount: number;
+  scopedRoleGrantCount: number;
+  subAdminIds: string[];
+  delegationIds: string[];
+  resourceAllowlistIds: string[];
+  scopedRoleIds: string[];
+}
+
+export interface JmlCleanupResult {
+  revokedSubAdminCount: number;
+  revokedDelegationCount: number;
+  deletedResourceAllowlistCount: number;
+  clearedScopedRoleCount: number;
 }
 
 export type DelegationScopeType = 'all_approvals' | 'department_management' | 'role_permissions';
@@ -316,6 +363,11 @@ export interface EffectiveAccessReport {
     title: string;
     departmentId: string;
     departmentName: string;
+    secondaryDepartmentIds?: string[];
+    secondaryDepartmentNames?: string[];
+    directManagerId?: string | null;
+    directManagerName?: string | null;
+    employmentType?: EmploymentType;
     active: boolean;
   };
   activeRoles: Array<{
@@ -326,6 +378,8 @@ export interface EffectiveAccessReport {
     dataScopeLabel: string;
     maxConfidentialityLevel: ConfidentialityLevel;
     expiresAt?: string | null;
+    scopeDepartmentIds?: string[];
+    scopeDepartmentNames?: string[];
     source: 'direct' | 'delegated';
     delegatorName?: string;
   }>;
@@ -380,6 +434,9 @@ export interface User {
   email: string;
   title: string;
   departmentId: string;
+  secondaryDepartmentIds?: string[];
+  directManagerId?: string | null;
+  employmentType?: EmploymentType;
   roleId: string;
   roleIds?: string[];
   roleGrants?: UserRoleGrant[];

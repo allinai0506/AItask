@@ -7,13 +7,13 @@ import {
   AbacPolicy, AbacPolicyConditions, AccessReviewCampaign, AccessReviewDecision, AccessReviewItem,
   AccessReviewItemType, AccessReviewScopeType, Agent, AgentDistilledRule, Approval, AuditEvent,
   AuditIntegrityStatus, ConfidentialityLevel, ConnectorDomainSyncPolicies, DelegatedSubAdmin,
-  DelegationScopeType, DeliverableReviewReport, Department, Evidence, Execution, ExecutionStepInvocation,
-  ExtensionConfigKey, MetricDefinition, Organization, PermissionChangeRequest, PermissionChangeRequestType,
+  DelegationScopeType, DeliverableReviewReport, Department, DerivedAccessSummary, EmploymentType, Evidence, Execution, ExecutionStepInvocation,
+  ExtensionConfigKey, JmlCleanupResult, MetricDefinition, Organization, PermissionChangeRequest, PermissionChangeRequestType,
   PermissionChangeRiskLevel, PermissionChangeStatus, PermissionDelegation, PersonalApprovalDecision,
   PersonalApprovalProfile, PersonalApprovalRule, PersonalApprovalRuleConditions, PersonalApprovalRuleOrigin,
   Project, ProjectMember, ProjectMemberRole, RbacGovernanceSettings, ResourceAccessRule,
   ResourceAclAccessLevel, ResourceAclEffect, ResourceAclResourceType, ResourceAclSubjectType, RiskAlert,
-  RiskNotificationRecord, Role, RoleDataScope, Signal, Source, TaskDependency, TencentMeetingConfig,
+  RiskNotificationRecord, Role, RoleDataScope, Signal, SodConflictRule, SodRuleType, Source, TaskDependency, TencentMeetingConfig,
   TransactionRecord, User, UserRoleGrant, WeaverOaConfig, WeaverRsaEncoding, WorkDiscovery, WorkItem,
   WorkflowDefinition, WorkflowRun,
 } from '../../src/types/domain';
@@ -180,7 +180,11 @@ function quarantineCorruptedSqliteFiles(dbPath: string): string | null {
 
 const mapUserRow = (r: SqlRow): User => ({
   id: String(r.id), name: String(r.name), email: String(r.email), title: String(r.title),
-  departmentId: String(r.department_id), roleId: String(r.role_id), initials: String(r.initials),
+  departmentId: String(r.department_id),
+  secondaryDepartmentIds: parseJson<string[]>(r.secondary_department_ids_json, []),
+  directManagerId: r.direct_manager_id ? String(r.direct_manager_id) : null,
+  employmentType: r.employment_type === 'external' ? 'external' : 'internal',
+  roleId: String(r.role_id), initials: String(r.initials),
   avatarColor: String(r.avatar_color), weeklyCapacityPoints: Number(r.weekly_capacity_points),
   availableHoursPerWeek: Number(r.available_hours_per_week), skills: parseJson(r.skills_json, []),
   responsibilities: parseJson(r.responsibilities_json, []), historicalOnTimeRate: Number(r.historical_on_time_rate),
@@ -358,7 +362,11 @@ export class HAFlowDatabase {
     }
     const preservedAuditCount = this.getAuditLogCount();
     // CRITICAL: 'audit_logs' MUST NEVER be deleted (append-only triggers).
-    this.inTx(() => { for (const t of RESET_TABLES) this.db.exec(`DELETE FROM ${t}`); });
+    this.inTx(() => {
+      for (const t of RESET_TABLES) this.db.exec(`DELETE FROM ${t}`);
+      this.db.prepare('DELETE FROM sod_conflict_rules WHERE is_system = 0').run();
+      this.db.prepare('UPDATE sod_conflict_rules SET enabled = 1 WHERE is_system = 1').run();
+    });
     this.seedDatabase({ preserveExistingAudit: true });
     this.checkpointWal();
     return { preservedAuditCount };
@@ -574,7 +582,7 @@ export class HAFlowDatabase {
 
   public getUserRoleGrantsMap(nowMs = Date.now()): Map<string, UserRoleGrant[]> {
     const rows = this.db.prepare(
-      'SELECT user_id, role_id, assigned_by, assigned_at, expires_at FROM user_roles ORDER BY assigned_at ASC, role_id ASC'
+      'SELECT user_id, role_id, assigned_by, assigned_at, expires_at, scope_department_ids_json FROM user_roles ORDER BY assigned_at ASC, role_id ASC'
     ).all() as SqlRow[];
     const map = new Map<string, UserRoleGrant[]>();
     for (const row of rows) {
@@ -583,6 +591,7 @@ export class HAFlowDatabase {
       const expiresAt = row.expires_at ? String(row.expires_at) : null;
       const expMs = expiresAt ? Date.parse(expiresAt) : NaN;
       const expired = Boolean(expiresAt && Number.isFinite(expMs) && expMs <= nowMs);
+      const scopeDepartmentIds = parseJson<string[]>(row.scope_department_ids_json, []).filter(Boolean);
       const list = map.get(uid) || [];
       if (!list.some((g) => g.roleId === rid)) {
         list.push({
@@ -591,6 +600,7 @@ export class HAFlowDatabase {
           assignedAt: row.assigned_at ? String(row.assigned_at) : undefined,
           expiresAt,
           expired,
+          scopeDepartmentIds,
         });
       }
       map.set(uid, list);
@@ -610,17 +620,20 @@ export class HAFlowDatabase {
 
   public setUserRoles(
     userId: string,
-    rolesOrGrants: Array<string | { roleId: string; expiresAt?: string | null }>,
+    rolesOrGrants: Array<string | { roleId: string; expiresAt?: string | null; scopeDepartmentIds?: string[] }>,
     assignedBy = 'system'
   ): boolean {
-    const normalized: Array<{ roleId: string; expiresAt: string | null }> = [];
+    const normalized: Array<{ roleId: string; expiresAt: string | null; scopeDepartmentIds: string[] }> = [];
     const seen = new Set<string>();
     for (const item of rolesOrGrants) {
       const roleId = typeof item === 'string' ? item.trim() : String(item?.roleId || '').trim();
       if (!roleId || seen.has(roleId)) continue;
       seen.add(roleId);
       const rawExp = typeof item === 'string' ? null : (item?.expiresAt ? String(item.expiresAt).trim() : null);
-      normalized.push({ roleId, expiresAt: rawExp || null });
+      const rawScopes = typeof item === 'string' || !Array.isArray(item?.scopeDepartmentIds)
+        ? []
+        : Array.from(new Set(item.scopeDepartmentIds.map((x) => String(x || '').trim()).filter(Boolean)));
+      normalized.push({ roleId, expiresAt: rawExp || null, scopeDepartmentIds: rawScopes });
     }
     if (normalized.length === 0) return false;
     const primaryRoleId = normalized.find((g) => !g.expiresAt)?.roleId || normalized[0].roleId;
@@ -632,10 +645,10 @@ export class HAFlowDatabase {
       if (!changed) return;
       this.db.prepare('DELETE FROM user_roles WHERE user_id = ?').run(userId);
       const ins = this.db.prepare(
-        'INSERT OR IGNORE INTO user_roles (user_id, role_id, assigned_by, assigned_at, expires_at) VALUES (?, ?, ?, ?, ?)'
+        'INSERT OR IGNORE INTO user_roles (user_id, role_id, assigned_by, assigned_at, expires_at, scope_department_ids_json) VALUES (?, ?, ?, ?, ?, ?)'
       );
       for (const g of normalized) {
-        ins.run(userId, g.roleId, assignedBy, ts, g.expiresAt);
+        ins.run(userId, g.roleId, assignedBy, ts, g.expiresAt, JSON.stringify(g.scopeDepartmentIds));
       }
     });
     if (changed) this.checkpointWal();
@@ -926,6 +939,147 @@ export class HAFlowDatabase {
     if (Number(info.changes || 0) === 0) return false;
     this.checkpointWal();
     return true;
+  }
+
+  // ---- Separation of Duties (SoD) Mutual Exclusion Rules ----
+  public getSodConflictRules(opts?: { onlyEnabled?: boolean }): SodConflictRule[] {
+    const sql = opts?.onlyEnabled
+      ? 'SELECT * FROM sod_conflict_rules WHERE enabled = 1 ORDER BY is_system DESC, created_at ASC, id ASC'
+      : 'SELECT * FROM sod_conflict_rules ORDER BY is_system DESC, created_at ASC, id ASC';
+    const rows = this.db.prepare(sql).all() as SqlRow[];
+    return rows.map((r) => ({
+      id: String(r.id),
+      name: String(r.name),
+      description: String(r.description || ''),
+      ruleType: (r.rule_type === 'role_pair' ? 'role_pair' : 'permission_pair') as SodRuleType,
+      leftValue: String(r.left_value),
+      rightValue: String(r.right_value),
+      severity: 'hard_block',
+      enabled: Boolean(r.enabled),
+      isSystem: Boolean(r.is_system),
+      createdBy: String(r.created_by || 'system'),
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  public createSodConflictRule(rule: SodConflictRule): SodConflictRule {
+    this.db.prepare(
+      `INSERT INTO sod_conflict_rules (id, name, description, rule_type, left_value, right_value, severity, enabled, is_system, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      rule.id, rule.name, rule.description, rule.ruleType, rule.leftValue, rule.rightValue,
+      rule.severity, rule.enabled ? 1 : 0, rule.isSystem ? 1 : 0, rule.createdBy, rule.createdAt
+    );
+    this.checkpointWal();
+    return this.getSodConflictRules().find((r) => r.id === rule.id)!;
+  }
+
+  public updateSodConflictRule(
+    id: string,
+    patch: Partial<Pick<SodConflictRule, 'name' | 'description' | 'enabled'>>
+  ): SodConflictRule | null {
+    const existing = this.getSodConflictRules().find((r) => r.id === id);
+    if (!existing) return null;
+    this.db.prepare('UPDATE sod_conflict_rules SET name = ?, description = ?, enabled = ? WHERE id = ?').run(
+      patch.name ?? existing.name,
+      patch.description ?? existing.description,
+      patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : (existing.enabled ? 1 : 0),
+      id
+    );
+    this.checkpointWal();
+    return this.getSodConflictRules().find((r) => r.id === id) || null;
+  }
+
+  public deleteSodConflictRule(id: string): boolean {
+    const info = this.db.prepare('DELETE FROM sod_conflict_rules WHERE id = ? AND is_system = 0').run(id);
+    if (Number(info.changes || 0) === 0) return false;
+    this.checkpointWal();
+    return true;
+  }
+
+  // ---- JML (Joiner-Mover-Leaver) Derived Access Preview & Atomic Cleanup ----
+  public getUserDerivedAccessSummary(userId: string): DerivedAccessSummary {
+    const nowMs = Date.now();
+    const subAdmins = this.getSubAdmins({ userId, onlyActive: true });
+    const delegations = this.getDelegations({ userId, onlyActiveAtMs: nowMs });
+    const allowlists = this.getResourceAccessRules({ onlyActiveAtMs: nowMs }).filter(
+      (r) => r.effect === 'allow' && r.subjectType === 'user' && r.subjectId === userId
+    );
+    const grants = (this.getUserRoleGrantsMap(nowMs).get(userId) || []).filter(
+      (g) => !g.expired && Array.isArray(g.scopeDepartmentIds) && g.scopeDepartmentIds.length > 0
+    );
+    return {
+      userId,
+      activeSubAdminCount: subAdmins.length,
+      activeDelegationCount: delegations.length,
+      activeResourceAllowlistCount: allowlists.length,
+      scopedRoleGrantCount: grants.length,
+      subAdminIds: subAdmins.map((s) => s.id),
+      delegationIds: delegations.map((d) => d.id),
+      resourceAllowlistIds: allowlists.map((a) => a.id),
+      scopedRoleIds: grants.map((g) => g.roleId),
+    };
+  }
+
+  public cleanupUserDerivedAccess(
+    userId: string,
+    actorId: string,
+    opts: {
+      revokeSubAdmins?: boolean;
+      revokeDelegations?: boolean;
+      deleteResourceAllowlists?: boolean;
+      clearScopedRoles?: boolean;
+    }
+  ): JmlCleanupResult {
+    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    let revokedSubAdminCount = 0;
+    let revokedDelegationCount = 0;
+    let deletedResourceAllowlistCount = 0;
+    let clearedScopedRoleCount = 0;
+
+    this.inTx(() => {
+      if (opts.revokeSubAdmins) {
+        const info = this.db.prepare(
+          `UPDATE delegated_sub_admins SET status = 'revoked', revoked_by = ?, revoked_at = ?
+           WHERE user_id = ? AND status = 'active'`
+        ).run(actorId, nowIso, userId);
+        revokedSubAdminCount = Number(info.changes || 0);
+      }
+      if (opts.revokeDelegations) {
+        const activeDels = this.getDelegations({ userId, onlyActiveAtMs: nowMs });
+        for (const d of activeDels) {
+          const info = this.db.prepare(
+            `UPDATE permission_delegations SET status = 'revoked', revoked_by = ?, revoked_at = ?
+             WHERE id = ? AND status = 'active'`
+          ).run(actorId, nowIso, d.id);
+          revokedDelegationCount += Number(info.changes || 0);
+        }
+      }
+      if (opts.deleteResourceAllowlists) {
+        const info = this.db.prepare(
+          `DELETE FROM resource_access_rules WHERE subject_type = 'user' AND subject_id = ? AND effect = 'allow'`
+        ).run(userId);
+        deletedResourceAllowlistCount = Number(info.changes || 0);
+      }
+      if (opts.clearScopedRoles) {
+        const info = this.db.prepare(
+          `UPDATE user_roles SET scope_department_ids_json = '[]'
+           WHERE user_id = ? AND scope_department_ids_json != '[]'`
+        ).run(userId);
+        clearedScopedRoleCount = Number(info.changes || 0);
+      }
+    });
+
+    if (revokedSubAdminCount + revokedDelegationCount + deletedResourceAllowlistCount + clearedScopedRoleCount > 0) {
+      this.checkpointWal();
+    }
+    return {
+      revokedSubAdminCount,
+      revokedDelegationCount,
+      deletedResourceAllowlistCount,
+      clearedScopedRoleCount,
+    };
   }
 
   // ---- RBAC Governance Settings (Dual-Control Toggle) ----
@@ -1257,28 +1411,36 @@ export class HAFlowDatabase {
   }
 
   public createUser(params: {
-    id: string; name: string; email: string; passwordHash: string; title: string; departmentId: string; roleId: string;
-    roleIds?: string[];
+    id: string; name: string; email: string; passwordHash: string; title: string; departmentId: string;
+    secondaryDepartmentIds?: string[]; directManagerId?: string | null; employmentType?: EmploymentType;
+    roleId: string; roleIds?: string[];
     initials: string; avatarColor: string; weeklyCapacityPoints: number; availableHoursPerWeek: number;
     skills: string[]; responsibilities: string[]; active?: boolean; mustChangePassword?: boolean;
   }): User {
     const roleIds = Array.from(new Set([params.roleId, ...(params.roleIds || [])].map((id) => String(id).trim()).filter(Boolean)));
     const primaryRoleId = roleIds[0] || params.roleId;
+    const secondaryDeptIds = Array.from(
+      new Set((params.secondaryDepartmentIds || []).map((id) => String(id).trim()).filter((id) => id && id !== params.departmentId))
+    );
+    const directManagerId = params.directManagerId ? String(params.directManagerId).trim() : null;
+    const employmentType: EmploymentType = params.employmentType === 'external' ? 'external' : 'internal';
     const ts = nowTimestamp();
     this.inTx(() => {
       this.db.prepare(
-        `INSERT INTO users (id, name, email, password_hash, title, department_id, role_id, initials, avatar_color,
+        `INSERT INTO users (id, name, email, password_hash, title, department_id, secondary_department_ids_json, direct_manager_id, employment_type,
+          role_id, initials, avatar_color,
           weekly_capacity_points, available_hours_per_week, skills_json, responsibilities_json,
           historical_on_time_rate, historical_completed_count, active, is_demo_account, must_change_password)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         params.id, params.name, params.email.toLowerCase(), params.passwordHash, params.title, params.departmentId,
+        JSON.stringify(secondaryDeptIds), directManagerId, employmentType,
         primaryRoleId, params.initials, params.avatarColor, params.weeklyCapacityPoints, params.availableHoursPerWeek,
         JSON.stringify(params.skills), JSON.stringify(params.responsibilities), 95, 0,
         params.active === false ? 0 : 1, 0, params.mustChangePassword ? 1 : 0
       );
-      const insRole = this.db.prepare('INSERT OR IGNORE INTO user_roles (user_id, role_id, assigned_by, assigned_at) VALUES (?, ?, ?, ?)');
-      for (const rid of roleIds) insRole.run(params.id, rid, 'user_create', ts);
+      const insRole = this.db.prepare('INSERT OR IGNORE INTO user_roles (user_id, role_id, assigned_by, assigned_at, scope_department_ids_json) VALUES (?, ?, ?, ?, ?)');
+      for (const rid of roleIds) insRole.run(params.id, rid, 'user_create', ts, '[]');
     });
     this.checkpointWal();
     return this.getUsers().find((u) => u.id === params.id)!;
@@ -1286,29 +1448,52 @@ export class HAFlowDatabase {
 
   public updateUserOrg(
     userId: string,
-    patch: { name?: string; title?: string; departmentId?: string; roleId?: string; roleIds?: string[]; active?: boolean },
+    patch: {
+      name?: string; title?: string; departmentId?: string;
+      secondaryDepartmentIds?: string[]; directManagerId?: string | null; employmentType?: EmploymentType;
+      roleId?: string; roleIds?: string[]; active?: boolean;
+    },
     assignedBy = 'system'
   ): User | null {
     const existing = this.getUsers().find((u) => u.id === userId);
     if (!existing) return null;
     const nextName = patch.name ?? existing.name;
+    const nextDept = patch.departmentId ?? existing.departmentId;
+    const nextSecondaryDeptIds = patch.secondaryDepartmentIds !== undefined
+      ? Array.from(new Set(patch.secondaryDepartmentIds.map((id) => String(id).trim()).filter((id) => id && id !== nextDept)))
+      : (existing.secondaryDepartmentIds || []).filter((id) => id !== nextDept);
+    const nextDirectManagerId = patch.directManagerId !== undefined
+      ? (patch.directManagerId ? String(patch.directManagerId).trim() : null)
+      : (existing.directManagerId ?? null);
+    const nextEmploymentType: EmploymentType = patch.employmentType !== undefined
+      ? (patch.employmentType === 'external' ? 'external' : 'internal')
+      : (existing.employmentType || 'internal');
     const nextRoleIds = patch.roleIds && patch.roleIds.length > 0
       ? Array.from(new Set(patch.roleIds.map((id) => String(id).trim()).filter(Boolean)))
       : patch.roleId
         ? [patch.roleId]
         : (existing.roleIds && existing.roleIds.length > 0 ? existing.roleIds : [existing.roleId]);
     const primaryRoleId = nextRoleIds[0] || existing.roleId;
+    const existingGrantsMap = new Map((existing.roleGrants || []).map((g) => [g.roleId, g]));
     const ts = nowTimestamp();
     this.inTx(() => {
-      this.db.prepare('UPDATE users SET name = ?, initials = ?, title = ?, department_id = ?, role_id = ?, active = ? WHERE id = ?').run(
+      this.db.prepare(
+        `UPDATE users SET name = ?, initials = ?, title = ?, department_id = ?, secondary_department_ids_json = ?,
+         direct_manager_id = ?, employment_type = ?, role_id = ?, active = ? WHERE id = ?`
+      ).run(
         nextName, nextName.trim().slice(0, 1) || existing.initials, patch.title ?? existing.title,
-        patch.departmentId ?? existing.departmentId, primaryRoleId,
-        (patch.active ?? existing.active) ? 1 : 0, userId
+        nextDept, JSON.stringify(nextSecondaryDeptIds), nextDirectManagerId, nextEmploymentType,
+        primaryRoleId, (patch.active ?? existing.active) ? 1 : 0, userId
       );
       if (patch.roleIds !== undefined || patch.roleId !== undefined) {
         this.db.prepare('DELETE FROM user_roles WHERE user_id = ?').run(userId);
-        const ins = this.db.prepare('INSERT OR IGNORE INTO user_roles (user_id, role_id, assigned_by, assigned_at) VALUES (?, ?, ?, ?)');
-        for (const rid of nextRoleIds) ins.run(userId, rid, assignedBy, ts);
+        const ins = this.db.prepare(
+          'INSERT OR IGNORE INTO user_roles (user_id, role_id, assigned_by, assigned_at, expires_at, scope_department_ids_json) VALUES (?, ?, ?, ?, ?, ?)'
+        );
+        for (const rid of nextRoleIds) {
+          const prev = existingGrantsMap.get(rid);
+          ins.run(userId, rid, assignedBy, ts, prev?.expiresAt ?? null, JSON.stringify(prev?.scopeDepartmentIds || []));
+        }
       }
     });
     this.checkpointWal();
@@ -1319,6 +1504,9 @@ export class HAFlowDatabase {
     this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
     this.db.prepare('DELETE FROM project_members WHERE user_id = ?').run(userId);
     this.db.prepare('DELETE FROM permission_delegations WHERE delegator_user_id = ? OR delegate_user_id = ?').run(userId, userId);
+    this.db.prepare('DELETE FROM delegated_sub_admins WHERE user_id = ?').run(userId);
+    this.db.prepare("DELETE FROM resource_access_rules WHERE subject_type = 'user' AND subject_id = ?").run(userId);
+    this.db.prepare('UPDATE users SET direct_manager_id = NULL WHERE direct_manager_id = ?').run(userId);
     this.db.prepare('DELETE FROM user_roles WHERE user_id = ?').run(userId);
     if (Number(this.db.prepare('DELETE FROM users WHERE id = ?').run(userId).changes || 0) > 0) {
       this.checkpointWal();
