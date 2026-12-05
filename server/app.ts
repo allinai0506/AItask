@@ -2,6 +2,7 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { newWorkItemId } from './db/workItemIdentity';
 import {
   AgentDistilledRule,
   Department,
@@ -1286,7 +1287,7 @@ export function createHAFlowApp(options?: {
       security.denyWithAudit(res, req.auth!, { entityType: 'WorkItem', entityId: sig.id, action: '信号转任务越权建单拦截', detail: `${req.auth!.user.name}（${req.auth!.role.name}）尝试通过信号 ${sig.id} 在未授权范围创建任务：${scopeCheck.reason}`, message: scopeCheck.reason || '数据权限不足：无权在目标部门或项目下创建任务' });
       return;
     }
-    const ts = nowTimestamp(), wiId = `WI-${1015 + db.getWorkItems().length}`, evId = `EV-${300 + db.getEvidence().length + 1}`;
+    const ts = nowTimestamp(), wiId = newWorkItemId(), evId = `EV-${300 + db.getEvidence().length + 1}`;
     const priority = sanitizePriority(draft?.priority);
     const workItem: WorkItem = {
       id: wiId, title: String(draft?.title || sig.title).trim(),
@@ -1342,7 +1343,7 @@ export function createHAFlowApp(options?: {
       return;
     }
     const ts = nowTimestamp();
-    let nextWiSeq = 1015 + db.getWorkItems().length, nextEvSeq = 300 + db.getEvidence().length + 1;
+    let nextEvSeq = 300 + db.getEvidence().length + 1;
     const created: WorkItem[] = [], createdDraftIndices: Array<{ draftIndex: number; workItemId: string; status: WorkItemStatus }> = [], skipped: Array<{ draftIndex: number; title: string; reason: string }> = [];
     let formalCount = 0, pendingCount = 0;
 
@@ -1362,7 +1363,7 @@ export function createHAFlowApp(options?: {
       const scopeCheck = security.canCreateWorkItemInScope(req.auth!, { departmentId: scopeDeptId, ownerId: validOwner?.id || req.auth!.user.id, projectId: validProject ? validProject.id : null }, projects);
       if (!scopeCheck.allowed) { skipped.push({ draftIndex, title, reason: scopeCheck.reason || '数据权限不足：无权在目标部门或项目下创建任务' }); continue; }
 
-      const wiId = `WI-${nextWiSeq++}`, evId = `EV-${nextEvSeq++}`;
+      const wiId = newWorkItemId(), evId = `EV-${nextEvSeq++}`;
       const finalStatus: WorkItemStatus = check.valid ? '待开始' : '待确认';
       const priority = sanitizePriority(draft?.priority);
       const excerptNote = draft?.sourceExcerpt ? `\n\n会议原文摘录：${String(draft.sourceExcerpt).trim().slice(0, 220)}` : '';
@@ -1511,7 +1512,7 @@ export function createHAFlowApp(options?: {
     }
     const title = String(body.title || '').trim();
     if (!title) { res.status(400).json({ error: '任务标题不能为空' }); return; }
-    const wiId = `WI-${1015 + db.getWorkItems().length}`;
+    const wiId = newWorkItemId();
     const newWi: WorkItem = {
       id: wiId, title, description: String(body.description || body.objective || '').trim(),
       sourceSystem: body.sourceSystem || '人工提交', sourceExternalId: body.sourceExternalId || `MAN-${Date.now().toString().slice(-6)}`,

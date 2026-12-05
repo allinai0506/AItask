@@ -70,8 +70,8 @@ updated: 2026-11-29
 
 ## 数据写入类
 
-22. **ID 生成基于集合长度 + INSERT OR REPLACE**：`WI-${1015+count}` 等模式配合全行覆盖 upsert，删除数据后重建可能静默覆盖同 ID 旧行；upsert 类方法要求传完整对象（漏传字段静默变 NULL），而 evidence/project_members 用 `ON CONFLICT DO UPDATE` 部分更新——两种语义并存易混。
-    Evidence: `server/app.ts`（任务/证据创建段）、`server/routes/integrationAndAnalyticsRoutes.ts`（项目/证据创建段）、`server/db/database.ts`（writer 层）
+22. **任务编号不再依赖现存行数；其他计数型编号和覆盖写入仍需留意**：人工建单、信号转单、发现转单和项目子任务用 `newWorkItemId()` 生成 `WI-` UUID，存量 ID 不变。部分证据仍按当前条数生成编号，勿把这种模式用于可删除实体。`upsertWorkItem` 是全行替换，必须传完整对象；证据和项目成员使用 `ON CONFLICT DO UPDATE`。
+    Evidence: `server/db/workItemIdentity.ts`、`server/app.ts`（建单与证据创建）、`server/db/database.ts`（writer 层）、`tests/workitem_id_regression.test.ts`
 23. **`deleteWorkItem` 是手工级联**：连带删 `task_dependencies` 与 `risk_alerts`，但不删 executions/evidence（孤儿执行记录残留）。
     Evidence: `server/db/database.ts#deleteWorkItem`
 24. **审计哈希链序 = rowid 插入序**，展示按 timestamp DESC；007 之前遗留行无哈希、校验跳过（`chainedCount < totalCount` 是合法状态）。
