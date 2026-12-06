@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { apiRequest, isSessionUnauthorizedError } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
 import { DashboardDataProvenance, MetricFormulaTransparency } from '../../types/domain';
-import { downloadCsvFile, downloadJsonFile } from '../../utils/exportData';
+import { buildExportWatermarkPreamble, downloadCsvFile, downloadJsonFile } from '../../utils/exportData';
 import { CompletionTrendChart, RootCauseBarChart, TeamLoadBarChart, TrendBucketItem, ValueShareDonutChart } from '../shared/AnalyticsCharts';
 import { btnSecondary, Card, KpiStrip, SectionHeader, selectCls, TabStrip } from '../shared/ui';
 
@@ -30,7 +30,7 @@ interface StratPayload {
 }
 
 export function AnalyticsView() {
-  const { permissions, currentUserId, dashboardIncludeDemo, setDashboardIncludeDemo, showToast } = useAppStore();
+  const { permissions, currentUserId, users, dashboardIncludeDemo, setDashboardIncludeDemo, showToast } = useAppStore();
   const canViewDept = permissions.includes('analytics:department');
   const canViewEnt = permissions.includes('analytics:enterprise');
 
@@ -58,14 +58,21 @@ export function AnalyticsView() {
 
   const exportCsv = () => {
     const stamp = new Date().toISOString().slice(0, 10);
+    const actor = users.find((u) => u.id === currentUserId);
+    const preamble = buildExportWatermarkPreamble({
+      actorName: actor?.name,
+      actorEmail: actor?.email,
+      classification: scope === 'enterprise' ? '企业战略机密' : '内部经营受控',
+      scopeLabel: `分析视角=${scope}`,
+    });
     if (scope === 'personal' && diag) {
-      downloadCsvFile(`haflow-personal-${stamp}.csv`, ['成员', '部门', '负载率%', '已完成', '总数'], diag.personalRanking.map((r) => [r.userName, r.departmentName, r.loadPercent, r.completedCount, r.totalCount]));
+      downloadCsvFile(`haflow-personal-${stamp}.csv`, ['成员', '部门', '负载率%', '已完成', '总数'], diag.personalRanking.map((r) => [r.userName, r.departmentName, r.loadPercent, r.completedCount, r.totalCount]), preamble);
     } else if (scope === 'department' && diag) {
-      downloadCsvFile(`haflow-dept-${stamp}.csv`, ['部门', '任务总数', '完成率%', '延期率%', '效能指数'], diag.departmentRanking.map((d) => [d.departmentName, d.total, d.completionRate, d.overdueRate, d.efficiencyIndex ?? '-']));
+      downloadCsvFile(`haflow-dept-${stamp}.csv`, ['部门', '任务总数', '完成率%', '延期率%', '效能指数'], diag.departmentRanking.map((d) => [d.departmentName, d.total, d.completionRate, d.overdueRate, d.efficiencyIndex ?? '-']), preamble);
     } else if (scope === 'enterprise' && strat) {
-      downloadCsvFile(`haflow-enterprise-${stamp}.csv`, ['类别', '总数', '完成', '占比%'], strat.valueBreakdown.map((v) => [v.category, v.total, v.done, v.sharePercent]));
+      downloadCsvFile(`haflow-enterprise-${stamp}.csv`, ['类别', '总数', '完成', '占比%'], strat.valueBreakdown.map((v) => [v.category, v.total, v.done, v.sharePercent]), preamble);
     }
-    showToast('已导出分析报表 CSV', 'success');
+    showToast('已导出带防泄密水印的分析报表 CSV', 'success');
   };
 
   const tabs: Array<{ id: ScopeTab; label: string }> = [
@@ -100,7 +107,21 @@ export function AnalyticsView() {
             </label>
             <button type="button" onClick={() => void loadAnalytics()} className={btnSecondary}><RefreshCw className="w-4 h-4" /></button>
             <button type="button" onClick={exportCsv} className={btnSecondary}><Download className="w-4 h-4" /> CSV</button>
-            <button type="button" onClick={() => downloadJsonFile('haflow-analytics.json', { diag, strat })} className={btnSecondary}>JSON</button>
+            <button
+              type="button"
+              onClick={() => {
+                const actor = users.find((u) => u.id === currentUserId);
+                downloadJsonFile('haflow-analytics.json', { diag, strat }, {
+                  actorName: actor?.name,
+                  actorEmail: actor?.email,
+                  classification: scope === 'enterprise' ? '企业战略机密' : '内部经营受控',
+                  scopeLabel: `分析视角=${scope}`,
+                });
+              }}
+              className={btnSecondary}
+            >
+              JSON
+            </button>
           </>
         }
       />

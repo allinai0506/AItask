@@ -18,6 +18,7 @@ import {
   ConnectorProtocol,
   DeliverableReviewReport,
   Department,
+  EmploymentType,
   Evidence,
   Execution,
   ExecutionPlanNode,
@@ -409,7 +410,11 @@ export interface AppState {
   updateCustomRole: (roleId: string, patch: { name?: string; description?: string; dataScope?: RoleDataScope; customDepartmentIds?: string[]; maxConfidentialityLevel?: ConfidentialityLevel; permissions?: string[] }) => Promise<Role | null>;
   deleteCustomRole: (roleId: string) => Promise<boolean>;
   assignUserRole: (userId: string, roleId: string) => Promise<boolean>;
-  assignUserRoles: (userId: string, roleIds: string[], roleGrants?: Array<{ roleId: string; expiresAt?: string | null }>) => Promise<boolean>;
+  assignUserRoles: (
+    userId: string,
+    roleIds: string[],
+    roleGrants?: Array<{ roleId: string; expiresAt?: string | null; scopeDepartmentIds?: string[] }>
+  ) => Promise<boolean>;
   updateStrategicGoals: (strategicGoals: Organization['strategicGoals']) => Promise<boolean>;
   updateUserProfile: (
     userId: string,
@@ -450,15 +455,34 @@ export interface AppState {
     email: string;
     title: string;
     departmentId: string;
+    secondaryDepartmentIds?: string[];
+    directManagerId?: string | null;
+    employmentType?: EmploymentType;
     roleId: string;
     roleIds?: string[];
+    roleGrants?: Array<{ roleId: string; expiresAt?: string | null; scopeDepartmentIds?: string[] }>;
     weeklyCapacityPoints?: number;
     availableHoursPerWeek?: number;
     skills?: string[];
     responsibilities?: string[];
     initialPassword?: string;
   }) => Promise<User | null>;
-  updateUserOrg: (userId: string, patch: { name?: string; title?: string; departmentId?: string; roleId?: string; roleIds?: string[]; active?: boolean }) => Promise<User | null>;
+  updateUserOrg: (
+    userId: string,
+    patch: {
+      name?: string;
+      title?: string;
+      departmentId?: string;
+      secondaryDepartmentIds?: string[];
+      directManagerId?: string | null;
+      employmentType?: EmploymentType;
+      roleId?: string;
+      roleIds?: string[];
+      roleGrants?: Array<{ roleId: string; expiresAt?: string | null; scopeDepartmentIds?: string[] }>;
+      active?: boolean;
+      cleanupDerivedAccess?: boolean;
+    }
+  ) => Promise<User | null>;
   deleteUser: (userId: string) => Promise<boolean>;
   verifyAuditIntegrity: () => Promise<AuditIntegrityStatus | null>;
   fetchProjectEligibleMembers: (projectId: string) => Promise<EligibleProjectMember[]>;

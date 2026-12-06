@@ -40,6 +40,21 @@ export function triggerFileDownload(fileName: string, content: string, mimeType:
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+export function buildExportWatermarkPreamble(meta: {
+  actorName?: string;
+  actorEmail?: string;
+  classification?: string;
+  scopeLabel?: string;
+}): string[] {
+  const stamp = new Date().toISOString().replace('T', ' ').slice(0, 19);
+  const who = [meta.actorName || '受控用户', meta.actorEmail || ''].filter(Boolean).join(' / ');
+  const cls = meta.classification || '内部受控';
+  const scope = meta.scopeLabel ? ` | 范围: ${meta.scopeLabel}` : '';
+  return [
+    `# HAFlow 防泄密追踪水印 | 导出人: ${who} | 时间: ${stamp} UTC | 密级: ${cls}${scope} | 严禁擅自外传`,
+  ];
+}
+
 export function downloadCsvFile(
   fileName: string,
   headers: string[],
@@ -50,7 +65,25 @@ export function downloadCsvFile(
   triggerFileDownload(fileName, csv, 'text/csv;charset=utf-8;');
 }
 
-export function downloadJsonFile(fileName: string, payload: unknown): void {
-  const json = JSON.stringify(payload, null, 2);
+export function downloadJsonFile(
+  fileName: string,
+  payload: unknown,
+  watermarkMeta?: { actorName?: string; actorEmail?: string; classification?: string; scopeLabel?: string }
+): void {
+  const wrapped = watermarkMeta
+    ? {
+        _watermark: {
+          system: 'HAFlow Enterprise',
+          exportedBy: watermarkMeta.actorName || '受控用户',
+          exportedEmail: watermarkMeta.actorEmail || '',
+          exportedAt: new Date().toISOString(),
+          classification: watermarkMeta.classification || '内部受控',
+          scope: watermarkMeta.scopeLabel || '',
+          notice: '受控企业导出文件，含防泄密溯源标识，严禁未授权转发',
+        },
+        data: payload,
+      }
+    : payload;
+  const json = JSON.stringify(wrapped, null, 2);
   triggerFileDownload(fileName, json, 'application/json;charset=utf-8;');
 }

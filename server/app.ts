@@ -1126,9 +1126,23 @@ export function createHAFlowApp(options?: {
       ? req.body.directManagerId.trim()
       : null;
     const employmentType = req.body?.employmentType === 'external' ? 'external' : 'internal';
-    const rawRoleIds: string[] = Array.isArray(req.body?.roleIds) && req.body.roleIds.length > 0
-      ? (req.body.roleIds as unknown[]).map((x) => String(x || '').trim()).filter(Boolean)
-      : [typeof req.body?.roleId === 'string' && req.body.roleId.trim() ? req.body.roleId.trim() : 'role-ic'];
+    const parsedPostGrants: Array<{ roleId: string; expiresAt: string | null; scopeDepartmentIds: string[] }> | null =
+      Array.isArray(req.body?.roleGrants) && req.body.roleGrants.length > 0
+        ? (req.body.roleGrants as Array<Record<string, unknown>>)
+            .map((g) => ({
+              roleId: String(g?.roleId || '').trim(),
+              expiresAt: typeof g?.expiresAt === 'string' && g.expiresAt.trim() ? g.expiresAt.trim() : null,
+              scopeDepartmentIds: Array.isArray(g?.scopeDepartmentIds)
+                ? Array.from(new Set((g.scopeDepartmentIds as unknown[]).map((d) => String(d || '').trim()).filter(Boolean)))
+                : [],
+            }))
+            .filter((g) => g.roleId)
+        : null;
+    const rawRoleIds: string[] = parsedPostGrants
+      ? parsedPostGrants.map((g) => g.roleId)
+      : Array.isArray(req.body?.roleIds) && req.body.roleIds.length > 0
+        ? (req.body.roleIds as unknown[]).map((x) => String(x || '').trim()).filter(Boolean)
+        : [typeof req.body?.roleId === 'string' && req.body.roleId.trim() ? req.body.roleId.trim() : 'role-ic'];
     const roleIds = Array.from(new Set(rawRoleIds));
     const roleId = roleIds[0] || 'role-ic';
     const wPts = Number(req.body?.weeklyCapacityPoints ?? 14);
@@ -1143,16 +1157,23 @@ export function createHAFlowApp(options?: {
     const validDeptIds = new Set(db.getDepartments().map((d) => d.id));
     if (!validDeptIds.has(departmentId)) { res.status(400).json({ error: '所选所属部门不存在' }); return; }
     if (rawSecondaryDepts.some((did) => !validDeptIds.has(did))) { res.status(400).json({ error: '所选兼职部门包含不存在的部门 ID' }); return; }
+    if (parsedPostGrants?.some((g) => g.scopeDepartmentIds.some((did) => !validDeptIds.has(did)))) {
+      res.status(400).json({ error: '角色按人绑定的作用域包含不存在的部门 ID' }); return;
+    }
     if (directManagerId && !db.getUsers().some((u) => u.id === directManagerId)) { res.status(400).json({ error: '所选直属汇报上级不存在' }); return; }
     const allRoles = db.getRoles();
     const roleMap = new Map(allRoles.map((r) => [r.id, r]));
     if (roleIds.length === 0 || roleIds.some((rid) => !roleMap.has(rid))) { res.status(400).json({ error: '所选 RBAC 角色不存在' }); return; }
     if (!authz.isGlobal) {
-      if (!authz.scope.scopeDepartmentIds.includes(departmentId) || rawSecondaryDepts.some((did) => !authz.scope.scopeDepartmentIds.includes(did))) {
+      if (
+        !authz.scope.scopeDepartmentIds.includes(departmentId) ||
+        rawSecondaryDepts.some((did) => !authz.scope.scopeDepartmentIds.includes(did)) ||
+        parsedPostGrants?.some((g) => g.scopeDepartmentIds.some((did) => !authz.scope.scopeDepartmentIds.includes(did)))
+      ) {
         security.denyWithAudit(res, req.auth!, {
           entityType: 'Auth', entityId: departmentId, action: '分级子管理员越界新增成员拦截',
-          detail: `子管理员 ${req.auth!.user.name} 尝试在非管辖部门 ${departmentId}（或兼职部门）新增成员 ${name}，已拒绝。`,
-          message: '子公司分级边界拦截：主部门与兼职部门均须位于您管辖的子公司/部门子树内',
+          detail: `子管理员 ${req.auth!.user.name} 尝试在非管辖部门 ${departmentId}（或兼职/角色作用域部门）新增成员 ${name}，已拒绝。`,
+          message: '子公司分级边界拦截：主部门、兼职部门与角色作用域部门均须位于您管辖的子公司/部门子树内',
         });
         return;
       }
@@ -1178,7 +1199,7 @@ export function createHAFlowApp(options?: {
     if (!Number.isFinite(hrs) || hrs < 1 || hrs > 80) { res.status(400).json({ error: '每周可用工时须在 1 ~ 80 之间' }); return; }
     if (defaultPwd.length < 8) { res.status(400).json({ error: '初始密码长度至少为 8 位' }); return; }
 
-    const created = db.createUser({
+    let created = db.createUser({
       id: `usr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       name, email, passwordHash: hashPasswordWithSalt(defaultPwd), title, departmentId,
       secondaryDepartmentIds: rawSecondaryDepts, directManagerId, employmentType,
@@ -1187,6 +1208,10 @@ export function createHAFlowApp(options?: {
       weeklyCapacityPoints: Math.round(wPts), availableHoursPerWeek: Math.round(hrs * 10) / 10,
       skills, responsibilities, active: true, mustChangePassword: true,
     });
+    if (parsedPostGrants && parsedPostGrants.length > 0) {
+      db.setUserRoles(created.id, parsedPostGrants, req.auth!.user.id);
+      created = db.getUsers().find((u) => u.id === created.id) || created;
+    }
     auditHuman(security, req, '权限变更', 'Auth', created.id, '新增组织成员',
       `${req.auth!.user.name}${authz.isGlobal ? '' : '（分级子管理员）'} 新增成员 ${created.name}（${created.email}，身份=${employmentType === 'external' ? '外包/外部协作者' : '内部员工'}，主部门=${created.departmentId}${rawSecondaryDepts.length > 0 ? `，兼职部门=${rawSecondaryDepts.join(',')}` : ''}，角色=${roleIds.join(',')}）。`);
     res.status(201).json({ user: created });
@@ -1220,12 +1245,26 @@ export function createHAFlowApp(options?: {
       ? (req.body.employmentType === 'external' ? 'external' : 'internal')
       : (target.employmentType || 'internal');
     const currentRoleIds = target.roleIds && target.roleIds.length > 0 ? target.roleIds : [target.roleId];
-    const hasRoleMutation = req.body?.roleIds !== undefined || req.body?.roleId !== undefined;
-    const nextRoleIds = Array.isArray(req.body?.roleIds)
-      ? Array.from(new Set((req.body.roleIds as unknown[]).map((x) => String(x || '').trim()).filter(Boolean)))
-      : req.body?.roleId !== undefined
-        ? [String(req.body.roleId).trim()].filter(Boolean)
-        : currentRoleIds;
+    const parsedPatchGrants: Array<{ roleId: string; expiresAt: string | null; scopeDepartmentIds: string[] }> | null =
+      Array.isArray(req.body?.roleGrants) && req.body.roleGrants.length > 0
+        ? (req.body.roleGrants as Array<Record<string, unknown>>)
+            .map((g) => ({
+              roleId: String(g?.roleId || '').trim(),
+              expiresAt: typeof g?.expiresAt === 'string' && g.expiresAt.trim() ? g.expiresAt.trim() : null,
+              scopeDepartmentIds: Array.isArray(g?.scopeDepartmentIds)
+                ? Array.from(new Set((g.scopeDepartmentIds as unknown[]).map((d) => String(d || '').trim()).filter(Boolean)))
+                : [],
+            }))
+            .filter((g) => g.roleId)
+        : null;
+    const hasRoleMutation = parsedPatchGrants !== null || req.body?.roleIds !== undefined || req.body?.roleId !== undefined;
+    const nextRoleIds = parsedPatchGrants
+      ? Array.from(new Set(parsedPatchGrants.map((g) => g.roleId)))
+      : Array.isArray(req.body?.roleIds)
+        ? Array.from(new Set((req.body.roleIds as unknown[]).map((x) => String(x || '').trim()).filter(Boolean)))
+        : req.body?.roleId !== undefined
+          ? [String(req.body.roleId).trim()].filter(Boolean)
+          : currentRoleIds;
     const nextActive = req.body?.active !== undefined ? Boolean(req.body.active) : target.active;
     if (!nextName || nextName.length > 40) { res.status(400).json({ error: '成员姓名不能为空且不超过 40 字' }); return; }
     if (!nextTitle || nextTitle.length > 60) { res.status(400).json({ error: '岗位头衔不能为空且不超过 60 字' }); return; }
@@ -1248,7 +1287,13 @@ export function createHAFlowApp(options?: {
     const allRoles = db.getRoles();
     const roleMap = new Map(allRoles.map((r) => [r.id, r]));
     if (nextRoleIds.length === 0 || nextRoleIds.some((rid) => !roleMap.has(rid))) { res.status(400).json({ error: '所选 RBAC 角色不存在' }); return; }
-    const rolesChanged = nextRoleIds.length !== currentRoleIds.length || nextRoleIds.some((id, idx) => currentRoleIds[idx] !== id);
+    if (parsedPatchGrants?.some((g) => g.scopeDepartmentIds.some((did) => !validDeptIds.has(did)))) {
+      res.status(400).json({ error: '角色按人绑定的作用域包含不存在的部门 ID' }); return;
+    }
+    const rolesChanged =
+      parsedPatchGrants !== null ||
+      nextRoleIds.length !== currentRoleIds.length ||
+      nextRoleIds.some((id, idx) => currentRoleIds[idx] !== id);
     if (!authz.isGlobal) {
       if (
         !authz.scope.scopeDepartmentIds.includes(target.departmentId) ||
@@ -1300,7 +1345,7 @@ export function createHAFlowApp(options?: {
     const isDepartmentTransfer = nextDept !== target.departmentId;
     const wantsTransferCleanup = Boolean(req.body?.cleanupDerivedAccess);
 
-    const updated = db.updateUserOrg(
+    let updated = db.updateUserOrg(
       target.id,
       {
         name: nextName,
@@ -1309,12 +1354,16 @@ export function createHAFlowApp(options?: {
         secondaryDepartmentIds: nextSecondaryDepts,
         directManagerId: nextDirectManagerId,
         employmentType: nextEmploymentType,
-        ...(hasRoleMutation && rolesChanged ? { roleId: nextRoleIds[0], roleIds: nextRoleIds } : {}),
+        ...(hasRoleMutation && rolesChanged && !parsedPatchGrants ? { roleId: nextRoleIds[0], roleIds: nextRoleIds } : {}),
         active: nextActive,
       },
       req.auth!.user.id
     );
     if (!updated) { res.status(404).json({ error: '未找到目标成员' }); return; }
+    if (hasRoleMutation && parsedPatchGrants && parsedPatchGrants.length > 0) {
+      db.setUserRoles(target.id, parsedPatchGrants, req.auth!.user.id);
+      updated = db.getUsers().find((u) => u.id === target.id) || updated;
+    }
 
     let jmlCleanup = null;
     if (!nextActive) {
@@ -2402,6 +2451,37 @@ export function createHAFlowApp(options?: {
     return { ex, wi };
   };
 
+  api.get('/agents/:id/obo-boundary', auth, wrap((req, res) => {
+    const agent = db.getAgents().find((a) => a.id === req.params.id);
+    if (!agent) { res.status(404).json({ error: `未找到智能体 ${req.params.id}` }); return; }
+    res.json({ boundary: security.resolveAgentOboBoundary(req.auth!, agent) });
+  }));
+
+  api.patch('/agents/:id/security-policy', auth, security.requireAnyPermission('role:manage', 'org:manage'), wrap((req, res) => {
+    const existing = db.getAgents().find((a) => a.id === req.params.id);
+    if (!existing) { res.status(404).json({ error: `未找到智能体 ${req.params.id}` }); return; }
+    const rawLevel = req.body?.maxConfidentialityLevel;
+    const validLevels = new Set(['public', 'confidential', 'top_secret']);
+    if (rawLevel !== undefined && !validLevels.has(String(rawLevel))) {
+      res.status(400).json({ error: '密级上限仅支持 public / confidential / top_secret' });
+      return;
+    }
+    const updated = db.updateAgentSecurityPolicy(existing.id, {
+      maxConfidentialityLevel: rawLevel ? (String(rawLevel) as 'public' | 'confidential' | 'top_secret') : undefined,
+      enforceCallerObo: req.body?.enforceCallerObo !== undefined ? Boolean(req.body.enforceCallerObo) : undefined,
+    });
+    auditHuman(
+      security,
+      req,
+      '权限变更',
+      'Auth',
+      existing.id,
+      '更新 AI 智能体 OBO 密级与继承护栏',
+      `${req.auth!.user.name} 将智能体「${existing.name}」安全护栏调整为：密级上限=${updated?.maxConfidentialityLevel}，强制 OBO 继承=${updated?.enforceCallerObo}`
+    );
+    res.json({ agent: updated });
+  }));
+
   api.post('/executions/start', auth, security.requirePermission('agent:execute_standard'), wrap((req, res) => {
     const { workItemId, agentId, plan } = req.body || {};
     const wi = db.getWorkItems().find((w) => w.id === workItemId);
@@ -2413,6 +2493,17 @@ export function createHAFlowApp(options?: {
     }
     if (!security.canExecuteWorkItem(req.auth!, wi)) {
       security.denyWithAudit(res, req.auth!, { entityType: 'Execution', entityId: wi.id, action: '越权启动跨部门/非本人任务执行被拦截', detail: `${req.auth!.user.name}（${req.auth!.role.name}）尝试启动未授权任务 ${wi.id} 的 Agent 执行，服务端返回 403。`, message: '数据权限不足：无权启动其他部门或非本人负责任务的 Agent 执行' });
+      return;
+    }
+    const oboCheck = security.canAgentAccessConfidentiality(req.auth!, agent, wi.confidentialityLevel);
+    if (!oboCheck.allowed) {
+      security.denyWithAudit(res, req.auth!, {
+        entityType: 'Execution',
+        entityId: wi.id,
+        action: 'AI 智能体 OBO 密级封顶拦截',
+        detail: `${req.auth!.user.name} 尝试调用智能体「${oboCheck.boundary.agentName}」执行工作事项 ${wi.id}（密级=${wi.confidentialityLevel || 'public'}），触发 OBO 封顶拒绝：${oboCheck.reason}`,
+        message: oboCheck.reason || 'AI 智能体 OBO 密级封顶拦截：超出智能体或调用人有效密级上限',
+      });
       return;
     }
     res.status(201).json(runtime.startExecution({ workItemId, agentId, plan, actorId: req.auth!.user.id, actorName: req.auth!.user.name }));

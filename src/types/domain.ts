@@ -469,6 +469,20 @@ export interface Agent {
   allowedActions: string[];
   inputBoundary?: string;
   outputBoundary?: string;
+  maxConfidentialityLevel?: ConfidentialityLevel;
+  enforceCallerObo?: boolean;
+}
+
+export interface AgentOboBoundary {
+  agentId: string;
+  agentName: string;
+  enforceCallerObo: boolean;
+  callerClearance: ConfidentialityLevel;
+  agentMaxConfidentiality: ConfidentialityLevel;
+  effectiveMaxConfidentiality: ConfidentialityLevel;
+  isEnterpriseScope: boolean;
+  isExternalContractor: boolean;
+  readableDepartmentIds: string[];
 }
 
 export interface FieldMapping {
@@ -1358,6 +1372,7 @@ export interface KnowledgeDocument {
   version: string;
   status: '现行有效' | '已废止';
   departmentId: string | null;
+  confidentialityLevel?: ConfidentialityLevel;
   fileName: string;
   format: string;
   rawContent: string;

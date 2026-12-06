@@ -1861,7 +1861,24 @@ export class HAFlowDatabase {
       lastExecutedAt: String(r.last_executed_at), requiresApprovalForHighRisk: Boolean(r.requires_approval_for_high_risk),
       allowedActions: parseJson(r.allowed_actions_json, []),
       inputBoundary: String(r.input_boundary || ''), outputBoundary: String(r.output_boundary || ''),
+      maxConfidentialityLevel: normalizeConfidentialityLevel(r.max_confidentiality_level, 'confidential'),
+      enforceCallerObo: r.enforce_caller_obo === undefined || r.enforce_caller_obo === null ? true : Boolean(r.enforce_caller_obo),
     }));
+  }
+
+  public updateAgentSecurityPolicy(
+    agentId: string,
+    patch: { maxConfidentialityLevel?: ConfidentialityLevel; enforceCallerObo?: boolean }
+  ): Agent | null {
+    const existing = this.getAgents().find((a) => a.id === agentId);
+    if (!existing) return null;
+    const nextLevel = patch.maxConfidentialityLevel
+      ? normalizeConfidentialityLevel(patch.maxConfidentialityLevel, existing.maxConfidentialityLevel || 'confidential')
+      : existing.maxConfidentialityLevel || 'confidential';
+    const nextObo = patch.enforceCallerObo !== undefined ? Boolean(patch.enforceCallerObo) : existing.enforceCallerObo !== false;
+    this.db.prepare('UPDATE agents SET max_confidentiality_level = ?, enforce_caller_obo = ? WHERE id = ?')
+      .run(nextLevel, nextObo ? 1 : 0, agentId);
+    return this.getAgents().find((a) => a.id === agentId) || null;
   }
 
   private buildDefaultDomainSyncPolicies(code: string, intervalMinutes: number, supportsWriteback: boolean): ConnectorDomainSyncPolicies {
@@ -2216,8 +2233,8 @@ export class HAFlowDatabase {
   public upsertAgent(a: Agent) {
     this.replaceRow(
       'agents',
-      ['id', 'name', 'code', 'role', 'tier', 'department_id', 'responsibility', 'capabilities_json', 'status', 'current_work_item_id', 'total_executions', 'success_count', 'last_executed_at', 'requires_approval_for_high_risk', 'allowed_actions_json', 'input_boundary', 'output_boundary'],
-      [a.id, a.name, a.code, a.role, a.tier || 'specialist', a.departmentId, a.responsibility, JSON.stringify(a.capabilities), a.status, a.currentWorkItemId, a.totalExecutions, a.successCount, a.lastExecutedAt, a.requiresApprovalForHighRisk ? 1 : 0, JSON.stringify(a.allowedActions), a.inputBoundary || '', a.outputBoundary || '']
+      ['id', 'name', 'code', 'role', 'tier', 'department_id', 'responsibility', 'capabilities_json', 'status', 'current_work_item_id', 'total_executions', 'success_count', 'last_executed_at', 'requires_approval_for_high_risk', 'allowed_actions_json', 'input_boundary', 'output_boundary', 'max_confidentiality_level', 'enforce_caller_obo'],
+      [a.id, a.name, a.code, a.role, a.tier || 'specialist', a.departmentId, a.responsibility, JSON.stringify(a.capabilities), a.status, a.currentWorkItemId, a.totalExecutions, a.successCount, a.lastExecutedAt, a.requiresApprovalForHighRisk ? 1 : 0, JSON.stringify(a.allowedActions), a.inputBoundary || '', a.outputBoundary || '', normalizeConfidentialityLevel(a.maxConfidentialityLevel, 'confidential'), a.enforceCallerObo === false ? 0 : 1]
     );
   }
 

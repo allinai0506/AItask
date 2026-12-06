@@ -1,4 +1,4 @@
-import { Database, Play, Plus, RefreshCw, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { ArrowRight, Bot, Building2, Database, Play, Plus, RefreshCw, ShieldAlert, ShieldCheck, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { FormEvent, Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { ApiRequestError, apiRequest } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
@@ -421,6 +421,99 @@ export function SystemAdminConsoleView() {
               },
             ]}
           />
+
+          <Card className="p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-sm font-semibold text-[#0D306F]">企业权限与 AI 治理快速向导</div>
+                <div className="text-xs text-[#697D9B] mt-0.5">
+                  按企业合规落地的四步核心路径直达高频配置入口，降低管理员上手成本
+                </div>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3 text-[13px]">
+              <button
+                type="button"
+                onClick={() => {
+                  setDomain('organization');
+                  setOrgTab('directory');
+                }}
+                className="text-left p-3.5 rounded-lg border border-[#DCE5F2] bg-[#F7FAFE] hover:border-[#87B0DF] hover:bg-[#EEF4FB] transition-colors space-y-1.5 cursor-pointer"
+              >
+                <div className="flex items-center justify-between gap-2 text-[#0D306F] font-semibold">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Building2 className="w-4 h-4 text-[#21569E]" />
+                    1. 组织、兼职与外包隔离
+                  </span>
+                  <ArrowRight className="w-3.5 h-3.5 text-[#697D9B]" />
+                </div>
+                <p className="text-xs text-[#465B78] leading-relaxed">
+                  维护主/兼职部门、直属上级与外包身份，调岗/离职一键清理衍生权限（JML）。
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setDomain('organization');
+                  setOrgTab('governance');
+                }}
+                className="text-left p-3.5 rounded-lg border border-[#DCE5F2] bg-[#F7FAFE] hover:border-[#87B0DF] hover:bg-[#EEF4FB] transition-colors space-y-1.5 cursor-pointer"
+              >
+                <div className="flex items-center justify-between gap-2 text-[#0D306F] font-semibold">
+                  <span className="inline-flex items-center gap-1.5">
+                    <ShieldAlert className="w-4 h-4 text-[#21569E]" />
+                    2. 作用域绑定与 SoD 互斥
+                  </span>
+                  <ArrowRight className="w-3.5 h-3.5 text-[#697D9B]" />
+                </div>
+                <p className="text-xs text-[#465B78] leading-relaxed">
+                  配置三员互斥与自定义冲突组、按人绑定部门作用域、审批 JIT 临时提权申请。
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setDomain('ai');
+                  setAiTab('governance');
+                }}
+                className="text-left p-3.5 rounded-lg border border-[#DCE5F2] bg-[#F7FAFE] hover:border-[#87B0DF] hover:bg-[#EEF4FB] transition-colors space-y-1.5 cursor-pointer"
+              >
+                <div className="flex items-center justify-between gap-2 text-[#0D306F] font-semibold">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Bot className="w-4 h-4 text-[#21569E]" />
+                    3. 智能体 OBO 密级护栏
+                  </span>
+                  <ArrowRight className="w-3.5 h-3.5 text-[#697D9B]" />
+                </div>
+                <p className="text-xs text-[#465B78] leading-relaxed">
+                  设置各智能体密级封顶与 OBO 调用人权限交集，配置技能急停与角色白名单。
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setDomain('organization');
+                  setOrgTab('audit');
+                }}
+                className="text-left p-3.5 rounded-lg border border-[#DCE5F2] bg-[#F7FAFE] hover:border-[#87B0DF] hover:bg-[#EEF4FB] transition-colors space-y-1.5 cursor-pointer"
+              >
+                <div className="flex items-center justify-between gap-2 text-[#0D306F] font-semibold">
+                  <span className="inline-flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-[#21569E]" />
+                    4. 审计哈希链与防泄密导出
+                  </span>
+                  <ArrowRight className="w-3.5 h-3.5 text-[#697D9B]" />
+                </div>
+                <p className="text-xs text-[#465B78] leading-relaxed">
+                  核验只追加审计日志完整性，带防泄密追踪水印导出合规审计台账。
+                </p>
+              </button>
+            </div>
+          </Card>
+
           <Card className="p-4 space-y-3 text-[13px]">
             <div className="font-semibold text-[#0D306F]">系统就绪状态与底座运维</div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">

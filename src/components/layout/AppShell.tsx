@@ -20,6 +20,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   X,
@@ -30,11 +31,13 @@ import { NavModule } from '../../types/domain';
 import { preloadModule } from '../../utils/modulePreload';
 import { CreateWorkItemModal } from '../shared/CreateWorkItemModal';
 import { GlobalSemanticSearchModal } from '../shared/GlobalSemanticSearchModal';
+import { JitAccessModal } from '../shared/JitAccessModal';
 import { NativeDialog } from '../shared/NativeDialog';
 import {
   NotificationAndApprovalDrawer,
   useNotificationAndApprovalSummary,
 } from '../shared/NotificationAndApprovalDrawer';
+import { SecurityWatermarkOverlay } from '../shared/SecurityWatermarkOverlay';
 import { TopLayerToast } from '../shared/TopLayerToast';
 import { btnPrimary, btnSecondary, Field, inputCls } from '../shared/ui';
 
@@ -135,6 +138,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [jitOpen, setJitOpen] = useState(false);
   const [pwdOpen, setPwdOpen] = useState(false);
   const [toastPaused, setToastPaused] = useState(false);
   const [currPwd, setCurrPwd] = useState('');
@@ -303,6 +307,17 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </div>
                 <div className="text-[13px] text-[#697D9B] truncate">{currentUser?.email}</div>
               </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setAccountMenuOpen(false);
+                  setJitOpen(true);
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg hover:bg-[#F4F7FB] text-[#0F2544] cursor-pointer"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-[#21569E]" />
+                JIT 临时提权申请
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -488,9 +503,20 @@ export function AppShell({ children }: { children: ReactNode }) {
           onPauseChange={setToastPaused}
         />
       )}
+      <SecurityWatermarkOverlay
+        visible={['organization', 'admincenter', 'docstudio', 'knowledge', 'analytics'].includes(activeModule)}
+        actorName={currentUser?.name || '受控用户'}
+        actorIdentity={currentUser?.email || currentRole?.code || 'HAFlow'}
+        classification={
+          activeModule === 'organization' || activeModule === 'admincenter'
+            ? '治理机密视图 · 严禁截屏外传'
+            : '企业受控文档视图 · 防泄密水印'
+        }
+      />
       <CreateWorkItemModal open={createOpen} onClose={() => setCreateOpen(false)} />
       <GlobalSemanticSearchModal open={searchOpen} onClose={() => setSearchOpen(false)} />
       <NotificationAndApprovalDrawer open={notifOpen} onClose={() => setNotifOpen(false)} />
+      <JitAccessModal open={jitOpen} onClose={() => setJitOpen(false)} />
 
       <NativeDialog open={pwdOpen} onClose={() => setPwdOpen(false)} closedBy="closerequest" ariaLabel="修改密码" className="max-w-sm">
         <form onSubmit={(e) => void handlePasswordSubmit(e)} className="bg-white rounded-xl border border-[#DCE5F2] overflow-hidden">

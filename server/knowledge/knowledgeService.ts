@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import {
+  ConfidentialityLevel,
   KnowledgeBucket, KnowledgeBusinessProfile, KnowledgeDocTemplate, KnowledgeDocument,
   KnowledgeDocumentChunk, KnowledgeOverview, KnowledgeProfileKind, KnowledgeReviewRule,
   KnowledgeRuleScenario, KnowledgeRuleSeverity, KnowledgeSearchHit, KnowledgeTemplateDocType,
@@ -15,7 +16,19 @@ export const VALID_RULE_SCENARIOS: KnowledgeRuleScenario[] = ['采购合同', '�
 export const VALID_RULE_SEVERITIES: KnowledgeRuleSeverity[] = ['红线必拦', '高风险提示', '建议优化'];
 export const VALID_TEMPLATE_DOC_TYPES: KnowledgeTemplateDocType[] = ['投标文件', '招标文件', '标准合同', '项目周报', '专项汇报'];
 
-type DeptScope = { isEnterpriseScope: boolean; userDepartmentId: string };
+const CONF_RANK: Record<ConfidentialityLevel, number> = { public: 0, confidential: 1, top_secret: 2 };
+function normConf(v: unknown): ConfidentialityLevel {
+  return v === 'top_secret' || v === 'confidential' || v === 'public' ? v : 'public';
+}
+
+export type DeptScope = {
+  isEnterpriseScope: boolean;
+  userDepartmentId: string;
+  readableDepartmentIds?: string[];
+  maxConfidentialityLevel?: ConfidentialityLevel;
+  isExternalContractor?: boolean;
+  canReadDocument?: (doc: KnowledgeDocument) => boolean;
+};
 
 function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
   if (!raw) return fallback;
@@ -119,7 +132,25 @@ export class KnowledgeHubService {
   constructor(private readonly db: HAFlowDatabase, private readonly llm: EnterpriseLLMClient) {}
 
   private canAccessDepartment(departmentId: string | null, scope: DeptScope): boolean {
-    return !departmentId || scope.isEnterpriseScope || departmentId === scope.userDepartmentId;
+    if (!departmentId) {
+      if (scope.isExternalContractor && !scope.isEnterpriseScope) return false;
+      return true;
+    }
+    if (scope.isEnterpriseScope) return true;
+    if (departmentId === scope.userDepartmentId) return true;
+    if (scope.readableDepartmentIds && scope.readableDepartmentIds.includes(departmentId)) return true;
+    return false;
+  }
+
+  private canAccessDocument(doc: KnowledgeDocument, scope: DeptScope): boolean {
+    if (scope.maxConfidentialityLevel) {
+      const docLevel = normConf(doc.confidentialityLevel);
+      if (CONF_RANK[docLevel] > CONF_RANK[scope.maxConfidentialityLevel]) return false;
+    }
+    if (scope.canReadDocument) {
+      return scope.canReadDocument(doc);
+    }
+    return this.canAccessDepartment(doc.departmentId, scope);
   }
 
   private queryAll(table: string): Record<string, unknown>[] {
@@ -246,7 +277,7 @@ export class KnowledgeHubService {
   public listDocuments(scope: DeptScope, filters?: { bucket?: KnowledgeBucket; includeObsolete?: boolean }): KnowledgeDocument[] {
     return this.queryAll('knowledge_documents')
       .map((r) => this.mapDocumentRow(r))
-      .filter((d) => this.canAccessDepartment(d.departmentId, scope) && (!filters?.bucket || d.bucket === filters.bucket) && (filters?.includeObsolete || d.status === '现行有效'));
+      .filter((d) => this.canAccessDocument(d, scope) && (!filters?.bucket || d.bucket === filters.bucket) && (filters?.includeObsolete || d.status === '现行有效'));
   }
 
   public getDocumentById(id: string): KnowledgeDocument | null {
@@ -256,19 +287,20 @@ export class KnowledgeHubService {
 
   public createDocument(input: {
     bucket: KnowledgeBucket; title: string; version: string; status?: '现行有效' | '已废止';
-    departmentId: string | null; fileName: string; format: string; rawContent: string;
+    departmentId: string | null; confidentialityLevel?: ConfidentialityLevel; fileName: string; format: string; rawContent: string;
     tags: string[]; effectiveDate: string; createdBy: string;
   }): KnowledgeDocument {
     const id = makeShortId('KBD'), ts = nowTimestamp();
+    const confLevel = normConf(input.confidentialityLevel);
     this.db.db.prepare(
-      `INSERT INTO knowledge_documents (id, bucket, title, version, status, department_id, file_name, format, raw_content, chunks_json, tags_json, effective_date, data_origin, created_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'live_business', ?, ?)`
-    ).run(id, input.bucket, input.title.trim(), (input.version || 'v1.0').trim(), input.status || '现行有效', input.departmentId, input.fileName, input.format, input.rawContent, JSON.stringify(chunkKnowledgeDocument(input.rawContent, input.format)), JSON.stringify(normalizeStringList(input.tags)), input.effectiveDate || ts.slice(0, 10), input.createdBy, ts);
+      `INSERT INTO knowledge_documents (id, bucket, title, version, status, department_id, confidentiality_level, file_name, format, raw_content, chunks_json, tags_json, effective_date, data_origin, created_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'live_business', ?, ?)`
+    ).run(id, input.bucket, input.title.trim(), (input.version || 'v1.0').trim(), input.status || '现行有效', input.departmentId, confLevel, input.fileName, input.format, input.rawContent, JSON.stringify(chunkKnowledgeDocument(input.rawContent, input.format)), JSON.stringify(normalizeStringList(input.tags)), input.effectiveDate || ts.slice(0, 10), input.createdBy, ts);
     return this.getDocumentById(id)!;
   }
 
   public updateDocument(id: string, patch: Partial<{
     bucket: KnowledgeBucket; title: string; version: string; status: '现行有效' | '已废止';
-    departmentId: string | null; rawContent: string; tags: string[]; effectiveDate: string;
+    departmentId: string | null; confidentialityLevel: ConfidentialityLevel; rawContent: string; tags: string[]; effectiveDate: string;
   }>): KnowledgeDocument | null {
     const ex = this.getDocumentById(id);
     if (!ex) return null;
@@ -281,13 +313,14 @@ export class KnowledgeHubService {
       version: patch.version !== undefined ? patch.version.trim() : ex.version,
       status: patch.status ?? ex.status,
       departmentId: patch.departmentId !== undefined ? patch.departmentId : ex.departmentId,
+      confidentialityLevel: patch.confidentialityLevel !== undefined ? normConf(patch.confidentialityLevel) : normConf(ex.confidentialityLevel),
       tags: patch.tags !== undefined ? normalizeStringList(patch.tags) : ex.tags,
       effectiveDate: patch.effectiveDate !== undefined ? patch.effectiveDate : ex.effectiveDate,
       updatedAt: nowTimestamp(),
     };
     this.db.db.prepare(
-      `UPDATE knowledge_documents SET bucket = ?, title = ?, version = ?, status = ?, department_id = ?, raw_content = ?, chunks_json = ?, tags_json = ?, effective_date = ?, updated_at = ? WHERE id = ?`
-    ).run(next.bucket, next.title, next.version, next.status, next.departmentId, next.rawContent, JSON.stringify(next.chunks), JSON.stringify(next.tags), next.effectiveDate, next.updatedAt, id);
+      `UPDATE knowledge_documents SET bucket = ?, title = ?, version = ?, status = ?, department_id = ?, confidentiality_level = ?, raw_content = ?, chunks_json = ?, tags_json = ?, effective_date = ?, updated_at = ? WHERE id = ?`
+    ).run(next.bucket, next.title, next.version, next.status, next.departmentId, next.confidentialityLevel || 'public', next.rawContent, JSON.stringify(next.chunks), JSON.stringify(next.tags), next.effectiveDate, next.updatedAt, id);
     return this.getDocumentById(id);
   }
 
@@ -575,7 +608,9 @@ export class KnowledgeHubService {
     return {
       id: String(r.id), bucket: String(r.bucket) as KnowledgeBucket, title: String(r.title),
       version: String(r.version || 'v1.0'), status: String(r.status) as '现行有效' | '已废止',
-      departmentId: r.department_id ? String(r.department_id) : null, fileName: String(r.file_name || ''),
+      departmentId: r.department_id ? String(r.department_id) : null,
+      confidentialityLevel: normConf(r.confidentiality_level),
+      fileName: String(r.file_name || ''),
       format: String(r.format || 'txt'), rawContent: String(r.raw_content || ''),
       chunks: safeJsonParse<KnowledgeDocumentChunk[]>(String(r.chunks_json || '[]'), []),
       tags: safeJsonParse<string[]>(String(r.tags_json || '[]'), []),

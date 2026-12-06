@@ -1416,5 +1416,194 @@ export function createRbacGovernanceRouter(params: {
     res.json({ ok: true, id: existing.id });
   }));
 
+  // ==================== 7. BUSINESS-SIDE JIT SELF-SERVICE ELEVATION ====================
+  router.post('/rbac/jit-requests', auth, wrap((req, res) => {
+    const mode = req.body?.mode === 'role' ? 'role' : 'resource';
+    const rawHours = Number(req.body?.durationHours ?? 24);
+    const durationHours = Number.isFinite(rawHours) ? Math.min(168, Math.max(1, Math.round(rawHours))) : 24;
+    const reason = String(req.body?.reason || '').trim();
+    if (reason.length < 2 || reason.length > 300) {
+      res.status(400).json({ error: '请填写 2~300 字的临时提权业务理由' });
+      return;
+    }
+
+    const nowMs = Date.now();
+    const expiresAt = new Date(nowMs + durationHours * 3600_000).toISOString();
+    const durationLabel = durationHours >= 24 && durationHours % 24 === 0 ? `${durationHours / 24}天` : `${durationHours}小时`;
+    const requester = req.auth!.user;
+
+    if (mode === 'resource') {
+      const resourceType = String(req.body?.resourceType || '').trim() as ResourceAclResourceType;
+      const resourceId = String(req.body?.resourceId || '').trim();
+      const accessLevel: ResourceAclAccessLevel = req.body?.accessLevel === 'write' ? 'write' : 'read';
+      if (!['workitem', 'project', 'knowledge_doc'].includes(resourceType) || !resourceId) {
+        res.status(400).json({ error: '请指定有效的申请资源类型（workitem / project / knowledge_doc）与资源 ID' });
+        return;
+      }
+      let resourceLabel = resourceId;
+      if (resourceType === 'workitem') {
+        const wi = db.getWorkItems().find((w) => w.id === resourceId);
+        if (!wi) { res.status(404).json({ error: '申请的目标工作事项不存在' }); return; }
+        resourceLabel = wi.title;
+      } else if (resourceType === 'project') {
+        const prj = db.getProjects().find((p) => p.id === resourceId);
+        if (!prj) { res.status(404).json({ error: '申请的目标项目不存在' }); return; }
+        resourceLabel = prj.name;
+      } else {
+        const row = db.db.prepare('SELECT id, title FROM knowledge_documents WHERE id = ?').get(resourceId) as { id: string; title: string } | undefined;
+        if (!row) { res.status(404).json({ error: '申请的目标知识文档不存在' }); return; }
+        resourceLabel = row.title;
+      }
+
+      const record: PermissionChangeRequest = {
+        id: `jit-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        requestType: 'grant_resource_acl',
+        title: `[JIT临时提权·${durationLabel}] ${requester.name} 申请${accessLevel === 'write' ? '读写' : '只读'}「${resourceLabel}」`,
+        riskLevel: accessLevel === 'write' ? 'high' : 'medium',
+        targetUserId: requester.id,
+        targetRoleId: null,
+        payload: {
+          resourceType,
+          resourceId,
+          subjectType: 'user',
+          subjectId: requester.id,
+          effect: 'allow',
+          accessLevel,
+          expiresAt,
+          reason: `[JIT · ${durationLabel}] ${reason}`,
+        },
+        reason: `[JIT限时申请 · ${durationLabel}，到期自动回收] ${reason}`,
+        status: 'pending',
+        requesterId: requester.id,
+        requesterName: requester.name,
+        createdAt: new Date(nowMs).toISOString(),
+        reviewerId: null,
+        reviewerName: null,
+        reviewComment: null,
+        reviewedAt: null,
+        executedAt: null,
+      };
+      const saved = db.createPermissionChangeRequest(record);
+      auditHuman(
+        security,
+        req,
+        '权限变更',
+        'Auth',
+        saved.id,
+        '业务侧发起 JIT 临时资源提权申请',
+        `${requester.name} 发起 JIT 临时权限申请（${resourceType}:${resourceId}，级别=${accessLevel}，时长=${durationLabel}，到期=${expiresAt}）。理由：${reason}`
+      );
+      res.status(201).json({ request: saved, expiresAt, durationHours });
+      return;
+    }
+
+    // mode === 'role': temporary role elevation (strictly blocks EXECUTIVE & 3-officer governance roles + SoD check)
+    const roleId = String(req.body?.roleId || '').trim();
+    const rolesMap = new Map(db.getRoles().map((r) => [r.id, r]));
+    const targetRole = rolesMap.get(roleId);
+    if (!targetRole) {
+      res.status(400).json({ error: '请指定有效的临时申请角色' });
+      return;
+    }
+    const targetPerms = security.resolvePermissionsForRole(targetRole);
+    const isGovernanceOrExec =
+      targetRole.code === 'EXECUTIVE' ||
+      targetPerms.some((p) => p === 'org:manage' || p === 'role:manage' || p === 'audit:read');
+    if (isGovernanceOrExec) {
+      auditHuman(
+        security,
+        req,
+        '权限变更',
+        'Auth',
+        targetRole.id,
+        'JIT 自助提权越权拦截：禁止自助申请高管或三员治理角色',
+        `${requester.name} 尝试通过 JIT 自助申请受保护角色「${targetRole.name}」，已强制拦截。`,
+        '拒绝'
+      );
+      res.status(403).json({ error: '安全红线拦截：高管与三员治理角色严禁通过业务侧 JIT 自助申请，请联系安全保密员走正式变更单' });
+      return;
+    }
+
+    const validDeptIds = new Set(db.getDepartments().map((d) => d.id));
+    const scopeDepartmentIds = Array.isArray(req.body?.scopeDepartmentIds)
+      ? Array.from(new Set((req.body.scopeDepartmentIds as unknown[]).map((x) => String(x || '').trim()).filter((id) => id && validDeptIds.has(id))))
+      : [];
+
+    const existingGrants = (requester.roleGrants && requester.roleGrants.length > 0
+      ? requester.roleGrants.filter((g) => !g.expired)
+      : (requester.roleIds && requester.roleIds.length > 0 ? requester.roleIds : [requester.roleId]).map((rid) => ({
+          roleId: rid,
+          expiresAt: null as string | null,
+          scopeDepartmentIds: [] as string[],
+        }))
+    ).map((g) => ({
+      roleId: g.roleId,
+      expiresAt: g.expiresAt ?? null,
+      scopeDepartmentIds: g.scopeDepartmentIds || [],
+    }));
+
+    const mergedGrants = [
+      ...existingGrants.filter((g) => g.roleId !== targetRole.id),
+      { roleId: targetRole.id, expiresAt, scopeDepartmentIds },
+    ];
+    const candidateRoles = mergedGrants
+      .map((g) => rolesMap.get(g.roleId))
+      .filter((r): r is NonNullable<typeof r> => Boolean(r));
+    const sodViolations = security.evaluateSodConflicts(candidateRoles);
+    if (sodViolations.length > 0) {
+      auditHuman(
+        security,
+        req,
+        '权限变更',
+        'Auth',
+        requester.id,
+        '角色互斥拦截（SoD）：JIT 临时提权申请被拒绝',
+        `${requester.name} 申请临时角色「${targetRole.name}」触发互斥规则：${sodViolations.map((v) => v.reason).join('；')}`,
+        '拒绝'
+      );
+      res.status(409).json({
+        code: 'SOD_CONFLICT',
+        error: sodViolations[0].reason,
+        violations: sodViolations,
+      });
+      return;
+    }
+
+    const record: PermissionChangeRequest = {
+      id: `jit-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      requestType: 'assign_user_roles',
+      title: `[JIT临时提权·${durationLabel}] ${requester.name} 申请临时角色「${targetRole.name}」`,
+      riskLevel: security.resolveRoleClearance(targetRole) === 'top_secret' ? 'critical' : 'high',
+      targetUserId: requester.id,
+      targetRoleId: targetRole.id,
+      payload: {
+        userId: requester.id,
+        roleGrants: mergedGrants,
+      },
+      reason: `[JIT限时申请 · ${durationLabel}，到期自动回收] ${reason}`,
+      status: 'pending',
+      requesterId: requester.id,
+      requesterName: requester.name,
+      createdAt: new Date(nowMs).toISOString(),
+      reviewerId: null,
+      reviewerName: null,
+      reviewComment: null,
+      reviewedAt: null,
+      executedAt: null,
+    };
+    const saved = db.createPermissionChangeRequest(record);
+    auditHuman(
+      security,
+      req,
+      '权限变更',
+      'Auth',
+      saved.id,
+      '业务侧发起 JIT 临时角色提权申请',
+      `${requester.name} 发起 JIT 临时角色申请「${targetRole.name}」（时长=${durationLabel}，到期=${expiresAt}）。理由：${reason}`
+    );
+    res.status(201).json({ request: saved, expiresAt, durationHours });
+  }));
+
   return router;
 }
+

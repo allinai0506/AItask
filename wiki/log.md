@@ -99,3 +99,7 @@ PR #1 审核发现的 2 处失实表述，逐条对照代码验证后修正：
 ## [2026-12-05] fix | 删除任务后不再复用任务 ID
 
 手工建单、信号转单（单条和批量）、发现转单和项目子任务不再用当前任务数推算新编号。新记录使用 `WI-` 加 UUID，存量 ID 不变。回归见 `tests/workitem_id_regression.test.ts`。
+
+## [2026-12-05] update | 完成企业级 IAM 与 AI 原生护栏 Phase 3（P1 + P2）全栈闭环
+
+同步 `auth-rbac-audit.md`：落地迁移 `025_enterprise_rbac_phase3_p1.sql` 与 `026_enterprise_rbac_phase3_p2.sql`、后端 SoD 三员/自定义互斥硬拦截、组织增强（兼职部门/直属上级防环/外包隔离）与 JML 一键清权、按人绑定角色作用域（Scoped Role Binding）、AI 智能体 OBO 权限继承与密级封顶（覆盖 `/api/executions/start`、`EnterpriseSkillRegistry`、`GoalAgentEngine` 与知识库 RAG 检索）及业务侧 JIT 24h/72h/7d 自助提权审批流；前端落地完整管理界面、动态防泄密页水印/导出水印头与管理后台向导式入口，并通过 `tests/enterprise_rbac_phase3_p1.test.ts` 与 `tests/enterprise_rbac_phase3_p2.test.ts` 验证。

@@ -1,5 +1,5 @@
 import {
-  ConnectorActionTestResult, EnterpriseCustomSkill, EnterpriseSkillInfo, KnowledgeRuleScenario,
+  ConfidentialityLevel, ConnectorActionTestResult, EnterpriseCustomSkill, EnterpriseSkillInfo, KnowledgeRuleScenario,
 } from '../../src/types/domain';
 import { ConnectorManager } from '../connectors/connectorAndWorkflowEngine';
 import { HAFlowDatabase } from '../db/database';
@@ -8,11 +8,20 @@ import { KnowledgeHubService, VALID_RULE_SCENARIOS } from '../knowledge/knowledg
 import { EnterpriseLLMClient } from '../llm/llmClient';
 import { ConnectorActionService } from '../platform/connectorActionService';
 import { PlatformAdminService } from '../platform/platformAdminService';
-import { PermissionAction, SecurityService } from '../security/auditAndRbac';
+import { CONFIDENTIALITY_RANK, PermissionAction, SecurityService } from '../security/auditAndRbac';
 import { SandboxedToolExecutor } from './toolExecutor';
 
 export interface EnterpriseSkillScope {
-  isEnterpriseScope: boolean; userDepartmentId: string; actorId: string; actorName: string; roleCode?: string;
+  isEnterpriseScope: boolean;
+  userDepartmentId: string;
+  actorId: string;
+  actorName: string;
+  roleCode?: string;
+  maxConfidentialityLevel?: ConfidentialityLevel;
+  readableDepartmentIds?: string[];
+  isExternalContractor?: boolean;
+  agentId?: string;
+  agentName?: string;
 }
 export interface EnterpriseSkillResult {
   status: 'succeeded' | 'failed'; summary: string; evidenceCount: number; evidenceRefs: string[]; data: Record<string, unknown>;
@@ -123,7 +132,18 @@ export class EnterpriseSkillRegistry {
   }
 
   public async executeSkill(skillName: string, input: Record<string, unknown>, scope: EnterpriseSkillScope, options?: { bypassDisabledCheck?: boolean }): Promise<EnterpriseSkillResult> {
-    const deptScope = { isEnterpriseScope: scope.isEnterpriseScope, userDepartmentId: scope.userDepartmentId };
+    const effectiveMaxConf: ConfidentialityLevel = scope.maxConfidentialityLevel || 'confidential';
+    const deptScope = {
+      isEnterpriseScope: scope.isEnterpriseScope,
+      userDepartmentId: scope.userDepartmentId,
+      readableDepartmentIds: scope.readableDepartmentIds,
+      maxConfidentialityLevel: effectiveMaxConf,
+      isExternalContractor: scope.isExternalContractor,
+    };
+    const canSeeDept = (deptId?: string | null) =>
+      !deptId || scope.isEnterpriseScope || deptId === scope.userDepartmentId || Boolean(scope.readableDepartmentIds?.includes(deptId));
+    const canSeeConf = (level?: ConfidentialityLevel) =>
+      CONFIDENTIALITY_RANK[level || 'public'] <= CONFIDENTIALITY_RANK[effectiveMaxConf];
     const meta = this.getSkillMeta(skillName, { includeDisabled: true });
     if (!meta) {
       this.security?.recordAudit({
@@ -184,9 +204,9 @@ export class EnterpriseSkillRegistry {
       case 'enterprise.cross_system_reconcile': {
         const keyword = String(input.keyword || '').trim().toLowerCase();
         const today = new Date().toISOString().slice(0, 10);
-        const deptUserIds = new Set(this.db.getUsers().filter((u) => u.departmentId === scope.userDepartmentId).map((u) => u.id));
-        const allProjects = this.db.getProjects().filter((p) => scope.isEnterpriseScope || p.departmentId === scope.userDepartmentId);
-        const allWorkItems = this.db.getWorkItems().filter((w) => scope.isEnterpriseScope || w.departmentId === scope.userDepartmentId);
+        const deptUserIds = new Set(this.db.getUsers().filter((u) => canSeeDept(u.departmentId)).map((u) => u.id));
+        const allProjects = this.db.getProjects().filter((p) => canSeeDept(p.departmentId) && canSeeConf(p.confidentialityLevel));
+        const allWorkItems = this.db.getWorkItems().filter((w) => canSeeDept(w.departmentId) && canSeeConf(w.confidentialityLevel));
         const allSignals = this.db.getSignals().filter((s) => scope.isEnterpriseScope || s.relatedUserIds.length === 0 || s.relatedUserIds.some((uid) => deptUserIds.has(uid)));
         const allRisks = this.db.getRiskAlerts().filter((r) => scope.isEnterpriseScope || allWorkItems.some((w) => w.id === r.workItemId));
         const allReviews = this.docStudio.listReviews(deptScope);
@@ -207,10 +227,11 @@ export class EnterpriseSkillRegistry {
         ];
         return {
           status: 'succeeded',
-          summary: `跨系统对账完成：扫描 ${targetProjects.length} 个项目、${targetWorkItems.length} 项任务、${allReviews.length} 份合规审查与 ${allSignals.length} 条外部信号；识别出 ${highRiskReviews.length} 份高风险/红线合同、${overdueOrBlocked.length} 项延期或阻塞任务、${stalledSignals.length} 条未落地外部信号、${openRisks.length} 条未缓解风险预警。`,
+          summary: `跨系统对账完成（OBO 有效密级上限：${effectiveMaxConf}）：扫描 ${targetProjects.length} 个项目、${targetWorkItems.length} 项任务、${allReviews.length} 份合规审查与 ${allSignals.length} 条外部信号；识别出 ${highRiskReviews.length} 份高风险/红线合同、${overdueOrBlocked.length} 项延期或阻塞任务、${stalledSignals.length} 条未落地外部信号、${openRisks.length} 条未缓解风险预警。`,
           evidenceCount: highRiskReviews.length + overdueOrBlocked.length + stalledSignals.length + openRisks.length,
           evidenceRefs: evidenceRefs.length ? evidenceRefs : ['全量台账对账快照'],
           data: {
+            oboBoundary: { effectiveMaxConfidentiality: effectiveMaxConf, agentId: scope.agentId || 'agt-master', isExternalContractor: Boolean(scope.isExternalContractor) },
             projects: targetProjects.slice(0, 8).map((p) => ({ id: p.id, name: p.name, status: p.status, endDate: p.endDate })),
             overdueOrBlockedWorkItems: overdueOrBlocked.slice(0, 10).map((w) => ({ id: w.id, title: w.title, status: w.status, priority: w.priority, dueDate: w.dueDate, projectId: w.projectId })),
             highRiskComplianceReviews: highRiskReviews.slice(0, 6).map((r) => ({

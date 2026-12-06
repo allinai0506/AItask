@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import {
-  AbacPolicy, AccessSimulationResult, Approval, AuditEvent, ConfidentialityLevel, DelegationScopeType, Department,
+  AbacPolicy, AccessSimulationResult, Agent, AgentOboBoundary, Approval, AuditEvent, ConfidentialityLevel, DelegationScopeType, Department,
   EffectiveAccessReport, Evidence, Execution, PermissionDelegation, Project, ProjectMember, ProjectMemberRole,
   ResourceAclResourceType, RiskAlert, Role, RoleDataScope, Signal, SodConflictViolation, Source, SubAdminScopeSummary, TaskDependency,
   TransactionRecord, User, WorkDiscovery, WorkItem, WorkflowDefinition, WorkflowRun,
@@ -1665,7 +1665,7 @@ export class SecurityService {
 
   public canReadKnowledgeDocument(
     ctx: AuthContext,
-    doc: { id: string; departmentId?: string | null; tags?: string[] }
+    doc: { id: string; departmentId?: string | null; tags?: string[]; confidentialityLevel?: ConfidentialityLevel }
   ): boolean {
     const acl = this.evaluateResourceAccessDecision(
       ctx,
@@ -1673,12 +1673,14 @@ export class SecurityService {
         resourceType: 'knowledge_doc',
         resourceId: doc.id,
         departmentId: doc.departmentId ?? null,
+        confidentialityLevel: doc.confidentialityLevel,
         tags: doc.tags,
       },
       'read'
     );
     if (acl.decision === 'deny') return false;
     if (acl.decision === 'allow') return true;
+    if (!this.canMeetConfidentiality(ctx, doc.confidentialityLevel)) return false;
     const access = this.resolveEffectiveDataAccess(ctx);
     if (!doc.departmentId) {
       // External contractors are isolated from global company-wide public knowledge docs unless enterprise scope or explicit ACL allow
@@ -1691,7 +1693,7 @@ export class SecurityService {
 
   public canModifyKnowledgeDocument(
     ctx: AuthContext,
-    doc: { id: string; departmentId?: string | null; tags?: string[] }
+    doc: { id: string; departmentId?: string | null; tags?: string[]; confidentialityLevel?: ConfidentialityLevel }
   ): boolean {
     const acl = this.evaluateResourceAccessDecision(
       ctx,
@@ -1699,15 +1701,71 @@ export class SecurityService {
         resourceType: 'knowledge_doc',
         resourceId: doc.id,
         departmentId: doc.departmentId ?? null,
+        confidentialityLevel: doc.confidentialityLevel,
         tags: doc.tags,
       },
       'write'
     );
     if (acl.decision === 'deny') return false;
     if (acl.decision === 'allow') return true;
+    if (!this.canMeetConfidentiality(ctx, doc.confidentialityLevel)) return false;
     if (!doc.departmentId) return true;
     const access = this.resolveEffectiveDataAccess(ctx);
     return access.isEnterprise || access.manageDeptIds.has(doc.departmentId) || doc.departmentId === ctx.user.departmentId;
+  }
+
+  public resolveAgentOboBoundary(
+    ctx: AuthContext,
+    agent?: Pick<Agent, 'id' | 'name' | 'maxConfidentialityLevel' | 'enforceCallerObo'> | null
+  ): AgentOboBoundary {
+    const access = this.resolveEffectiveDataAccess(ctx);
+    const callerClearance = access.maxConfidentialityLevel;
+    const agentMax: ConfidentialityLevel = agent?.maxConfidentialityLevel || 'confidential';
+    const enforceCallerObo = agent?.enforceCallerObo !== false;
+    const effectiveMaxConfidentiality: ConfidentialityLevel =
+      CONFIDENTIALITY_RANK[callerClearance] <= CONFIDENTIALITY_RANK[agentMax]
+        ? callerClearance
+        : agentMax;
+    const readableDepartmentIds = Array.from(
+      new Set([...Array.from(access.readDeptIds), ctx.user.departmentId, ...(ctx.user.secondaryDepartmentIds || [])])
+    );
+    return {
+      agentId: agent?.id || 'agt-master',
+      agentName: agent?.name || 'Master Orchestrator Agent',
+      enforceCallerObo,
+      callerClearance,
+      agentMaxConfidentiality: agentMax,
+      effectiveMaxConfidentiality: enforceCallerObo ? effectiveMaxConfidentiality : agentMax,
+      isEnterpriseScope: access.isEnterprise,
+      isExternalContractor: ctx.user.employmentType === 'external',
+      readableDepartmentIds,
+    };
+  }
+
+  public resolveAgentOboBoundaryForAgentId(ctx: AuthContext, agentId?: string | null): AgentOboBoundary {
+    const agents = this.db.getAgents();
+    const matched =
+      (agentId ? agents.find((a) => a.id === agentId) : undefined) ||
+      agents.find((a) => a.tier === 'master') ||
+      agents[0] ||
+      null;
+    return this.resolveAgentOboBoundary(ctx, matched);
+  }
+
+  public canAgentAccessConfidentiality(
+    ctx: AuthContext,
+    agent: Pick<Agent, 'id' | 'name' | 'maxConfidentialityLevel' | 'enforceCallerObo'> | null | undefined,
+    requiredLevel?: ConfidentialityLevel | null
+  ): { allowed: boolean; boundary: AgentOboBoundary; reason?: string } {
+    const boundary = this.resolveAgentOboBoundary(ctx, agent);
+    const needed: ConfidentialityLevel = requiredLevel || 'public';
+    const allowed = CONFIDENTIALITY_RANK[boundary.effectiveMaxConfidentiality] >= CONFIDENTIALITY_RANK[needed];
+    if (allowed) return { allowed: true, boundary };
+    return {
+      allowed: false,
+      boundary,
+      reason: `AI 智能体 OBO 密级封顶拦截：目标数据为「${CONFIDENTIALITY_LABELS[needed]}」，但当前有效上限为「${CONFIDENTIALITY_LABELS[boundary.effectiveMaxConfidentiality]}」（调用人上限「${CONFIDENTIALITY_LABELS[boundary.callerClearance]}」 ∩ 智能体「${boundary.agentName}」上限「${CONFIDENTIALITY_LABELS[boundary.agentMaxConfidentiality]}」）`,
+    };
   }
 
   public canReadExecution(ctx: AuthContext, ex: Execution, workItems: WorkItem[]): boolean {

@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   ArrowUpRight,
+  Bot,
   CheckCircle2,
   Lock,
   Play,
@@ -12,8 +13,10 @@ import {
 } from 'lucide-react';
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { apiRequest } from '../../services/apiClient';
+import { useAppStore } from '../../store/useAppStore';
 import {
   AgentGovernancePolicy,
+  ConfidentialityLevel,
   GovernanceDashboardResponse,
   GovernanceSimulationRequest,
   GovernanceSimulationResult,
@@ -31,7 +34,7 @@ import {
   TabStrip,
 } from '../shared/ui';
 
-type GovernanceSubTab = 'policy' | 'skills_matrix' | 'simulator' | 'approvals_audit';
+type GovernanceSubTab = 'policy' | 'agent_obo' | 'skills_matrix' | 'simulator' | 'approvals_audit';
 type AuditFilter = 'all' | 'blocked' | 'policy_change';
 
 interface AiGovernancePanelProps {
@@ -68,11 +71,16 @@ export function AiGovernancePanel({
   onNavigateGoalAgent,
   refreshTrigger = 0,
 }: AiGovernancePanelProps) {
+  const agents = useAppStore((s) => s.agents);
+  const refreshBootstrap = useAppStore((s) => s.refreshBootstrap);
   const [subTab, setSubTab] = useState<GovernanceSubTab>('policy');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [dashboard, setDashboard] = useState<GovernanceDashboardResponse | null>(null);
   const [draftPolicy, setDraftPolicy] = useState<AgentGovernancePolicy | null>(null);
+  const [agentPolicyDrafts, setAgentPolicyDrafts] = useState<
+    Record<string, { maxConfidentialityLevel: ConfidentialityLevel; enforceCallerObo: boolean }>
+  >({});
   const [selectedRoleCode, setSelectedRoleCode] = useState<string>('');
   const [roleDraftAllowlist, setRoleDraftAllowlist] = useState<string[]>([]);
   const [roleRestrictedMode, setRoleRestrictedMode] = useState<boolean>(false);
@@ -134,6 +142,21 @@ export function AiGovernancePanel({
       setRoleDraftAllowlist([]);
     }
   }, [dashboard, selectedRoleCode]);
+
+  useEffect(() => {
+    setAgentPolicyDrafts((prev) => {
+      const next = { ...prev };
+      for (const a of agents) {
+        if (!next[a.id]) {
+          next[a.id] = {
+            maxConfidentialityLevel: a.maxConfidentialityLevel || 'confidential',
+            enforceCallerObo: a.enforceCallerObo !== false,
+          };
+        }
+      }
+      return next;
+    });
+  }, [agents]);
 
   const editableRoles = useMemo(
     () => (dashboard?.roles || []).filter((r) => r.code !== 'EXECUTIVE'),
@@ -264,6 +287,27 @@ export function AiGovernancePanel({
     }
   };
 
+  const handleSaveAgentOboPolicy = async (agentId: string, agentName: string) => {
+    const draft = agentPolicyDrafts[agentId];
+    if (!draft) return;
+    setBusy(`obo_${agentId}`);
+    try {
+      await apiRequest(`/agents/${encodeURIComponent(agentId)}/security-policy`, {
+        method: 'PATCH',
+        body: {
+          maxConfidentialityLevel: draft.maxConfidentialityLevel,
+          enforceCallerObo: draft.enforceCallerObo,
+        },
+      });
+      await Promise.all([refreshBootstrap(), loadDashboard()]);
+      onSuccess(`已更新智能体「${agentName}」OBO 权限继承与密级封顶策略`);
+    } catch (err) {
+      onError(err);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   if (loading && !dashboard) {
     return (
       <Card className="p-6 text-[13px] text-[#465B78]" aria-busy="true">
@@ -329,6 +373,11 @@ export function AiGovernancePanel({
             onChange={setSubTab}
             tabs={[
               { id: 'policy', label: '护栏策略与限额' },
+              {
+                id: 'agent_obo',
+                label: '智能体 OBO 密级护栏',
+                count: agents.length,
+              },
               {
                 id: 'skills_matrix',
                 label: '技能急停与角色矩阵',
@@ -550,6 +599,115 @@ export function AiGovernancePanel({
                 ))}
               </div>
             </div>
+          </div>
+        )}
+
+        {subTab === 'agent_obo' && (
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-lg bg-[#F4F7FB] border border-[#DCE5F2] flex items-start gap-2.5 text-[13px] text-[#0F2544]">
+              <Bot className="w-4 h-4 text-[#21569E] shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <div className="font-semibold text-[#0D306F]">
+                  OBO（On-Behalf-Of）权限继承公式：有效权限 = 调用人有效权限 ∩ 智能体密级上限
+                </div>
+                <p className="text-[#465B78] leading-relaxed">
+                  所有智能体任务派发、企业受控技能执行与分类知识库 RAG 检索均实时计算交集边界：即使企业高管持有「绝密」权限，调用密级上限为「机密」的智能体时也会在服务端硬拦截绝密任务与绝密文档；普通成员调用高密级智能体时同样不可突破本人权限。
+                </p>
+              </div>
+            </div>
+
+            {agents.length === 0 ? (
+              <EmptyBox title="暂无已注册的企业智能体" desc="请先在智能体调度中心初始化智能体节点。" />
+            ) : (
+              <div className="overflow-x-auto border border-[#DCE5F2] rounded-lg">
+                <table className="w-full text-left border-collapse text-[13px]">
+                  <thead>
+                    <tr className="bg-[#F4F7FB] border-b border-[#DCE5F2] text-[#465B78]">
+                      <th className="py-2.5 px-3 font-semibold">智能体名称与类型</th>
+                      <th className="py-2.5 px-3 font-semibold">密级封顶上限</th>
+                      <th className="py-2.5 px-3 font-semibold">调用人 OBO 继承</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">保存策略</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#DCE5F2]">
+                    {agents.map((agent) => {
+                      const draft = agentPolicyDrafts[agent.id] || {
+                        maxConfidentialityLevel: agent.maxConfidentialityLevel || 'confidential',
+                        enforceCallerObo: agent.enforceCallerObo !== false,
+                      };
+                      const changed =
+                        draft.maxConfidentialityLevel !== (agent.maxConfidentialityLevel || 'confidential') ||
+                        draft.enforceCallerObo !== (agent.enforceCallerObo !== false);
+                      return (
+                        <tr key={agent.id} className="hover:bg-[#F4F7FB]/60 transition-colors">
+                          <td className="py-2.5 px-3">
+                            <div className="font-semibold text-[#0F2544]">{agent.name}</div>
+                            <div className="text-xs text-[#697D9B]">
+                              {agent.role} · {agent.capabilities.slice(0, 3).join(' / ') || '通用能力'}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <select
+                              disabled={!canManage}
+                              value={draft.maxConfidentialityLevel}
+                              onChange={(e) =>
+                                setAgentPolicyDrafts((prev) => ({
+                                  ...prev,
+                                  [agent.id]: {
+                                    ...draft,
+                                    maxConfidentialityLevel: e.target.value as ConfidentialityLevel,
+                                  },
+                                }))
+                              }
+                              className={selectCls}
+                            >
+                              <option value="public">普通（仅允许公开数据）</option>
+                              <option value="confidential">机密（默认 · 拦截绝密）</option>
+                              <option value="top_secret">绝密（仅高密级调用人可达）</option>
+                            </select>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <label className="inline-flex items-center gap-2 text-[#0F2544] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                disabled={!canManage}
+                                checked={draft.enforceCallerObo}
+                                onChange={(e) =>
+                                  setAgentPolicyDrafts((prev) => ({
+                                    ...prev,
+                                    [agent.id]: {
+                                      ...draft,
+                                      enforceCallerObo: e.target.checked,
+                                    },
+                                  }))
+                                }
+                                className="h-4 w-4 accent-[#21569E]"
+                              />
+                              <span>{draft.enforceCallerObo ? '强制 OBO 交集校验' : '仅密级封顶'}</span>
+                            </label>
+                          </td>
+                          <td className="py-2.5 px-3 text-right">
+                            {canManage ? (
+                              <button
+                                type="button"
+                                disabled={busy !== null || !changed}
+                                onClick={() => void handleSaveAgentOboPolicy(agent.id, agent.name)}
+                                className={changed ? btnPrimary : btnSecondary}
+                              >
+                                <Save className="w-3.5 h-3.5" />
+                                {busy === `obo_${agent.id}` ? '保存中...' : '保存'}
+                              </button>
+                            ) : (
+                              <span className="text-xs text-[#697D9B]">只读</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
 

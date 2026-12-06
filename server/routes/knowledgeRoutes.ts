@@ -1,5 +1,6 @@
 import express, { Router } from 'express';
 import {
+  ConfidentialityLevel,
   KnowledgeBucket,
   KnowledgeProfileKind,
   KnowledgeRuleScenario,
@@ -51,19 +52,48 @@ export function createKnowledgeHubRouter(params: {
   const canWrite = security.requirePermission('knowledge:write');
   const canDelete = security.requirePermission('knowledge:delete');
 
+  const buildKnowledgeScope = (req: express.Request, agentId?: string) => {
+    const access = security.resolveEffectiveDataAccess(req.auth!);
+    const obo = agentId ? security.resolveAgentOboBoundaryForAgentId(req.auth!, agentId) : null;
+    const readableDepartmentIds = Array.from(
+      new Set([...Array.from(access.readDeptIds), req.auth!.user.departmentId, ...(req.auth!.user.secondaryDepartmentIds || [])])
+    );
+    return {
+      isEnterpriseScope: access.isEnterprise,
+      userDepartmentId: req.auth!.user.departmentId,
+      readableDepartmentIds,
+      maxConfidentialityLevel: obo ? obo.effectiveMaxConfidentiality : access.maxConfidentialityLevel,
+      isExternalContractor: req.auth!.user.employmentType === 'external',
+      canReadDocument: (doc: { id: string; departmentId: string | null; tags: string[]; confidentialityLevel?: ConfidentialityLevel }) =>
+        security.canReadKnowledgeDocument(req.auth!, {
+          id: doc.id,
+          departmentId: doc.departmentId,
+          tags: doc.tags,
+          confidentialityLevel: doc.confidentialityLevel,
+        }),
+    };
+  };
+
   router.get('/knowledge/overview', auth, canRead, wrap((req, res) => {
-    res.json(knowledge.getOverview(resolveUserScope(req)));
+    res.json(knowledge.getOverview(buildKnowledgeScope(req)));
   }));
 
   router.get('/knowledge/search', auth, canRead, wrap((req, res) => {
     const rawBucket = String(req.query.bucket || '').trim();
     const bucket = VALID_BUCKETS.includes(rawBucket as KnowledgeBucket) ? (rawBucket as KnowledgeBucket) : undefined;
-    res.json(knowledge.searchKnowledge({
+    const agentId = typeof req.query.agentId === 'string' && req.query.agentId.trim() ? req.query.agentId.trim() : undefined;
+    const scope = buildKnowledgeScope(req, agentId);
+    const result = knowledge.searchKnowledge({
       query: String(req.query.q || '').trim(),
-      scope: resolveUserScope(req),
+      scope,
       bucket,
       includeObsolete: String(req.query.includeObsolete || '') === 'true',
-    }));
+    });
+    res.json({
+      ...result,
+      effectiveMaxConfidentiality: scope.maxConfidentialityLevel,
+      oboAgentId: agentId || null,
+    });
   }));
 
   // ==================== 1. BUSINESS PROFILES & ALIASES ====================
@@ -148,12 +178,9 @@ export function createKnowledgeHubRouter(params: {
   router.get('/knowledge/documents', auth, canRead, wrap((req, res) => {
     const rawBucket = String(req.query.bucket || '').trim();
     const bucket = VALID_BUCKETS.includes(rawBucket as KnowledgeBucket) ? (rawBucket as KnowledgeBucket) : undefined;
-    const allDocs = knowledge.listDocuments(
-      { isEnterpriseScope: true, userDepartmentId: req.auth!.user.departmentId },
+    const visibleDocs = knowledge.listDocuments(
+      buildKnowledgeScope(req),
       { bucket, includeObsolete: String(req.query.includeObsolete || '') !== 'false' }
-    );
-    const visibleDocs = allDocs.filter((doc) =>
-      security.canReadKnowledgeDocument(req.auth!, { id: doc.id, departmentId: doc.departmentId, tags: doc.tags })
     );
     res.json({ documents: visibleDocs });
   }));
@@ -164,6 +191,15 @@ export function createKnowledgeHubRouter(params: {
     if (!VALID_BUCKETS.includes(bucket)) { res.status(400).json({ error: `所属业务桶必须为：${VALID_BUCKETS.join(' / ')}` }); return; }
     const deptCheck = validateDeptWriteScope(req.body?.departmentId ? String(req.body.departmentId) : null, scope, DEPT_WRITE_ERR);
     if (!deptCheck.ok) { res.status(403).json({ error: deptCheck.error }); return; }
+
+    const requestedConf: ConfidentialityLevel =
+      req.body?.confidentialityLevel === 'top_secret' || req.body?.confidentialityLevel === 'confidential'
+        ? req.body.confidentialityLevel
+        : 'public';
+    if (!security.canMeetConfidentiality(req.auth!, requestedConf)) {
+      res.status(403).json({ error: '密级权限不足：不可创建高于本人密级上限的知识文档' });
+      return;
+    }
 
     let fileName = String(req.body?.fileName || '').trim();
     let format = fileName.toLowerCase().endsWith('.csv') ? 'csv' : fileName.toLowerCase().endsWith('.md') ? 'md' : 'txt';
@@ -179,29 +215,41 @@ export function createKnowledgeHubRouter(params: {
     const created = knowledge.createDocument({
       bucket, title: title.slice(0, 160), version: String(req.body?.version || 'v1.0').slice(0, 32),
       status: req.body?.status === '已废止' ? '已废止' : '现行有效',
-      departmentId: deptCheck.departmentId, fileName: fileName || `${title}.txt`, format, rawContent,
+      departmentId: deptCheck.departmentId, confidentialityLevel: requestedConf,
+      fileName: fileName || `${title}.txt`, format, rawContent,
       tags: normalizeStringList(req.body?.tags), effectiveDate: String(req.body?.effectiveDate || '').slice(0, 16),
       createdBy: req.auth!.user.name,
     });
     auditHuman(security, req, '任务编辑', 'System', created.id, '入库企业知识文档',
-      `入库「${created.bucket}」文档《${created.title}》${created.version}（已切分为 ${created.chunks.length} 个条款/数据块）`);
+      `入库「${created.bucket}」文档《${created.title}》${created.version}（密级：${created.confidentialityLevel || 'public'}，切分 ${created.chunks.length} 块）`);
     res.status(201).json(created);
   }));
 
   router.patch('/knowledge/documents/:id', auth, canWrite, wrap((req, res) => {
     const existing = knowledge.getDocumentById(req.params.id);
     if (!existing) { res.status(404).json({ error: '未找到指定知识文档' }); return; }
-    if (!security.canModifyKnowledgeDocument(req.auth!, { id: existing.id, departmentId: existing.departmentId, tags: existing.tags })) {
-      res.status(403).json({ error: '数据权限不足：无权修改该知识文档（受部门范围或资源 ACL/ABAC 策略限制）' });
+    if (!security.canModifyKnowledgeDocument(req.auth!, { id: existing.id, departmentId: existing.departmentId, tags: existing.tags, confidentialityLevel: existing.confidentialityLevel })) {
+      res.status(403).json({ error: '数据权限不足：无权修改该知识文档（受部门范围、密级上限或资源 ACL/ABAC 策略限制）' });
       return;
     }
     const status = req.body?.status;
     if (status !== undefined && status !== '现行有效' && status !== '已废止') { res.status(400).json({ error: '文档状态仅支持：现行有效 / 已废止' }); return; }
+    const nextConf =
+      req.body?.confidentialityLevel === 'public' ||
+      req.body?.confidentialityLevel === 'confidential' ||
+      req.body?.confidentialityLevel === 'top_secret'
+        ? (req.body.confidentialityLevel as ConfidentialityLevel)
+        : undefined;
+    if (nextConf && !security.canMeetConfidentiality(req.auth!, nextConf)) {
+      res.status(403).json({ error: '密级权限不足：不可将文档密级提升至高于本人上限' });
+      return;
+    }
     const updated = knowledge.updateDocument(existing.id, {
       bucket: VALID_BUCKETS.includes(req.body?.bucket) ? req.body.bucket : undefined,
       title: typeof req.body?.title === 'string' && req.body.title.trim() ? req.body.title : undefined,
       version: typeof req.body?.version === 'string' && req.body.version.trim() ? req.body.version : undefined,
       status,
+      confidentialityLevel: nextConf,
       rawContent: typeof req.body?.rawContent === 'string' && req.body.rawContent.trim() ? req.body.rawContent : undefined,
       tags: req.body?.tags !== undefined ? normalizeStringList(req.body.tags) : undefined,
       effectiveDate: typeof req.body?.effectiveDate === 'string' ? req.body.effectiveDate : undefined,
@@ -215,8 +263,8 @@ export function createKnowledgeHubRouter(params: {
   router.delete('/knowledge/documents/:id', auth, canDelete, wrap((req, res) => {
     const existing = knowledge.getDocumentById(req.params.id);
     if (!existing) { res.status(404).json({ error: '未找到指定知识文档' }); return; }
-    if (!security.canModifyKnowledgeDocument(req.auth!, { id: existing.id, departmentId: existing.departmentId, tags: existing.tags })) {
-      res.status(403).json({ error: '数据权限不足：无权删除该知识文档（受部门范围或资源 ACL/ABAC 策略限制）' });
+    if (!security.canModifyKnowledgeDocument(req.auth!, { id: existing.id, departmentId: existing.departmentId, tags: existing.tags, confidentialityLevel: existing.confidentialityLevel })) {
+      res.status(403).json({ error: '数据权限不足：无权删除该知识文档（受部门范围、密级上限或资源 ACL/ABAC 策略限制）' });
       return;
     }
     knowledge.deleteDocument(existing.id);

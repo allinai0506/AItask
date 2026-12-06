@@ -29,6 +29,8 @@ import {
   ResourceAclEffect,
   ResourceAclResourceType,
   ResourceAclSubjectType,
+  SodConflictRule,
+  SodRuleType,
 } from '../../types/domain';
 import { NativeDialog } from '../shared/NativeDialog';
 import {
@@ -1647,3 +1649,335 @@ export function ApprovalsAndRecertificationPanel({ onNotice }: { onNotice: Notic
     </div>
   );
 }
+
+// ============================================================================
+// 4. Separation of Duties (SoD) Mutual-Exclusion Rules Panel
+// ============================================================================
+const SOD_PERMISSION_OPTIONS: ReadonlyArray<{ code: string; label: string }> = [
+  { code: 'org:manage', label: '组织架构管理 (org:manage)' },
+  { code: 'role:manage', label: '角色与授权管理 (role:manage)' },
+  { code: 'audit:read', label: '审计日志查看 (audit:read)' },
+  { code: 'workitem:write', label: '任务创建与编辑 (workitem:write)' },
+  { code: 'workitem:accept', label: '任务验收终审 (workitem:accept)' },
+  { code: 'workflow:approve', label: '流程审批 (workflow:approve)' },
+  { code: 'connector:manage', label: '外部连接器配置 (connector:manage)' },
+  { code: 'data:export', label: '数据导出 (data:export)' },
+  { code: 'agent:execute_high_risk', label: '高风险智能体审批 (agent:execute_high_risk)' },
+];
+
+export function SodRulesManagementPanel({ onNotice }: { onNotice: NoticeSetter }) {
+  const { roles, permissions } = useAppStore();
+  const canManageRoles = permissions.includes('role:manage');
+
+  const [rules, setRules] = useState<SodConflictRule[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+
+  const [form, setForm] = useState({
+    name: '',
+    description: '',
+    ruleType: 'role_pair' as SodRuleType,
+    leftValue: roles[0]?.code || '',
+    rightValue: roles[1]?.code || roles[0]?.code || '',
+  });
+
+  const loadRules = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await apiRequest<{ rules: SodConflictRule[] }>('/rbac/sod-rules');
+      setRules(res.rules || []);
+    } catch (err) {
+      onNotice({ type: 'error', text: err instanceof ApiRequestError ? err.message : '加载角色互斥规则失败' });
+    } finally {
+      setLoading(false);
+    }
+  }, [onNotice]);
+
+  useEffect(() => {
+    void loadRules();
+  }, [loadRules]);
+
+  const handleCreate = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!form.name.trim() || !form.leftValue || !form.rightValue) return;
+    setBusyId('create');
+    onNotice(null);
+    try {
+      await apiRequest('/rbac/sod-rules', {
+        method: 'POST',
+        body: {
+          name: form.name.trim(),
+          description: form.description.trim(),
+          ruleType: form.ruleType,
+          leftValue: form.leftValue,
+          rightValue: form.rightValue,
+          enabled: true,
+        },
+      });
+      setCreateOpen(false);
+      setForm({
+        name: '',
+        description: '',
+        ruleType: 'role_pair',
+        leftValue: roles[0]?.code || '',
+        rightValue: roles[1]?.code || roles[0]?.code || '',
+      });
+      onNotice({ type: 'success', text: 'SoD 职责分离互斥规则已创建并立即生效，覆盖直授、变更单与代理委托' });
+      await loadRules();
+    } catch (err) {
+      onNotice({ type: 'error', text: err instanceof ApiRequestError ? err.message : '创建 SoD 互斥规则失败' });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleToggle = async (r: SodConflictRule) => {
+    setBusyId(r.id);
+    onNotice(null);
+    try {
+      await apiRequest(`/rbac/sod-rules/${encodeURIComponent(r.id)}`, {
+        method: 'PATCH',
+        body: { enabled: !r.enabled },
+      });
+      onNotice({ type: 'success', text: `已${r.enabled ? '停用' : '启用'}互斥规则「${r.name}」` });
+      await loadRules();
+    } catch (err) {
+      onNotice({ type: 'error', text: err instanceof ApiRequestError ? err.message : '切换互斥规则状态失败' });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDelete = async (r: SodConflictRule) => {
+    setBusyId(r.id);
+    onNotice(null);
+    try {
+      await apiRequest(`/rbac/sod-rules/${encodeURIComponent(r.id)}`, { method: 'DELETE' });
+      onNotice({ type: 'success', text: `已删除自定义互斥规则「${r.name}」` });
+      await loadRules();
+    } catch (err) {
+      onNotice({ type: 'error', text: err instanceof ApiRequestError ? err.message : '删除互斥规则失败' });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const formatTarget = (ruleType: SodRuleType, target: string) => {
+    if (ruleType === 'role_pair') {
+      const matched = roles.find((r) => r.code === target || r.id === target);
+      return matched ? `${matched.name} (${matched.code})` : target;
+    }
+    const matched = SOD_PERMISSION_OPTIONS.find((p) => p.code === target);
+    return matched ? matched.label : target;
+  };
+
+  return (
+    <div className="space-y-4">
+      <Card className="overflow-hidden">
+        <div className="px-4 py-3 border-b border-[#DCE5F2] flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-[13px] font-semibold text-[#0D306F] flex items-center gap-1.5">
+              <ShieldAlert className="w-4 h-4 text-[#21569E]" />
+              职责分离与角色互斥规则（SoD 硬拦截）
+            </div>
+            <div className="text-xs text-[#697D9B]">
+              内置等保三员分立互斥（系统管理 ⊥ 安全保密 ⊥ 安全审计），支持自定义角色对/权限对互斥；在直授角色、变更单提审、代理委托 4 条入口实时硬拦截（HTTP 409）
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button type="button" disabled={loading} onClick={() => void loadRules()} className={btnSecondary}>
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              刷新
+            </button>
+            {canManageRoles && (
+              <button
+                type="button"
+                onClick={() => {
+                  setForm({
+                    name: '',
+                    description: '',
+                    ruleType: 'role_pair',
+                    leftValue: roles[0]?.code || '',
+                    rightValue: roles[1]?.code || roles[0]?.code || '',
+                  });
+                  setCreateOpen(true);
+                }}
+                className={btnPrimary}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                新建自定义互斥规则
+              </button>
+            )}
+          </div>
+        </div>
+
+        {rules.length === 0 ? (
+          <div className="p-6">
+            <EmptyBox title="暂无互斥规则" desc="点击右上角「新建自定义互斥规则」配置角色或权限冲突约束。" />
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-[13px]">
+              <thead className="bg-[#F7FAFE] border-b border-[#DCE5F2] text-xs text-[#697D9B]">
+                <tr>
+                  <th className="px-4 py-2.5 font-medium">规则名称与说明</th>
+                  <th className="px-4 py-2.5 font-medium">互斥维度</th>
+                  <th className="px-4 py-2.5 font-medium">冲突双方（严禁同时持有）</th>
+                  <th className="px-4 py-2.5 font-medium">来源与状态</th>
+                  <th className="px-4 py-2.5 font-medium text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EEF4FB]">
+                {rules.map((r) => (
+                  <tr key={r.id} className="hover:bg-[#F7FAFE]">
+                    <td className="px-4 py-3">
+                      <div className="font-medium text-[#0F2544]">{r.name}</div>
+                      {r.description && <div className="text-xs text-[#697D9B] mt-0.5">{r.description}</div>}
+                    </td>
+                    <td className="px-4 py-3 text-xs text-[#465B78] whitespace-nowrap">
+                      {r.ruleType === 'role_pair' ? '角色对互斥' : '权限对互斥'}
+                    </td>
+                    <td className="px-4 py-3 text-xs font-mono text-[#0D306F]">
+                      {formatTarget(r.ruleType, r.leftValue)} <span className="text-rose-700 font-bold">⊥</span>{' '}
+                      {formatTarget(r.ruleType, r.rightValue)}
+                    </td>
+                    <td className="px-4 py-3 whitespace-nowrap text-xs">
+                      <span className={r.enabled ? 'text-[#0D9478] font-medium' : 'text-[#697D9B]'}>
+                        {r.enabled ? '强制拦截中' : '已停用'}
+                      </span>
+                      <span className="text-[#697D9B] ml-1.5">· {r.isSystem ? '内置基线' : '自定义'}</span>
+                    </td>
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                      {canManageRoles ? (
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={busyId !== null}
+                            onClick={() => void handleToggle(r)}
+                            className={btnSecondary}
+                          >
+                            {r.enabled ? '停用' : '启用'}
+                          </button>
+                          {!r.isSystem && (
+                            <button
+                              type="button"
+                              disabled={busyId !== null}
+                              onClick={() => void handleDelete(r)}
+                              className={btnDanger}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              删除
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-xs text-[#697D9B]">{r.isSystem ? '系统保护' : '—'}</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      <NativeDialog
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        title="新建自定义 SoD 互斥规则"
+        maxWidthClass="max-w-lg"
+      >
+        <form onSubmit={(e) => void handleCreate(e)} className="space-y-3.5">
+          <Field label="规则名称 *">
+            <input
+              required
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              placeholder="例如：采购经办与财务复核互斥"
+              className={inputCls}
+            />
+          </Field>
+          <Field label="互斥维度">
+            <select
+              value={form.ruleType}
+              onChange={(e) => {
+                const nextType = e.target.value as SodRuleType;
+                setForm({
+                  ...form,
+                  ruleType: nextType,
+                  leftValue: nextType === 'role_pair' ? roles[0]?.code || '' : 'workitem:write',
+                  rightValue: nextType === 'role_pair' ? roles[1]?.code || '' : 'workitem:accept',
+                });
+              }}
+              className={`${selectCls} w-full`}
+            >
+              <option value="role_pair">角色对互斥（禁止同一人同时拥有两个指定角色）</option>
+              <option value="permission_pair">权限对互斥（禁止同一人通过任意多角色叠加同时获得两项权限）</option>
+            </select>
+          </Field>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Field label="互斥项 A *">
+              <select
+                required
+                value={form.leftValue}
+                onChange={(e) => setForm({ ...form, leftValue: e.target.value })}
+                className={`${selectCls} w-full`}
+              >
+                {form.ruleType === 'role_pair'
+                  ? roles.map((r) => (
+                      <option key={r.id} value={r.code}>
+                        {r.name} ({r.code})
+                      </option>
+                    ))
+                  : SOD_PERMISSION_OPTIONS.map((p) => (
+                      <option key={p.code} value={p.code}>
+                        {p.label}
+                      </option>
+                    ))}
+              </select>
+            </Field>
+            <Field label="互斥项 B *">
+              <select
+                required
+                value={form.rightValue}
+                onChange={(e) => setForm({ ...form, rightValue: e.target.value })}
+                className={`${selectCls} w-full`}
+              >
+                {form.ruleType === 'role_pair'
+                  ? roles.map((r) => (
+                      <option key={r.id} value={r.code}>
+                        {r.name} ({r.code})
+                      </option>
+                    ))
+                  : SOD_PERMISSION_OPTIONS.map((p) => (
+                      <option key={p.code} value={p.code}>
+                        {p.label}
+                      </option>
+                    ))}
+              </select>
+            </Field>
+          </div>
+          <Field label="合规说明">
+            <input
+              value={form.description}
+              onChange={(e) => setForm({ ...form, description: e.target.value })}
+              placeholder="例如：满足内控审计要求，制单人与验收复核人必须分离"
+              className={inputCls}
+            />
+          </Field>
+          <div className="flex justify-end gap-2 pt-2 border-t border-[#DCE5F2]">
+            <button type="button" onClick={() => setCreateOpen(false)} className={btnSecondary}>
+              取消
+            </button>
+            <button type="submit" disabled={busyId !== null} className={btnPrimary}>
+              保存并启用硬拦截
+            </button>
+          </div>
+        </form>
+      </NativeDialog>
+    </div>
+  );
+}
+

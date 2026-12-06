@@ -40,11 +40,21 @@ Evidence:
 - 路由门禁两层：`requireAuth` + `requirePermission(x)`（无权限 → 403 `FORBIDDEN` 且**拒绝本身写审计**）；再叠加对象级 `canRead*/canModify*/canManage*` 判定（统一经 `resolveEffectiveDataAccess` 计算，不再硬编码 `role.code === 'EXECUTIVE'`）。
 - **跨部门隔离是应用层 JS 过滤，不是 SQL WHERE**：所有 DB reader 全表读取，隔离发生在 `filterBootstrapForAuth`（/bootstrap 的 17 类集合）与 `canReadWorkItem` 等函数。若"优化"成 SQL 层过滤必须同步迁移全部 can* 判定。
 - 角色与成员保护：权限经 `VALID_PERMISSION_SET` 白名单过滤；系统角色禁删、有成员绑定 409；调整角色需保留至少一名在职 `EXECUTIVE`。项目级跨部门授权用 `project_members`（project_admin/editor/viewer）。
+- **Phase 2 完整企业权限治理（迁移 023/024）**：支持数据密级分级（`public`/`confidential`/`top_secret`）与字段脱敏（`field:sensitive_read`）、临时角色有效期（`user_roles.expires_at`）、单跳请假代理委托（`permission_delegations`，自动剔除三员治理权限且密级封顶机密）、子公司分级子管理员（`delegated_sub_admins`）、单条资源 ACL 白/黑名单与 ABAC 规则（`resource_access_rules` / `abac_policies`）、高危权限双人复核审批流（`permission_change_requests`，强制四眼原则禁止自批）及季度权限复核一键回收（`access_review_campaigns`）。
+- **Phase 3 优先一（迁移 025）**：
+  - **角色互斥规则（SoD 硬拦截）**：`sod_conflict_rules` 内置三员互斥（`org:manage` ⊥ `role:manage` ⊥ `audit:read`）并支持自定义 `role_pair` / `permission_pair`，在建人、改角、权限变更单、代理委托全入口返回 `409 SOD_CONFLICT` 并记审计。
+  - **组织增强 + 外包隔离 + JML 一键清权**：`users` 扩展 `secondary_department_ids_json`、`direct_manager_id`（防环校验）与 `employment_type`（`internal`/`external`；外包协作者在通讯录、任务与全局知识库强制隔离）；`GET /api/users/:id/derived-access` 预览衍生权限，`PATCH /api/users/:id` 支持 `cleanupDerivedAccess` 调岗/离职一键清权。
+  - **按人绑定角色作用域（Scoped Role Binding）**：`user_roles.scope_department_ids_json` 允许同一角色授给不同人时各自独立绑定管辖部门子树，彻底避免角色爆炸。
+- **Phase 3 优先二（迁移 026）**：
+  - **AI 智能体 OBO 权限继承与密级封顶**：`agents.max_confidentiality_level`（默认 `confidential`）与 `agents.enforce_caller_obo`（默认 `1`），`knowledge_documents.confidentiality_level`（默认 `public`）；`SecurityService.resolveAgentOboBoundaryForAgentId` 实时计算 `有效权限 = 调用人有效权限 ∩ 智能体密级上限`，在 `POST /api/executions/start`（403 `FORBIDDEN` 并写入只追加审计）、`EnterpriseSkillRegistry`、`GoalAgentEngine` 及 `GET /api/knowledge/search?agentId=...` 全面硬拦截。
+  - **业务侧 JIT 一键自助提权 + 动态防泄密水印**：`POST /api/rbac/jit-requests` 允许任意登录员工按单条资源或非治理业务角色发起 24h/72h/7d 限时提权（自动禁申 `EXECUTIVE` 与三员角色、叠加 SoD 校验，直连双人复核审批流，到期自动回收）；前端敏感治理/知识/分析视图挂载动态 SVG 防泄密水印，CSV/JSON 导出统一附带溯源防泄密水印头。
 
 Evidence:
-- `server/security/auditAndRbac.ts#ALL_PERMISSION_ACTIONS / resolvePermissionsForRole / resolveRolesForUser / resolveEffectiveDataAccess / filterBootstrapForAuth`
-- `db/migrations/011_rbac_custom_roles_project_members_and_evidence_meta.sql`、`db/migrations/022_enterprise_rbac_phase1.sql`
-- `tests/rbac_isolation.test.ts`（7 用例）、`tests/iteration_four_pillars.test.ts` 用例 3、`tests/enterprise_rbac_phase1.test.ts`（7 用例）
+- `server/security/auditAndRbac.ts#ALL_PERMISSION_ACTIONS / resolvePermissionsForRole / resolveRolesForUser / resolveEffectiveDataAccess / evaluateSodConflicts / resolveAgentOboBoundaryForAgentId / filterBootstrapForAuth`
+- `server/routes/rbacGovernanceRoutes.ts`（`/rbac/sod-rules`、`/rbac/jit-requests`、`/rbac/change-requests`、`/rbac/delegations`、`/rbac/sub-admins`、`/rbac/resource-acl`）
+- `server/knowledge/knowledgeService.ts` & `server/routes/knowledgeRoutes.ts` & `server/agents/enterpriseSkills.ts` & `server/app.ts`（`/agents/:id/obo-boundary`、`/agents/:id/security-policy`、`/executions/start`）
+- `db/migrations/011_rbac_custom_roles_project_members_and_evidence_meta.sql`、`022_enterprise_rbac_phase1.sql`、`023_enterprise_rbac_phase2.sql`、`024_enterprise_rbac_phase2_complete.sql`、`025_enterprise_rbac_phase3_p1.sql`、`026_enterprise_rbac_phase3_p2.sql`
+- `tests/rbac_isolation.test.ts`、`tests/enterprise_rbac_phase1.test.ts`、`tests/enterprise_rbac_phase2.test.ts`、`tests/enterprise_rbac_phase2_complete.test.ts`、`tests/enterprise_rbac_phase3_p1.test.ts`、`tests/enterprise_rbac_phase3_p2.test.ts`
 
 ## 只追加审计（FACT，三层防篡改）
 

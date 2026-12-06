@@ -59,10 +59,22 @@ export function createGoalAgentRouter(params: {
         res.status(403).json({ error: '数据权限不足：无权发起跨部门自主排查任务' });
         return;
       }
+      const agentId = typeof req.body?.agentId === 'string' && req.body.agentId.trim() ? req.body.agentId.trim() : undefined;
+      const obo = security.resolveAgentOboBoundaryForAgentId(req.auth!, agentId);
 
       const mission = await goalAgent.runMission({
         goalText, focusArea,
-        scope: { ...scope, actorId: req.auth!.user.id, actorName: req.auth!.user.name, roleCode: req.auth!.role.code },
+        scope: {
+          ...scope,
+          actorId: req.auth!.user.id,
+          actorName: req.auth!.user.name,
+          roleCode: req.auth!.role.code,
+          maxConfidentialityLevel: obo.effectiveMaxConfidentiality,
+          readableDepartmentIds: obo.readableDepartmentIds,
+          isExternalContractor: obo.isExternalContractor,
+          agentId: obo.agentId,
+          agentName: obo.agentName,
+        },
         departmentId: requestedDept || (scope.isEnterpriseScope ? null : scope.userDepartmentId),
       });
 
@@ -70,7 +82,7 @@ export function createGoalAgentRouter(params: {
         actorType: 'human', actorId: req.auth!.user.id, actorName: req.auth!.user.name,
         category: 'Agent执行', entityType: 'System', entityId: mission.id,
         action: '发起目标驱动自主智能体排查', result: '成功',
-        detail: `目标「${mission.goalText.slice(0, 80)}」执行 ${mission.steps.length} 轮技能调用，输出 ${mission.findings.length} 项证据发现与 ${mission.proposedActions.length} 项待批动作（模型：${mission.llmModel}）`,
+        detail: `目标「${mission.goalText.slice(0, 80)}」执行 ${mission.steps.length} 轮技能调用（OBO 有效密级：${obo.effectiveMaxConfidentiality} = 调用人 ${obo.callerClearance} ∩ ${obo.agentName} ${obo.agentMaxConfidentiality}），输出 ${mission.findings.length} 项证据发现与 ${mission.proposedActions.length} 项待批动作（模型：${mission.llmModel}）`,
       });
       res.status(201).json(mission);
     } catch (err) { handleRouteError(err, res); }

@@ -18,6 +18,7 @@ import {
   EffectiveAccessReport,
   PermissionDelegation,
 } from '../../types/domain';
+import { JitAccessModal } from '../shared/JitAccessModal';
 import { NativeDialog } from '../shared/NativeDialog';
 import {
   btnDanger,
@@ -33,6 +34,7 @@ import {
 import {
   ApprovalsAndRecertificationPanel,
   ResourceAclAndAbacPanel,
+  SodRulesManagementPanel,
   SubAdminManagementPanel,
 } from './OrgEnterpriseCompliancePanels';
 import { getConfidentialityLabel } from './OrgRolesMatrixPanel';
@@ -106,8 +108,9 @@ export function OrgAccessGovernancePanel() {
   const canManageRoles = permissions.includes('role:manage');
   const canInspectAny = canManageRoles || permissions.includes('audit:read');
 
-  const [subMode, setSubMode] = useState<'inspector' | 'delegations' | 'sub_admins' | 'acl_abac' | 'compliance'>('inspector');
+  const [subMode, setSubMode] = useState<'inspector' | 'sod' | 'delegations' | 'sub_admins' | 'acl_abac' | 'compliance'>('inspector');
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [jitOpen, setJitOpen] = useState(false);
 
   // ---- Effective Access Inspector & Simulator state ----
   const [selectedUserId, setSelectedUserId] = useState<string>(currentUserId || users[0]?.id || '');
@@ -309,6 +312,17 @@ export function OrgAccessGovernancePanel() {
           </button>
           <button
             type="button"
+            onClick={() => setSubMode('sod')}
+            className={`px-3 py-1.5 rounded-md text-[13px] transition-colors cursor-pointer ${
+              subMode === 'sod'
+                ? 'bg-[#EEF4FB] text-[#0D306F] font-semibold border border-[#C6D8EE]'
+                : 'text-[#465B78] font-medium hover:text-[#0D306F]'
+            }`}
+          >
+            角色互斥规则 (SoD)
+          </button>
+          <button
+            type="button"
             onClick={() => setSubMode('delegations')}
             className={`px-3 py-1.5 rounded-md text-[13px] transition-colors cursor-pointer tabular-nums ${
               subMode === 'delegations'
@@ -380,6 +394,14 @@ export function OrgAccessGovernancePanel() {
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loadingReport ? 'animate-spin' : ''}`} />
                 重新计算
+              </button>
+              <button
+                type="button"
+                onClick={() => setJitOpen(true)}
+                className={btnPrimary}
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                JIT 临时提权
               </button>
             </>
           )}
@@ -468,9 +490,22 @@ export function OrgAccessGovernancePanel() {
                 {/* Left: Role Sources & Effective Department Scope */}
                 <div className="space-y-4">
                   <Card className="overflow-hidden">
-                    <div className="px-4 py-3 border-b border-[#DCE5F2] flex items-center justify-between">
-                      <div className="text-[13px] font-semibold text-[#0D306F]">
-                        授权来源拆解 · {report.user.name}（{report.user.departmentName}）
+                    <div className="px-4 py-3 border-b border-[#DCE5F2] flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-[13px] font-semibold text-[#0D306F]">
+                          授权来源拆解 · {report.user.name}（主部门：{report.user.departmentName}）
+                        </div>
+                        <div className="text-xs text-[#697D9B] mt-0.5 flex flex-wrap items-center gap-x-2">
+                          <span>
+                            身份：{report.user.employmentType === 'external' ? '外部/外包协作者（已开启通讯录与全员知识隔离）' : '内部正式员工'}
+                          </span>
+                          {report.user.directManagerName && (
+                            <span>· 直属上级：{report.user.directManagerName}</span>
+                          )}
+                          {report.user.secondaryDepartmentNames && report.user.secondaryDepartmentNames.length > 0 && (
+                            <span>· 兼职/分管：{report.user.secondaryDepartmentNames.join('、')}</span>
+                          )}
+                        </div>
                       </div>
                       <span className="text-xs text-[#697D9B] tabular-nums">
                         {report.user.active ? '在职生效' : '账号已停用'}
@@ -490,6 +525,11 @@ export function OrgAccessGovernancePanel() {
                                 : '直接角色授权'}{' '}
                               · {r.dataScopeLabel} · {getConfidentialityLabel(r.maxConfidentialityLevel)}级上限
                             </div>
+                            {r.scopeDepartmentNames && r.scopeDepartmentNames.length > 0 && (
+                              <div className="text-xs text-[#21569E] mt-0.5">
+                                按人绑定管辖作用域：{r.scopeDepartmentNames.join('、')}
+                              </div>
+                            )}
                           </div>
                           <div className="text-xs text-right shrink-0 tabular-nums">
                             {r.expiresAt ? (
@@ -824,6 +864,9 @@ export function OrgAccessGovernancePanel() {
         </Card>
       )}
 
+      {/* Panel A2: SoD Mutual-Exclusion Rules */}
+      {subMode === 'sod' && <SodRulesManagementPanel onNotice={setNotice} />}
+
       {/* Panel C: Subsidiary Delegated Sub-Admins */}
       {subMode === 'sub_admins' && <SubAdminManagementPanel onNotice={setNotice} />}
 
@@ -983,6 +1026,8 @@ export function OrgAccessGovernancePanel() {
           </div>
         </form>
       </NativeDialog>
+
+      <JitAccessModal open={jitOpen} onClose={() => setJitOpen(false)} />
     </div>
   );
 }
