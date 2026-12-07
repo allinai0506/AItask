@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { apiRequest } from '../../services/apiClient';
 import { DemoPackId, useAppStore } from '../../store/useAppStore';
 import {
@@ -100,7 +101,30 @@ export function ExecutiveWorkspaceView({
     addWorkItemComment,
     transferSignalToHuman,
     ignoreSignal,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      currentUserId: s.currentUserId,
+      users: s.users,
+      projects: s.projects,
+      workItems: s.workItems,
+      signals: s.signals,
+      approvals: s.approvals,
+      executions: s.executions,
+      workflowRuns: s.workflowRuns,
+      workflows: s.workflows,
+      discoveries: s.discoveries,
+      evidence: s.evidence,
+      permissions: s.permissions,
+      navigate: s.navigate,
+      showToast: s.showToast,
+      acceptWorkItem: s.acceptWorkItem,
+      approveExecutionStep: s.approveExecutionStep,
+      decideWorkflowApproval: s.decideWorkflowApproval,
+      addWorkItemComment: s.addWorkItemComment,
+      transferSignalToHuman: s.transferSignalToHuman,
+      ignoreSignal: s.ignoreSignal,
+    }))
+  );
 
   const [categoryFilter, setCategoryFilter] = useState<ActionCategory>('all');
   const [sourceFilter, setSourceFilter] = useState('全部');

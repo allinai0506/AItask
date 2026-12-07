@@ -616,6 +616,7 @@ const INITIAL_DIRECTORY_SSO_STATE: DirectorySsoPanelState = {
 let sessionEpoch = 0;
 let inFlightBootstrap: { epoch: number; token: string | null; promise: Promise<void> } | null = null;
 let trailingBootstrap: { epoch: number; token: string | null; promise: Promise<void> } | null = null;
+let lastAppliedBootstrapRef: BootstrapPayload | null = null;
 
 function readInitialWorkspaceMode(): WorkspaceMode {
   try {
@@ -785,28 +786,29 @@ export const useAppStore = create<AppState>()((set, get) => {
 
     checkAuthStatus: async () => {
       const checkEpoch = ++sessionEpoch;
+      const shouldRestoreSession = !get().isAuthenticated;
       try {
-        const status = await apiRequest<AuthRuntimeStatus>('/auth/status');
+        const statusPromise = apiRequest<AuthRuntimeStatus>('/auth/status');
+        const sessionPromise = shouldRestoreSession
+          ? apiRequest<
+              { authenticated: false } | { authenticated: true; token: string; user: User; role: Role; permissions: string[] }
+            >('/auth/session').catch(() => null)
+          : Promise.resolve(null);
+
+        const [status, sessionRes] = await Promise.all([statusPromise, sessionPromise]);
         if (checkEpoch !== sessionEpoch) return;
         set({ authStatus: status });
-        if (!get().isAuthenticated) {
-          let restoredToken: string | null = null;
+        if (shouldRestoreSession && sessionRes && sessionRes.authenticated && sessionRes.token && sessionRes.user && sessionRes.role) {
+          const restoredToken = sessionRes.token;
           try {
-            const sessionRes = await apiRequest<
-              { authenticated: false } | { authenticated: true; token: string; user: User; role: Role; permissions: string[] }
-            >('/auth/session');
-            if (checkEpoch !== sessionEpoch) return;
-            if (sessionRes.authenticated && sessionRes.token && sessionRes.user && sessionRes.role) {
-              restoredToken = sessionRes.token;
-              set({ busyAction: 'auth:login' });
-              setMemoryAuthToken(sessionRes.token);
-              set({ currentUserId: sessionRes.user.id, currentRole: sessionRes.role, permissions: sessionRes.permissions });
-              await get().refreshBootstrap();
-              if (checkEpoch !== sessionEpoch || getMemoryAuthToken() !== sessionRes.token) return;
-              set({ isAuthenticated: true, authError: null });
-            }
+            set({ busyAction: 'auth:login' });
+            setMemoryAuthToken(restoredToken);
+            set({ currentUserId: sessionRes.user.id, currentRole: sessionRes.role, permissions: sessionRes.permissions });
+            await get().refreshBootstrap();
+            if (checkEpoch !== sessionEpoch || getMemoryAuthToken() !== restoredToken) return;
+            set({ isAuthenticated: true, authError: null });
           } catch {
-            if (restoredToken && checkEpoch === sessionEpoch && getMemoryAuthToken() === restoredToken) {
+            if (checkEpoch === sessionEpoch && getMemoryAuthToken() === restoredToken) {
               setMemoryAuthToken(null);
               set({ currentUserId: '', currentRole: null, permissions: [], isAuthenticated: false });
             }
@@ -867,6 +869,7 @@ export const useAppStore = create<AppState>()((set, get) => {
 
     logout: async () => {
       sessionEpoch += 1;
+      lastAppliedBootstrapRef = null;
       const tokenToRevoke = getMemoryAuthToken();
       setMemoryAuthToken(null);
       set({ ...createClearedSessionState(), authError: null });
@@ -880,6 +883,7 @@ export const useAppStore = create<AppState>()((set, get) => {
 
     handleUnauthorized: (message) => {
       sessionEpoch += 1;
+      lastAppliedBootstrapRef = null;
       setMemoryAuthToken(null);
       const nextError = message || '服务端会话已失效或超时，请重新登录';
       set((state) => ({
@@ -928,6 +932,8 @@ export const useAppStore = create<AppState>()((set, get) => {
         const run = (async () => {
           const data = await apiRequest<BootstrapPayload>('/bootstrap');
           if (epochAtStart !== sessionEpoch || !getMemoryAuthToken() || getMemoryAuthToken() !== tokenAtStart) return;
+          if (data === lastAppliedBootstrapRef) return;
+          lastAppliedBootstrapRef = data;
           set((state) => {
             const liveWorkCount = data.workItems.filter((w) => w.dataOrigin !== 'seed_demo').length;
             const allowPreview = Boolean(state.authStatus?.allowTestAccounts);

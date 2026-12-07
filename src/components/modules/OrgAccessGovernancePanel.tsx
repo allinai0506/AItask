@@ -27,6 +27,7 @@ import {
   Card,
   EmptyBox,
   Field,
+  HelpTip,
   inputCls,
   NoticeBar,
   selectCls,
@@ -302,68 +303,94 @@ export function OrgAccessGovernancePanel() {
           <button
             type="button"
             onClick={() => setSubMode('inspector')}
-            className={`px-3 py-1.5 rounded-md text-[13px] transition-colors cursor-pointer ${
+            className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-[13px] transition-colors cursor-pointer ${
               subMode === 'inspector'
                 ? 'bg-[#EEF4FB] text-[#0D306F] font-semibold border border-[#C6D8EE]'
                 : 'text-[#465B78] font-medium hover:text-[#0D306F]'
             }`}
           >
-            有效权限诊断与模拟
+            <span>有效权限诊断与模拟</span>
+            <HelpTip
+              title="有效权限诊断与模拟"
+              content="查看任意成员合并后的最终生效角色、按人绑定作用域、部门可见边界与密级上限，并实时模拟访问判定。"
+            />
           </button>
           <button
             type="button"
             onClick={() => setSubMode('sod')}
-            className={`px-3 py-1.5 rounded-md text-[13px] transition-colors cursor-pointer ${
+            className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-[13px] transition-colors cursor-pointer ${
               subMode === 'sod'
                 ? 'bg-[#EEF4FB] text-[#0D306F] font-semibold border border-[#C6D8EE]'
                 : 'text-[#465B78] font-medium hover:text-[#0D306F]'
             }`}
           >
-            角色互斥规则 (SoD)
+            <span>角色互斥规则 (SoD)</span>
+            <HelpTip
+              term="SoD"
+              title="角色互斥规则 (SoD · 职责分离)"
+              content="管理内置三员互斥及自定义角色/权限冲突组，触发冲突时在建人、改角、代理委托与提权全入口强制硬拦截。"
+            />
           </button>
           <button
             type="button"
             onClick={() => setSubMode('delegations')}
-            className={`px-3 py-1.5 rounded-md text-[13px] transition-colors cursor-pointer tabular-nums ${
+            className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-[13px] transition-colors cursor-pointer tabular-nums ${
               subMode === 'delegations'
                 ? 'bg-[#EEF4FB] text-[#0D306F] font-semibold border border-[#C6D8EE]'
                 : 'text-[#465B78] font-medium hover:text-[#0D306F]'
             }`}
           >
-            代理委托 ({activeDelegationCount})
+            <span>代理委托 ({activeDelegationCount})</span>
+            <HelpTip
+              title="临时代理委托台账"
+              content="请假或出差期间临时委托同事代为审批或代管部门；严格单跳禁止转委托，自动剔除三员管理权，到期自动回收。"
+            />
           </button>
           <button
             type="button"
             onClick={() => setSubMode('sub_admins')}
-            className={`px-3 py-1.5 rounded-md text-[13px] transition-colors cursor-pointer ${
+            className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-[13px] transition-colors cursor-pointer ${
               subMode === 'sub_admins'
                 ? 'bg-[#EEF4FB] text-[#0D306F] font-semibold border border-[#C6D8EE]'
                 : 'text-[#465B78] font-medium hover:text-[#0D306F]'
             }`}
           >
-            子公司分级子管理员
+            <span>子公司分级子管理员</span>
+            <HelpTip
+              title="子公司分级子管理员"
+              content="为子公司/事业部委派分级子管理员，仅可管理其管辖部门子树内的组织与成员，不可越界触达总部或高管。"
+            />
           </button>
           <button
             type="button"
             onClick={() => setSubMode('acl_abac')}
-            className={`px-3 py-1.5 rounded-md text-[13px] transition-colors cursor-pointer ${
+            className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-[13px] transition-colors cursor-pointer ${
               subMode === 'acl_abac'
                 ? 'bg-[#EEF4FB] text-[#0D306F] font-semibold border border-[#C6D8EE]'
                 : 'text-[#465B78] font-medium hover:text-[#0D306F]'
             }`}
           >
-            资源白名单与 ABAC
+            <span>资源白名单与 ABAC</span>
+            <HelpTip
+              term="ABAC"
+              title="资源白名单（ACL）与 ABAC 规则"
+              content="针对单条任务/项目/文档配置白/黑名单（ACL），或按密级、部门、标签设置动态属性规则（ABAC），严格遵循拒绝优先。"
+            />
           </button>
           <button
             type="button"
             onClick={() => setSubMode('compliance')}
-            className={`px-3 py-1.5 rounded-md text-[13px] transition-colors cursor-pointer ${
+            className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-[13px] transition-colors cursor-pointer ${
               subMode === 'compliance'
                 ? 'bg-[#EEF4FB] text-[#0D306F] font-semibold border border-[#C6D8EE]'
                 : 'text-[#465B78] font-medium hover:text-[#0D306F]'
             }`}
           >
-            双人审批与季度复核
+            <span>双人审批与季度复核</span>
+            <HelpTip
+              title="双人审批与季度权限复核"
+              content="审批高危权限变更与业务侧 JIT 临时提权申请（四眼原则严禁自批），并发起季度存量权限盘点一键回收。"
+            />
           </button>
         </div>
 
@@ -401,7 +428,13 @@ export function OrgAccessGovernancePanel() {
                 className={btnPrimary}
               >
                 <ShieldCheck className="w-3.5 h-3.5" />
-                JIT 临时提权
+                <span>JIT 临时提权</span>
+                <HelpTip
+                  term="JIT"
+                  invert
+                  title="JIT · 即时按需临时提权"
+                  content="日常保持最小权限，业务临时需要时自助申请 24h / 3天 / 7天限时权限，经双人复核审批后生效，到期自动回收。"
+                />
               </button>
             </>
           )}
@@ -419,7 +452,12 @@ export function OrgAccessGovernancePanel() {
               className={btnPrimary}
             >
               <Plus className="w-3.5 h-3.5" />
-              新建代理委托
+              <span>新建代理委托</span>
+              <HelpTip
+                invert
+                title="新建临时代理委托"
+                content="指定受托人在限定时间窗内代为审批或代管部门；严格单跳禁止转委托，自动剔除三员管理权。"
+              />
             </button>
           )}
         </div>
@@ -716,7 +754,12 @@ export function OrgAccessGovernancePanel() {
 
                     <button type="submit" disabled={simRunning} className={btnPrimary}>
                       <Play className="w-3.5 h-3.5" />
-                      {simRunning ? '正在校验...' : '运行实时访问判定'}
+                      <span>{simRunning ? '正在校验...' : '运行实时访问判定'}</span>
+                      <HelpTip
+                        invert
+                        title="服务端实时权限模拟"
+                        content="直连服务端真实安全引擎重算最终放行或拦截结论，只读演练，不会产生任何实际权限或数据改动。"
+                      />
                     </button>
                   </form>
 
@@ -848,7 +891,12 @@ export function OrgAccessGovernancePanel() {
                               onClick={() => void handleRevokeDelegation(d.id)}
                               className={btnDanger}
                             >
-                              提前撤销
+                              <span>提前撤销</span>
+                              <HelpTip
+                                tone="caution"
+                                title="注意 · 立即撤销代理委托"
+                                content="撤销后受托人的代理审批与部门代管权限即刻失效，操作不可逆并永久记录至审计日志。"
+                              />
                             </button>
                           ) : (
                             <span className="text-xs text-[#697D9B]">—</span>

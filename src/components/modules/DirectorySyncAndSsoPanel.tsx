@@ -1,7 +1,7 @@
 import { CheckCircle2, Copy, KeyRound, RefreshCw, Save, ShieldCheck, Users } from 'lucide-react';
 import { useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
-import { btnPrimary, btnSecondary, Card, Field, inputCls, selectCls } from '../shared/ui';
+import { btnPrimary, btnSecondary, Card, Field, HelpTip, inputCls, selectCls } from '../shared/ui';
 
 type DirectoryProviderId = 'wecom' | 'dingtalk' | 'feishu';
 type SsoProtocol = 'oidc' | 'saml' | 'im_sso';
@@ -110,14 +110,29 @@ export function DirectorySyncAndSsoPanel() {
           </div>
           <div className="flex flex-wrap gap-2">
             <button type="button" disabled={Boolean(busyAction) || !canManageOrg} onClick={() => void handleApplyDiff()} className={btnPrimary}>
-              <RefreshCw className="w-3.5 h-3.5" /> 应用增量到 SQLite 组织库
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>应用增量到 SQLite 组织库</span>
+              <HelpTip
+                invert
+                title="应用企业通讯录增量变更"
+                content="将上述新增部门、成员调动与离职停用差异原子写入本地 SQLite 组织库，并记录操作审计日志。"
+              />
             </button>
           </div>
         </Card>
 
         <Card className="p-4 space-y-3">
-          <div className="text-sm font-semibold text-slate-900 flex items-center gap-1.5"><KeyRound className="w-4 h-4 text-blue-700" /> 企业 SSO 单点登录配置</div>
-          <Field label="SSO 协议">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+              <KeyRound className="w-4 h-4 text-blue-700" />
+              <span>企业 SSO 单点登录配置</span>
+            </div>
+            <HelpTip terms={['SSO', 'OIDC', 'SAML']} title="企业单点登录（SSO）说明" />
+          </div>
+          <Field
+            label="SSO 协议"
+            tooltip="支持 OIDC（现代 OAuth 2.0 身份协议）、SAML 2.0（政企标准单点登录协议）以及企微/钉钉/飞书免登。"
+          >
             <select value={state.ssoProtocol} onChange={(e) => updateDirectorySsoPanelState({ ssoProtocol: e.target.value as SsoProtocol })} className={selectCls + ' w-full'}>
               <option value="oidc">OIDC / OAuth 2.0</option>
               <option value="saml">SAML 2.0</option>

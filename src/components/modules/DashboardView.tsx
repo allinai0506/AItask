@@ -1,5 +1,6 @@
 import { RefreshCw, Sparkles, Sun } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { apiRequest, isSessionUnauthorizedError } from '../../services/apiClient';
 import { DemoPackId, useAppStore } from '../../store/useAppStore';
 import { DashboardDataProvenance, Department, MetricFormulaTransparency, WorkItem } from '../../types/domain';
@@ -237,7 +238,26 @@ export function DashboardView() {
     deployDemoPack,
     generatePersonalSummaryWithAI,
     navigate,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      workspaceMode: s.workspaceMode,
+      currentUserId: s.currentUserId,
+      permissions: s.permissions,
+      authStatus: s.authStatus,
+      organization: s.organization,
+      personalSummaries: s.personalSummaries,
+      busyAction: s.busyAction,
+      workItems: s.workItems,
+      projects: s.projects,
+      approvals: s.approvals,
+      dashboardIncludeDemo: s.dashboardIncludeDemo,
+      lastDemoPackDeploy: s.lastDemoPackDeploy,
+      setDashboardIncludeDemo: s.setDashboardIncludeDemo,
+      deployDemoPack: s.deployDemoPack,
+      generatePersonalSummaryWithAI: s.generatePersonalSummaryWithAI,
+      navigate: s.navigate,
+    }))
+  );
 
   const isSolarPvActive = useMemo(() => {
     if (lastDemoPackDeploy?.packId === 'solar_pv_ci') return true;

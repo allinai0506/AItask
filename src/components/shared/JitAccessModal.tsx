@@ -8,7 +8,7 @@ import {
   ResourceAclResourceType,
 } from '../../types/domain';
 import { NativeDialog } from './NativeDialog';
-import { btnPrimary, btnSecondary, Field, inputCls, NoticeBar, selectCls } from './ui';
+import { btnPrimary, btnSecondary, Field, HelpTip, inputCls, NoticeBar, selectCls } from './ui';
 
 interface JitAccessModalProps {
   open: boolean;
@@ -179,11 +179,16 @@ export function JitAccessModal({
       maxWidthClass="max-w-2xl"
     >
       <div className="space-y-4">
-        <div className="p-3 rounded-lg bg-[#F4F7FB] border border-[#DCE5F2] flex items-start gap-2.5 text-xs text-[#465B78]">
+        <div className="relative p-3 pr-9 rounded-lg bg-[#F4F7FB] border border-[#DCE5F2] flex items-start gap-2.5 text-xs text-[#465B78]">
           <ShieldAlert className="w-4 h-4 text-[#21569E] shrink-0 mt-0.5" />
           <div className="leading-relaxed">
-            业务侧按需申请临时权限（24h / 3天 / 7天），自动接入双人复核审批流，审批通过后限时生效、到期自动回收；严禁通过自助通道申请高管或三员治理角色，且受角色互斥规则（SoD）实时校验。
+            业务侧按需申请临时权限（JIT：24h / 3天 / 7天），自动接入双人复核审批流，审批通过后限时生效、到期自动回收；严禁通过自助通道申请高管或三员治理角色，且受角色互斥规则（SoD）实时校验。
           </div>
+          <HelpTip
+            terms={['JIT', 'SoD']}
+            title="JIT 临时提权与 SoD 校验说明"
+            className="absolute top-2.5 right-2.5"
+          />
         </div>
 
         <NoticeBar notice={notice} onClose={() => setNotice(null)} />
@@ -374,7 +379,12 @@ export function JitAccessModal({
             </button>
             <button type="submit" disabled={submitting} className={btnPrimary}>
               <Send className="w-3.5 h-3.5" />
-              {submitting ? '提交中...' : '发起 JIT 审批申请'}
+              <span>{submitting ? '提交中...' : '发起 JIT 审批申请'}</span>
+              <HelpTip
+                invert
+                title="提交 JIT 临时提权单"
+                content="申请将进入双人复核审批队列，管理员通过后即时生效并在到期时自动回收，全流程留痕审计。"
+              />
             </button>
           </div>
         </form>

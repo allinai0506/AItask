@@ -17,6 +17,7 @@ import {
   btnPrimary,
   btnSecondary,
   Card,
+  HelpTip,
   KpiStrip,
   NoticeBar,
   SectionHeader,
@@ -438,14 +439,21 @@ export function SystemAdminConsoleView() {
                   setDomain('organization');
                   setOrgTab('directory');
                 }}
-                className="text-left p-3.5 rounded-lg border border-[#DCE5F2] bg-[#F7FAFE] hover:border-[#87B0DF] hover:bg-[#EEF4FB] transition-colors space-y-1.5 cursor-pointer"
+                className="relative text-left p-3.5 rounded-lg border border-[#DCE5F2] bg-[#F7FAFE] hover:border-[#87B0DF] hover:bg-[#EEF4FB] transition-colors space-y-1.5 cursor-pointer"
               >
                 <div className="flex items-center justify-between gap-2 text-[#0D306F] font-semibold">
-                  <span className="inline-flex items-center gap-1.5">
-                    <Building2 className="w-4 h-4 text-[#21569E]" />
-                    1. 组织、兼职与外包隔离
+                  <span className="inline-flex items-center gap-1.5 min-w-0">
+                    <Building2 className="w-4 h-4 text-[#21569E] shrink-0" />
+                    <span className="truncate">1. 组织、兼职与外包隔离</span>
                   </span>
-                  <ArrowRight className="w-3.5 h-3.5 text-[#697D9B]" />
+                  <span className="inline-flex items-center gap-1.5 shrink-0">
+                    <HelpTip
+                      terms={['JML']}
+                      title="1. 组织、兼职与外包隔离"
+                      content="维护员工主/兼职部门、直属汇报上级与外包协作者隔离；调岗或离职时支持一键清权。"
+                    />
+                    <ArrowRight className="w-3.5 h-3.5 text-[#697D9B]" />
+                  </span>
                 </div>
                 <p className="text-xs text-[#465B78] leading-relaxed">
                   维护主/兼职部门、直属上级与外包身份，调岗/离职一键清理衍生权限（JML）。
@@ -458,14 +466,21 @@ export function SystemAdminConsoleView() {
                   setDomain('organization');
                   setOrgTab('governance');
                 }}
-                className="text-left p-3.5 rounded-lg border border-[#DCE5F2] bg-[#F7FAFE] hover:border-[#87B0DF] hover:bg-[#EEF4FB] transition-colors space-y-1.5 cursor-pointer"
+                className="relative text-left p-3.5 rounded-lg border border-[#DCE5F2] bg-[#F7FAFE] hover:border-[#87B0DF] hover:bg-[#EEF4FB] transition-colors space-y-1.5 cursor-pointer"
               >
                 <div className="flex items-center justify-between gap-2 text-[#0D306F] font-semibold">
-                  <span className="inline-flex items-center gap-1.5">
-                    <ShieldAlert className="w-4 h-4 text-[#21569E]" />
-                    2. 作用域绑定与 SoD 互斥
+                  <span className="inline-flex items-center gap-1.5 min-w-0">
+                    <ShieldAlert className="w-4 h-4 text-[#21569E] shrink-0" />
+                    <span className="truncate">2. 作用域绑定与 SoD 互斥</span>
                   </span>
-                  <ArrowRight className="w-3.5 h-3.5 text-[#697D9B]" />
+                  <span className="inline-flex items-center gap-1.5 shrink-0">
+                    <HelpTip
+                      terms={['SoD', 'JIT']}
+                      title="2. 作用域绑定与职责分离"
+                      content="配置三员互斥及自定义角色/权限冲突组，支持按人绑定部门作用域并审批临时提权申请。"
+                    />
+                    <ArrowRight className="w-3.5 h-3.5 text-[#697D9B]" />
+                  </span>
                 </div>
                 <p className="text-xs text-[#465B78] leading-relaxed">
                   配置三员互斥与自定义冲突组、按人绑定部门作用域、审批 JIT 临时提权申请。
@@ -478,14 +493,21 @@ export function SystemAdminConsoleView() {
                   setDomain('ai');
                   setAiTab('governance');
                 }}
-                className="text-left p-3.5 rounded-lg border border-[#DCE5F2] bg-[#F7FAFE] hover:border-[#87B0DF] hover:bg-[#EEF4FB] transition-colors space-y-1.5 cursor-pointer"
+                className="relative text-left p-3.5 rounded-lg border border-[#DCE5F2] bg-[#F7FAFE] hover:border-[#87B0DF] hover:bg-[#EEF4FB] transition-colors space-y-1.5 cursor-pointer"
               >
                 <div className="flex items-center justify-between gap-2 text-[#0D306F] font-semibold">
-                  <span className="inline-flex items-center gap-1.5">
-                    <Bot className="w-4 h-4 text-[#21569E]" />
-                    3. 智能体 OBO 密级护栏
+                  <span className="inline-flex items-center gap-1.5 min-w-0">
+                    <Bot className="w-4 h-4 text-[#21569E] shrink-0" />
+                    <span className="truncate">3. 智能体 OBO 密级护栏</span>
                   </span>
-                  <ArrowRight className="w-3.5 h-3.5 text-[#697D9B]" />
+                  <span className="inline-flex items-center gap-1.5 shrink-0">
+                    <HelpTip
+                      terms={['OBO', 'Kill-Switch']}
+                      title="3. 智能体 OBO 密级护栏"
+                      content="为各智能体设置密级封顶上限与调用人权限交集规则，并支持技能急停熔断与角色白名单。"
+                    />
+                    <ArrowRight className="w-3.5 h-3.5 text-[#697D9B]" />
+                  </span>
                 </div>
                 <p className="text-xs text-[#465B78] leading-relaxed">
                   设置各智能体密级封顶与 OBO 调用人权限交集，配置技能急停与角色白名单。
@@ -498,14 +520,21 @@ export function SystemAdminConsoleView() {
                   setDomain('organization');
                   setOrgTab('audit');
                 }}
-                className="text-left p-3.5 rounded-lg border border-[#DCE5F2] bg-[#F7FAFE] hover:border-[#87B0DF] hover:bg-[#EEF4FB] transition-colors space-y-1.5 cursor-pointer"
+                className="relative text-left p-3.5 rounded-lg border border-[#DCE5F2] bg-[#F7FAFE] hover:border-[#87B0DF] hover:bg-[#EEF4FB] transition-colors space-y-1.5 cursor-pointer"
               >
                 <div className="flex items-center justify-between gap-2 text-[#0D306F] font-semibold">
-                  <span className="inline-flex items-center gap-1.5">
-                    <ShieldCheck className="w-4 h-4 text-[#21569E]" />
-                    4. 审计哈希链与防泄密导出
+                  <span className="inline-flex items-center gap-1.5 min-w-0">
+                    <ShieldCheck className="w-4 h-4 text-[#21569E] shrink-0" />
+                    <span className="truncate">4. 审计哈希链与防泄密导出</span>
                   </span>
-                  <ArrowRight className="w-3.5 h-3.5 text-[#697D9B]" />
+                  <span className="inline-flex items-center gap-1.5 shrink-0">
+                    <HelpTip
+                      terms={['CSV']}
+                      title="4. 审计哈希链与防泄密导出"
+                      content="核验数据库只追加审计日志的 SHA-256 哈希链防篡改状态，并带导出人溯源水印导出台账。"
+                    />
+                    <ArrowRight className="w-3.5 h-3.5 text-[#697D9B]" />
+                  </span>
                 </div>
                 <p className="text-xs text-[#465B78] leading-relaxed">
                   核验只追加审计日志完整性，带防泄密追踪水印导出合规审计台账。
@@ -520,9 +549,16 @@ export function SystemAdminConsoleView() {
               <div className="p-3.5 bg-[#F4F7FB] rounded-lg border border-[#DCE5F2] space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <div className="font-semibold text-[#0D306F]">大模型服务</div>
-                  <span className={`text-[13px] font-medium ${overview.runtimeHealth.llmConfigured ? 'text-[#0D9478]' : 'text-amber-700'}`}>
-                    {overview.runtimeHealth.llmConfigured ? '已就绪' : '待配置'}
-                  </span>
+                  <div className="inline-flex items-center gap-1.5">
+                    <span className={`text-[13px] font-medium ${overview.runtimeHealth.llmConfigured ? 'text-[#0D9478]' : 'text-amber-700'}`}>
+                      {overview.runtimeHealth.llmConfigured ? '已就绪' : '待配置'}
+                    </span>
+                    <HelpTip
+                      terms={['Fail-Closed', 'LLM', 'oMLX']}
+                      title="大模型服务与安全兜底说明"
+                      content="大模型密钥仅通过服务端环境变量注入；未配置密钥时严格 Fail-Closed 拦截，绝不伪造 AI 输出。"
+                    />
+                  </div>
                 </div>
                 <div className="text-[#465B78]">
                   {overview.runtimeHealth.llmConfigured
@@ -568,9 +604,15 @@ export function SystemAdminConsoleView() {
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="font-semibold text-[#0D306F]">数据库持久化与热备份</div>
-                    <span className="text-[13px] font-medium text-[#0D9478]">
-                      {dbStatus?.integrity || '正常'}
-                    </span>
+                    <div className="inline-flex items-center gap-1.5">
+                      <span className="text-[13px] font-medium text-[#0D9478]">
+                        {dbStatus?.integrity || '正常'}
+                      </span>
+                      <HelpTip
+                        terms={['SQLite', 'WAL']}
+                        title="SQLite WAL 持久化模式说明"
+                      />
+                    </div>
                   </div>
                   <div className="text-[#465B78] tabular-nums">
                     SQLite {dbStatus?.journalMode?.toUpperCase() || 'WAL'} · 迁移版本 {overview.runtimeHealth.latestMigration || '最新'}
@@ -588,7 +630,11 @@ export function SystemAdminConsoleView() {
                       className={btnSecondary}
                     >
                       <Database className="w-3.5 h-3.5 text-[#21569E]" />
-                      {dbBusy ? '备份中...' : '立即执行在线热备份'}
+                      <span>{dbBusy ? '备份中...' : '立即执行在线热备份'}</span>
+                      <HelpTip
+                        title="SQLite WAL 在线热备份"
+                        content="在不中断服务的前提下创建一致性数据库热备份文件，用于灾备与回滚保障。"
+                      />
                     </button>
                   </div>
                 )}
@@ -607,7 +653,14 @@ export function SystemAdminConsoleView() {
         <Card className="p-4 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <div className="text-sm font-semibold text-[#0D306F]">企业受控技能池（{catalog.length}）</div>
+              <div className="text-sm font-semibold text-[#0D306F] inline-flex items-center gap-1.5">
+                <span>企业受控技能池（{catalog.length}）</span>
+                <HelpTip
+                  terms={['SOP', 'RBAC', 'SKILL.md']}
+                  title="企业受控技能池说明"
+                  content="统一管理平台内置与自定义企业技能，按 SOP 与 RBAC 治理边界受控运行并支持 SKILL.md 开放标准导入导出。"
+                />
+              </div>
               <div className="text-[12px] text-[#465B78] mt-0.5">
                 每个技能包含发现元数据、强类型入参契约、企业知识/外部连接器绑定、执行 SOP 与 RBAC 治理边界，支持实时沙箱评测与 SKILL.md 导入导出
               </div>
@@ -623,7 +676,12 @@ export function SystemAdminConsoleView() {
                 className={btnPrimary}
               >
                 <Plus className="w-4 h-4" />
-                新建企业技能
+                <span>新建企业技能</span>
+                <HelpTip
+                  invert
+                  title="打开企业技能编排工坊"
+                  content="零代码创建受控企业技能，支持入参契约、知识库/连接器绑定与 SKILL.md 导入导出。"
+                />
               </button>
             )}
           </div>
@@ -661,7 +719,11 @@ export function SystemAdminConsoleView() {
                       className={btnSecondary}
                     >
                       <Play className="w-3.5 h-3.5 text-[#21569E]" />
-                      沙箱试跑
+                      <span>沙箱试跑</span>
+                      <HelpTip
+                        title="隔离沙箱试跑技能"
+                        content="使用模拟入参实时验证技能的数据取数、规则核验与输出效果，便于上线前验收。"
+                      />
                     </button>
                     {custom && canManage && (
                       <>
@@ -684,6 +746,11 @@ export function SystemAdminConsoleView() {
                           aria-label={`删除技能 ${custom.displayName}`}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
+                          <HelpTip
+                            tone="caution"
+                            title="注意 · 删除企业自定义技能"
+                            content="永久删除此自定义技能编排，删除后不可恢复并写入审计日志。"
+                          />
                         </button>
                       </>
                     )}

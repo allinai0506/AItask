@@ -1,5 +1,6 @@
 import { Bot, CheckCircle2, CheckSquare, Plus, Send, Sparkles, Trash2 } from 'lucide-react';
 import { FormEvent, useEffect, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../../store/useAppStore';
 import { Priority, WorkItem, WorkItemStatus } from '../../types/domain';
 import { PriorityBadge, StatusBadge } from '../shared/StatusLabels';
@@ -29,7 +30,29 @@ export function WorkItemsView() {
     startAgentExecution,
     generateDynamicPlanForWorkItem,
     busyAction,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      workItems: s.workItems,
+      projects: s.projects,
+      users: s.users,
+      executions: s.executions,
+      evidence: s.evidence,
+      selectedWorkItemId: s.selectedWorkItemId,
+      workItemFilterProjectId: s.workItemFilterProjectId,
+      permissions: s.permissions,
+      clearWorkItemFilters: s.clearWorkItemFilters,
+      updateWorkItem: s.updateWorkItem,
+      deleteWorkItem: s.deleteWorkItem,
+      toggleSubtask: s.toggleSubtask,
+      addSubtask: s.addSubtask,
+      addWorkItemComment: s.addWorkItemComment,
+      acceptWorkItem: s.acceptWorkItem,
+      runAiAcceptanceReview: s.runAiAcceptanceReview,
+      startAgentExecution: s.startAgentExecution,
+      generateDynamicPlanForWorkItem: s.generateDynamicPlanForWorkItem,
+      busyAction: s.busyAction,
+    }))
+  );
 
   const [statusFilter, setStatusFilter] = useState<string>('全部');
   const [search, setSearch] = useState('');

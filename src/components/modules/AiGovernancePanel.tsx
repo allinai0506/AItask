@@ -28,6 +28,7 @@ import {
   Card,
   EmptyBox,
   Field,
+  HelpTip,
   inputCls,
   KpiStrip,
   selectCls,
@@ -372,22 +373,33 @@ export function AiGovernancePanel({
             active={subTab}
             onChange={setSubTab}
             tabs={[
-              { id: 'policy', label: '护栏策略与限额' },
+              {
+                id: 'policy',
+                label: '护栏策略与限额',
+                tooltip: '配置自主规划最大轮次、单次技能上限、人审金额红线与外部写操作拦截开关。',
+              },
               {
                 id: 'agent_obo',
                 label: '智能体 OBO 密级护栏',
                 count: agents.length,
+                tooltip: 'OBO（代表用户执行）：为每个智能体设置密级封顶上限，实时计算「调用人有效权限 ∩ 智能体上限」。',
               },
               {
                 id: 'skills_matrix',
                 label: '技能急停与角色矩阵',
                 count: dashboard.stats.globallyDisabledSkills,
+                tooltip: '一键熔断异常技能（Kill-Switch），或按角色收口允许 AI 调用的企业技能白名单。',
               },
-              { id: 'simulator', label: '策略沙箱验证' },
+              {
+                id: 'simulator',
+                label: '策略沙箱验证',
+                tooltip: '零 Token 消耗实测当前急停开关、角色白名单与金额红线的服务端真实判定结果。',
+              },
               {
                 id: 'approvals_audit',
                 label: '待放行与审计流水',
                 count: dashboard.stats.pendingMissionActionCount,
+                tooltip: '集中审批或驳回目标自主智能体挂起的高风险提案动作，并追溯拦截审计流水。',
               },
             ]}
           />
@@ -486,8 +498,11 @@ export function AiGovernancePanel({
                     }
                     className="mt-0.5 h-4 w-4 accent-[#21569E]"
                   />
-                  <span>
-                    <span className="font-medium block">外部系统写操作（ERP / OA / 企微外发）必须人工放行</span>
+                  <span className="flex-1 min-w-0">
+                    <span className="flex items-center justify-between gap-2">
+                      <span className="font-medium">外部系统写操作（ERP / OA / 企微外发）必须人工放行</span>
+                      <HelpTip terms={['Fail-Closed', 'ERP', 'OA']} title="外部写操作与 Fail-Closed 说明" />
+                    </span>
                     <span className="text-[#465B78] block mt-0.5">
                       阻断 AI 擅自触发外部写入接口；未配置真实外部凭据时严格 Fail-Closed，绝不伪造成功。
                     </span>
@@ -545,7 +560,12 @@ export function AiGovernancePanel({
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <button type="submit" disabled={busy !== null} className={btnPrimary}>
                     <Save className="w-4 h-4" />
-                    {busy === 'save_policy' ? '正在保存...' : '保存治理策略'}
+                    <span>{busy === 'save_policy' ? '正在保存...' : '保存治理策略'}</span>
+                    <HelpTip
+                      invert
+                      title="保存并实时生效 AI 治理策略"
+                      content="写入 SQLite 持久化库并立即作用于所有智能体与审批引擎，同时写入不可篡改审计日志。"
+                    />
                   </button>
                   <button
                     type="button"
@@ -553,7 +573,11 @@ export function AiGovernancePanel({
                     className={btnSecondary}
                   >
                     <Play className="w-3.5 h-3.5 text-[#21569E]" />
-                    去沙箱验证策略效果
+                    <span>去沙箱验证策略效果</span>
+                    <HelpTip
+                      title="零成本 AI 治理策略沙箱"
+                      content="不消耗大模型 Token，直接调用服务端真实治理引擎实测急停开关、角色白名单与金额红线的拦截效果。"
+                    />
                   </button>
                 </div>
               ) : (
@@ -604,11 +628,14 @@ export function AiGovernancePanel({
 
         {subTab === 'agent_obo' && (
           <div className="space-y-4">
-            <div className="p-3.5 rounded-lg bg-[#F4F7FB] border border-[#DCE5F2] flex items-start gap-2.5 text-[13px] text-[#0F2544]">
+            <div className="relative p-3.5 rounded-lg bg-[#F4F7FB] border border-[#DCE5F2] flex items-start gap-2.5 text-[13px] text-[#0F2544]">
               <Bot className="w-4 h-4 text-[#21569E] shrink-0 mt-0.5" />
-              <div className="space-y-1">
-                <div className="font-semibold text-[#0D306F]">
-                  OBO（On-Behalf-Of）权限继承公式：有效权限 = 调用人有效权限 ∩ 智能体密级上限
+              <div className="space-y-1 flex-1 min-w-0">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="font-semibold text-[#0D306F]">
+                    OBO（On-Behalf-Of）权限继承公式：有效权限 = 调用人有效权限 ∩ 智能体密级上限
+                  </div>
+                  <HelpTip terms={['OBO', 'RAG']} title="智能体 OBO 权限继承说明" />
                 </div>
                 <p className="text-[#465B78] leading-relaxed">
                   所有智能体任务派发、企业受控技能执行与分类知识库 RAG 检索均实时计算交集边界：即使企业高管持有「绝密」权限，调用密级上限为「机密」的智能体时也会在服务端硬拦截绝密任务与绝密文档；普通成员调用高密级智能体时同样不可突破本人权限。
@@ -716,8 +743,9 @@ export function AiGovernancePanel({
             <div className="space-y-3">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
-                  <h3 className="text-base font-semibold text-[#0D306F]">
-                    全局技能急停开关（Kill-Switch）
+                  <h3 className="text-base font-semibold text-[#0D306F] inline-flex items-center gap-1.5">
+                    <span>全局技能急停开关（Kill-Switch）</span>
+                    <HelpTip term="Kill-Switch" />
                   </h3>
                   <p className="text-[13px] text-[#465B78] mt-0.5">
                     任一技能熔断后将立即从智能体技能池隐藏，且任何直接或间接调用都会在沙箱硬拦截并写入不可篡改审计日志。
@@ -798,11 +826,22 @@ export function AiGovernancePanel({
                                 className={isGloballyKilled ? btnSecondary : btnDanger}
                               >
                                 <Power className="w-3.5 h-3.5" />
-                                {busy === `kill_${sk.name}`
-                                  ? '处理中...'
-                                  : isGloballyKilled
-                                    ? '恢复启用'
-                                    : '立即熔断'}
+                                <span>
+                                  {busy === `kill_${sk.name}`
+                                    ? '处理中...'
+                                    : isGloballyKilled
+                                      ? '恢复启用'
+                                      : '立即熔断'}
+                                </span>
+                                <HelpTip
+                                  tone={isGloballyKilled ? 'info' : 'caution'}
+                                  title={isGloballyKilled ? '恢复启用该技能' : '高危注意 · 立即熔断技能（Kill-Switch）'}
+                                  content={
+                                    isGloballyKilled
+                                      ? '解除全局急停熔断状态，恢复智能体按既有角色白名单和红线策略调用此技能。'
+                                      : '将立刻全局阻断所有智能体调用此技能并写入只追加审计日志，确认无关键运行任务受影响后再操作。'
+                                  }
+                                />
                               </button>
                             ) : (
                               <span className="text-[#697D9B]">只读</span>
@@ -818,8 +857,9 @@ export function AiGovernancePanel({
 
             <div className="pt-4 border-t border-[#DCE5F2] space-y-3">
               <div>
-                <h3 className="text-base font-semibold text-[#0D306F]">
-                  按角色开放技能白名单（RBAC 权限收口）
+                <h3 className="text-base font-semibold text-[#0D306F] inline-flex items-center gap-1.5">
+                  <span>按角色开放技能白名单（RBAC 权限收口）</span>
+                  <HelpTip term="RBAC" />
                 </h3>
                 <p className="text-[13px] text-[#465B78] mt-0.5">
                   可为每个非高管角色收口允许 AI 调用的技能范围；未勾选限制时遵循技能自身默认授权（企业高管 EXECUTIVE 始终保留全局监督权）。
@@ -1037,7 +1077,12 @@ export function AiGovernancePanel({
 
               <button type="submit" disabled={busy !== null} className={btnPrimary}>
                 <Play className="w-4 h-4" />
-                {busy === 'simulate' ? '正在校验...' : '执行策略校验'}
+                <span>{busy === 'simulate' ? '正在校验...' : '执行策略校验'}</span>
+                <HelpTip
+                  invert
+                  title="零成本治理策略实时校验"
+                  content="不消耗大模型额度，直连服务端治理引擎测试当前配置是否按预期拦截或转人工审批。"
+                />
               </button>
             </form>
 
@@ -1169,7 +1214,12 @@ export function AiGovernancePanel({
                             }
                             className={btnDanger}
                           >
-                            {busy === `reject_${act.actionId}` ? '处理中...' : '驳回'}
+                            <span>{busy === `reject_${act.actionId}` ? '处理中...' : '驳回'}</span>
+                            <HelpTip
+                              tone="caution"
+                              title="注意 · 驳回智能体提案动作"
+                              content="驳回后该整改建单或外部预警不会被执行，驳回记录将永久归档至只追加审计流水。"
+                            />
                           </button>
                         )}
                       </div>

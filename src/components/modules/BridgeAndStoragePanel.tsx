@@ -2,7 +2,7 @@ import { Database, HardDrive, Play, RefreshCw, Save, Send, Server } from 'lucide
 import { useEffect, useState } from 'react';
 import { apiRequest } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
-import { btnPrimary, btnSecondary, Card, Field, inputCls, selectCls } from '../shared/ui';
+import { btnPrimary, btnSecondary, Card, Field, HelpTip, inputCls, selectCls } from '../shared/ui';
 
 type JdbcDriver = 'sqlserver' | 'oracle' | 'mysql' | 'dm8';
 
@@ -76,15 +76,29 @@ export function BridgeAndStoragePanel() {
         </Card>
 
         <Card className="p-4 space-y-3">
-          <div className="text-sm font-semibold text-slate-900 flex items-center gap-1.5"><HardDrive className="w-4 h-4 text-blue-700" /> SQLite 持久化引擎与热备份</div>
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+              <HardDrive className="w-4 h-4 text-blue-700" />
+              <span>SQLite 持久化引擎与热备份</span>
+            </div>
+            <HelpTip terms={['SQLite', 'WAL']} title="SQLite WAL 持久化模式说明" />
+          </div>
           <div className="text-xs text-slate-600 space-y-1 bg-slate-50 border border-slate-200 rounded p-3">
             <div>数据库路径：<span className="font-mono">{dbStatus?.dbPath || 'data/haflow.sqlite'}</span></div>
-            <div>日志模式：<span className="font-mono">{dbStatus?.journalMode || 'wal'}</span> · 完整性：{dbStatus?.integrity || 'ok'}</div>
+            <div>日志模式：<span className="font-mono">{(dbStatus?.journalMode || 'wal').toUpperCase()}</span> · 完整性：{dbStatus?.integrity || 'ok'}</div>
             <div>最近热备份：{dbStatus?.latestBackup || '暂无记录'}</div>
             <div>检索实体总量：{workItems.length + signals.length + evidence.length + discoveries.length} 条</div>
           </div>
           <div className="flex flex-wrap gap-2">
-            <button type="button" disabled={!canManageOrg || dbBusy} onClick={() => void handleBackup()} className={btnPrimary}><Database className="w-3.5 h-3.5" /> 立即执行在线热备份</button>
+            <button type="button" disabled={!canManageOrg || dbBusy} onClick={() => void handleBackup()} className={btnPrimary}>
+              <Database className="w-3.5 h-3.5" />
+              <span>立即执行在线热备份</span>
+              <HelpTip
+                invert
+                title="SQLite WAL 在线热备份"
+                content="在不中断服务的前提下创建一致性数据库热备份文件，用于灾备与回滚保障。"
+              />
+            </button>
             <button type="button" onClick={() => void loadDb()} className={btnSecondary}><RefreshCw className="w-3.5 h-3.5" /> 刷新状态</button>
             <button type="button" onClick={() => showToast('已触发本地 FTS 检索索引校验', 'info')} className={btnSecondary}><Play className="w-3.5 h-3.5" /> 校验索引</button>
           </div>

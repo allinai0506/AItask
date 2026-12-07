@@ -1,5 +1,7 @@
 import { AlertTriangle, CheckCircle2, X } from 'lucide-react';
 import { ReactNode } from 'react';
+import { HelpTip, TermTip, TooltipWrap } from './GlobalTooltipProvider';
+export { HelpTip, TermTip, TooltipWrap };
 
 export const inputCls =
   'w-full px-3 py-2 text-[13px] border border-[#D4E1F2] rounded-lg bg-white text-[#0F2544] placeholder:text-[#697D9B] focus:outline-none focus:border-[#21569E] focus:ring-2 focus:ring-[#21569E]/15 disabled:bg-[#F4F7FB]';
@@ -44,7 +46,15 @@ export function SectionHeader({
 export function KpiStrip({
   items,
 }: {
-  items: Array<{ label: string; value: string | number; sub?: string; tone?: string; onClick?: () => void; active?: boolean }>;
+  items: Array<{
+    label: string;
+    value: string | number;
+    sub?: string;
+    tone?: string;
+    onClick?: () => void;
+    active?: boolean;
+    tooltip?: string;
+  }>;
 }) {
   const cols =
     items.length <= 3 ? 'grid-cols-1 sm:grid-cols-3' : items.length === 4 ? 'grid-cols-2 lg:grid-cols-4' : 'grid-cols-2 lg:grid-cols-5';
@@ -53,7 +63,10 @@ export function KpiStrip({
       {items.map((it) => {
         const inner = (
           <>
-            <div className="text-[13px] text-[#465B78] font-medium">{it.label}</div>
+            <div className="flex items-center gap-1 text-[13px] text-[#465B78] font-medium">
+              <span>{it.label}</span>
+              {it.tooltip && <HelpTip title={it.label} content={it.tooltip} />}
+            </div>
             <div className="mt-1.5 flex items-baseline gap-2">
               <span className={`text-2xl font-bold tabular-nums tracking-tight ${it.tone || 'text-[#0D306F]'}`}>{it.value}</span>
               {it.sub && <span className="text-[13px] text-[#697D9B] truncate">{it.sub}</span>}
@@ -73,7 +86,9 @@ export function KpiStrip({
             {inner}
           </button>
         ) : (
-          <div key={it.label} className="px-4 py-3.5">{inner}</div>
+          <div key={it.label} className="px-4 py-3.5">
+            {inner}
+          </div>
         );
       })}
     </div>
@@ -85,7 +100,7 @@ export function TabStrip<T extends string>({
   active,
   onChange,
 }: {
-  tabs: ReadonlyArray<{ id: T; label: string; count?: number }>;
+  tabs: ReadonlyArray<{ id: T; label: string; count?: number; tooltip?: string }>;
   active: T;
   onChange: (id: T) => void;
 }) {
@@ -96,12 +111,15 @@ export function TabStrip<T extends string>({
           key={t.id}
           type="button"
           onClick={() => onChange(t.id)}
-          className={`px-3 py-1.5 rounded-md font-medium transition-colors whitespace-nowrap tabular-nums cursor-pointer ${
+          className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-md font-medium transition-colors whitespace-nowrap tabular-nums cursor-pointer ${
             active === t.id ? 'bg-white text-[#0D306F] shadow-xs font-semibold' : 'text-[#465B78] hover:text-[#0F2544]'
           }`}
         >
-          {t.label}
-          {t.count !== undefined ? ` (${t.count})` : ''}
+          <span>
+            {t.label}
+            {t.count !== undefined ? ` (${t.count})` : ''}
+          </span>
+          {t.tooltip && <HelpTip title={t.label} content={t.tooltip} />}
         </button>
       ))}
     </div>
@@ -135,10 +153,23 @@ export function NoticeBar({
   );
 }
 
-export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+export function Field({
+  label,
+  hint,
+  tooltip,
+  children,
+}: {
+  label: string;
+  hint?: string;
+  tooltip?: string;
+  children: ReactNode;
+}) {
   return (
     <label className="block space-y-1">
-      <span className="text-[13px] font-medium text-[#0F2544]">{label}</span>
+      <span className="inline-flex items-center gap-1 text-[13px] font-medium text-[#0F2544]">
+        <span>{label}</span>
+        {tooltip && <HelpTip title={label} content={tooltip} />}
+      </span>
       {children}
       {hint && <span className="block text-[13px] text-[#697D9B]">{hint}</span>}
     </label>

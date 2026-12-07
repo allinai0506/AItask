@@ -1,12 +1,25 @@
 import { AlertTriangle, Bell, CheckCircle2, Radar } from 'lucide-react';
 import { useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../../store/useAppStore';
 import { RiskAlert } from '../../types/domain';
 import { SeverityBadge } from '../shared/StatusLabels';
 import { btnDanger, btnPrimary, btnSecondary, Card, EmptyBox, inputCls, KpiStrip, SectionHeader, selectCls, TabStrip } from '../shared/ui';
 
 export function RisksView() {
-  const { riskAlerts, workItems, users, sources, selectedRiskId, busyAction, navigate, scanRisksAutomated, handleRiskAction } = useAppStore();
+  const { riskAlerts, workItems, users, sources, selectedRiskId, busyAction, navigate, scanRisksAutomated, handleRiskAction } = useAppStore(
+    useShallow((s) => ({
+      riskAlerts: s.riskAlerts,
+      workItems: s.workItems,
+      users: s.users,
+      sources: s.sources,
+      selectedRiskId: s.selectedRiskId,
+      busyAction: s.busyAction,
+      navigate: s.navigate,
+      scanRisksAutomated: s.scanRisksAutomated,
+      handleRiskAction: s.handleRiskAction,
+    }))
+  );
   const [filter, setFilter] = useState<'全部' | RiskAlert['status']>('全部');
   const [note, setNote] = useState('');
   const [assigneeId, setAssigneeId] = useState(users[1]?.id || 'usr-lin');

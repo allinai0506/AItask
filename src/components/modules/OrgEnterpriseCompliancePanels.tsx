@@ -40,6 +40,7 @@ import {
   Card,
   EmptyBox,
   Field,
+  HelpTip,
   inputCls,
   selectCls,
 } from '../shared/ui';
@@ -269,7 +270,12 @@ export function SubAdminManagementPanel({ onNotice }: { onNotice: NoticeSetter }
                           onClick={() => void handleRevoke(s.id)}
                           className={btnDanger}
                         >
-                          撤销委派
+                          <span>撤销委派</span>
+                          <HelpTip
+                            tone="caution"
+                            title="注意 · 撤销子公司子管理员"
+                            content="撤销后该成员将立即失去管辖子树内的部门/成员管理及角色分配权限，操作写入审计日志。"
+                          />
                         </button>
                       ) : (
                         <span className="text-xs text-[#697D9B]">—</span>
@@ -607,7 +613,12 @@ export function ResourceAclAndAbacPanel({ onNotice }: { onNotice: NoticeSetter }
           <div>
             <div className="text-[13px] font-semibold text-[#0D306F] flex items-center gap-1.5">
               <Lock className="w-4 h-4 text-[#21569E]" />
-              资源级白名单 / 黑名单（任务 · 项目 · 知识库）
+              <span>资源级白名单 / 黑名单（任务 · 项目 · 知识库）</span>
+              <HelpTip
+                terms={['ACL', 'Deny-Overrides', 'ABAC', 'RBAC']}
+                title="资源级白名单 / 黑名单与仲裁优先级"
+                content="针对单条任务、项目或知识文档配置定向放行或黑名单封禁，冲突时严格遵循拒绝优先原则。"
+              />
             </div>
             <div className="text-xs text-[#697D9B]">
               优先级严格遵循 Deny-Overrides：显式黑名单 &gt; ABAC 拒绝 &gt; 显式白名单特例放行 &gt; ABAC 放行 &gt; 常规 RBAC 与密级
@@ -691,7 +702,12 @@ export function ResourceAclAndAbacPanel({ onNotice }: { onNotice: NoticeSetter }
                         className={btnDanger}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        移除
+                        <span>移除</span>
+                        <HelpTip
+                          tone="caution"
+                          title="注意 · 移除资源 ACL 规则"
+                          content="移除后该条白名单放行或黑名单封禁立即失效，目标主体将恢复常规 RBAC 与密级判定。"
+                        />
                       </button>
                     </td>
                   </tr>
@@ -708,7 +724,8 @@ export function ResourceAclAndAbacPanel({ onNotice }: { onNotice: NoticeSetter }
           <div>
             <div className="text-[13px] font-semibold text-[#0D306F] flex items-center gap-1.5">
               <ShieldCheck className="w-4 h-4 text-[#21569E]" />
-              扩展 ABAC 属性访问控制规则引擎
+              <span>扩展 ABAC 属性访问控制规则引擎</span>
+              <HelpTip terms={['ABAC', 'Deny-Overrides']} title="ABAC 属性访问控制说明" />
             </div>
             <div className="text-xs text-[#697D9B]">
               基于「主体角色/部门/密级」×「资源密级/优先级/标签」结构化条件动态判定（安全白名单断言，零脚本注入风险）
@@ -764,7 +781,12 @@ export function ResourceAclAndAbacPanel({ onNotice }: { onNotice: NoticeSetter }
                       onClick={() => void handleDeleteAbac(p.id)}
                       className={btnDanger}
                     >
-                      删除
+                      <span>删除</span>
+                      <HelpTip
+                        tone="caution"
+                        title="注意 · 永久删除 ABAC 策略"
+                        content="删除后该条动态属性访问控制策略立即失效且不可恢复，操作将记入不可篡改审计日志。"
+                      />
                     </button>
                   </div>
                 )}
@@ -1260,7 +1282,8 @@ export function ApprovalsAndRecertificationPanel({ onNotice }: { onNotice: Notic
           <div>
             <div className="text-[13px] font-semibold text-[#0D306F] flex items-center gap-1.5">
               <FileCheck2 className="w-4 h-4 text-[#21569E]" />
-              权限变更双人复核审批流（Four-Eyes Principle）
+              <span>权限变更双人复核审批流（Four-Eyes Principle）</span>
+              <HelpTip terms={['Four-Eyes Principle', 'JIT']} title="双人复核审批流说明" />
             </div>
             <div className="text-xs text-[#697D9B]">
               严格禁止自申自批：提交人与复核人必须为不同账号，复核通过后系统自动原子执行权限变更并留痕
@@ -1274,12 +1297,27 @@ export function ApprovalsAndRecertificationPanel({ onNotice }: { onNotice: Notic
                 onClick={() => void handleToggleDualApproval()}
                 className={settings.requireDualApprovalForHighRisk ? btnPrimary : btnSecondary}
               >
-                高危变更强制双人复核：{settings.requireDualApprovalForHighRisk ? '已开启' : '未开启'}
+                <span>高危变更强制双人复核：{settings.requireDualApprovalForHighRisk ? '已开启' : '未开启'}</span>
+                <HelpTip
+                  invert={settings.requireDualApprovalForHighRisk}
+                  tone={settings.requireDualApprovalForHighRisk ? 'info' : 'caution'}
+                  title="高危权限变更双人复核开关"
+                  content={
+                    settings.requireDualApprovalForHighRisk
+                      ? '当前已开启：高危角色与权限变更必须提交变更单并由另一名管理员复核通过后才生效；点击可关闭此强制开关。'
+                      : '注意：当前未开启强制双人复核，管理员可直接变更高危权限；建议开启四眼原则强管控。'
+                  }
+                />
               </button>
             )}
             <button type="button" onClick={() => setReqModalOpen(true)} className={btnPrimary}>
               <Plus className="w-3.5 h-3.5" />
-              发起权限变更申请
+              <span>发起权限变更申请</span>
+              <HelpTip
+                invert
+                title="发起双人复核权限变更单"
+                content="提交成员角色或高危权限变更单，须由另一名管理员按四眼原则复核通过后自动原子生效。"
+              />
             </button>
           </div>
         </div>
@@ -1360,7 +1398,12 @@ export function ApprovalsAndRecertificationPanel({ onNotice }: { onNotice: Notic
                                 className={btnPrimary}
                               >
                                 <CheckCircle2 className="w-3.5 h-3.5" />
-                                通过生效
+                                <span>通过生效</span>
+                                <HelpTip
+                                  invert
+                                  title="复核通过并立即生效"
+                                  content="确认权限变更或 JIT 临时提权合规无误后批准，系统将自动原子执行授权并写入审计日志。"
+                                />
                               </button>
                               <button
                                 type="button"
@@ -1369,7 +1412,12 @@ export function ApprovalsAndRecertificationPanel({ onNotice }: { onNotice: Notic
                                 className={btnDanger}
                               >
                                 <XCircle className="w-3.5 h-3.5" />
-                                驳回
+                                <span>驳回</span>
+                                <HelpTip
+                                  tone="caution"
+                                  title="注意 · 驳回权限变更申请"
+                                  content="驳回后本次变更不会生效，驳回记录将永久保留在只追加审计日志中。"
+                                />
                               </button>
                             </div>
                           )
@@ -1392,7 +1440,8 @@ export function ApprovalsAndRecertificationPanel({ onNotice }: { onNotice: Notic
           <div>
             <div className="text-[13px] font-semibold text-[#0D306F] flex items-center gap-1.5">
               <ClipboardCheck className="w-4 h-4 text-[#21569E]" />
-              季度权限存量复核（Access Recertification）
+              <span>季度权限存量复核（Access Recertification）</span>
+              <HelpTip terms={['Access Recertification']} title="季度权限存量复核说明" />
             </div>
             <div className="text-xs text-[#697D9B]">
               定期盘点高危角色、子公司子管理员、临时代理委托与特例白名单，自动标红风险项并支持一键实时回收
@@ -1501,7 +1550,12 @@ export function ApprovalsAndRecertificationPanel({ onNotice }: { onNotice: Notic
                                 onClick={() => void handleDecideItem(it.id, 'revoked')}
                                 className={btnDanger}
                               >
-                                一键回收
+                                <span>一键回收</span>
+                                <HelpTip
+                                  tone="caution"
+                                  title="注意 · 一键立即回收权限"
+                                  content="将立刻从目标成员名下收回此项高危角色、代理委托、子管理员或资源白名单并记入审计日志。"
+                                />
                               </button>
                             </div>
                           ) : (
@@ -1779,7 +1833,8 @@ export function SodRulesManagementPanel({ onNotice }: { onNotice: NoticeSetter }
           <div>
             <div className="text-[13px] font-semibold text-[#0D306F] flex items-center gap-1.5">
               <ShieldAlert className="w-4 h-4 text-[#21569E]" />
-              职责分离与角色互斥规则（SoD 硬拦截）
+              <span>职责分离与角色互斥规则（SoD 硬拦截）</span>
+              <HelpTip terms={['SoD']} title="职责分离（SoD）互斥规则说明" />
             </div>
             <div className="text-xs text-[#697D9B]">
               内置等保三员分立互斥（系统管理 ⊥ 安全保密 ⊥ 安全审计），支持自定义角色对/权限对互斥；在直授角色、变更单提审、代理委托 4 条入口实时硬拦截（HTTP 409）
@@ -1857,7 +1912,16 @@ export function SodRulesManagementPanel({ onNotice }: { onNotice: NoticeSetter }
                             onClick={() => void handleToggle(r)}
                             className={btnSecondary}
                           >
-                            {r.enabled ? '停用' : '启用'}
+                            <span>{r.enabled ? '停用' : '启用'}</span>
+                            <HelpTip
+                              tone={r.enabled ? 'caution' : 'info'}
+                              title={r.enabled ? '注意 · 停用互斥拦截规则' : '启用互斥拦截规则'}
+                              content={
+                                r.enabled
+                                  ? '停用后系统将不再拦截该角色/权限组合的兼任冲突，请确认满足内控合规要求。'
+                                  : '启用后将在直授角色、变更单、代理委托与 JIT 提权全入口强制拦截冲突。'
+                              }
+                            />
                           </button>
                           {!r.isSystem && (
                             <button
@@ -1867,7 +1931,12 @@ export function SodRulesManagementPanel({ onNotice }: { onNotice: NoticeSetter }
                               className={btnDanger}
                             >
                               <Trash2 className="w-3.5 h-3.5" />
-                              删除
+                              <span>删除</span>
+                              <HelpTip
+                                tone="caution"
+                                title="注意 · 删除自定义互斥规则"
+                                content="永久删除此条自定义 SoD 冲突规则，操作不可恢复并记入审计日志。"
+                              />
                             </button>
                           )}
                         </div>

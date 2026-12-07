@@ -3,12 +3,16 @@ let onUnauthorizedHandler: ((message: string) => void) | null = null;
 const unauthorizedListeners = new Set<(message: string) => void>();
 
 interface CacheEntry { data: unknown; expiresAt: number; }
+interface EtagEntry { etag: string; data: unknown; }
+
 const responseCache = new Map<string, CacheEntry>();
+const etagCache = new Map<string, EtagEntry>();
 const inFlightRequests = new Map<string, Promise<unknown>>();
 let cacheGeneration = 0;
 
 const DEFAULT_GET_CACHE_TTL_MS = 15_000;
 const READONLY_PREREVIEW_TTL_MS = 10_000;
+const MAX_ETAG_CACHE_ENTRIES = 64;
 const UNAUTH_ENDPOINTS = new Set(['/auth/login', '/auth/claim-admin', '/auth/status', '/auth/session', '/auth/logout']);
 
 function clonePayload<T>(value: T): T {
@@ -18,14 +22,17 @@ function clonePayload<T>(value: T): T {
 
 export const getApiCacheGeneration = (): number => cacheGeneration;
 
-export function invalidateApiCache() {
+export function invalidateApiCache(opts?: { clearEtags?: boolean }) {
   cacheGeneration += 1;
   responseCache.clear();
   inFlightRequests.clear();
+  if (opts?.clearEtags) {
+    etagCache.clear();
+  }
 }
 
 export function setMemoryAuthToken(token: string | null) {
-  if (memoryAuthToken !== token) invalidateApiCache();
+  if (memoryAuthToken !== token) invalidateApiCache({ clearEtags: true });
   memoryAuthToken = token;
 }
 
@@ -67,6 +74,14 @@ function isCacheableGetPath(path: string): boolean {
   );
 }
 
+function isEtagEligibleGetPath(path: string): boolean {
+  const clean = path.split('?')[0];
+  return !(
+    clean.startsWith('/auth/') || clean.startsWith('/health') ||
+    clean === '/audit-logs/integrity' || clean === '/admin/audit/integrity'
+  );
+}
+
 function isReadOnlyPreReviewPost(path: string, method: string, body: unknown): boolean {
   if (method !== 'POST' || path.split('?')[0] !== '/approval-agent/pre-review' || !body || typeof body !== 'object') return false;
   const obj = body as { useAi?: unknown; persistHits?: unknown };
@@ -82,8 +97,10 @@ export async function apiRequest<T>(
   const readOnlyPreReview = isReadOnlyPreReviewPost(path, method, options?.body);
   const isMutating = method !== 'GET' && !readOnlyPreReview;
   const canCache = !options?.skipCache && !options?.headers?.Authorization && ((method === 'GET' && isCacheableGetPath(path)) || readOnlyPreReview);
+  const canUseEtag = method === 'GET' && !options?.headers?.Authorization && isEtagEligibleGetPath(path);
   const cacheTtlMs = readOnlyPreReview ? READONLY_PREREVIEW_TTL_MS : DEFAULT_GET_CACHE_TTL_MS;
   const cacheKey = canCache ? `${requestToken || ''}::${method}::${path}` : null;
+  const etagKey = canUseEtag ? `${requestToken || ''}::GET::${path}` : null;
 
   if (cacheKey) {
     const cached = responseCache.get(cacheKey);
@@ -104,12 +121,24 @@ export async function apiRequest<T>(
     };
     if (requestToken && !headers.Authorization) headers.Authorization = `Bearer ${requestToken}`;
 
+    const cachedEtagEntry = etagKey ? etagCache.get(etagKey) : undefined;
+    if (cachedEtagEntry && !headers['If-None-Match']) {
+      headers['If-None-Match'] = cachedEtagEntry.etag;
+    }
+
     const resp = await fetch(`/api${path}`, {
       method,
       credentials: 'same-origin',
       headers,
       body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
     });
+
+    if (resp.status === 304 && cachedEtagEntry) {
+      if (cacheKey && memoryAuthToken === requestToken && genAtStart === cacheGeneration) {
+        responseCache.set(cacheKey, { data: cachedEtagEntry.data, expiresAt: Date.now() + cacheTtlMs });
+      }
+      return cachedEtagEntry.data as T;
+    }
 
     const text = await resp.text();
     let parsed: Record<string, unknown> = {};
@@ -135,7 +164,7 @@ export async function apiRequest<T>(
         sessionInvalidated = true;
         if (!(memoryAuthToken !== null && memoryAuthToken !== requestToken)) {
           memoryAuthToken = null;
-          invalidateApiCache();
+          invalidateApiCache({ clearEtags: true });
           notifyUnauthorized(errMsg);
         }
       }
@@ -146,12 +175,18 @@ export async function apiRequest<T>(
       throw new ApiRequestError('接口返回了非 JSON 响应，请刷新页面或确认服务端已更新后重试', effectiveStatus, parsed, false);
     }
 
+    const respEtag = resp.headers?.get?.('ETag');
+    if (etagKey && respEtag && memoryAuthToken === requestToken) {
+      if (etagCache.size >= MAX_ETAG_CACHE_ENTRIES) etagCache.clear();
+      etagCache.set(etagKey, { etag: respEtag, data: parsed });
+    }
+
     if (cacheKey && memoryAuthToken === requestToken && genAtStart === cacheGeneration) {
-      responseCache.set(cacheKey, { data: clonePayload(parsed), expiresAt: Date.now() + cacheTtlMs });
+      responseCache.set(cacheKey, { data: parsed, expiresAt: Date.now() + cacheTtlMs });
     } else if (isMutating) {
       invalidateApiCache();
     }
-    return clonePayload(parsed) as unknown as T;
+    return parsed as unknown as T;
   };
 
   if (cacheKey) {

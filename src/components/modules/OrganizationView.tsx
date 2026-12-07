@@ -14,6 +14,7 @@ import {
   Users,
 } from 'lucide-react';
 import { FormEvent, ReactNode, useEffect, useMemo, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { apiRequest } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
 import { Department, DerivedAccessSummary, EmploymentType, User } from '../../types/domain';
@@ -26,6 +27,7 @@ import {
   Card,
   EmptyBox,
   Field,
+  HelpTip,
   inputCls,
   SectionHeader,
   selectCls,
@@ -118,7 +120,28 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
     updateUserProfile,
     deleteUser,
     verifyAuditIntegrity,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      organization: s.organization,
+      departments: s.departments,
+      roles: s.roles,
+      users: s.users,
+      events: s.events,
+      currentUserId: s.currentUserId,
+      auditIntegrity: s.auditIntegrity,
+      permissions: s.permissions,
+      busyAction: s.busyAction,
+      createDepartment: s.createDepartment,
+      updateDepartment: s.updateDepartment,
+      deleteDepartment: s.deleteDepartment,
+      createUser: s.createUser,
+      updateUserOrg: s.updateUserOrg,
+      assignUserRoles: s.assignUserRoles,
+      updateUserProfile: s.updateUserProfile,
+      deleteUser: s.deleteUser,
+      verifyAuditIntegrity: s.verifyAuditIntegrity,
+    }))
+  );
 
   const canManageOrg = permissions.includes('org:manage');
   const canManageRoles = permissions.includes('role:manage');
@@ -643,10 +666,28 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
             onChange={setTab}
             tabs={[
               { id: 'directory', label: '组织与成员', count: users.length },
-              { id: 'roles', label: '角色与权限', count: roles.length },
-              { id: 'governance', label: '权限诊断与委托' },
-              { id: 'directory_sync', label: '目录同步与 SSO' },
-              { id: 'audit', label: '审计日志', count: events.length },
+              {
+                id: 'roles',
+                label: '角色与权限',
+                count: roles.length,
+                tooltip: '基于角色的访问控制（RBAC）：自定义岗位动作权限、6 档数据可见范围与密级访问上限。',
+              },
+              {
+                id: 'governance',
+                label: '权限诊断与委托',
+                tooltip: '实时权限诊断与模拟、SoD 角色互斥、代理委托、子公司子管理员、ACL/ABAC 与双人复核/季度清权。',
+              },
+              {
+                id: 'directory_sync',
+                label: '目录同步与 SSO',
+                tooltip: '接入企微/钉钉/飞书通讯录增量同步与 OIDC / SAML 2.0 企业单点登录（SSO）。',
+              },
+              {
+                id: 'audit',
+                label: '审计日志',
+                count: events.length,
+                tooltip: '数据库只追加保护（Append-Only）+ SHA-256 哈希链审计台账，严禁篡改与删除。',
+              },
             ]}
           />
         </Card>
@@ -775,7 +816,12 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
                           className={btnDanger}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
-                          删除空部门
+                          <span>删除空部门</span>
+                          <HelpTip
+                            tone="caution"
+                            title="注意 · 删除空部门"
+                            content="永久删除当前无直属成员且无下级子部门的节点，操作不可恢复并记入审计日志。"
+                          />
                         </button>
                       )}
                     </>
@@ -1007,6 +1053,11 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
                                     aria-label={`删除成员 ${u.name}`}
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
+                                    <HelpTip
+                                      tone="caution"
+                                      title="注意 · 删除组织成员"
+                                      content="将移除该成员账号（若仍有关联任务或审计依赖会被安全拦截，建议优先停用并执行 JML 清权）。"
+                                    />
                                   </button>
                                 )}
                               </div>
@@ -1065,7 +1116,11 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
               </span>
               <button type="button" onClick={() => void verifyAuditIntegrity()} className={btnSecondary}>
                 <ShieldCheck className="w-3.5 h-3.5 text-[#21569E]" />
-                校验哈希链
+                <span>校验哈希链</span>
+                <HelpTip
+                  title="审计日志防篡改哈希链校验"
+                  content="逐条重算数据库只追加审计日志的 SHA-256 哈希链并核验触发器保护状态，确保记录未被篡改。"
+                />
               </button>
               {canExportData && (
                 <button
@@ -1087,7 +1142,8 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
                   className={btnSecondary}
                 >
                   <Download className="w-3.5 h-3.5" />
-                  导出 CSV
+                  <span>导出 CSV</span>
+                  <HelpTip term="CSV" />
                 </button>
               )}
             </div>
@@ -1569,13 +1625,16 @@ export function OrganizationView({ embedded = false, controlledTab, onTabChange 
 
               {/* JML Transfer / Offboarding Derived-Access Cleanup Banner */}
               {jmlTriggered && (
-                <div className="p-3 rounded-lg bg-[#FFFBEB] border border-[#FCD34D] space-y-2 text-xs text-[#92400E]">
-                  <div className="flex items-center gap-1.5 font-semibold">
-                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                    <span>
-                      JML 生命周期联动检测：
-                      {!editUserForm.active ? '账号离职停用（自动强制清权）' : '跨部门调岗（建议同步清理原部门特权）'}
+                <div className="relative p-3 rounded-lg bg-[#FFFBEB] border border-[#FCD34D] space-y-2 text-xs text-[#92400E]">
+                  <div className="flex items-center justify-between gap-2 font-semibold">
+                    <span className="inline-flex items-center gap-1.5">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                      <span>
+                        JML 生命周期联动检测：
+                        {!editUserForm.active ? '账号离职停用（自动强制清权）' : '跨部门调岗（建议同步清理原部门特权）'}
+                      </span>
                     </span>
+                    <HelpTip term="JML" />
                   </div>
                   {jmlLoading ? (
                     <div className="text-[#92400E]/80">正在扫描该成员名下的子管理员、代理委托、资源白名单与定向作用域...</div>

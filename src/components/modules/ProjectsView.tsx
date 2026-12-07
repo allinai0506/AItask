@@ -1,5 +1,6 @@
 import { ArrowLeft, Calendar, Flag, GitBranch, Kanban, List, Pencil, Plus, Save, Trash2 } from 'lucide-react';
 import { FormEvent, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../../store/useAppStore';
 import { Priority, Project, WorkItemStatus } from '../../types/domain';
 import { getProjectProgress, getTodayStr, isOverdue } from '../../utils/metrics';
@@ -14,7 +15,30 @@ export function ProjectsView() {
     projects, workItems, users, agents, departments, dependencies, evidence, executions, organization,
     selectedProjectId, permissions, busyAction, navigate, createProject, createProjectWorkItem,
     updateProjectStatus, updateProject, updateWorkItem, addDependency, removeDependency,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      projects: s.projects,
+      workItems: s.workItems,
+      users: s.users,
+      agents: s.agents,
+      departments: s.departments,
+      dependencies: s.dependencies,
+      evidence: s.evidence,
+      executions: s.executions,
+      organization: s.organization,
+      selectedProjectId: s.selectedProjectId,
+      permissions: s.permissions,
+      busyAction: s.busyAction,
+      navigate: s.navigate,
+      createProject: s.createProject,
+      createProjectWorkItem: s.createProjectWorkItem,
+      updateProjectStatus: s.updateProjectStatus,
+      updateProject: s.updateProject,
+      updateWorkItem: s.updateWorkItem,
+      addDependency: s.addDependency,
+      removeDependency: s.removeDependency,
+    }))
+  );
 
   const canWriteProject = permissions.includes('project:write');
   const canWriteWorkItem = permissions.includes('workitem:write');

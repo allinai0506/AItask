@@ -6,7 +6,7 @@ import { applyActiveRulesToDagPlan, isRuleRelevantToScope, matchActiveAgentRules
 import { buildStandardManualDagPlan, createManualDagNode, WHITELISTED_DAG_TOOLS } from '../../utils/dagPlanBuilder';
 import { PriorityBadge } from '../shared/StatusLabels';
 import { TaskDagGraph } from '../shared/TaskDagGraph';
-import { btnDanger, btnPrimary, btnSecondary, Card, EmptyBox, inputCls, KpiStrip, SectionHeader, selectCls, TabStrip } from '../shared/ui';
+import { btnDanger, btnPrimary, btnSecondary, Card, EmptyBox, HelpTip, inputCls, KpiStrip, SectionHeader, selectCls, TabStrip } from '../shared/ui';
 import { AgentRulesLearningPanel } from './AgentRulesLearningPanel';
 
 export type AgentViewTab = 'dispatch' | 'rules';
@@ -105,7 +105,12 @@ export function AgentsView({ embedded = false, controlledTab, onTabChange }: Age
           actions={
             <TabStrip
               tabs={[
-                { id: 'dispatch' as const, label: 'DAG 编排与执行', count: executions.length },
+                {
+                  id: 'dispatch' as const,
+                  label: 'DAG 编排与执行',
+                  count: executions.length,
+                  tooltip: 'DAG（有向无环图）：将复杂任务拆解为带前后置依赖的步骤图，按拓扑顺序执行并拦截高风险动作。',
+                },
                 { id: 'rules' as const, label: '护栏规则学习', count: activeRuleCount },
               ]}
               active={agentTab}
@@ -131,7 +136,10 @@ export function AgentsView({ embedded = false, controlledTab, onTabChange }: Age
       ) : (
         <div className="space-y-5">
           <Card className="p-4 space-y-3">
-            <div className="text-sm font-semibold text-slate-900">新建智能体 DAG 执行计划</div>
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-sm font-semibold text-slate-900">新建智能体 DAG 执行计划</div>
+              <HelpTip term="DAG" />
+            </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               <select value={selectedWorkItemId} onChange={(e) => { setSelectedWorkItemId(e.target.value); setPlanPreview(null); }} className={selectCls}>
                 {workItems.map((w) => <option key={w.id} value={w.id}>[{w.priority}] {w.title} ({w.status})</option>)}
@@ -141,7 +149,14 @@ export function AgentsView({ embedded = false, controlledTab, onTabChange }: Age
               </select>
               <div className="flex flex-wrap gap-2">
                 <button type="button" disabled={Boolean(busyAction)} onClick={() => void handleGeneratePlan()} className={btnPrimary}>
-                  <Sparkles className="w-4 h-4" /> AI 编排 DAG
+                  <Sparkles className="w-4 h-4" />
+                  <span>AI 编排 DAG</span>
+                  <HelpTip
+                    term="DAG"
+                    invert
+                    title="AI 智能编排 DAG 执行计划"
+                    content="按白名单工具与当前护栏规则自动生成带依赖关系的执行步骤图；高风险步骤默认暂停等待人工放行。"
+                  />
                 </button>
                 <button type="button" onClick={handleBuildManual} className={btnSecondary}>
                   <Wrench className="w-4 h-4" /> 白名单模板
@@ -282,10 +297,26 @@ export function AgentsView({ embedded = false, controlledTab, onTabChange }: Age
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
                           {st.status === '待审批' && canApproveHighRisk && (
-                            <button type="button" onClick={() => void approveExecutionStep(activeExec.id, st.id, true)} className={btnPrimary}><CheckCircle2 className="w-3.5 h-3.5" /> 审批放行</button>
+                            <button type="button" onClick={() => void approveExecutionStep(activeExec.id, st.id, true)} className={btnPrimary}>
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>审批放行</span>
+                              <HelpTip
+                                invert
+                                title="批准放行高风险步骤"
+                                content="确认该步骤参数与影响范围无误后放行继续执行，审批记录写入不可篡改审计日志。"
+                              />
+                            </button>
                           )}
                           {(st.status === '执行中' || st.status === '待执行') && (
-                            <button type="button" onClick={() => void failExecutionStep(activeExec.id, '模拟步骤异常')} className={btnDanger}><ShieldAlert className="w-3.5 h-3.5" /> 标记失败</button>
+                            <button type="button" onClick={() => void failExecutionStep(activeExec.id, '模拟步骤异常')} className={btnDanger}>
+                              <ShieldAlert className="w-3.5 h-3.5" />
+                              <span>标记失败</span>
+                              <HelpTip
+                                tone="caution"
+                                title="注意 · 标记步骤执行失败"
+                                content="将当前步骤置为失败状态以中断后续依赖节点，可用于异常处理演练或触发 AI 重规划与人工接管。"
+                              />
+                            </button>
                           )}
                         </div>
                       </div>

@@ -39,7 +39,7 @@ import {
 } from '../shared/NotificationAndApprovalDrawer';
 import { SecurityWatermarkOverlay } from '../shared/SecurityWatermarkOverlay';
 import { TopLayerToast } from '../shared/TopLayerToast';
-import { btnPrimary, btnSecondary, Field, inputCls } from '../shared/ui';
+import { btnPrimary, btnSecondary, Field, HelpTip, inputCls } from '../shared/ui';
 
 const NAV_GROUPS: Array<{ label: string; items: Array<{ id: NavModule; label: string; icon: typeof LayoutDashboard }> }> = [
   {
@@ -313,10 +313,13 @@ export function AppShell({ children }: { children: ReactNode }) {
                   setAccountMenuOpen(false);
                   setJitOpen(true);
                 }}
-                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg hover:bg-[#F4F7FB] text-[#0F2544] cursor-pointer"
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg hover:bg-[#F4F7FB] text-[#0F2544] cursor-pointer"
               >
-                <ShieldCheck className="w-3.5 h-3.5 text-[#21569E]" />
-                JIT 临时提权申请
+                <span className="inline-flex items-center gap-2">
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#21569E]" />
+                  <span>JIT 临时提权申请</span>
+                </span>
+                <HelpTip term="JIT" />
               </button>
               <button
                 type="button"
@@ -337,10 +340,17 @@ export function AppShell({ children }: { children: ReactNode }) {
                       setAccountMenuOpen(false);
                       void deployDemoPack('solar_pv_ci');
                     }}
-                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg hover:bg-[#F4F7FB] text-[#0F2544] cursor-pointer"
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg hover:bg-[#F4F7FB] text-[#0F2544] cursor-pointer"
                   >
-                    <PackagePlus className="w-3.5 h-3.5 text-[#465B78]" />
-                    切换光伏演示包
+                    <span className="inline-flex items-center gap-2">
+                      <PackagePlus className="w-3.5 h-3.5 text-[#465B78]" />
+                      <span>切换光伏演示包</span>
+                    </span>
+                    <HelpTip
+                      tone="caution"
+                      title="注意 · 切换行业演示数据"
+                      content="将当前演示业务样本切换为工商业光伏投资建设运营场景（不影响只追加审计日志）。"
+                    />
                   </button>
                   <button
                     type="button"
@@ -348,10 +358,17 @@ export function AppShell({ children }: { children: ReactNode }) {
                       setAccountMenuOpen(false);
                       void resetDemoData();
                     }}
-                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg hover:bg-[#F4F7FB] text-[#0F2544] cursor-pointer"
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg hover:bg-[#F4F7FB] text-[#0F2544] cursor-pointer"
                   >
-                    <RotateCcw className="w-3.5 h-3.5 text-[#465B78]" />
-                    重置演示库
+                    <span className="inline-flex items-center gap-2">
+                      <RotateCcw className="w-3.5 h-3.5 text-[#465B78]" />
+                      <span>重置演示库</span>
+                    </span>
+                    <HelpTip
+                      tone="caution"
+                      title="高危注意 · 重置演示数据"
+                      content="将清空当前非审计业务演示数据并恢复初始样本；只追加审计日志永久保留，生产环境禁止重置。"
+                    />
                   </button>
                 </>
               )}
@@ -361,10 +378,17 @@ export function AppShell({ children }: { children: ReactNode }) {
                   setAccountMenuOpen(false);
                   void logout();
                 }}
-                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg hover:bg-red-50 text-red-700 font-medium cursor-pointer"
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg hover:bg-red-50 text-red-700 font-medium cursor-pointer"
               >
-                <LogOut className="w-3.5 h-3.5" />
-                退出登录
+                <span className="inline-flex items-center gap-2">
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>退出登录</span>
+                </span>
+                <HelpTip
+                  tone="caution"
+                  title="退出当前账号会话"
+                  content="吊销当前服务端登录令牌并清除安全 Cookie，返回登录页面。"
+                />
               </button>
             </div>
           </>
@@ -429,7 +453,12 @@ export function AppShell({ children }: { children: ReactNode }) {
             </button>
             <button type="button" onClick={() => setCreateOpen(true)} className={btnPrimary}>
               <Plus className="w-4 h-4" />
-              新建任务
+              <span>新建任务</span>
+              <HelpTip
+                invert
+                title="新建工作事项（严格七要素校验）"
+                content="正式任务需补齐目标、责任人、起止时间、优先级、验收标准与所属项目，缺项仅可暂存「待确认」。"
+              />
             </button>
           </div>
         </header>

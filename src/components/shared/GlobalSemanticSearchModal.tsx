@@ -13,7 +13,7 @@ const TABS: Array<{ id: EntityFilter; label: string }> = [
 ];
 
 export function GlobalSemanticSearchModal({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { navigate } = useAppStore();
+  const navigate = useAppStore((s) => s.navigate);
   const [query, setQuery] = useState('');
   const [mode, setMode] = useState<'semantic' | 'keyword'>('semantic');
   const [entity, setEntity] = useState<EntityFilter>('all');

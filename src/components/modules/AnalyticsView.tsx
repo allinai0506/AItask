@@ -1,11 +1,12 @@
 import { BarChart3, Download, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { apiRequest, isSessionUnauthorizedError } from '../../services/apiClient';
+import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../../store/useAppStore';
 import { DashboardDataProvenance, MetricFormulaTransparency } from '../../types/domain';
 import { buildExportWatermarkPreamble, downloadCsvFile, downloadJsonFile } from '../../utils/exportData';
 import { CompletionTrendChart, RootCauseBarChart, TeamLoadBarChart, TrendBucketItem, ValueShareDonutChart } from '../shared/AnalyticsCharts';
-import { btnSecondary, Card, KpiStrip, SectionHeader, selectCls, TabStrip } from '../shared/ui';
+import { btnSecondary, Card, HelpTip, KpiStrip, SectionHeader, selectCls, TabStrip } from '../shared/ui';
 
 type ScopeTab = 'personal' | 'department' | 'enterprise';
 type AnalyticsPeriod = 'all' | 'week' | 'month' | 'quarter' | 'custom';
@@ -30,7 +31,16 @@ interface StratPayload {
 }
 
 export function AnalyticsView() {
-  const { permissions, currentUserId, users, dashboardIncludeDemo, setDashboardIncludeDemo, showToast } = useAppStore();
+  const { permissions, currentUserId, users, dashboardIncludeDemo, setDashboardIncludeDemo, showToast } = useAppStore(
+    useShallow((s) => ({
+      permissions: s.permissions,
+      currentUserId: s.currentUserId,
+      users: s.users,
+      dashboardIncludeDemo: s.dashboardIncludeDemo,
+      setDashboardIncludeDemo: s.setDashboardIncludeDemo,
+      showToast: s.showToast,
+    }))
+  );
   const canViewDept = permissions.includes('analytics:department');
   const canViewEnt = permissions.includes('analytics:enterprise');
 
@@ -106,7 +116,11 @@ export function AnalyticsView() {
               <input type="checkbox" checked={dashboardIncludeDemo} onChange={(e) => setDashboardIncludeDemo(e.target.checked)} /> 含演示样本
             </label>
             <button type="button" onClick={() => void loadAnalytics()} className={btnSecondary}><RefreshCw className="w-4 h-4" /></button>
-            <button type="button" onClick={exportCsv} className={btnSecondary}><Download className="w-4 h-4" /> CSV</button>
+            <button type="button" onClick={exportCsv} className={btnSecondary}>
+              <Download className="w-4 h-4" />
+              <span>CSV</span>
+              <HelpTip term="CSV" />
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -120,7 +134,8 @@ export function AnalyticsView() {
               }}
               className={btnSecondary}
             >
-              JSON
+              <span>JSON</span>
+              <HelpTip term="JSON" />
             </button>
           </>
         }

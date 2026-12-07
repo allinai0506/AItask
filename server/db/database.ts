@@ -2,7 +2,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
+
+const READ_ONLY_SQL_RE = /^\s*(?:SELECT|PRAGMA|EXPLAIN|WITH)\b/i;
+const TX_CONTROL_SQL_RE = /^\s*(?:BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|PRAGMA)\b/i;
+const SESSION_HEARTBEAT_SQL_RE = /^\s*\/\*\s*haflow:heartbeat\s*\*\/\s*UPDATE\s+sessions\s+SET\s+last_active_at\s*=/i;
+const RBAC_TABLE_SQL_RE = /\b(?:users|roles|role_policies|user_roles|departments|permission_delegations|delegated_sub_admins|resource_access_rules|abac_policies|project_members|sod_conflict_rules|rbac_governance_settings)\b/i;
+const SESSION_TABLE_SQL_RE = /\bsessions\b/i;
+const MAX_STMT_CACHE_SIZE = 512;
 import {
   AbacPolicy, AbacPolicyConditions, AccessReviewCampaign, AccessReviewDecision, AccessReviewItem,
   AccessReviewItemType, AccessReviewScopeType, Agent, AgentDistilledRule, Approval, AuditEvent,
@@ -217,13 +224,78 @@ const mapIdempotencyRow = (r: SqlRow) => ({
 export class HAFlowDatabase {
   public db!: DatabaseSync;
   public readonly dbPath: string;
+  public mutationVersion = 1;
+  public rbacVersion = 1;
+  public sessionVersion = 1;
   private closed = false;
   private auditIntegrityCache: { key: string; value: AuditIntegrityStatus } | null = null;
+  private stmtCache = new Map<string, StatementSync>();
+  private readCache = new Map<string, unknown>();
 
   constructor(dbPath?: string) {
     this.dbPath = resolveDbPath(dbPath);
     if (this.dbPath !== ':memory:') fs.mkdirSync(path.dirname(this.dbPath), { recursive: true });
     this.initializeDatabaseWithRecovery();
+  }
+
+  public bumpMutationVersions(opts?: { rbac?: boolean; session?: boolean }) {
+    this.mutationVersion += 1;
+    if (opts?.rbac) this.rbacVersion += 1;
+    if (opts?.session) this.sessionVersion += 1;
+    this.readCache.clear();
+  }
+
+  private installFastDbLayer(rawDb: DatabaseSync) {
+    this.stmtCache.clear();
+    this.readCache.clear();
+    const origPrepare = rawDb.prepare.bind(rawDb);
+    const origExec = rawDb.exec.bind(rawDb);
+
+    rawDb.prepare = ((sql: string) => {
+      const cached = this.stmtCache.get(sql);
+      if (cached) return cached;
+      const stmt = origPrepare(sql);
+      const isReadOnly = READ_ONLY_SQL_RE.test(sql);
+      if (!isReadOnly) {
+        const isHeartbeatOnly = SESSION_HEARTBEAT_SQL_RE.test(sql);
+        const touchesRbac = !isHeartbeatOnly && RBAC_TABLE_SQL_RE.test(sql);
+        const touchesSession = !isHeartbeatOnly && SESSION_TABLE_SQL_RE.test(sql);
+        const origRun = stmt.run.bind(stmt);
+        stmt.run = ((...args: Parameters<StatementSync['run']>) => {
+          const result = origRun(...args);
+          if (!isHeartbeatOnly) {
+            this.mutationVersion += 1;
+            if (touchesRbac) this.rbacVersion += 1;
+            if (touchesSession) this.sessionVersion += 1;
+            this.readCache.clear();
+          }
+          return result;
+        }) as StatementSync['run'];
+      }
+      if (this.stmtCache.size >= MAX_STMT_CACHE_SIZE) {
+        this.stmtCache.clear();
+      }
+      this.stmtCache.set(sql, stmt);
+      return stmt;
+    }) as DatabaseSync['prepare'];
+
+    rawDb.exec = ((sql: string) => {
+      const result = origExec(sql);
+      if (!TX_CONTROL_SQL_RE.test(sql)) {
+        this.mutationVersion += 1;
+        this.rbacVersion += 1;
+        this.sessionVersion += 1;
+        this.readCache.clear();
+      }
+      return result;
+    }) as DatabaseSync['exec'];
+  }
+
+  private cachedRead<T>(key: string, loader: () => T): T {
+    if (this.readCache.has(key)) return this.readCache.get(key) as T;
+    const val = loader();
+    this.readCache.set(key, val);
+    return val;
   }
 
   private inTx<T>(fn: () => T): T {
@@ -253,8 +325,9 @@ export class HAFlowDatabase {
   private openAndBootstrapDatabase() {
     this.db = new DatabaseSync(this.dbPath);
     this.db.exec(
-      'PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = FULL; PRAGMA wal_autocheckpoint = 100; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000; PRAGMA mmap_size = 134217728;'
+      'PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = FULL; PRAGMA wal_autocheckpoint = 1000; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -64000; PRAGMA mmap_size = 268435456;'
     );
+    this.installFastDbLayer(this.db);
     if (this.dbPath !== ':memory:') {
       const checkRow = this.db.prepare('PRAGMA quick_check(1)').get() as { quick_check?: string } | undefined;
       if (checkRow?.quick_check !== 'ok') {
@@ -302,6 +375,8 @@ export class HAFlowDatabase {
       if (this.dbPath !== ':memory:') this.checkpointWal();
     } finally {
       this.closed = true;
+      this.stmtCache.clear();
+      this.readCache.clear();
       this.db.close();
     }
   }
@@ -457,48 +532,60 @@ export class HAFlowDatabase {
   // ---- Readers & Org/User/Config Writers ----
 
   public getOrganization(): Organization {
-    const r = this.db.prepare('SELECT * FROM organizations LIMIT 1').get() as SqlRow;
-    return {
-      id: String(r.id), name: String(r.name), code: String(r.code), industry: String(r.industry),
-      strategicGoals: parseJson(r.strategic_goals_json, []),
-    };
+    return this.cachedRead('organization', () => {
+      const r = this.db.prepare('SELECT * FROM organizations LIMIT 1').get() as SqlRow;
+      return {
+        id: String(r.id), name: String(r.name), code: String(r.code), industry: String(r.industry),
+        strategicGoals: parseJson(r.strategic_goals_json, []),
+      };
+    });
   }
 
   public getDepartments(): Department[] {
-    return (this.db.prepare('SELECT * FROM departments ORDER BY id').all() as SqlRow[]).map((r) => ({
-      id: String(r.id),
-      organizationId: String(r.organization_id),
-      parentDepartmentId: r.parent_department_id ? String(r.parent_department_id) : null,
-      name: String(r.name),
-      code: String(r.code),
-      managerId: String(r.manager_id),
-      description: String(r.description),
-      capacityHoursPerWeek: Number(r.capacity_hours_per_week),
-    }));
+    return this.cachedRead('departments', () =>
+      (this.db.prepare('SELECT * FROM departments ORDER BY id').all() as SqlRow[]).map((r) => ({
+        id: String(r.id),
+        organizationId: String(r.organization_id),
+        parentDepartmentId: r.parent_department_id ? String(r.parent_department_id) : null,
+        name: String(r.name),
+        code: String(r.code),
+        managerId: String(r.manager_id),
+        description: String(r.description),
+        capacityHoursPerWeek: Number(r.capacity_hours_per_week),
+      }))
+    ).slice();
   }
 
   public getDepartmentDescendantIds(deptId: string): string[] {
-    const depts = this.getDepartments();
-    const childrenByParent = new Map<string, string[]>();
-    for (const d of depts) {
-      if (d.parentDepartmentId) {
-        const list = childrenByParent.get(d.parentDepartmentId) || [];
-        list.push(d.id);
-        childrenByParent.set(d.parentDepartmentId, list);
-      }
-    }
-    const visited = new Set<string>([deptId]);
-    const queue = [deptId];
-    while (queue.length > 0) {
-      const curr = queue.shift()!;
-      for (const childId of childrenByParent.get(curr) || []) {
-        if (!visited.has(childId)) {
-          visited.add(childId);
-          queue.push(childId);
+    const descMap = this.cachedRead('dept_descendants_map', () => {
+      const depts = this.getDepartments();
+      const childrenByParent = new Map<string, string[]>();
+      for (const d of depts) {
+        if (d.parentDepartmentId) {
+          const list = childrenByParent.get(d.parentDepartmentId) || [];
+          list.push(d.id);
+          childrenByParent.set(d.parentDepartmentId, list);
         }
       }
-    }
-    return Array.from(visited);
+      const cache = new Map<string, string[]>();
+      const compute = (root: string): string[] => {
+        const visited = new Set<string>([root]);
+        const queue = [root];
+        while (queue.length > 0) {
+          const curr = queue.shift()!;
+          for (const childId of childrenByParent.get(curr) || []) {
+            if (!visited.has(childId)) {
+              visited.add(childId);
+              queue.push(childId);
+            }
+          }
+        }
+        return Array.from(visited);
+      };
+      for (const d of depts) cache.set(d.id, compute(d.id));
+      return cache;
+    });
+    return (descMap.get(deptId) || [deptId]).slice();
   }
 
   public wouldCreateDepartmentCycle(deptId: string, candidateParentId: string | null): boolean {
@@ -523,33 +610,35 @@ export class HAFlowDatabase {
   }
 
   public getRoles(): Role[] {
-    const rows = this.db.prepare(
-      `SELECT r.*, rp.data_scope AS policy_data_scope, rp.data_scope_label AS policy_data_scope_label,
-              rp.custom_department_ids_json AS policy_custom_department_ids_json,
-              rp.max_confidentiality_level AS policy_max_confidentiality_level,
-              rp.is_system AS policy_is_system
-       FROM roles r LEFT JOIN role_policies rp ON rp.role_id = r.id ORDER BY r.id`
-    ).all() as SqlRow[];
-    return rows.map((r) => {
-      const code = String(r.code);
-      const builtin = BUILTIN_ROLE_DEFAULTS[code];
-      const customDeptIds = parseJson<string[]>(r.policy_custom_department_ids_json, []).filter((x) => typeof x === 'string' && x.trim().length > 0);
-      return {
-        id: String(r.id), name: String(r.name), code,
-        permissions: parseJson(r.permissions_json, []),
-        canApproveHighRiskAgent: Boolean(r.can_approve_high_risk_agent),
-        canApproveDiscovery: Boolean(r.can_approve_discovery),
-        description: String(r.description),
-        dataScope: (r.policy_data_scope ? String(r.policy_data_scope) : builtin?.dataScope || 'self_department') as RoleDataScope,
-        dataScopeLabel: r.policy_data_scope_label ? String(r.policy_data_scope_label) : builtin?.dataScopeLabel || '按角色数据范围授权',
-        customDepartmentIds: customDeptIds,
-        maxConfidentialityLevel: normalizeConfidentialityLevel(
-          r.policy_max_confidentiality_level,
-          builtin?.maxConfidentialityLevel || 'confidential'
-        ),
-        isSystem: r.policy_is_system !== null && r.policy_is_system !== undefined ? Boolean(r.policy_is_system) : Boolean(builtin),
-      };
-    });
+    return this.cachedRead('roles', () => {
+      const rows = this.db.prepare(
+        `SELECT r.*, rp.data_scope AS policy_data_scope, rp.data_scope_label AS policy_data_scope_label,
+                rp.custom_department_ids_json AS policy_custom_department_ids_json,
+                rp.max_confidentiality_level AS policy_max_confidentiality_level,
+                rp.is_system AS policy_is_system
+         FROM roles r LEFT JOIN role_policies rp ON rp.role_id = r.id ORDER BY r.id`
+      ).all() as SqlRow[];
+      return rows.map((r) => {
+        const code = String(r.code);
+        const builtin = BUILTIN_ROLE_DEFAULTS[code];
+        const customDeptIds = parseJson<string[]>(r.policy_custom_department_ids_json, []).filter((x) => typeof x === 'string' && x.trim().length > 0);
+        return {
+          id: String(r.id), name: String(r.name), code,
+          permissions: parseJson(r.permissions_json, []),
+          canApproveHighRiskAgent: Boolean(r.can_approve_high_risk_agent),
+          canApproveDiscovery: Boolean(r.can_approve_discovery),
+          description: String(r.description),
+          dataScope: (r.policy_data_scope ? String(r.policy_data_scope) : builtin?.dataScope || 'self_department') as RoleDataScope,
+          dataScopeLabel: r.policy_data_scope_label ? String(r.policy_data_scope_label) : builtin?.dataScopeLabel || '按角色数据范围授权',
+          customDepartmentIds: customDeptIds,
+          maxConfidentialityLevel: normalizeConfidentialityLevel(
+            r.policy_max_confidentiality_level,
+            builtin?.maxConfidentialityLevel || 'confidential'
+          ),
+          isSystem: r.policy_is_system !== null && r.policy_is_system !== undefined ? Boolean(r.policy_is_system) : Boolean(builtin),
+        };
+      });
+    }).slice();
   }
 
   public upsertRole(role: Role) {
@@ -651,7 +740,6 @@ export class HAFlowDatabase {
         ins.run(userId, g.roleId, assignedBy, ts, g.expiresAt, JSON.stringify(g.scopeDepartmentIds));
       }
     });
-    if (changed) this.checkpointWal();
     return changed;
   }
 
@@ -659,48 +747,69 @@ export class HAFlowDatabase {
     return this.setUserRoles(userId, [roleId], assignedBy);
   }
 
-  public getDelegations(opts?: { userId?: string; onlyActiveAtMs?: number }): PermissionDelegation[] {
-    const rows = (opts?.userId
-      ? this.db.prepare(
-          'SELECT * FROM permission_delegations WHERE delegator_user_id = ? OR delegate_user_id = ? ORDER BY created_at DESC, id DESC'
-        ).all(opts.userId, opts.userId)
-      : this.db.prepare('SELECT * FROM permission_delegations ORDER BY created_at DESC, id DESC').all()) as SqlRow[];
-    const nowMs = opts?.onlyActiveAtMs ?? Date.now();
-    const mapped: PermissionDelegation[] = rows.map((r) => {
-      const rawStatus = String(r.status) as PermissionDelegation['status'];
-      const expMs = Date.parse(String(r.expires_at));
-      const effectiveStatus: PermissionDelegation['status'] =
-        rawStatus === 'active' && Number.isFinite(expMs) && expMs <= nowMs ? 'expired' : rawStatus;
-      return {
-        id: String(r.id),
-        delegatorUserId: String(r.delegator_user_id),
-        delegateUserId: String(r.delegate_user_id),
-        scopeType: String(r.scope_type) as DelegationScopeType,
-        roleId: r.role_id ? String(r.role_id) : null,
-        reason: String(r.reason || ''),
-        startsAt: String(r.starts_at),
-        expiresAt: String(r.expires_at),
-        status: effectiveStatus,
-        createdBy: String(r.created_by),
-        createdAt: String(r.created_at),
-        revokedBy: r.revoked_by ? String(r.revoked_by) : null,
-        revokedAt: r.revoked_at ? String(r.revoked_at) : null,
-      };
-    });
-    if (opts?.onlyActiveAtMs !== undefined) {
-      return mapped.filter((d) => {
-        if (d.status !== 'active') return false;
-        const startMs = Date.parse(d.startsAt);
-        const endMs = Date.parse(d.expiresAt);
-        return Number.isFinite(startMs) && Number.isFinite(endMs) && startMs <= nowMs && endMs > nowMs;
+  private getAllDelegationRowsCached(): Array<{
+    base: PermissionDelegation;
+    startMs: number;
+    endMs: number;
+  }> {
+    return this.cachedRead('all_delegations_raw', () => {
+      const rows = this.db.prepare('SELECT * FROM permission_delegations ORDER BY created_at DESC, id DESC').all() as SqlRow[];
+      return rows.map((r) => {
+        const startsAt = String(r.starts_at);
+        const expiresAt = String(r.expires_at);
+        return {
+          base: {
+            id: String(r.id),
+            delegatorUserId: String(r.delegator_user_id),
+            delegateUserId: String(r.delegate_user_id),
+            scopeType: String(r.scope_type) as DelegationScopeType,
+            roleId: r.role_id ? String(r.role_id) : null,
+            reason: String(r.reason || ''),
+            startsAt,
+            expiresAt,
+            status: String(r.status) as PermissionDelegation['status'],
+            createdBy: String(r.created_by),
+            createdAt: String(r.created_at),
+            revokedBy: r.revoked_by ? String(r.revoked_by) : null,
+            revokedAt: r.revoked_at ? String(r.revoked_at) : null,
+          },
+          startMs: Date.parse(startsAt),
+          endMs: Date.parse(expiresAt),
+        };
       });
+    });
+  }
+
+  public getDelegations(opts?: { userId?: string; onlyActiveAtMs?: number }): PermissionDelegation[] {
+    const all = this.getAllDelegationRowsCached();
+    const nowMs = opts?.onlyActiveAtMs ?? Date.now();
+    const out: PermissionDelegation[] = [];
+    for (const item of all) {
+      const b = item.base;
+      if (opts?.userId && b.delegatorUserId !== opts.userId && b.delegateUserId !== opts.userId) continue;
+      const effectiveStatus: PermissionDelegation['status'] =
+        b.status === 'active' && Number.isFinite(item.endMs) && item.endMs <= nowMs ? 'expired' : b.status;
+      if (opts?.onlyActiveAtMs !== undefined) {
+        if (effectiveStatus !== 'active') continue;
+        if (!Number.isFinite(item.startMs) || !Number.isFinite(item.endMs) || item.startMs > nowMs || item.endMs <= nowMs) continue;
+      }
+      out.push(effectiveStatus === b.status ? b : { ...b, status: effectiveStatus });
     }
-    return mapped;
+    return out;
   }
 
   public getActiveDelegationsForDelegate(delegateUserId: string, nowMs = Date.now()): PermissionDelegation[] {
-    return this.getDelegations({ userId: delegateUserId, onlyActiveAtMs: nowMs })
-      .filter((d) => d.delegateUserId === delegateUserId);
+    const all = this.getAllDelegationRowsCached();
+    if (all.length === 0) return [];
+    const out: PermissionDelegation[] = [];
+    for (const item of all) {
+      const b = item.base;
+      if (b.delegateUserId !== delegateUserId || b.status !== 'active') continue;
+      if (Number.isFinite(item.startMs) && Number.isFinite(item.endMs) && item.startMs <= nowMs && item.endMs > nowMs) {
+        out.push(b);
+      }
+    }
+    return out;
   }
 
   public createDelegation(d: PermissionDelegation): PermissionDelegation {
@@ -713,7 +822,6 @@ export class HAFlowDatabase {
       d.id, d.delegatorUserId, d.delegateUserId, d.scopeType, d.roleId ?? null, d.reason,
       d.startsAt, d.expiresAt, d.status, d.createdBy, d.createdAt, d.revokedBy ?? null, d.revokedAt ?? null
     );
-    this.checkpointWal();
     return this.getDelegations().find((item) => item.id === d.id)!;
   }
 
@@ -723,32 +831,32 @@ export class HAFlowDatabase {
       "UPDATE permission_delegations SET status = 'revoked', revoked_by = ?, revoked_at = ? WHERE id = ? AND status = 'active'"
     ).run(revokedBy, revokedAt, id);
     if (Number(info.changes || 0) === 0) return null;
-    this.checkpointWal();
     return this.getDelegations().find((item) => item.id === id) || null;
   }
 
   // ---- Delegated Subsidiary / Scoped Sub-Admins ----
   public getSubAdmins(opts?: { userId?: string; onlyActive?: boolean }): DelegatedSubAdmin[] {
-    const rows = (opts?.userId
-      ? this.db.prepare('SELECT * FROM delegated_sub_admins WHERE user_id = ? ORDER BY created_at DESC, id DESC').all(opts.userId)
-      : this.db.prepare('SELECT * FROM delegated_sub_admins ORDER BY created_at DESC, id DESC').all()) as SqlRow[];
-    const mapped: DelegatedSubAdmin[] = rows.map((r) => ({
-      id: String(r.id),
-      userId: String(r.user_id),
-      scopeRootDepartmentIds: parseJson<string[]>(r.scope_root_department_ids_json, []),
-      canManageDepartments: Boolean(r.can_manage_departments),
-      canManageUsers: Boolean(r.can_manage_users),
-      canAssignRoles: Boolean(r.can_assign_roles),
-      allowedRoleIds: parseJson<string[]>(r.allowed_role_ids_json, []),
-      maxAssignableClearance: r.max_assignable_clearance === 'public' ? 'public' : 'confidential',
-      status: r.status === 'revoked' ? 'revoked' : 'active',
-      notes: String(r.notes || ''),
-      grantedBy: String(r.granted_by),
-      createdAt: String(r.created_at),
-      revokedBy: r.revoked_by ? String(r.revoked_by) : null,
-      revokedAt: r.revoked_at ? String(r.revoked_at) : null,
-    }));
-    return opts?.onlyActive ? mapped.filter((s) => s.status === 'active') : mapped;
+    const all = this.cachedRead('all_sub_admins', () => {
+      const rows = this.db.prepare('SELECT * FROM delegated_sub_admins ORDER BY created_at DESC, id DESC').all() as SqlRow[];
+      return rows.map((r): DelegatedSubAdmin => ({
+        id: String(r.id),
+        userId: String(r.user_id),
+        scopeRootDepartmentIds: parseJson<string[]>(r.scope_root_department_ids_json, []),
+        canManageDepartments: Boolean(r.can_manage_departments),
+        canManageUsers: Boolean(r.can_manage_users),
+        canAssignRoles: Boolean(r.can_assign_roles),
+        allowedRoleIds: parseJson<string[]>(r.allowed_role_ids_json, []),
+        maxAssignableClearance: r.max_assignable_clearance === 'public' ? 'public' : 'confidential',
+        status: r.status === 'revoked' ? 'revoked' : 'active',
+        notes: String(r.notes || ''),
+        grantedBy: String(r.granted_by),
+        createdAt: String(r.created_at),
+        revokedBy: r.revoked_by ? String(r.revoked_by) : null,
+        revokedAt: r.revoked_at ? String(r.revoked_at) : null,
+      }));
+    });
+    if (!opts?.userId && !opts?.onlyActive) return all.slice();
+    return all.filter((s) => (!opts.userId || s.userId === opts.userId) && (!opts.onlyActive || s.status === 'active'));
   }
 
   public getActiveSubAdminsForUser(userId: string): DelegatedSubAdmin[] {
@@ -777,7 +885,6 @@ export class HAFlowDatabase {
       s.revokedBy ?? null,
       s.revokedAt ?? null
     );
-    this.checkpointWal();
     return this.getSubAdmins().find((item) => item.id === s.id)!;
   }
 
@@ -787,50 +894,73 @@ export class HAFlowDatabase {
       "UPDATE delegated_sub_admins SET status = 'revoked', revoked_by = ?, revoked_at = ? WHERE id = ? AND status = 'active'"
     ).run(revokedBy, revokedAt, id);
     if (Number(info.changes || 0) === 0) return null;
-    this.checkpointWal();
     return this.getSubAdmins().find((item) => item.id === id) || null;
   }
 
   // ---- Resource-Level Allowlist / Denylist ACLs ----
+  private getAllResourceAccessRulesCached(): {
+    all: Array<{ rule: ResourceAccessRule; expMs: number }>;
+    byResourceKey: Map<string, Array<{ rule: ResourceAccessRule; expMs: number }>>;
+    earliestExpiryMs: number;
+  } {
+    return this.cachedRead('all_resource_acls_indexed', () => {
+      const rows = this.db.prepare('SELECT * FROM resource_access_rules ORDER BY created_at DESC, id DESC').all() as SqlRow[];
+      const all: Array<{ rule: ResourceAccessRule; expMs: number }> = [];
+      const byResourceKey = new Map<string, Array<{ rule: ResourceAccessRule; expMs: number }>>();
+      let earliestExpiryMs = Number.POSITIVE_INFINITY;
+      for (const r of rows) {
+        const expiresAt = r.expires_at ? String(r.expires_at) : null;
+        const expMs = expiresAt ? Date.parse(expiresAt) : Number.POSITIVE_INFINITY;
+        if (expiresAt && Number.isFinite(expMs) && expMs < earliestExpiryMs) earliestExpiryMs = expMs;
+        const rule: ResourceAccessRule = {
+          id: String(r.id),
+          resourceType: String(r.resource_type) as ResourceAclResourceType,
+          resourceId: String(r.resource_id),
+          subjectType: String(r.subject_type) as ResourceAclSubjectType,
+          subjectId: String(r.subject_id),
+          effect: (String(r.effect) === 'deny' ? 'deny' : 'allow') as ResourceAclEffect,
+          accessLevel: (String(r.access_level) === 'write' ? 'write' : 'read') as ResourceAclAccessLevel,
+          reason: String(r.reason || ''),
+          expiresAt,
+          createdBy: String(r.created_by),
+          createdAt: String(r.created_at),
+        };
+        const entry = { rule, expMs };
+        all.push(entry);
+        const key = `${rule.resourceType}:${rule.resourceId}`;
+        const bucket = byResourceKey.get(key);
+        if (bucket) bucket.push(entry);
+        else byResourceKey.set(key, [entry]);
+      }
+      return { all, byResourceKey, earliestExpiryMs };
+    });
+  }
+
   public getResourceAccessRules(opts?: {
     resourceType?: ResourceAclResourceType;
     resourceId?: string;
     onlyActiveAtMs?: number;
   }): ResourceAccessRule[] {
-    let rows: SqlRow[];
+    const idx = this.getAllResourceAccessRulesCached();
+    if (idx.all.length === 0) return [];
+    let source: Array<{ rule: ResourceAccessRule; expMs: number }>;
     if (opts?.resourceType && opts?.resourceId) {
-      rows = this.db.prepare(
-        'SELECT * FROM resource_access_rules WHERE resource_type = ? AND resource_id = ? ORDER BY created_at DESC, id DESC'
-      ).all(opts.resourceType, opts.resourceId) as SqlRow[];
+      source = idx.byResourceKey.get(`${opts.resourceType}:${opts.resourceId}`) || [];
+      if (source.length === 0) return [];
     } else if (opts?.resourceType) {
-      rows = this.db.prepare(
-        'SELECT * FROM resource_access_rules WHERE resource_type = ? ORDER BY created_at DESC, id DESC'
-      ).all(opts.resourceType) as SqlRow[];
+      source = idx.all.filter((e) => e.rule.resourceType === opts.resourceType);
     } else {
-      rows = this.db.prepare('SELECT * FROM resource_access_rules ORDER BY created_at DESC, id DESC').all() as SqlRow[];
+      source = idx.all;
     }
-    const mapped: ResourceAccessRule[] = rows.map((r) => ({
-      id: String(r.id),
-      resourceType: String(r.resource_type) as ResourceAclResourceType,
-      resourceId: String(r.resource_id),
-      subjectType: String(r.subject_type) as ResourceAclSubjectType,
-      subjectId: String(r.subject_id),
-      effect: (String(r.effect) === 'deny' ? 'deny' : 'allow') as ResourceAclEffect,
-      accessLevel: (String(r.access_level) === 'write' ? 'write' : 'read') as ResourceAclAccessLevel,
-      reason: String(r.reason || ''),
-      expiresAt: r.expires_at ? String(r.expires_at) : null,
-      createdBy: String(r.created_by),
-      createdAt: String(r.created_at),
-    }));
     if (opts?.onlyActiveAtMs !== undefined) {
       const nowMs = opts.onlyActiveAtMs;
-      return mapped.filter((rule) => {
-        if (!rule.expiresAt) return true;
-        const expMs = Date.parse(rule.expiresAt);
-        return Number.isFinite(expMs) && expMs > nowMs;
-      });
+      const out: ResourceAccessRule[] = [];
+      for (const e of source) {
+        if (!e.rule.expiresAt || (Number.isFinite(e.expMs) && e.expMs > nowMs)) out.push(e.rule);
+      }
+      return out;
     }
-    return mapped;
+    return source.map((e) => e.rule);
   }
 
   public createResourceAccessRule(rule: ResourceAccessRule): ResourceAccessRule {
@@ -851,35 +981,35 @@ export class HAFlowDatabase {
       rule.createdBy,
       rule.createdAt
     );
-    this.checkpointWal();
     return this.getResourceAccessRules({ resourceType: rule.resourceType, resourceId: rule.resourceId })
       .find((item) => item.id === rule.id)!;
   }
 
   public deleteResourceAccessRule(id: string): boolean {
     const info = this.db.prepare('DELETE FROM resource_access_rules WHERE id = ?').run(id);
-    if (Number(info.changes || 0) === 0) return false;
-    this.checkpointWal();
-    return true;
+    return Number(info.changes || 0) > 0;
   }
 
   // ---- Structured ABAC Policies ----
   public getAbacPolicies(opts?: { onlyEnabled?: boolean; resourceType?: ResourceAclResourceType | 'all' }): AbacPolicy[] {
-    const rows = this.db.prepare('SELECT * FROM abac_policies ORDER BY priority ASC, created_at ASC, id ASC').all() as SqlRow[];
-    let mapped: AbacPolicy[] = rows.map((r) => ({
-      id: String(r.id),
-      name: String(r.name),
-      description: String(r.description || ''),
-      resourceType: String(r.resource_type) as ResourceAclResourceType | 'all',
-      effect: (String(r.effect) === 'deny' ? 'deny' : 'allow') as ResourceAclEffect,
-      priority: Number(r.priority ?? 100),
-      enabled: Boolean(r.enabled),
-      conditions: parseJson<AbacPolicyConditions>(r.conditions_json, {}),
-      createdBy: String(r.created_by),
-      createdAt: String(r.created_at),
-      updatedAt: String(r.updated_at),
-    }));
-    if (opts?.onlyEnabled) mapped = mapped.filter((p) => p.enabled);
+    const all = this.cachedRead('all_abac_policies', () => {
+      const rows = this.db.prepare('SELECT * FROM abac_policies ORDER BY priority ASC, created_at ASC, id ASC').all() as SqlRow[];
+      return rows.map((r): AbacPolicy => ({
+        id: String(r.id),
+        name: String(r.name),
+        description: String(r.description || ''),
+        resourceType: String(r.resource_type) as ResourceAclResourceType | 'all',
+        effect: (String(r.effect) === 'deny' ? 'deny' : 'allow') as ResourceAclEffect,
+        priority: Number(r.priority ?? 100),
+        enabled: Boolean(r.enabled),
+        conditions: parseJson<AbacPolicyConditions>(r.conditions_json, {}),
+        createdBy: String(r.created_by),
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+      }));
+    });
+    if (all.length === 0) return [];
+    let mapped = opts?.onlyEnabled ? all.filter((p) => p.enabled) : all.slice();
     if (opts?.resourceType && opts.resourceType !== 'all') {
       mapped = mapped.filter((p) => p.resourceType === 'all' || p.resourceType === opts.resourceType);
     }
@@ -904,7 +1034,6 @@ export class HAFlowDatabase {
       policy.createdAt,
       policy.updatedAt
     );
-    this.checkpointWal();
     return this.getAbacPolicies().find((p) => p.id === policy.id)!;
   }
 
@@ -930,36 +1059,33 @@ export class HAFlowDatabase {
       now,
       id
     );
-    this.checkpointWal();
     return this.getAbacPolicies().find((p) => p.id === id) || null;
   }
 
   public deleteAbacPolicy(id: string): boolean {
     const info = this.db.prepare('DELETE FROM abac_policies WHERE id = ?').run(id);
-    if (Number(info.changes || 0) === 0) return false;
-    this.checkpointWal();
-    return true;
+    return Number(info.changes || 0) > 0;
   }
 
   // ---- Separation of Duties (SoD) Mutual Exclusion Rules ----
   public getSodConflictRules(opts?: { onlyEnabled?: boolean }): SodConflictRule[] {
-    const sql = opts?.onlyEnabled
-      ? 'SELECT * FROM sod_conflict_rules WHERE enabled = 1 ORDER BY is_system DESC, created_at ASC, id ASC'
-      : 'SELECT * FROM sod_conflict_rules ORDER BY is_system DESC, created_at ASC, id ASC';
-    const rows = this.db.prepare(sql).all() as SqlRow[];
-    return rows.map((r) => ({
-      id: String(r.id),
-      name: String(r.name),
-      description: String(r.description || ''),
-      ruleType: (r.rule_type === 'role_pair' ? 'role_pair' : 'permission_pair') as SodRuleType,
-      leftValue: String(r.left_value),
-      rightValue: String(r.right_value),
-      severity: 'hard_block',
-      enabled: Boolean(r.enabled),
-      isSystem: Boolean(r.is_system),
-      createdBy: String(r.created_by || 'system'),
-      createdAt: String(r.created_at),
-    }));
+    const all = this.cachedRead('all_sod_rules', () => {
+      const rows = this.db.prepare('SELECT * FROM sod_conflict_rules ORDER BY is_system DESC, created_at ASC, id ASC').all() as SqlRow[];
+      return rows.map((r): SodConflictRule => ({
+        id: String(r.id),
+        name: String(r.name),
+        description: String(r.description || ''),
+        ruleType: (r.rule_type === 'role_pair' ? 'role_pair' : 'permission_pair') as SodRuleType,
+        leftValue: String(r.left_value),
+        rightValue: String(r.right_value),
+        severity: 'hard_block',
+        enabled: Boolean(r.enabled),
+        isSystem: Boolean(r.is_system),
+        createdBy: String(r.created_by || 'system'),
+        createdAt: String(r.created_at),
+      }));
+    });
+    return opts?.onlyEnabled ? all.filter((r) => r.enabled) : all.slice();
   }
 
   public createSodConflictRule(rule: SodConflictRule): SodConflictRule {
@@ -970,7 +1096,6 @@ export class HAFlowDatabase {
       rule.id, rule.name, rule.description, rule.ruleType, rule.leftValue, rule.rightValue,
       rule.severity, rule.enabled ? 1 : 0, rule.isSystem ? 1 : 0, rule.createdBy, rule.createdAt
     );
-    this.checkpointWal();
     return this.getSodConflictRules().find((r) => r.id === rule.id)!;
   }
 
@@ -986,15 +1111,12 @@ export class HAFlowDatabase {
       patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : (existing.enabled ? 1 : 0),
       id
     );
-    this.checkpointWal();
     return this.getSodConflictRules().find((r) => r.id === id) || null;
   }
 
   public deleteSodConflictRule(id: string): boolean {
     const info = this.db.prepare('DELETE FROM sod_conflict_rules WHERE id = ? AND is_system = 0').run(id);
-    if (Number(info.changes || 0) === 0) return false;
-    this.checkpointWal();
-    return true;
+    return Number(info.changes || 0) > 0;
   }
 
   // ---- JML (Joiner-Mover-Leaver) Derived Access Preview & Atomic Cleanup ----
@@ -1071,9 +1193,6 @@ export class HAFlowDatabase {
       }
     });
 
-    if (revokedSubAdminCount + revokedDelegationCount + deletedResourceAllowlistCount + clearedScopedRoleCount > 0) {
-      this.checkpointWal();
-    }
     return {
       revokedSubAdminCount,
       revokedDelegationCount,
@@ -1124,7 +1243,6 @@ export class HAFlowDatabase {
          updated_by = excluded.updated_by,
          updated_at = excluded.updated_at`
     ).run('global_policy', JSON.stringify(next), updatedBy, now);
-    this.checkpointWal();
     return this.getRbacGovernanceSettings();
   }
 
@@ -1183,7 +1301,6 @@ export class HAFlowDatabase {
       req.reviewedAt ?? null,
       req.executedAt ?? null
     );
-    this.checkpointWal();
     return this.getPermissionChangeRequestById(req.id)!;
   }
 
@@ -1204,7 +1321,6 @@ export class HAFlowDatabase {
        WHERE id = ? AND status = 'pending'`
     ).run(patch.status, patch.reviewerId, patch.reviewerName, patch.reviewComment, reviewedAt, patch.executedAt ?? null, id);
     if (Number(info.changes || 0) === 0) return null;
-    this.checkpointWal();
     return this.getPermissionChangeRequestById(id);
   }
 
@@ -1343,7 +1459,6 @@ export class HAFlowDatabase {
       this.db.exec('ROLLBACK');
       throw err;
     }
-    this.checkpointWal();
     return this.getAccessReviewCampaignById(campaign.id)!;
   }
 
@@ -1372,7 +1487,6 @@ export class HAFlowDatabase {
       itemId
     );
     if (Number(info.changes || 0) === 0) return null;
-    this.checkpointWal();
     return this.getAccessReviewItemById(itemId);
   }
 
@@ -1382,7 +1496,6 @@ export class HAFlowDatabase {
       "UPDATE access_review_campaigns SET status = 'completed', completed_at = ? WHERE id = ? AND status = 'in_progress'"
     ).run(completedAt, campaignId);
     if (Number(info.changes || 0) === 0) return null;
-    this.checkpointWal();
     return this.getAccessReviewCampaignById(campaignId);
   }
 
@@ -1442,7 +1555,6 @@ export class HAFlowDatabase {
       const insRole = this.db.prepare('INSERT OR IGNORE INTO user_roles (user_id, role_id, assigned_by, assigned_at, scope_department_ids_json) VALUES (?, ?, ?, ?, ?)');
       for (const rid of roleIds) insRole.run(params.id, rid, 'user_create', ts, '[]');
     });
-    this.checkpointWal();
     return this.getUsers().find((u) => u.id === params.id)!;
   }
 
@@ -1496,7 +1608,6 @@ export class HAFlowDatabase {
         }
       }
     });
-    this.checkpointWal();
     return this.getUsers().find((u) => u.id === userId) || null;
   }
 
@@ -1508,11 +1619,7 @@ export class HAFlowDatabase {
     this.db.prepare("DELETE FROM resource_access_rules WHERE subject_type = 'user' AND subject_id = ?").run(userId);
     this.db.prepare('UPDATE users SET direct_manager_id = NULL WHERE direct_manager_id = ?').run(userId);
     this.db.prepare('DELETE FROM user_roles WHERE user_id = ?').run(userId);
-    if (Number(this.db.prepare('DELETE FROM users WHERE id = ?').run(userId).changes || 0) > 0) {
-      this.checkpointWal();
-      return true;
-    }
-    return false;
+    return Number(this.db.prepare('DELETE FROM users WHERE id = ?').run(userId).changes || 0) > 0;
   }
 
   public getAgentDistilledRules(): AgentDistilledRule[] {
@@ -1776,20 +1883,40 @@ export class HAFlowDatabase {
 
   // ---- Project Members & Users ----
 
+  private getProjectMembersIndexCached(): {
+    all: ProjectMember[];
+    byProject: Map<string, ProjectMember[]>;
+    byUser: Map<string, ProjectMember[]>;
+    byPair: Map<string, ProjectMember>;
+  } {
+    return this.cachedRead('project_members_index', () => {
+      const rows = this.db.prepare('SELECT * FROM project_members ORDER BY project_id ASC, created_at ASC, id ASC').all() as SqlRow[];
+      const all = rows.map(mapProjectMemberRow);
+      const byProject = new Map<string, ProjectMember[]>();
+      const byUser = new Map<string, ProjectMember[]>();
+      const byPair = new Map<string, ProjectMember>();
+      for (const m of all) {
+        byPair.set(`${m.projectId}:${m.userId}`, m);
+        const pList = byProject.get(m.projectId);
+        if (pList) pList.push(m); else byProject.set(m.projectId, [m]);
+        const uList = byUser.get(m.userId);
+        if (uList) uList.push(m); else byUser.set(m.userId, [m]);
+      }
+      return { all, byProject, byUser, byPair };
+    });
+  }
+
   public getProjectMembers(projectId?: string): ProjectMember[] {
-    const rows = (projectId
-      ? this.db.prepare('SELECT * FROM project_members WHERE project_id = ? ORDER BY created_at ASC, id ASC').all(projectId)
-      : this.db.prepare('SELECT * FROM project_members ORDER BY project_id ASC, created_at ASC').all()) as SqlRow[];
-    return rows.map(mapProjectMemberRow);
+    const idx = this.getProjectMembersIndexCached();
+    return projectId ? (idx.byProject.get(projectId) || []).slice() : idx.all.slice();
   }
 
   public getProjectMembership(projectId: string, userId: string): ProjectMember | null {
-    const r = this.db.prepare('SELECT * FROM project_members WHERE project_id = ? AND user_id = ? LIMIT 1').get(projectId, userId) as SqlRow | undefined;
-    return r ? mapProjectMemberRow(r) : null;
+    return this.getProjectMembersIndexCached().byPair.get(`${projectId}:${userId}`) || null;
   }
 
   public getUserProjectMemberships(userId: string): ProjectMember[] {
-    return (this.db.prepare('SELECT * FROM project_members WHERE user_id = ? ORDER BY created_at ASC').all(userId) as SqlRow[]).map(mapProjectMemberRow);
+    return (this.getProjectMembersIndexCached().byUser.get(userId) || []).slice();
   }
 
   public upsertProjectMember(member: ProjectMember) {
@@ -1807,20 +1934,39 @@ export class HAFlowDatabase {
   }
 
   public getUsers(): User[] {
-    const grantsMap = this.getUserRoleGrantsMap();
-    return (this.db.prepare('SELECT * FROM users ORDER BY id').all() as SqlRow[]).map((r) => {
-      const user = mapUserRow(r);
-      const grants = grantsMap.get(user.id) || [];
-      const activeGrantIds = grants.filter((g) => !g.expired).map((g) => g.roleId);
-      const merged = activeGrantIds.length > 0
-        ? Array.from(new Set(activeGrantIds))
-        : Array.from(new Set([user.roleId, ...grants.map((g) => g.roleId)].filter(Boolean)));
-      return {
-        ...user,
-        roleIds: merged,
-        roleGrants: grants.length > 0 ? grants : [{ roleId: user.roleId, expiresAt: null, expired: false }],
-      };
+    const cached = this.cachedRead('users_snapshot', () => {
+      const nowMs = Date.now();
+      const grantsMap = this.getUserRoleGrantsMap(nowMs);
+      let earliestExpiryMs = Number.POSITIVE_INFINITY;
+      for (const grants of grantsMap.values()) {
+        for (const g of grants) {
+          if (g.expiresAt) {
+            const expMs = Date.parse(g.expiresAt);
+            if (Number.isFinite(expMs) && expMs > nowMs && expMs < earliestExpiryMs) {
+              earliestExpiryMs = expMs;
+            }
+          }
+        }
+      }
+      const list = (this.db.prepare('SELECT * FROM users ORDER BY id').all() as SqlRow[]).map((r) => {
+        const user = mapUserRow(r);
+        const grants = grantsMap.get(user.id) || [];
+        const activeGrantIds = grants.filter((g) => !g.expired).map((g) => g.roleId);
+        const merged = activeGrantIds.length > 0
+          ? Array.from(new Set(activeGrantIds))
+          : Array.from(new Set([user.roleId, ...grants.map((g) => g.roleId)].filter(Boolean)));
+        return {
+          ...user,
+          roleIds: merged,
+          roleGrants: grants.length > 0 ? grants : [{ roleId: user.roleId, expiresAt: null, expired: false }],
+        };
+      });
+      return { list, earliestExpiryMs };
     });
+    if (Date.now() < cached.earliestExpiryMs) return cached.list.slice();
+    // An expiring temporary role grant crossed its expiry timestamp: recompute fresh
+    this.readCache.delete('users_snapshot');
+    return this.getUsers();
   }
 
   public getUserWithPasswordByIdOrEmail(identifier: string): (User & {
@@ -1852,18 +1998,20 @@ export class HAFlowDatabase {
   }
 
   public getAgents(): Agent[] {
-    return (this.db.prepare('SELECT * FROM agents ORDER BY tier DESC, code ASC').all() as SqlRow[]).map((r) => ({
-      id: String(r.id), name: String(r.name), code: String(r.code), role: r.role as Agent['role'],
-      tier: (r.tier as Agent['tier']) || 'specialist', departmentId: String(r.department_id),
-      responsibility: String(r.responsibility), capabilities: parseJson(r.capabilities_json, []),
-      status: r.status as Agent['status'], currentWorkItemId: r.current_work_item_id ? String(r.current_work_item_id) : null,
-      totalExecutions: Number(r.total_executions), successCount: Number(r.success_count),
-      lastExecutedAt: String(r.last_executed_at), requiresApprovalForHighRisk: Boolean(r.requires_approval_for_high_risk),
-      allowedActions: parseJson(r.allowed_actions_json, []),
-      inputBoundary: String(r.input_boundary || ''), outputBoundary: String(r.output_boundary || ''),
-      maxConfidentialityLevel: normalizeConfidentialityLevel(r.max_confidentiality_level, 'confidential'),
-      enforceCallerObo: r.enforce_caller_obo === undefined || r.enforce_caller_obo === null ? true : Boolean(r.enforce_caller_obo),
-    }));
+    return this.cachedRead('agents', () =>
+      (this.db.prepare('SELECT * FROM agents ORDER BY tier DESC, code ASC').all() as SqlRow[]).map((r) => ({
+        id: String(r.id), name: String(r.name), code: String(r.code), role: r.role as Agent['role'],
+        tier: (r.tier as Agent['tier']) || 'specialist', departmentId: String(r.department_id),
+        responsibility: String(r.responsibility), capabilities: parseJson(r.capabilities_json, []),
+        status: r.status as Agent['status'], currentWorkItemId: r.current_work_item_id ? String(r.current_work_item_id) : null,
+        totalExecutions: Number(r.total_executions), successCount: Number(r.success_count),
+        lastExecutedAt: String(r.last_executed_at), requiresApprovalForHighRisk: Boolean(r.requires_approval_for_high_risk),
+        allowedActions: parseJson(r.allowed_actions_json, []),
+        inputBoundary: String(r.input_boundary || ''), outputBoundary: String(r.output_boundary || ''),
+        maxConfidentialityLevel: normalizeConfidentialityLevel(r.max_confidentiality_level, 'confidential'),
+        enforceCallerObo: r.enforce_caller_obo === undefined || r.enforce_caller_obo === null ? true : Boolean(r.enforce_caller_obo),
+      }))
+    ).slice();
   }
 
   public updateAgentSecurityPolicy(
@@ -2104,10 +2252,12 @@ export class HAFlowDatabase {
   }
 
   public getMetricDefinitions(): MetricDefinition[] {
-    return (this.db.prepare('SELECT * FROM metric_definitions').all() as SqlRow[]).map((r) => ({
-      id: String(r.id), scope: r.scope as MetricDefinition['scope'], category: r.category as MetricDefinition['category'],
-      name: String(r.name), formula: String(r.formula), unit: String(r.unit), caveat: String(r.caveat),
-    }));
+    return this.cachedRead('metric_definitions', () =>
+      (this.db.prepare('SELECT * FROM metric_definitions').all() as SqlRow[]).map((r) => ({
+        id: String(r.id), scope: r.scope as MetricDefinition['scope'], category: r.category as MetricDefinition['category'],
+        name: String(r.name), formula: String(r.formula), unit: String(r.unit), caveat: String(r.caveat),
+      }))
+    ).slice();
   }
 
   public getAuditLogCount(): number {

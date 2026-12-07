@@ -33,6 +33,21 @@ export default defineConfig(() => {
         '@': path.resolve(__dirname, '.'),
       },
     },
+    optimizeDeps: {
+      include: ['react', 'react-dom', 'lucide-react', 'zustand', 'zustand/react/shallow'],
+    },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (id.includes('node_modules/react/') || id.includes('node_modules/react-dom/')) return 'react-vendor';
+            if (id.includes('node_modules/lucide-react/')) return 'ui-icons';
+            if (id.includes('node_modules/zustand/')) return 'state-store';
+            return undefined;
+          },
+        },
+      },
+    },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
@@ -52,6 +67,8 @@ export default defineConfig(() => {
           './src/components/modules/WorkItemsView.tsx',
           './src/components/modules/ProjectsView.tsx',
           './src/components/modules/GoalAgentView.tsx',
+          './src/components/modules/OrganizationView.tsx',
+          './src/components/modules/AnalyticsView.tsx',
           './src/components/modules/SystemAdminConsoleView.tsx',
         ],
       },

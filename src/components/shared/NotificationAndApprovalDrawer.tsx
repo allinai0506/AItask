@@ -1,5 +1,6 @@
 import { Check, CheckCheck, ExternalLink, XCircle } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../../store/useAppStore';
 import { isOverdue } from '../../utils/metrics';
 import { NativeDialog } from './NativeDialog';
@@ -36,7 +37,18 @@ function readStoredIds(key: string): string[] {
 }
 
 export function useNotificationAndApprovalSummary() {
-  const { currentUserId, approvals, executions, workflowRuns, workItems, riskAlerts, signals, discoveries } = useAppStore();
+  const { currentUserId, approvals, executions, workflowRuns, workItems, riskAlerts, signals, discoveries } = useAppStore(
+    useShallow((s) => ({
+      currentUserId: s.currentUserId,
+      approvals: s.approvals,
+      executions: s.executions,
+      workflowRuns: s.workflowRuns,
+      workItems: s.workItems,
+      riskAlerts: s.riskAlerts,
+      signals: s.signals,
+      discoveries: s.discoveries,
+    }))
+  );
   const storageKey = `haflow_read_notifs_${currentUserId || 'anon'}`;
   const [readIds, setReadIds] = useState<string[]>(() => readStoredIds(storageKey));
 
@@ -77,7 +89,22 @@ export function NotificationAndApprovalDrawer({
   const {
     executions, workflowRuns, workflows, workItems, riskAlerts, signals, discoveries, permissions,
     acceptWorkItem, approveExecutionStep, decideWorkflowApproval, navigate,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      executions: s.executions,
+      workflowRuns: s.workflowRuns,
+      workflows: s.workflows,
+      workItems: s.workItems,
+      riskAlerts: s.riskAlerts,
+      signals: s.signals,
+      discoveries: s.discoveries,
+      permissions: s.permissions,
+      acceptWorkItem: s.acceptWorkItem,
+      approveExecutionStep: s.approveExecutionStep,
+      decideWorkflowApproval: s.decideWorkflowApproval,
+      navigate: s.navigate,
+    }))
+  );
   const { readIds, markRead, markAllRead, pendingApprovalCount, unreadNotificationCount } = useNotificationAndApprovalSummary();
 
   const [tab, setTab] = useState<'approvals' | 'notifications'>(initialTab);

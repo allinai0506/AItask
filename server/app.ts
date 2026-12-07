@@ -36,6 +36,7 @@ import { deployEnterpriseDemoPack, isValidDemoPackId, type DemoPackId } from './
 import { hashPasswordWithSalt, nowTimestamp, todayIso } from './db/seedBootstrap';
 import { DocStudioService } from './docstudio/docStudioService';
 import { KnowledgeHubService } from './knowledge/knowledgeService';
+import { HotReadResponseCache } from './http/responseCache';
 import { defaultLLMClient, EnterpriseLLMClient } from './llm/llmClient';
 import { ConnectorActionService } from './platform/connectorActionService';
 import { PlatformAdminService } from './platform/platformAdminService';
@@ -207,16 +208,26 @@ export function createHAFlowApp(options?: {
   const app = express();
   app.use(express.json({
     limit: '12mb',
-    verify: (req, _res, buf) => { (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8'); },
+    verify: (req, _res, buf) => {
+      if (req.url && req.url.includes('webhook')) {
+        (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8');
+      }
+    },
   }));
 
+  const responseCache = new HotReadResponseCache(db, security, llm);
   const api = express.Router();
 
-  // Proxy-safe error translation (opt-in via X-HAFlow-Proxy-Safe-Errors: 1) + RFC 9110 gzip negotiation
+  // Proxy-safe error translation (opt-in via X-HAFlow-Proxy-Safe-Errors: 1) + Hot-GET ETag/pre-compressed cache + RFC 9110 gzip negotiation
   api.use((req, res, next) => {
     const proxySafe = req.header('x-haflow-proxy-safe-errors') === '1';
     const isHead = req.method === 'HEAD';
     const acceptsGzip = !isHead && acceptsGzipEncoding(req.header('accept-encoding'));
+    const cacheCheck = isHead
+      ? { handled: false, cacheable: false, startMutationVersion: db.mutationVersion, startRbacVersion: db.rbacVersion }
+      : responseCache.tryServe(req, res, acceptsGzip);
+    if (cacheCheck.handled) return;
+
     const originalJson = res.json.bind(res);
     res.json = ((body: unknown) => {
       if (proxySafe && (res.statusCode === 403 || res.statusCode === 502 || res.statusCode === 503 || res.statusCode === 504)) {
@@ -228,10 +239,15 @@ export function createHAFlowApp(options?: {
         const jsonStr = JSON.stringify(body);
         if (jsonStr) {
           const rawBuf = Buffer.from(jsonStr, 'utf8');
+          if (cacheCheck.cacheable && res.statusCode === 200) {
+            if (responseCache.storeAndSend(req, res, rawBuf, acceptsGzip, cacheCheck.startMutationVersion, cacheCheck.startRbacVersion)) {
+              return res;
+            }
+          }
           if (rawBuf.length >= 1024) {
             res.vary('Accept-Encoding');
             if (acceptsGzip) {
-              const compressed = zlib.gzipSync(rawBuf, { level: 4 });
+              const compressed = zlib.gzipSync(rawBuf, { level: 1 });
               res.setHeader('Content-Type', 'application/json; charset=utf-8');
               res.setHeader('Content-Encoding', 'gzip');
               res.setHeader('Content-Length', String(compressed.length));

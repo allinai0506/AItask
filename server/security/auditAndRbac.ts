@@ -336,16 +336,77 @@ export function validateStrongPassword(password: string, minLength = 8): string 
 }
 
 export class SecurityService {
+  private signingKeyCache: { sig: string; value: { key: Buffer; persistent: boolean } } | null = null;
+  private sessionCache = new Map<string, {
+    userId: string;
+    expiresMs: number;
+    lastActiveMs: number;
+    lastDbTouchMs: number;
+    authCtx: AuthContext;
+    rbacVersion: number;
+    sessionVersion: number;
+    validUntilMs: number;
+  }>();
+  private dataAccessCache = new WeakMap<AuthContext, {
+    rbacVersion: number;
+    value: {
+      isEnterprise: boolean;
+      manageDeptIds: Set<string>;
+      readDeptIds: Set<string>;
+      allowProjectRead: boolean;
+      isStrictSelfOnly: boolean;
+      hasIntegrationScope: boolean;
+      maxConfidentialityLevel: ConfidentialityLevel;
+    };
+  }>();
+  private policyMatrixCache: { rbacVersion: number; value: RoleMatrixEntry[] } | null = null;
+  private subAdminScopeCache: { rbacVersion: number; map: Map<string, SubAdminScopeSummary | null> } = {
+    rbacVersion: -1,
+    map: new Map(),
+  };
+
   constructor(private readonly db: HAFlowDatabase) {}
+
+  public getNextExpiryMsForUser(userId: string, nowMs = Date.now()): number {
+    let earliest = Number.POSITIVE_INFINITY;
+    const consider = (iso?: string | null) => {
+      if (!iso) return;
+      const ms = Date.parse(iso);
+      if (Number.isFinite(ms) && ms > nowMs && ms < earliest) earliest = ms;
+    };
+    const user = this.db.getUsers().find((u) => u.id === userId);
+    if (user?.roleGrants) {
+      for (const g of user.roleGrants) consider(g.expiresAt);
+    }
+    for (const del of this.db.getDelegations({ userId })) {
+      if (del.status === 'active') {
+        consider(del.startsAt);
+        consider(del.expiresAt);
+      }
+    }
+    for (const acl of this.db.getResourceAccessRules()) {
+      consider(acl.expiresAt);
+    }
+    return earliest;
+  }
 
   private resolveSessionSigningKey(): { key: Buffer; persistent: boolean } {
     const explicit = readConfiguredSecret('SESSION_SECRET');
-    if (explicit) return { key: crypto.createHmac('sha256', 'haflow-session-v1-secret').update(explicit).digest(), persistent: true };
-    const adminPass = readConfiguredSecret('ADMIN_INITIAL_PASSWORD');
-    if (adminPass && adminPass.length >= 12) {
-      return { key: crypto.createHmac('sha256', 'haflow-session-v1-admin-derived').update(adminPass).digest(), persistent: true };
+    const adminPass = explicit ? '' : readConfiguredSecret('ADMIN_INITIAL_PASSWORD');
+    const sig = `${explicit}\0${adminPass}`;
+    if (this.signingKeyCache && this.signingKeyCache.sig === sig) {
+      return this.signingKeyCache.value;
     }
-    return { key: PROCESS_FALLBACK_SIGNING_KEY, persistent: false };
+    let value: { key: Buffer; persistent: boolean };
+    if (explicit) {
+      value = { key: crypto.createHmac('sha256', 'haflow-session-v1-secret').update(explicit).digest(), persistent: true };
+    } else if (adminPass && adminPass.length >= 12) {
+      value = { key: crypto.createHmac('sha256', 'haflow-session-v1-admin-derived').update(adminPass).digest(), persistent: true };
+    } else {
+      value = { key: PROCESS_FALLBACK_SIGNING_KEY, persistent: false };
+    }
+    this.signingKeyCache = { sig, value };
+    return value;
   }
 
   private issueSignedSessionToken(userId: string, iat: number, exp: number): string {
@@ -788,6 +849,7 @@ export class SecurityService {
   public logout(token: string, actor?: { id: string; name: string }): boolean {
     if (!token) return false;
     const tokenHash = hashToken(token);
+    this.sessionCache.delete(tokenHash);
     const revokedAt = new Date().toISOString();
     const info = this.db.db.prepare('UPDATE sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL').run(revokedAt, tokenHash);
     let revoked = Number(info.changes || 0) > 0;
@@ -810,10 +872,14 @@ export class SecurityService {
   }
 
   public revokeAllSessionsForUser(userId: string, exceptToken?: string) {
+    const exceptHash = exceptToken ? hashToken(exceptToken) : null;
+    for (const [k, v] of this.sessionCache.entries()) {
+      if (v.userId === userId && k !== exceptHash) this.sessionCache.delete(k);
+    }
     const revokedAt = new Date().toISOString();
     if (exceptToken) {
       this.db.db.prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND token_hash != ? AND revoked_at IS NULL')
-        .run(revokedAt, userId, hashToken(exceptToken));
+        .run(revokedAt, userId, exceptHash!);
     } else {
       this.db.db.prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(revokedAt, userId);
     }
@@ -875,28 +941,60 @@ export class SecurityService {
     if (!token) return null;
     const nowMs = Date.now();
     const tokenHash = hashToken(token);
+    const idleLimitMs = this.getSessionIdleMinutes() * 60 * 1000;
+    const cached = this.sessionCache.get(tokenHash);
+    if (
+      cached &&
+      cached.rbacVersion === this.db.rbacVersion &&
+      cached.sessionVersion === this.db.sessionVersion &&
+      nowMs < cached.validUntilMs
+    ) {
+      const expired = !Number.isFinite(cached.expiresMs) || cached.expiresMs < nowMs;
+      const idle = Number.isFinite(cached.lastActiveMs) && nowMs - cached.lastActiveMs > idleLimitMs;
+      if (expired || idle) {
+        this.sessionCache.delete(tokenHash);
+        this.db.db.prepare('UPDATE sessions SET revoked_at = ? WHERE token_hash = ?').run(new Date(nowMs).toISOString(), tokenHash);
+        return null;
+      }
+      cached.lastActiveMs = nowMs;
+      if (nowMs - cached.lastDbTouchMs > 60_000) {
+        cached.lastDbTouchMs = nowMs;
+        this.db.db.prepare('/* haflow:heartbeat */ UPDATE sessions SET last_active_at = ? WHERE token_hash = ?').run(new Date(nowMs).toISOString(), tokenHash);
+      }
+      return cached.authCtx;
+    }
+
     const sess = this.db.db.prepare('SELECT user_id, created_at, expires_at, last_active_at, revoked_at FROM sessions WHERE token_hash = ?').get(tokenHash) as
       | { user_id: string; created_at: string; expires_at: string; last_active_at: string | null; revoked_at: string | null } | undefined;
 
     let userId: string;
+    let expiresMs: number;
+    let lastActiveMs: number;
     if (sess) {
-      if (sess.revoked_at) return null;
-      const expiresMs = new Date(sess.expires_at).getTime();
-      const lastActiveMs = new Date(sess.last_active_at || sess.created_at).getTime();
+      if (sess.revoked_at) {
+        this.sessionCache.delete(tokenHash);
+        return null;
+      }
+      expiresMs = new Date(sess.expires_at).getTime();
+      lastActiveMs = new Date(sess.last_active_at || sess.created_at).getTime();
       const expired = !Number.isFinite(expiresMs) || expiresMs < nowMs;
-      const idle = Number.isFinite(lastActiveMs) && nowMs - lastActiveMs > this.getSessionIdleMinutes() * 60 * 1000;
+      const idle = Number.isFinite(lastActiveMs) && nowMs - lastActiveMs > idleLimitMs;
       if (expired || idle) {
+        this.sessionCache.delete(tokenHash);
         this.db.db.prepare('UPDATE sessions SET revoked_at = ? WHERE token_hash = ?').run(new Date(nowMs).toISOString(), tokenHash);
         return null;
       }
       if (!Number.isFinite(lastActiveMs) || nowMs - lastActiveMs > 60_000) {
-        this.db.db.prepare('UPDATE sessions SET last_active_at = ? WHERE token_hash = ?').run(new Date(nowMs).toISOString(), tokenHash);
+        this.db.db.prepare('/* haflow:heartbeat */ UPDATE sessions SET last_active_at = ? WHERE token_hash = ?').run(new Date(nowMs).toISOString(), tokenHash);
+        lastActiveMs = nowMs;
       }
       userId = sess.user_id;
     } else {
       const signed = this.verifySignedSessionToken(token, nowMs);
       if (!signed) return null;
       userId = signed.uid;
+      expiresMs = signed.exp;
+      lastActiveMs = nowMs;
       if (!this.db.getUsers().some((u) => u.id === userId && u.active)) return null;
       this.db.db.prepare('INSERT OR IGNORE INTO sessions (token_hash, user_id, created_at, expires_at, last_active_at, revoked_at) VALUES (?, ?, ?, ?, ?, NULL)')
         .run(tokenHash, userId, new Date(signed.iat).toISOString(), new Date(signed.exp).toISOString(), new Date(nowMs).toISOString());
@@ -904,7 +1002,21 @@ export class SecurityService {
 
     const user = this.db.getUsers().find((u) => u.id === userId && u.active);
     if (!user) return null;
-    return this.buildAuthContextForUser(user, token, nowMs);
+    const authCtx = this.buildAuthContextForUser(user, token, nowMs);
+    if (!authCtx) return null;
+
+    if (this.sessionCache.size >= 256) this.sessionCache.clear();
+    this.sessionCache.set(tokenHash, {
+      userId,
+      expiresMs,
+      lastActiveMs: nowMs,
+      lastDbTouchMs: lastActiveMs,
+      authCtx,
+      rbacVersion: this.db.rbacVersion,
+      sessionVersion: this.db.sessionVersion,
+      validUntilMs: Math.min(expiresMs, this.getNextExpiryMsForUser(userId, nowMs)),
+    });
+    return authCtx;
   }
 
   public resolvePermissionsForRole(role: Role): PermissionAction[] {
@@ -981,10 +1093,15 @@ export class SecurityService {
   public hasPermission = (ctx: AuthContext, action: PermissionAction): boolean => ctx.permissions.includes(action);
 
   public getPolicyMatrix(): RoleMatrixEntry[] {
+    if (this.policyMatrixCache && this.policyMatrixCache.rbacVersion === this.db.rbacVersion) {
+      return this.policyMatrixCache.value;
+    }
     const dbRoles = this.db.getRoles();
-    return dbRoles.length > 0
+    const value = dbRoles.length > 0
       ? dbRoles.map((r) => this.buildRoleMatrixEntry(r))
       : (['EXECUTIVE', 'DEPT_LEAD', 'INTEGRATION_ADMIN', 'MEMBER'] as RoleCode[]).map((c) => ({ ...RBAC_POLICY_MATRIX[c], isSystem: true }));
+    this.policyMatrixCache = { rbacVersion: this.db.rbacVersion, value };
+    return value;
   }
 
   public getRolePolicy = (ctx: AuthContext): RoleMatrixEntry => this.buildRoleMatrixEntry(ctx.role);
@@ -1088,6 +1205,10 @@ export class SecurityService {
     hasIntegrationScope: boolean;
     maxConfidentialityLevel: ConfidentialityLevel;
   } {
+    const cached = this.dataAccessCache.get(ctx);
+    if (cached && cached.rbacVersion === this.db.rbacVersion) {
+      return cached.value;
+    }
     const defaultUserAnchors = Array.from(
       new Set([ctx.user.departmentId, ...(ctx.user.secondaryDepartmentIds || [])].filter(Boolean))
     );
@@ -1130,7 +1251,6 @@ export class SecurityService {
       if (scope !== 'self') hasNonSelfScope = true;
       if (scope === 'enterprise') {
         if (explicitScopeIds.length > 0) {
-          // Per-user scoped binding narrows an enterprise template to specified subsidiary/department subtrees
           for (const did of explicitScopeIds) {
             for (const desc of this.db.getDepartmentDescendantIds(did)) {
               manageDeptIds.add(desc);
@@ -1170,10 +1290,9 @@ export class SecurityService {
         }
         hasIntegrationScope = true;
       }
-      // 'project' and 'self' intentionally do NOT expand into department scope even if scopeDepartmentIds were provided
     }
 
-    return {
+    const value = {
       isEnterprise,
       manageDeptIds,
       readDeptIds,
@@ -1182,6 +1301,8 @@ export class SecurityService {
       hasIntegrationScope,
       maxConfidentialityLevel: this.resolveEffectiveClearance(ctx),
     };
+    this.dataAccessCache.set(ctx, { rbacVersion: this.db.rbacVersion, value });
+    return value;
   }
 
   public isEnterpriseScope = (ctx: AuthContext): boolean => this.resolveEffectiveDataAccess(ctx).isEnterprise;
@@ -1215,8 +1336,17 @@ export class SecurityService {
   };
 
   public resolveSubAdminScope(userId: string): SubAdminScopeSummary | null {
+    if (this.subAdminScopeCache.rbacVersion !== this.db.rbacVersion) {
+      this.subAdminScopeCache = { rbacVersion: this.db.rbacVersion, map: new Map() };
+    }
+    if (this.subAdminScopeCache.map.has(userId)) {
+      return this.subAdminScopeCache.map.get(userId) ?? null;
+    }
     const active = this.db.getActiveSubAdminsForUser(userId);
-    if (active.length === 0) return null;
+    if (active.length === 0) {
+      this.subAdminScopeCache.map.set(userId, null);
+      return null;
+    }
     const allDepts = this.db.getDepartments();
     const deptMap = new Map(allDepts.map((d) => [d.id, d]));
     const rootSet = new Set<string>();
@@ -1247,13 +1377,16 @@ export class SecurityService {
       }
     }
 
-    if (scopeDeptSet.size === 0) return null;
+    if (scopeDeptSet.size === 0) {
+      this.subAdminScopeCache.map.set(userId, null);
+      return null;
+    }
     const scopeDepartments = Array.from(scopeDeptSet)
       .map((id) => deptMap.get(id))
       .filter((d): d is Department => Boolean(d))
       .map((d) => ({ id: d.id, name: d.name, code: d.code }));
 
-    return {
+    const result: SubAdminScopeSummary = {
       assignmentIds: active.map((a) => a.id),
       scopeRootDepartmentIds: Array.from(rootSet),
       scopeDepartmentIds: Array.from(scopeDeptSet),
@@ -1264,6 +1397,8 @@ export class SecurityService {
       allowedRoleIds: hasUnrestrictedRoleList ? [] : Array.from(allowedRoleSet),
       maxAssignableClearance,
     };
+    this.subAdminScopeCache.map.set(userId, result);
+    return result;
   }
 
   public isGlobalGovernanceUser(user: User): boolean {

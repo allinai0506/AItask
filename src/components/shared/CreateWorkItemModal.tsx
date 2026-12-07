@@ -1,5 +1,6 @@
 import { AlertCircle, Sparkles } from 'lucide-react';
 import { FormEvent, useEffect, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../../store/useAppStore';
 import { AssigneeRecommendationResult, Priority, WorkItem } from '../../types/domain';
 import { NativeDialog } from './NativeDialog';
@@ -8,7 +9,16 @@ import { btnPrimary, btnSecondary, Field, inputCls, selectCls } from './ui';
 export function CreateWorkItemModal({
   open, defaultProjectId, onClose,
 }: { open: boolean; defaultProjectId?: string | null; onClose: () => void }) {
-  const { users, agents, projects, createWorkItem, recommendAssigneesByDraft, navigate } = useAppStore();
+  const { users, agents, projects, createWorkItem, recommendAssigneesByDraft, navigate } = useAppStore(
+    useShallow((s) => ({
+      users: s.users,
+      agents: s.agents,
+      projects: s.projects,
+      createWorkItem: s.createWorkItem,
+      recommendAssigneesByDraft: s.recommendAssigneesByDraft,
+      navigate: s.navigate,
+    }))
+  );
   const [f, setF] = useState({
     title: '', objective: '', ownerId: '', assigneeType: 'human' as 'human' | 'agent', assigneeId: '',
     startDate: '', dueDate: '', priority: '', acceptanceCriteria: '', projectId: defaultProjectId || '',

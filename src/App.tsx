@@ -1,6 +1,7 @@
-import { Suspense, useEffect, useState } from 'react';
+import { memo, Suspense, useEffect, useState } from 'react';
 import { LoginView } from './components/auth/LoginView';
 import { AppShell } from './components/layout/AppShell';
+import { GlobalTooltipProvider } from './components/shared/GlobalTooltipProvider';
 import { getMemoryAuthToken, setOnUnauthorizedHandler } from './services/apiClient';
 import { useAppStore } from './store/useAppStore';
 import { NavModule, Role } from './types/domain';
@@ -38,6 +39,25 @@ function ModuleLoadingFallback() {
     </div>
   );
 }
+
+const KeepAliveModuleSlot = memo(function KeepAliveModuleSlot({
+  mod,
+  isCurrent,
+}: {
+  mod: NavModule;
+  isCurrent: boolean;
+}) {
+  const ViewComponent = LAZY_MODULE_COMPONENTS[mod] || LAZY_MODULE_COMPONENTS.dashboard;
+  return (
+    <div className={isCurrent ? undefined : 'hidden'} aria-hidden={!isCurrent}>
+      <ModuleVisibilityProvider active={isCurrent}>
+        <Suspense fallback={isCurrent ? <ModuleLoadingFallback /> : null}>
+          <ViewComponent />
+        </Suspense>
+      </ModuleVisibilityProvider>
+    </div>
+  );
+});
 
 export default function App() {
   const activeModule = useAppStore((state) => state.activeModule);
@@ -112,7 +132,12 @@ export default function App() {
   }
 
   if (!hasValidSession) {
-    return <LoginView />;
+    return (
+      <>
+        <LoginView />
+        <GlobalTooltipProvider />
+      </>
+    );
   }
 
   const mountedModules = visitedModules.includes(activeModule)
@@ -120,20 +145,13 @@ export default function App() {
     : [...visitedModules, activeModule];
 
   return (
-    <AppShell>
-      {mountedModules.map((mod) => {
-        const ViewComponent = LAZY_MODULE_COMPONENTS[mod] || LAZY_MODULE_COMPONENTS.dashboard;
-        const isCurrent = mod === activeModule;
-        return (
-          <div key={`${currentUserId}:${mod}`} className={isCurrent ? undefined : 'hidden'} aria-hidden={!isCurrent}>
-            <ModuleVisibilityProvider active={isCurrent}>
-              <Suspense fallback={isCurrent ? <ModuleLoadingFallback /> : null}>
-                <ViewComponent />
-              </Suspense>
-            </ModuleVisibilityProvider>
-          </div>
-        );
-      })}
-    </AppShell>
+    <>
+      <AppShell>
+        {mountedModules.map((mod) => (
+          <KeepAliveModuleSlot key={`${currentUserId}:${mod}`} mod={mod} isCurrent={mod === activeModule} />
+        ))}
+      </AppShell>
+      <GlobalTooltipProvider />
+    </>
   );
 }
