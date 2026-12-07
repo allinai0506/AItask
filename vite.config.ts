@@ -54,7 +54,7 @@ export default defineConfig(() => {
       hmr: process.env.DISABLE_HMR !== 'true',
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
-      // Pre-transform core workspace views on dev startup so clicking tabs never waits on cold compiles
+      // Pre-transform all workspace views on dev startup so clicking any nav item never waits on cold compiles
       warmup: {
         clientFiles: [
           './src/App.tsx',
@@ -67,9 +67,16 @@ export default defineConfig(() => {
           './src/components/modules/WorkItemsView.tsx',
           './src/components/modules/ProjectsView.tsx',
           './src/components/modules/GoalAgentView.tsx',
-          './src/components/modules/OrganizationView.tsx',
+          './src/components/modules/DocStudioView.tsx',
+          './src/components/modules/KnowledgeHubView.tsx',
           './src/components/modules/AnalyticsView.tsx',
           './src/components/modules/SystemAdminConsoleView.tsx',
+          './src/components/modules/AiGovernancePanel.tsx',
+          './src/components/modules/IntegrationsView.tsx',
+          './src/components/modules/OrganizationView.tsx',
+          './src/components/modules/DiscoveryView.tsx',
+          './src/components/modules/AgentsView.tsx',
+          './src/components/modules/RisksView.tsx',
         ],
       },
     },

@@ -23,6 +23,14 @@ const EXACT_CACHEABLE_PATHS = new Set<string>([
   '/projects',
   '/search',
   '/agent-rules',
+  '/transactions',
+  '/approval-agent/profile',
+  '/connectors/catalog',
+  '/connectors/diagnostics',
+  '/connectors/tencent-meeting/config',
+  '/connectors/weaver-oa/config',
+  '/goal-agent/skills',
+  '/goal-agent/missions',
   '/dashboards/diagnostics',
   '/dashboards/strategic',
   '/dashboards/department',
@@ -39,7 +47,16 @@ const EXACT_CACHEABLE_PATHS = new Set<string>([
   '/admin/platform/governance',
   '/admin/platform/governance/dashboard',
   '/admin/platform/skills',
+  '/admin/platform/action-templates',
+  '/admin/db/status',
+  '/knowledge/overview',
   '/knowledge/documents',
+  '/knowledge/profiles',
+  '/knowledge/rules',
+  '/knowledge/templates',
+  '/doc-studio/overview',
+  '/doc-studio/reviews',
+  '/doc-studio/drafts',
   '/doc-studio/documents',
 ]);
 
@@ -49,8 +66,8 @@ const PREFIX_CACHEABLE_PATHS = [
   '/rbac/effective-access/',
 ];
 
-const MAX_CACHE_ENTRIES = 256;
-const MAX_CACHE_TTL_MS = 15_000;
+const MAX_CACHE_ENTRIES = 512;
+const MAX_CACHE_TTL_MS = 60_000;
 
 export function isCacheableReadPath(routePath: string): boolean {
   if (EXACT_CACHEABLE_PATHS.has(routePath)) return true;

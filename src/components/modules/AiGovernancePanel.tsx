@@ -12,7 +12,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
-import { apiRequest } from '../../services/apiClient';
+import { apiRequest, peekApiCache } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
 import {
   AgentGovernancePolicy,
@@ -74,15 +74,19 @@ export function AiGovernancePanel({
 }: AiGovernancePanelProps) {
   const agents = useAppStore((s) => s.agents);
   const refreshBootstrap = useAppStore((s) => s.refreshBootstrap);
+  const initialGov = peekApiCache<GovernanceDashboardResponse>('/admin/platform/governance/dashboard');
   const [subTab, setSubTab] = useState<GovernanceSubTab>('policy');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!initialGov);
   const [busy, setBusy] = useState<string | null>(null);
-  const [dashboard, setDashboard] = useState<GovernanceDashboardResponse | null>(null);
-  const [draftPolicy, setDraftPolicy] = useState<AgentGovernancePolicy | null>(null);
+  const [dashboard, setDashboard] = useState<GovernanceDashboardResponse | null>(() => initialGov);
+  const [draftPolicy, setDraftPolicy] = useState<AgentGovernancePolicy | null>(() => initialGov?.policy || null);
   const [agentPolicyDrafts, setAgentPolicyDrafts] = useState<
     Record<string, { maxConfidentialityLevel: ConfidentialityLevel; enforceCallerObo: boolean }>
   >({});
-  const [selectedRoleCode, setSelectedRoleCode] = useState<string>('');
+  const [selectedRoleCode, setSelectedRoleCode] = useState<string>(() => {
+    const editable = (initialGov?.roles || []).filter((r) => r.code !== 'EXECUTIVE');
+    return editable[0]?.code || '';
+  });
   const [roleDraftAllowlist, setRoleDraftAllowlist] = useState<string[]>([]);
   const [roleRestrictedMode, setRoleRestrictedMode] = useState<boolean>(false);
 
@@ -93,15 +97,16 @@ export function AiGovernancePanel({
     actionType: NonNullable<GovernanceSimulationRequest['actionType']>;
   }>({
     roleCode: 'MEMBER',
-    skillName: 'enterprise.cross_system_reconcile',
+    skillName: initialGov?.skills?.[0]?.name || 'enterprise.cross_system_reconcile',
     amountWan: '80',
     actionType: 'external_write',
   });
   const [simResult, setSimResult] = useState<GovernanceSimulationResult | null>(null);
   const [auditFilter, setAuditFilter] = useState<AuditFilter>('all');
 
-  const loadDashboard = useCallback(async () => {
-    setLoading(true);
+  const loadDashboard = useCallback(async (opts?: { silent?: boolean }) => {
+    const hasWarm = Boolean(peekApiCache('/admin/platform/governance/dashboard'));
+    if (!opts?.silent && !hasWarm) setLoading(true);
     try {
       const data = await apiRequest<GovernanceDashboardResponse>('/admin/platform/governance/dashboard');
       setDashboard(data);
@@ -129,7 +134,7 @@ export function AiGovernancePanel({
   }, [onError]);
 
   useEffect(() => {
-    void loadDashboard();
+    void loadDashboard({ silent: Boolean(initialGov) });
   }, [loadDashboard, refreshTrigger]);
 
   useEffect(() => {

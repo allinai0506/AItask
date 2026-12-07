@@ -1,5 +1,5 @@
 import { ComponentType, LazyExoticComponent, lazy } from 'react';
-import { prefetchApiGet } from '../services/apiClient';
+import { prefetchApiGet, prefetchReadOnlyPreReview } from '../services/apiClient';
 import { NavModule } from '../types/domain';
 
 type ModuleImporter = () => Promise<{ default: ComponentType }>;
@@ -30,25 +30,43 @@ const MODULE_IMPORTERS: Record<NavModule, ModuleImporter> = {
   admincenter: () => wrap(import('../components/modules/SystemAdminConsoleView'), 'SystemAdminConsoleView'),
 };
 
+// Exact query strings matching each module's mount fetches, strictly RBAC-gated (I8)
 export const MODULE_API_PREFETCH: Partial<Record<NavModule, PrefetchEndpointSpec[]>> = {
   approvalagent: [{ path: '/approval-agent/profile' }],
   inbox: [{ path: '/connectors/tencent-meeting/config' }],
   goalagent: [{ path: '/goal-agent/skills' }, { path: '/goal-agent/missions' }],
-  docstudio: [{ path: '/doc-studio/overview' }, { path: '/doc-studio/reviews' }, { path: '/doc-studio/drafts' }],
+  docstudio: [
+    { path: '/doc-studio/overview' },
+    { path: '/doc-studio/reviews' },
+    { path: '/doc-studio/drafts' },
+    { path: '/knowledge/rules?includeInactive=false' },
+    { path: '/knowledge/templates?includeObsolete=false' },
+    { path: '/knowledge/profiles?includeInactive=false' },
+  ],
   knowledge: [
     { path: '/knowledge/overview' },
-    { path: '/knowledge/documents' },
-    { path: '/knowledge/profiles' },
-    { path: '/knowledge/rules' },
+    { path: '/knowledge/documents?includeObsolete=true' },
+    { path: '/knowledge/profiles?includeInactive=true' },
+    { path: '/knowledge/rules?includeInactive=true' },
+    { path: '/knowledge/templates?includeObsolete=true' },
+  ],
+  analytics: [
+    { path: '/dashboards/diagnostics?includeDemo=false&period=all' },
+    { path: '/dashboards/strategic?includeDemo=false&period=all', requiredPermission: 'analytics:enterprise' },
   ],
   admincenter: [
     { path: '/admin/platform/overview', requiredPermission: 'org:manage' },
     { path: '/admin/platform/skills', requiredPermission: 'org:manage' },
     { path: '/admin/platform/governance', requiredPermission: 'org:manage' },
+    { path: '/admin/platform/governance/dashboard', requiredPermission: 'org:manage' },
+    { path: '/admin/platform/action-templates', requiredPermission: 'org:manage' },
+    { path: '/admin/db/status', requiredPermission: 'org:manage' },
   ],
   integrations: [
     { path: '/connectors/catalog', requiredPermission: 'connector:read' },
     { path: '/connectors/diagnostics', requiredPermission: 'connector:read' },
+    { path: '/transactions', requiredPermission: 'transaction:read' },
+    { path: '/admin/platform/action-templates', requiredPermission: 'org:manage' },
   ],
 };
 
@@ -82,36 +100,75 @@ export function preloadModule(
 ): void {
   if (!opts?.skipChunk) void loadModuleOnce(mod).catch(() => {});
   if (opts?.prefetchData !== false) {
-    for (const path of resolveAllowedPrefetchPaths(mod, opts?.permissions || [])) prefetchApiGet(path);
+    if (mod === 'approvalagent') {
+      prefetchReadOnlyPreReview();
+    }
+    for (const path of resolveAllowedPrefetchPaths(mod, opts?.permissions || [])) {
+      prefetchApiGet(path);
+    }
   }
 }
 
-let coreWarmupScheduled = false;
+let lastWarmedUserKey = '';
+let chunksWarmed = false;
 
-export function preloadCoreWorkspaceModules(permissions: readonly string[] = []): void {
-  if (coreWarmupScheduled || typeof window === 'undefined') return;
-  coreWarmupScheduled = true;
+/**
+ * Warms module JS chunks in idle time (zero API calls; safe to run on LoginView before authentication).
+ */
+export function preloadAllModuleChunks(): void {
+  if (chunksWarmed || typeof window === 'undefined') return;
+  chunksWarmed = true;
 
   const scheduleIdle = (cb: () => void, fallbackMs: number) => {
     const ric = (window as unknown as { requestIdleCallback?: (fn: () => void, opts?: { timeout?: number }) => number })
       .requestIdleCallback;
-    if (typeof ric === 'function') ric(cb, { timeout: fallbackMs + 800 });
+    if (typeof ric === 'function') ric(cb, { timeout: fallbackMs + 400 });
     else window.setTimeout(cb, fallbackMs);
   };
 
   scheduleIdle(() => {
-    preloadModule('approvalagent', { prefetchData: true, permissions });
-    preloadModule('inbox', { prefetchData: true, permissions });
-    preloadModule('workitems', { prefetchData: false, permissions });
-    preloadModule('projects', { prefetchData: false, permissions });
-  }, 180);
+    for (const m of ['dashboard', 'approvalagent', 'inbox', 'workitems', 'projects', 'goalagent'] as NavModule[]) {
+      void loadModuleOnce(m).catch(() => {});
+    }
+  }, 60);
 
   window.setTimeout(() => {
     scheduleIdle(() => {
-      preloadModule('goalagent', { prefetchData: true, permissions });
-      for (const m of ['docstudio', 'knowledge', 'analytics', 'admincenter'] as NavModule[]) {
-        preloadModule(m, { prefetchData: false, permissions });
+      for (const m of [
+        'docstudio',
+        'knowledge',
+        'analytics',
+        'admincenter',
+        'integrations',
+        'organization',
+        'discovery',
+        'agents',
+        'risks',
+      ] as NavModule[]) {
+        void loadModuleOnce(m).catch(() => {});
       }
-    }, 600);
-  }, 650);
+      void import('../components/modules/AiGovernancePanel').catch(() => {});
+    }, 200);
+  }, 180);
+}
+
+export function preloadCoreWorkspaceModules(permissions: readonly string[] = [], userKey = 'default'): void {
+  if (typeof window === 'undefined') return;
+  preloadAllModuleChunks();
+
+  const warmKey = `${userKey}::${permissions.join(',')}`;
+  if (lastWarmedUserKey === warmKey) return;
+  lastWarmedUserKey = warmKey;
+
+  // Wave 1 (immediate): Workbench tabs + primary executive sidebar data
+  for (const m of ['approvalagent', 'inbox', 'goalagent', 'docstudio', 'knowledge'] as NavModule[]) {
+    preloadModule(m, { prefetchData: true, permissions, skipChunk: true });
+  }
+
+  // Wave 2 (~120ms): Analytics, admin center, integrations data
+  window.setTimeout(() => {
+    for (const m of ['analytics', 'admincenter', 'integrations'] as NavModule[]) {
+      preloadModule(m, { prefetchData: true, permissions, skipChunk: true });
+    }
+  }, 120);
 }

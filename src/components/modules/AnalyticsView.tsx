@@ -1,10 +1,11 @@
 import { BarChart3, Download, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { apiRequest, isSessionUnauthorizedError } from '../../services/apiClient';
+import { apiRequest, isSessionUnauthorizedError, peekApiCache } from '../../services/apiClient';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../../store/useAppStore';
 import { DashboardDataProvenance, MetricFormulaTransparency } from '../../types/domain';
 import { buildExportWatermarkPreamble, downloadCsvFile, downloadJsonFile } from '../../utils/exportData';
+import { useRefreshOnModuleReactivated } from '../../utils/moduleVisibility';
 import { CompletionTrendChart, RootCauseBarChart, TeamLoadBarChart, TrendBucketItem, ValueShareDonutChart } from '../shared/AnalyticsCharts';
 import { btnSecondary, Card, HelpTip, KpiStrip, SectionHeader, selectCls, TabStrip } from '../shared/ui';
 
@@ -44,27 +45,49 @@ export function AnalyticsView() {
   const canViewDept = permissions.includes('analytics:department');
   const canViewEnt = permissions.includes('analytics:enterprise');
 
+  const initialQs = `includeDemo=${dashboardIncludeDemo}&period=all`;
   const [scope, setScope] = useState<ScopeTab>(canViewDept ? 'department' : 'personal');
   const [period, setPeriod] = useState<AnalyticsPeriod>('all');
   const [customStart, setCustomStart] = useState('');
   const [customEnd, setCustomEnd] = useState('');
+  const [diag, setDiag] = useState<DiagPayload | null>(() =>
+    peekApiCache<DiagPayload>(`/dashboards/diagnostics?${initialQs}`)
+  );
+  const [strat, setStrat] = useState<StratPayload | null>(() =>
+    canViewEnt ? peekApiCache<StratPayload>(`/dashboards/strategic?${initialQs}`) : null
+  );
   const [loading, setLoading] = useState(false);
-  const [diag, setDiag] = useState<DiagPayload | null>(null);
-  const [strat, setStrat] = useState<StratPayload | null>(null);
 
-  const loadAnalytics = useCallback(async () => {
+  const loadAnalytics = useCallback(async (opts?: { silent?: boolean }) => {
     if (period === 'custom' && (!customStart || !customEnd)) return;
-    setLoading(true);
     const qs = [`includeDemo=${dashboardIncludeDemo}`, `period=${period}`, ...(period === 'custom' ? [`startDate=${customStart}`, `endDate=${customEnd}`] : [])].join('&');
+    const cachedDiag = peekApiCache<DiagPayload>(`/dashboards/diagnostics?${qs}`);
+    const cachedStrat = canViewEnt ? peekApiCache<StratPayload>(`/dashboards/strategic?${qs}`) : null;
+    if (cachedDiag && (!canViewEnt || cachedStrat)) {
+      setDiag(cachedDiag);
+      setStrat(cachedStrat);
+      setLoading(false);
+      return;
+    }
+    if (!opts?.silent) setLoading(true);
     try {
-      setDiag(await apiRequest<DiagPayload>(`/dashboards/diagnostics?${qs}`));
-      setStrat(canViewEnt ? await apiRequest<StratPayload>(`/dashboards/strategic?${qs}`) : null);
+      const [nextDiag, nextStrat] = await Promise.all([
+        apiRequest<DiagPayload>(`/dashboards/diagnostics?${qs}`),
+        canViewEnt ? apiRequest<StratPayload>(`/dashboards/strategic?${qs}`) : Promise.resolve<StratPayload | null>(null),
+      ]);
+      setDiag(nextDiag);
+      setStrat(nextStrat);
     } catch (err) {
-      if (!isSessionUnauthorizedError(err)) showToast(err instanceof Error ? err.message : '分析数据加载失败', 'warning');
-    } finally { setLoading(false); }
+      if (!opts?.silent && !isSessionUnauthorizedError(err)) {
+        showToast(err instanceof Error ? err.message : '分析数据加载失败', 'warning');
+      }
+    } finally {
+      if (!opts?.silent) setLoading(false);
+    }
   }, [dashboardIncludeDemo, period, customStart, customEnd, canViewEnt, showToast]);
 
   useEffect(() => { void loadAnalytics(); }, [loadAnalytics, currentUserId]);
+  useRefreshOnModuleReactivated(() => { void loadAnalytics({ silent: true }); });
 
   const exportCsv = () => {
     const stamp = new Date().toISOString().slice(0, 10);
@@ -143,9 +166,9 @@ export function AnalyticsView() {
 
       <TabStrip tabs={tabs} active={scope} onChange={setScope} />
 
-      {loading && <Card className="p-6 text-center text-sm text-slate-500">正在聚合实时统计...</Card>}
+      {loading && !diag && <Card className="p-6 text-center text-sm text-slate-500">正在聚合实时统计...</Card>}
 
-      {!loading && diag && (
+      {diag && (
         <>
           <KpiStrip
             items={[

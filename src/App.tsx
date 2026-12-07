@@ -1,11 +1,11 @@
-import { memo, Suspense, useEffect, useState } from 'react';
+import { memo, Suspense, useDeferredValue, useEffect, useState } from 'react';
 import { LoginView } from './components/auth/LoginView';
 import { AppShell } from './components/layout/AppShell';
 import { GlobalTooltipProvider } from './components/shared/GlobalTooltipProvider';
 import { getMemoryAuthToken, setOnUnauthorizedHandler } from './services/apiClient';
 import { useAppStore } from './store/useAppStore';
 import { NavModule, Role } from './types/domain';
-import { LAZY_MODULE_COMPONENTS, preloadCoreWorkspaceModules } from './utils/modulePreload';
+import { LAZY_MODULE_COMPONENTS, preloadAllModuleChunks, preloadCoreWorkspaceModules } from './utils/modulePreload';
 import { ModuleVisibilityProvider } from './utils/moduleVisibility';
 
 export function hasValidSessionState(params: {
@@ -61,6 +61,7 @@ const KeepAliveModuleSlot = memo(function KeepAliveModuleSlot({
 
 export default function App() {
   const activeModule = useAppStore((state) => state.activeModule);
+  const deferredModule = useDeferredValue(activeModule);
   const isAuthenticated = useAppStore((state) => state.isAuthenticated);
   const currentUserId = useAppStore((state) => state.currentUserId);
   const currentRole = useAppStore((state) => state.currentRole);
@@ -110,15 +111,20 @@ export default function App() {
       setVisitedModules(['dashboard']);
       return;
     }
-    setVisitedModules((prev) => (prev.includes(activeModule) ? prev : [...prev, activeModule]));
-  }, [activeModule, hasValidSession, currentUserId]);
+    setVisitedModules((prev) => (prev.includes(deferredModule) ? prev : [...prev, deferredModule]));
+  }, [deferredModule, hasValidSession, currentUserId]);
 
-  // Proactively warm core workbench & sidebar chunks on idle immediately after login (RBAC-gated)
+  // Warm JS chunks silently on idle even while on LoginView (zero API calls);
+  // once authenticated, warm all RBAC-allowed API payloads immediately.
+  useEffect(() => {
+    preloadAllModuleChunks();
+  }, []);
+
   useEffect(() => {
     if (hasValidSession) {
-      preloadCoreWorkspaceModules(permissions);
+      preloadCoreWorkspaceModules(permissions, currentUserId);
     }
-  }, [hasValidSession, permissions]);
+  }, [hasValidSession, permissions, currentUserId]);
 
   if (isBootstrapping) {
     return (
@@ -140,15 +146,15 @@ export default function App() {
     );
   }
 
-  const mountedModules = visitedModules.includes(activeModule)
+  const mountedModules = visitedModules.includes(deferredModule)
     ? visitedModules
-    : [...visitedModules, activeModule];
+    : [...visitedModules, deferredModule];
 
   return (
     <>
       <AppShell>
         {mountedModules.map((mod) => (
-          <KeepAliveModuleSlot key={`${currentUserId}:${mod}`} mod={mod} isCurrent={mod === activeModule} />
+          <KeepAliveModuleSlot key={`${currentUserId}:${mod}`} mod={mod} isCurrent={mod === deferredModule} />
         ))}
       </AppShell>
       <GlobalTooltipProvider />

@@ -1,6 +1,6 @@
 import { BookOpen, Plus, RefreshCw, Search, Sparkles, X } from 'lucide-react';
 import { FormEvent, useCallback, useEffect, useState } from 'react';
-import { ApiRequestError, apiRequest } from '../../services/apiClient';
+import { ApiRequestError, apiRequest, peekApiCache } from '../../services/apiClient';
 import {
   KnowledgeBucket,
   KnowledgeBusinessProfile,
@@ -26,15 +26,22 @@ const RULE_SEVERITIES: KnowledgeRuleSeverity[] = ['红线必拦', '高风险提�
 const TEMPLATE_TYPES: KnowledgeTemplateDocType[] = ['投标文件', '招标文件', '标准合同', '项目周报', '专项汇报'];
 
 export function KnowledgeHubView() {
+  const initOv = peekApiCache<KnowledgeOverview>('/knowledge/overview');
+  const initDocs = peekApiCache<{ documents: KnowledgeDocument[] }>('/knowledge/documents?includeObsolete=true');
+  const initProfs = peekApiCache<{ profiles: KnowledgeBusinessProfile[] }>('/knowledge/profiles?includeInactive=true');
+  const initRules = peekApiCache<{ rules: KnowledgeReviewRule[] }>('/knowledge/rules?includeInactive=true');
+  const initTpls = peekApiCache<{ templates: KnowledgeDocTemplate[] }>('/knowledge/templates?includeObsolete=true');
+  const hasWarmInit = Boolean(initOv && initDocs);
+
   const [tab, setTab] = useState<HubTab>('documents');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!hasWarmInit);
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-  const [overview, setOverview] = useState<KnowledgeOverview | null>(null);
-  const [documents, setDocuments] = useState<KnowledgeDocument[]>([]);
-  const [profiles, setProfiles] = useState<KnowledgeBusinessProfile[]>([]);
-  const [rules, setRules] = useState<KnowledgeReviewRule[]>([]);
-  const [templates, setTemplates] = useState<KnowledgeDocTemplate[]>([]);
+  const [overview, setOverview] = useState<KnowledgeOverview | null>(() => initOv);
+  const [documents, setDocuments] = useState<KnowledgeDocument[]>(() => initDocs?.documents || []);
+  const [profiles, setProfiles] = useState<KnowledgeBusinessProfile[]>(() => initProfs?.profiles || []);
+  const [rules, setRules] = useState<KnowledgeReviewRule[]>(() => initRules?.rules || []);
+  const [templates, setTemplates] = useState<KnowledgeDocTemplate[]>(() => initTpls?.templates || []);
   const [bucketFilter, setBucketFilter] = useState<KnowledgeBucket | '全部'>('全部');
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<KnowledgeSearchHit[] | null>(null);
@@ -55,8 +62,9 @@ export function KnowledgeHubView() {
     bodyMarkdown: '# {{项目名称}}\n\n甲方：{{客户名称}}\n',
   });
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
+  const loadAll = useCallback(async (opts?: { silent?: boolean }) => {
+    const hasWarm = Boolean(peekApiCache('/knowledge/overview') && peekApiCache('/knowledge/documents?includeObsolete=true'));
+    if (!opts?.silent && !hasWarm) setLoading(true);
     try {
       const [ov, d, p, r, t] = await Promise.all([
         apiRequest<KnowledgeOverview>('/knowledge/overview'),
@@ -71,16 +79,16 @@ export function KnowledgeHubView() {
       setRules(r.rules || []);
       setTemplates(t.templates || []);
     } catch (err) {
-      setNotice({ type: 'error', text: err instanceof ApiRequestError ? err.message : '加载知识库失败' });
+      if (!opts?.silent) setNotice({ type: 'error', text: err instanceof ApiRequestError ? err.message : '加载知识库失败' });
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadAll();
+    void loadAll({ silent: hasWarmInit });
   }, [loadAll]);
-  useRefreshOnModuleReactivated(() => { void loadAll(); });
+  useRefreshOnModuleReactivated(() => { void loadAll({ silent: true }); });
 
   const runSearch = async () => {
     if (!query.trim()) return setHits(null);

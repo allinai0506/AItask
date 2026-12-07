@@ -1,6 +1,6 @@
 import { CheckCircle2, Compass, Download, Play, RefreshCw, Sparkles, XCircle } from 'lucide-react';
 import { FormEvent, useCallback, useEffect, useState } from 'react';
-import { ApiRequestError, apiRequest } from '../../services/apiClient';
+import { ApiRequestError, apiRequest, peekApiCache } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
 import { EnterpriseSkillInfo, GoalAgentFocusArea, GoalAgentMission, GoalAgentProposedAction } from '../../types/domain';
 import { useRefreshOnModuleReactivated } from '../../utils/moduleVisibility';
@@ -20,12 +20,15 @@ export function GoalAgentView() {
   const pendingGoalPrompt = useAppStore((s) => s.pendingGoalPrompt);
   const setPendingGoalPrompt = useAppStore((s) => s.setPendingGoalPrompt);
 
-  const [loading, setLoading] = useState(true);
+  const initialSkills = peekApiCache<{ skills: EnterpriseSkillInfo[] }>('/goal-agent/skills');
+  const initialMissions = peekApiCache<{ missions: GoalAgentMission[] }>('/goal-agent/missions');
+
+  const [loading, setLoading] = useState(!(initialSkills && initialMissions));
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-  const [skills, setSkills] = useState<EnterpriseSkillInfo[]>([]);
-  const [missions, setMissions] = useState<GoalAgentMission[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [skills, setSkills] = useState<EnterpriseSkillInfo[]>(() => initialSkills?.skills || []);
+  const [missions, setMissions] = useState<GoalAgentMission[]>(() => initialMissions?.missions || []);
+  const [selectedId, setSelectedId] = useState<string | null>(() => initialMissions?.missions?.[0]?.id || null);
   const [goalText, setGoalText] = useState('');
   const [focusArea, setFocusArea] = useState<GoalAgentFocusArea>('采购与合同体检');
   const [approveModal, setApproveModal] = useState<{ missionId: string; action: GoalAgentProposedAction } | null>(null);
@@ -42,7 +45,8 @@ export function GoalAgentView() {
     setNotice({ type: 'error', text: err instanceof ApiRequestError || err instanceof Error ? err.message : '操作失败' });
 
   const loadAll = useCallback(async (opts?: { silent?: boolean }) => {
-    if (!opts?.silent) setLoading(true);
+    const hasWarm = Boolean(peekApiCache('/goal-agent/skills') && peekApiCache('/goal-agent/missions'));
+    if (!opts?.silent && !hasWarm) setLoading(true);
     try {
       const [sk, ms] = await Promise.all([
         apiRequest<{ skills: EnterpriseSkillInfo[] }>('/goal-agent/skills'),
@@ -55,11 +59,11 @@ export function GoalAgentView() {
     } catch (err) {
       if (!opts?.silent) showErr(err);
     } finally {
-      if (!opts?.silent) setLoading(false);
+      setLoading(false);
     }
   }, []);
 
-  useEffect(() => { void loadAll(); }, [loadAll]);
+  useEffect(() => { void loadAll({ silent: Boolean(initialSkills && initialMissions) }); }, [loadAll]);
   useRefreshOnModuleReactivated(() => { void loadAll({ silent: true }); });
 
   const active = missions.find((m) => m.id === selectedId) || null;

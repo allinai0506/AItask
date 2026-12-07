@@ -1,6 +1,6 @@
 import { ClipboardCheck, Copy, Download, FileCheck2, FilePenLine, Plus, RefreshCw, Save, Send, ShieldAlert, Sparkles } from 'lucide-react';
 import { ChangeEvent, FormEvent, useCallback, useEffect, useState } from 'react';
-import { ApiRequestError, apiRequest } from '../../services/apiClient';
+import { ApiRequestError, apiRequest, peekApiCache } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
 import {
   DocComplianceReview, DocDraftGenerationMode, DocDraftStatus, DocFindingDisposition,
@@ -44,18 +44,28 @@ export function DocStudioView() {
   const users = useAppStore((s) => s.users);
   const projects = useAppStore((s) => s.projects);
 
+  const initOv = peekApiCache<DocStudioOverview>('/doc-studio/overview');
+  const initRev = peekApiCache<{ reviews: DocComplianceReview[] }>('/doc-studio/reviews');
+  const initDrf = peekApiCache<{ drafts: DocGeneratedDraft[] }>('/doc-studio/drafts');
+  const initRul = peekApiCache<{ rules: KnowledgeReviewRule[] }>('/knowledge/rules?includeInactive=false');
+  const initTpl = peekApiCache<{ templates: KnowledgeDocTemplate[] }>('/knowledge/templates?includeObsolete=false');
+  const initProf = peekApiCache<{ profiles: KnowledgeBusinessProfile[] }>('/knowledge/profiles?includeInactive=false');
+  const hasWarmInit = Boolean(initOv && initRev && initDrf);
+
   const [activeTab, setActiveTab] = useState<'review' | 'draft'>('review');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!hasWarmInit);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-  const [overview, setOverview] = useState<DocStudioOverview | null>(null);
-  const [reviews, setReviews] = useState<DocComplianceReview[]>([]);
-  const [drafts, setDrafts] = useState<DocGeneratedDraft[]>([]);
-  const [rules, setRules] = useState<KnowledgeReviewRule[]>([]);
-  const [templates, setTemplates] = useState<KnowledgeDocTemplate[]>([]);
-  const [profiles, setProfiles] = useState<KnowledgeBusinessProfile[]>([]);
-  const [selectedReviewId, setSelectedReviewId] = useState<string | null>(null);
-  const [selectedDraftId, setSelectedDraftId] = useState<string | null>(null);
+  const [overview, setOverview] = useState<DocStudioOverview | null>(() => initOv);
+  const [reviews, setReviews] = useState<DocComplianceReview[]>(() => initRev?.reviews || []);
+  const [drafts, setDrafts] = useState<DocGeneratedDraft[]>(() => initDrf?.drafts || []);
+  const [rules, setRules] = useState<KnowledgeReviewRule[]>(() =>
+    (initRul?.rules || []).filter((r) => r.status === '已启用')
+  );
+  const [templates, setTemplates] = useState<KnowledgeDocTemplate[]>(() => initTpl?.templates || []);
+  const [profiles, setProfiles] = useState<KnowledgeBusinessProfile[]>(() => initProf?.profiles || []);
+  const [selectedReviewId, setSelectedReviewId] = useState<string | null>(() => initRev?.reviews?.[0]?.id || null);
+  const [selectedDraftId, setSelectedDraftId] = useState<string | null>(() => initDrf?.drafts?.[0]?.id || null);
   const [editingTitle, setEditingTitle] = useState('');
   const [editingContent, setEditingContent] = useState('');
   const [editingDirty, setEditingDirty] = useState(false);
@@ -71,7 +81,7 @@ export function DocStudioView() {
 
   const [draftOpen, setDraftOpen] = useState(false);
   const [genForm, setGenForm] = useState({
-    templateId: '', projectTitle: '', targetProfileId: '', requirements: '', mode: 'zero_hallucination_only' as DocDraftGenerationMode,
+    templateId: initTpl?.templates?.[0]?.id || '', projectTitle: '', targetProfileId: '', requirements: '', mode: 'zero_hallucination_only' as DocDraftGenerationMode,
   });
   const [genFile, setGenFile] = useState<{ name: string; base64: string } | null>(null);
 
@@ -79,7 +89,8 @@ export function DocStudioView() {
     setNotice({ type: 'error', text: err instanceof ApiRequestError || err instanceof Error ? err.message : '操作失败，请稍后重试' });
 
   const loadAll = useCallback(async (opts?: { silent?: boolean }) => {
-    if (!opts?.silent) setLoading(true);
+    const hasWarm = Boolean(peekApiCache('/doc-studio/overview') && peekApiCache('/doc-studio/reviews'));
+    if (!opts?.silent && !hasWarm) setLoading(true);
     try {
       const [ov, rev, drf, rul, tpl, prof] = await Promise.all([
         apiRequest<DocStudioOverview>('/doc-studio/overview'),
@@ -103,11 +114,11 @@ export function DocStudioView() {
     } catch (err) {
       if (!opts?.silent) showErr(err);
     } finally {
-      if (!opts?.silent) setLoading(false);
+      setLoading(false);
     }
   }, []);
 
-  useEffect(() => { void loadAll(); }, [loadAll]);
+  useEffect(() => { void loadAll({ silent: hasWarmInit }); }, [loadAll]);
   useRefreshOnModuleReactivated(() => { void loadAll({ silent: true }); });
 
   const activeReview = reviews.find((r) => r.id === selectedReviewId) || null;

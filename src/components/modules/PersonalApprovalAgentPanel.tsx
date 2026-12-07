@@ -1,6 +1,6 @@
 import { Check, ChevronRight, Plus, RefreshCw, Sparkles, Trash2, Wand2, X, XCircle } from 'lucide-react';
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
-import { ApiRequestError, apiRequest } from '../../services/apiClient';
+import { ApiRequestError, apiRequest, peekApiCache } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
 import {
   ApprovalTargetKind,
@@ -14,6 +14,7 @@ import {
   PersonalApprovalRuleDraft,
   Priority,
 } from '../../types/domain';
+import { useRefreshOnModuleReactivated } from '../../utils/moduleVisibility';
 import { NativeDialog } from '../shared/NativeDialog';
 import { PriorityBadge } from '../shared/StatusLabels';
 import { btnDanger, btnPrimary, btnSecondary, Card, EmptyBox, Field, inputCls, KpiStrip, NoticeBar, selectCls, TabStrip } from '../shared/ui';
@@ -150,14 +151,31 @@ export function PersonalApprovalAgentPanel({
   const showToast = useAppStore((s) => s.showToast);
   const refreshBootstrap = useAppStore((s) => s.refreshBootstrap);
 
+  const initialPreReview = peekApiCache<PersonalApprovalPreReviewResponse>('/approval-agent/pre-review', {
+    method: 'POST',
+    body: { useAi: false, persistHits: false },
+  });
+
   const [subTab, setSubTab] = useState<'triage' | 'rules'>('triage');
   const [bucket, setBucket] = useState<'all' | PersonalApprovalDecision>('all');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!initialPreReview);
   const [busy, setBusy] = useState<string | null>(null);
-  const [data, setData] = useState<PersonalApprovalPreReviewResponse | null>(null);
+  const [data, setData] = useState<PersonalApprovalPreReviewResponse | null>(() =>
+    initialPreReview
+      ? {
+          ...initialPreReview,
+          items: Array.isArray(initialPreReview.items) ? initialPreReview.items : [],
+          rules: Array.isArray(initialPreReview.rules) ? initialPreReview.rules : [],
+        }
+      : null
+  );
   const [selected, setSelected] = useState<Record<string, boolean>>({});
   const [batchNote, setBatchNote] = useState('');
-  const [profileForm, setProfileForm] = useState<Omit<PersonalApprovalProfile, 'userId' | 'updatedAt'> | null>(null);
+  const [profileForm, setProfileForm] = useState<Omit<PersonalApprovalProfile, 'userId' | 'updatedAt'> | null>(() => {
+    if (!initialPreReview?.profile) return null;
+    const { userId: _u, updatedAt: _t, ...rest } = initialPreReview.profile;
+    return rest;
+  });
   const [compiledDrafts, setCompiledDrafts] = useState<PersonalApprovalRuleDraft[]>([]);
   const [compileErr, setCompileErr] = useState<string | null>(null);
   const [distillSeed, setDistillSeed] = useState<DistillSeedItem | null>(null);
@@ -177,7 +195,7 @@ export function PersonalApprovalAgentPanel({
 
   const runPreReview = useCallback(
     async (opts?: { useAi?: boolean; silent?: boolean }) => {
-      setBusy(opts?.useAi ? 'ai' : 'rule');
+      if (!opts?.silent) setBusy(opts?.useAi ? 'ai' : 'rule');
       try {
         const resp = await apiRequest<PersonalApprovalPreReviewResponse>('/approval-agent/pre-review', {
           method: 'POST',
@@ -215,6 +233,10 @@ export function PersonalApprovalAgentPanel({
   useEffect(() => {
     void runPreReview({ useAi: false, silent: true });
   }, [runPreReview]);
+
+  useRefreshOnModuleReactivated(() => {
+    void runPreReview({ useAi: false, silent: true });
+  });
 
   const items = Array.isArray(data?.items) ? data.items : [];
   const rules = Array.isArray(data?.rules) ? data.rules : [];

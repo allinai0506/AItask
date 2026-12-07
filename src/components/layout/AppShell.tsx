@@ -25,7 +25,8 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { FormEvent, ReactNode, useEffect, useState } from 'react';
+import { FormEvent, ReactNode, startTransition, useEffect, useMemo, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../../store/useAppStore';
 import { NavModule } from '../../types/domain';
 import { preloadModule } from '../../utils/modulePreload';
@@ -111,26 +112,51 @@ const MODULE_TITLES: Record<NavModule, string> = {
 };
 
 export function AppShell({ children }: { children: ReactNode }) {
-  const activeModule = useAppStore((s) => s.activeModule);
-  const workspaceMode = useAppStore((s) => s.workspaceMode);
-  const setWorkspaceMode = useAppStore((s) => s.setWorkspaceMode);
-  const navigate = useAppStore((s) => s.navigate);
-  const signals = useAppStore((s) => s.signals);
-  const discoveries = useAppStore((s) => s.discoveries);
-  const riskAlerts = useAppStore((s) => s.riskAlerts);
-  const workItems = useAppStore((s) => s.workItems);
-  const projects = useAppStore((s) => s.projects);
-  const users = useAppStore((s) => s.users);
-  const currentUserId = useAppStore((s) => s.currentUserId);
-  const currentRole = useAppStore((s) => s.currentRole);
-  const authStatus = useAppStore((s) => s.authStatus);
-  const logout = useAppStore((s) => s.logout);
-  const changePassword = useAppStore((s) => s.changePassword);
-  const toastMessage = useAppStore((s) => s.toastMessage);
-  const clearToast = useAppStore((s) => s.clearToast);
-  const deployDemoPack = useAppStore((s) => s.deployDemoPack);
-  const resetDemoData = useAppStore((s) => s.resetDemoData);
-  const permissions = useAppStore((s) => s.permissions);
+  const {
+    activeModule,
+    workspaceMode,
+    setWorkspaceMode,
+    navigate,
+    signals,
+    discoveries,
+    riskAlerts,
+    workItems,
+    projects,
+    users,
+    currentUserId,
+    currentRole,
+    authStatus,
+    logout,
+    changePassword,
+    toastMessage,
+    clearToast,
+    deployDemoPack,
+    resetDemoData,
+    permissions,
+  } = useAppStore(
+    useShallow((s) => ({
+      activeModule: s.activeModule,
+      workspaceMode: s.workspaceMode,
+      setWorkspaceMode: s.setWorkspaceMode,
+      navigate: s.navigate,
+      signals: s.signals,
+      discoveries: s.discoveries,
+      riskAlerts: s.riskAlerts,
+      workItems: s.workItems,
+      projects: s.projects,
+      users: s.users,
+      currentUserId: s.currentUserId,
+      currentRole: s.currentRole,
+      authStatus: s.authStatus,
+      logout: s.logout,
+      changePassword: s.changePassword,
+      toastMessage: s.toastMessage,
+      clearToast: s.clearToast,
+      deployDemoPack: s.deployDemoPack,
+      resetDemoData: s.resetDemoData,
+      permissions: s.permissions,
+    }))
+  );
 
   const notifSummary = useNotificationAndApprovalSummary();
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
@@ -162,11 +188,17 @@ export function AppShell({ children }: { children: ReactNode }) {
     return () => clearTimeout(t);
   }, [toastMessage, toastPaused, clearToast]);
 
-  const currentUser = users.find((u) => u.id === currentUserId) || users[0];
-  const pendingInbox = signals.filter((s) => s.status === '待 AI 处理' || s.status === '待人工确认').length;
-  const pendingDisc = discoveries.filter((d) => d.status === '待评估').length;
-  const activeRisks = riskAlerts.filter((r) => r.status !== '已缓解').length;
-  const activeWorkCount = workItems.filter((w) => w.status !== '已完成' && w.status !== '已取消').length;
+  const currentUser = useMemo(() => users.find((u) => u.id === currentUserId) || users[0], [users, currentUserId]);
+  const pendingInbox = useMemo(
+    () => signals.filter((s) => s.status === '待 AI 处理' || s.status === '待人工确认').length,
+    [signals]
+  );
+  const pendingDisc = useMemo(() => discoveries.filter((d) => d.status === '待评估').length, [discoveries]);
+  const activeRisks = useMemo(() => riskAlerts.filter((r) => r.status !== '已缓解').length, [riskAlerts]);
+  const activeWorkCount = useMemo(
+    () => workItems.filter((w) => w.status !== '已完成' && w.status !== '已取消').length,
+    [workItems]
+  );
   const workbenchPendingTotal = notifSummary.pendingApprovalCount + pendingInbox;
 
   const getCounter = (id: NavModule): number | null => {
@@ -205,10 +237,11 @@ export function AppShell({ children }: { children: ReactNode }) {
       <button
         key={item.id}
         type="button"
+        onPointerDown={() => preloadModule(item.id, { permissions })}
         onMouseEnter={() => preloadModule(item.id, { permissions })}
         onFocus={() => preloadModule(item.id, { permissions })}
         onClick={() => {
-          navigate(item.id);
+          startTransition(() => navigate(item.id));
           setMobileNavOpen(false);
         }}
         className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-[13px] transition-colors cursor-pointer ${
@@ -481,9 +514,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                       role="tab"
                       type="button"
                       aria-selected={active}
+                      onPointerDown={() => preloadModule(t.id, { permissions })}
                       onMouseEnter={() => preloadModule(t.id, { permissions })}
                       onFocus={() => preloadModule(t.id, { permissions })}
-                      onClick={() => navigate(t.id)}
+                      onClick={() => startTransition(() => navigate(t.id))}
                       className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-[13px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                         active
                           ? 'bg-white text-[#0D306F] font-semibold shadow-xs'
@@ -542,10 +576,10 @@ export function AppShell({ children }: { children: ReactNode }) {
             : '企业受控文档视图 · 防泄密水印'
         }
       />
-      <CreateWorkItemModal open={createOpen} onClose={() => setCreateOpen(false)} />
-      <GlobalSemanticSearchModal open={searchOpen} onClose={() => setSearchOpen(false)} />
-      <NotificationAndApprovalDrawer open={notifOpen} onClose={() => setNotifOpen(false)} />
-      <JitAccessModal open={jitOpen} onClose={() => setJitOpen(false)} />
+      {createOpen && <CreateWorkItemModal open={createOpen} onClose={() => setCreateOpen(false)} />}
+      {searchOpen && <GlobalSemanticSearchModal open={searchOpen} onClose={() => setSearchOpen(false)} />}
+      {notifOpen && <NotificationAndApprovalDrawer open={notifOpen} onClose={() => setNotifOpen(false)} />}
+      {jitOpen && <JitAccessModal open={jitOpen} onClose={() => setJitOpen(false)} />}
 
       <NativeDialog open={pwdOpen} onClose={() => setPwdOpen(false)} closedBy="closerequest" ariaLabel="修改密码" className="max-w-sm">
         <form onSubmit={(e) => void handlePasswordSubmit(e)} className="bg-white rounded-xl border border-[#DCE5F2] overflow-hidden">

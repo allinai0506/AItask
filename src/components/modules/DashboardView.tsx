@@ -1,7 +1,7 @@
 import { RefreshCw, Sparkles, Sun } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { apiRequest, isSessionUnauthorizedError } from '../../services/apiClient';
+import { apiRequest, isSessionUnauthorizedError, peekApiCache } from '../../services/apiClient';
 import { DemoPackId, useAppStore } from '../../store/useAppStore';
 import { DashboardDataProvenance, Department, MetricFormulaTransparency, WorkItem } from '../../types/domain';
 import {
@@ -290,21 +290,43 @@ export function DashboardView() {
   }, [tab, canViewDept, canViewEnterprise]);
 
   const loadActiveDashboard = useCallback(async () => {
-    setLoading(true);
     setErrorMsg(null);
     const qs = `includeDemo=${dashboardIncludeDemo ? 'true' : 'false'}&period=${period}`;
+    const dqs = selectedDeptId ? `&departmentId=${encodeURIComponent(selectedDeptId)}` : '';
+    const targetPath =
+      tab === 'personal'
+        ? `/dashboards/personal?${qs}`
+        : tab === 'department'
+          ? `/dashboards/department?${qs}${dqs}`
+          : tab === 'strategic'
+            ? `/dashboards/strategic?${qs}`
+            : `/dashboards/diagnostics?${qs}`;
+
+    const cached = peekApiCache<unknown>(targetPath);
+    if (cached) {
+      if (tab === 'personal') setPersonalData(cached as PersonalDashboardData);
+      else if (tab === 'department') {
+        const res = cached as DepartmentDashboardData;
+        setDeptData(res);
+        if (!selectedDeptId && res.department?.id) setSelectedDeptId(res.department.id);
+      } else if (tab === 'strategic') setStrategicData(cached as StrategicDashboardData);
+      else setDiagData(cached as DiagnosticsDashboardData);
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
     try {
       if (tab === 'personal') {
-        setPersonalData(await apiRequest<PersonalDashboardData>(`/dashboards/personal?${qs}`));
+        setPersonalData(await apiRequest<PersonalDashboardData>(targetPath));
       } else if (tab === 'department') {
-        const dqs = selectedDeptId ? `&departmentId=${encodeURIComponent(selectedDeptId)}` : '';
-        const res = await apiRequest<DepartmentDashboardData>(`/dashboards/department?${qs}${dqs}`);
+        const res = await apiRequest<DepartmentDashboardData>(targetPath);
         setDeptData(res);
         if (!selectedDeptId && res.department?.id) setSelectedDeptId(res.department.id);
       } else if (tab === 'strategic') {
-        setStrategicData(await apiRequest<StrategicDashboardData>(`/dashboards/strategic?${qs}`));
+        setStrategicData(await apiRequest<StrategicDashboardData>(targetPath));
       } else {
-        setDiagData(await apiRequest<DiagnosticsDashboardData>(`/dashboards/diagnostics?${qs}`));
+        setDiagData(await apiRequest<DiagnosticsDashboardData>(targetPath));
       }
     } catch (err) {
       if (!isSessionUnauthorizedError(err)) {

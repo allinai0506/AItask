@@ -10,9 +10,9 @@ const etagCache = new Map<string, EtagEntry>();
 const inFlightRequests = new Map<string, Promise<unknown>>();
 let cacheGeneration = 0;
 
-const DEFAULT_GET_CACHE_TTL_MS = 15_000;
-const READONLY_PREREVIEW_TTL_MS = 10_000;
-const MAX_ETAG_CACHE_ENTRIES = 64;
+const DEFAULT_GET_CACHE_TTL_MS = 60_000;
+const READONLY_PREREVIEW_TTL_MS = 45_000;
+const MAX_ETAG_CACHE_ENTRIES = 96;
 const UNAUTH_ENDPOINTS = new Set(['/auth/login', '/auth/claim-admin', '/auth/status', '/auth/session', '/auth/logout']);
 
 function clonePayload<T>(value: T): T {
@@ -88,6 +88,27 @@ function isReadOnlyPreReviewPost(path: string, method: string, body: unknown): b
   return obj.useAi === false && obj.persistHits === false;
 }
 
+/**
+ * Synchronously peeks a fresh cached API response for instant 0ms initial render without loading flashes.
+ * Strictly token-scoped and returns a cloned copy (preserving I1 & I2b).
+ */
+export function peekApiCache<T>(
+  path: string,
+  options?: { method?: 'GET' | 'POST'; body?: unknown }
+): T | null {
+  const method = options?.method || 'GET';
+  const requestToken = memoryAuthToken;
+  const readOnlyPreReview = isReadOnlyPreReviewPost(path, method, options?.body);
+  const canCache = (method === 'GET' && isCacheableGetPath(path)) || readOnlyPreReview;
+  if (!canCache) return null;
+  const cacheKey = `${requestToken || ''}::${method}::${path}`;
+  const cached = responseCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return clonePayload(cached.data) as T;
+  }
+  return null;
+}
+
 export async function apiRequest<T>(
   path: string,
   options?: { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown; headers?: Record<string, string>; skipCache?: boolean }
@@ -135,9 +156,9 @@ export async function apiRequest<T>(
 
     if (resp.status === 304 && cachedEtagEntry) {
       if (cacheKey && memoryAuthToken === requestToken && genAtStart === cacheGeneration) {
-        responseCache.set(cacheKey, { data: cachedEtagEntry.data, expiresAt: Date.now() + cacheTtlMs });
+        responseCache.set(cacheKey, { data: clonePayload(cachedEtagEntry.data), expiresAt: Date.now() + cacheTtlMs });
       }
-      return cachedEtagEntry.data as T;
+      return clonePayload(cachedEtagEntry.data) as T;
     }
 
     const text = await resp.text();
@@ -178,15 +199,15 @@ export async function apiRequest<T>(
     const respEtag = resp.headers?.get?.('ETag');
     if (etagKey && respEtag && memoryAuthToken === requestToken) {
       if (etagCache.size >= MAX_ETAG_CACHE_ENTRIES) etagCache.clear();
-      etagCache.set(etagKey, { etag: respEtag, data: parsed });
+      etagCache.set(etagKey, { etag: respEtag, data: clonePayload(parsed) });
     }
 
     if (cacheKey && memoryAuthToken === requestToken && genAtStart === cacheGeneration) {
-      responseCache.set(cacheKey, { data: parsed, expiresAt: Date.now() + cacheTtlMs });
+      responseCache.set(cacheKey, { data: clonePayload(parsed), expiresAt: Date.now() + cacheTtlMs });
     } else if (isMutating) {
       invalidateApiCache();
     }
-    return parsed as unknown as T;
+    return clonePayload(parsed) as unknown as T;
   };
 
   if (cacheKey) {
@@ -205,4 +226,15 @@ export function prefetchApiGet(path: string): void {
   const cached = responseCache.get(cacheKey);
   if ((cached && cached.expiresAt > Date.now()) || inFlightRequests.has(cacheKey)) return;
   void apiRequest(path).catch(() => {});
+}
+
+export function prefetchReadOnlyPreReview(): void {
+  if (!memoryAuthToken) return;
+  const cacheKey = `${memoryAuthToken}::POST::/approval-agent/pre-review`;
+  const cached = responseCache.get(cacheKey);
+  if ((cached && cached.expiresAt > Date.now()) || inFlightRequests.has(cacheKey)) return;
+  void apiRequest('/approval-agent/pre-review', {
+    method: 'POST',
+    body: { useAi: false, persistHits: false },
+  }).catch(() => {});
 }

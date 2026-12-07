@@ -1,6 +1,6 @@
 import { ArrowRight, Bot, Building2, Database, Play, Plus, RefreshCw, ShieldAlert, ShieldCheck, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { FormEvent, Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
-import { ApiRequestError, apiRequest } from '../../services/apiClient';
+import { ApiRequestError, apiRequest, peekApiCache } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
 import {
   ConnectorActionTemplate,
@@ -110,16 +110,27 @@ export function SystemAdminConsoleView() {
   const [detailConnectorId, setDetailConnectorId] = useState<string | null>(null);
   const [orgTab, setOrgTab] = useState<OrgTab>('directory');
 
-  const [loading, setLoading] = useState(true);
+  const initOv = peekApiCache<PlatformAdminOverview>('/admin/platform/overview');
+  const initSk = peekApiCache<{ catalog: EnterpriseSkillInfo[]; customSkills: EnterpriseCustomSkill[] }>('/admin/platform/skills');
+  const initTpl = peekApiCache<{ items?: ConnectorActionTemplate[] }>('/admin/platform/action-templates');
+  const initDocs = peekApiCache<{ templates?: KnowledgeDocTemplate[] }>('/knowledge/templates?includeObsolete=false');
+  const initDb = canManage ? peekApiCache<LiveDbStatus>('/admin/db/status') : null;
+  const hasWarmInit = Boolean(initOv && initSk);
+
+  const [loading, setLoading] = useState(!hasWarmInit);
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-  const [overview, setOverview] = useState<PlatformAdminOverview | null>(null);
-  const [dbStatus, setDbStatus] = useState<LiveDbStatus | null>(null);
+  const [overview, setOverview] = useState<PlatformAdminOverview | null>(() => initOv);
+  const [dbStatus, setDbStatus] = useState<LiveDbStatus | null>(() => initDb);
   const [dbBusy, setDbBusy] = useState(false);
-  const [catalog, setCatalog] = useState<EnterpriseSkillInfo[]>([]);
-  const [customSkills, setCustomSkills] = useState<EnterpriseCustomSkill[]>([]);
-  const [actionTemplates, setActionTemplates] = useState<ConnectorActionTemplate[]>([]);
-  const [docTemplates, setDocTemplates] = useState<KnowledgeDocTemplate[]>([]);
+  const [catalog, setCatalog] = useState<EnterpriseSkillInfo[]>(() => initSk?.catalog || []);
+  const [customSkills, setCustomSkills] = useState<EnterpriseCustomSkill[]>(() => initSk?.customSkills || []);
+  const [actionTemplates, setActionTemplates] = useState<ConnectorActionTemplate[]>(() =>
+    Array.isArray(initTpl?.items) ? initTpl.items : []
+  );
+  const [docTemplates, setDocTemplates] = useState<KnowledgeDocTemplate[]>(() =>
+    Array.isArray(initDocs?.templates) ? initDocs.templates : []
+  );
   const [govRefreshTick, setGovRefreshTick] = useState(0);
   const [skillModalOpen, setSkillModalOpen] = useState(false);
   const [skillModalError, setSkillModalError] = useState<string | null>(null);
@@ -144,8 +155,9 @@ export function SystemAdminConsoleView() {
     goToIntegration('connectors', weaver?.id ?? null);
   }, [sources, goToIntegration]);
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
+  const loadAll = useCallback(async (opts?: { silent?: boolean }) => {
+    const hasWarm = Boolean(peekApiCache('/admin/platform/overview') && peekApiCache('/admin/platform/skills'));
+    if (!opts?.silent && !hasWarm) setLoading(true);
     try {
       const [ov, sk, tpl, docs, db] = await Promise.all([
         apiRequest<PlatformAdminOverview>('/admin/platform/overview'),
@@ -163,18 +175,22 @@ export function SystemAdminConsoleView() {
       setDocTemplates(Array.isArray(docs.templates) ? docs.templates : []);
       if (db) setDbStatus(db);
     } catch (err) {
-      setNotice({ type: 'error', text: err instanceof ApiRequestError ? err.message : '加载系统管理台失败' });
+      if (!opts?.silent) setNotice({ type: 'error', text: err instanceof ApiRequestError ? err.message : '加载系统管理台失败' });
     } finally {
       setLoading(false);
     }
   }, [canManage]);
 
   useEffect(() => {
-    void loadAll();
+    void loadAll({ silent: hasWarmInit });
+    // Warm nested admin lazy tabs immediately so switching domains inside admincenter never shows fallback
+    void import('./IntegrationsView').catch(() => {});
+    void import('./OrganizationView').catch(() => {});
+    void import('./AgentsView').catch(() => {});
   }, [loadAll]);
 
   useRefreshOnModuleReactivated(() => {
-    void loadAll();
+    void loadAll({ silent: true });
   });
 
   const handleDbBackup = async () => {
