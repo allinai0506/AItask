@@ -2106,8 +2106,8 @@ export class HAFlowDatabase {
     }));
   }
 
-  public getWorkItems(): WorkItem[] {
-    return (this.db.prepare('SELECT * FROM work_items ORDER BY last_updated_at DESC, id DESC').all() as SqlRow[]).map((r) => ({
+  private mapWorkItemRow(r: SqlRow): WorkItem {
+    return {
       id: String(r.id), title: String(r.title), description: String(r.description),
       sourceSystem: r.source_system as WorkItem['sourceSystem'], sourceExternalId: String(r.source_external_id),
       sourceSignalId: optStr(r.source_signal_id), objective: String(r.objective), ownerId: String(r.owner_id),
@@ -2123,7 +2123,16 @@ export class HAFlowDatabase {
       evidenceIds: parseJson(r.evidence_ids_json, []), acceptanceNote: optStr(r.acceptance_note),
       acceptedBy: optStr(r.accepted_by), acceptedAt: optStr(r.accepted_at), lastUpdatedAt: String(r.last_updated_at),
       dataOrigin: dataOrigin(r.data_origin),
-    }));
+    };
+  }
+
+  public getWorkItems(): WorkItem[] {
+    return (this.db.prepare('SELECT * FROM work_items ORDER BY last_updated_at DESC, id DESC').all() as SqlRow[]).map((r) => this.mapWorkItemRow(r));
+  }
+
+  public getWorkItemById(id: string): WorkItem | null {
+    const row = this.db.prepare('SELECT * FROM work_items WHERE id = ?').get(id) as SqlRow | undefined;
+    return row ? this.mapWorkItemRow(row) : null;
   }
 
   public getDependencies(): TaskDependency[] {
@@ -2419,6 +2428,38 @@ export class HAFlowDatabase {
       ['id', 'title', 'description', 'source_system', 'source_external_id', 'source_signal_id', 'objective', 'owner_id', 'assignee_type', 'assignee_id', 'department_id', 'start_date', 'due_date', 'completed_at', 'priority', 'confidentiality_level', 'acceptance_criteria', 'project_id', 'status', 'complexity', 'effort_points', 'business_value_category', 'required_skills_json', 'subtasks_json', 'comments_json', 'attachments_json', 'evidence_ids_json', 'acceptance_note', 'accepted_by', 'accepted_at', 'last_updated_at', 'data_origin'],
       [w.id, w.title, w.description, w.sourceSystem, w.sourceExternalId, w.sourceSignalId ?? null, w.objective, w.ownerId, w.assigneeType, w.assigneeId, w.departmentId, w.startDate, w.dueDate, w.completedAt ?? null, w.priority, normalizeConfidentialityLevel(w.confidentialityLevel, 'public'), w.acceptanceCriteria, w.projectId ?? null, w.status, w.complexity, w.effortPoints, w.businessValueCategory, JSON.stringify(w.requiredSkills ?? []), JSON.stringify(w.subtasks), JSON.stringify(w.comments), JSON.stringify(w.attachments), JSON.stringify(w.evidenceIds), w.acceptanceNote ?? null, w.acceptedBy ?? null, w.acceptedAt ?? null, w.lastUpdatedAt, dataOrigin(w.dataOrigin)]
     );
+  }
+
+  public appendWorkItemEvidenceAndAttachment(params: {
+    workItemId: string;
+    evidence: Evidence;
+    attachment?: WorkItem['attachments'][number];
+    lastUpdatedAt: string;
+  }): WorkItem | null {
+    return this.inTx(() => {
+      const current = this.db
+        .prepare('SELECT attachments_json, evidence_ids_json FROM work_items WHERE id = ?')
+        .get(params.workItemId) as { attachments_json?: unknown; evidence_ids_json?: unknown } | undefined;
+      if (!current) return null;
+
+      this.upsertEvidence(params.evidence);
+
+      const currentAttachments = parseJson<WorkItem['attachments']>(current.attachments_json, []);
+      const nextAttachments = params.attachment
+        ? [...currentAttachments.filter((a) => a.name !== params.attachment!.name), params.attachment]
+        : currentAttachments;
+
+      const currentEvidenceIds = parseJson<string[]>(current.evidence_ids_json, []);
+      const nextEvidenceIds = currentEvidenceIds.includes(params.evidence.id)
+        ? currentEvidenceIds
+        : [...currentEvidenceIds, params.evidence.id];
+
+      this.db
+        .prepare('UPDATE work_items SET attachments_json = ?, evidence_ids_json = ?, last_updated_at = ? WHERE id = ?')
+        .run(JSON.stringify(nextAttachments), JSON.stringify(nextEvidenceIds), params.lastUpdatedAt, params.workItemId);
+
+      return this.getWorkItemById(params.workItemId);
+    });
   }
 
   public deleteWorkItem(id: string) {

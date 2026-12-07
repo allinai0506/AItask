@@ -1,4 +1,5 @@
 import { Type } from '@google/genai';
+import crypto from 'node:crypto';
 import { DeliverableReviewReport, Evidence, WorkItem } from '../../src/types/domain';
 import { HAFlowDatabase } from '../db/database';
 import { nowTimestamp } from '../db/seedBootstrap';
@@ -106,10 +107,11 @@ export class DeliverableAcceptanceReviewer {
 
     const complianceScore = Math.max(0, Math.min(100, Math.round(Number(raw.complianceScore) || 0)));
     const ts = nowTimestamp();
-    const evId = `EV-REV-${Date.now().toString().slice(-6)}`;
+    const uniq = crypto.randomBytes(2).toString('hex');
+    const evId = `EV-REV-${Date.now().toString().slice(-6)}-${uniq}`;
 
     const report: DeliverableReviewReport = {
-      id: `REV-${Date.now().toString().slice(-6)}`, workItemId: wi.id, verdict, complianceScore,
+      id: `REV-${Date.now().toString().slice(-6)}-${uniq}`, workItemId: wi.id, verdict, complianceScore,
       summary: String(raw.summary || '已完成 AI 交付物合规性辅审').trim(),
       criteriaChecklist: checklist,
       missingItems: Array.isArray(raw.missingItems) ? raw.missingItems.map(String) : [],
@@ -119,15 +121,26 @@ export class DeliverableAcceptanceReviewer {
       deliverableFileName: params.deliverableFileName, evidenceId: evId,
     };
 
+    const latestWi = this.db.getWorkItemById(wi.id);
+    if (!latestWi) {
+      throw new Error('目标工作事项在 AI 辅审期间已被删除，无法归档辅审报告');
+    }
+
     const evidence: Evidence = {
       id: evId, type: 'AI验收辅审报告', title: `AI 验收合规辅审：${verdict}（${complianceScore}分）`,
       summary: `${report.summary}（模型：${report.modelUsed}，共核验 ${checklist.length} 项条款，缺失 ${report.missingItems.length} 项）`,
       sourceSystem: 'HAFlow Agent', sourceExternalId: report.id, createdAt: ts, createdBy: params.actorName,
-      relatedWorkItemId: wi.id, relatedProjectId: wi.projectId ?? undefined, fileName: params.deliverableFileName, reviewReport: report,
+      relatedWorkItemId: latestWi.id, relatedProjectId: latestWi.projectId ?? undefined, fileName: params.deliverableFileName, reviewReport: report,
     };
 
-    this.db.upsertEvidence(evidence);
-    this.db.upsertWorkItem({ ...wi, evidenceIds: wi.evidenceIds.includes(evId) ? wi.evidenceIds : [...wi.evidenceIds, evId], lastUpdatedAt: ts });
+    const appended = this.db.appendWorkItemEvidenceAndAttachment({
+      workItemId: latestWi.id,
+      evidence,
+      lastUpdatedAt: ts,
+    });
+    if (!appended) {
+      throw new Error('目标工作事项在 AI 辅审期间已被删除，无法归档辅审报告');
+    }
     this.security.recordAudit({
       actorType: 'agent', actorId: params.actorId, actorName: params.actorName, category: '审批验收',
       entityType: 'WorkItem', entityId: wi.id, action: 'AI交付物合规辅审', result: '成功',

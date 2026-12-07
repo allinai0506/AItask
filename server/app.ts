@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -165,12 +166,14 @@ export function createHAFlowApp(options?: {
   dbPath?: string;
   llmClient?: EnterpriseLLMClient;
   fetchImpl?: typeof fetch;
+  documentParser?: typeof parseUploadedDocument;
   isShuttingDown?: () => boolean;
   checkStaticAssets?: boolean;
 }) {
   const startedAtMs = Date.now();
   const db = new HAFlowDatabase(options?.dbPath);
   const llm = options?.llmClient || defaultLLMClient;
+  const parseDoc = options?.documentParser || parseUploadedDocument;
   const security = new SecurityService(db);
   const txManager = new TransactionManager(db, security);
   const fieldCollection = new FieldCollectionSkill(db, llm, security);
@@ -2328,7 +2331,7 @@ export function createHAFlowApp(options?: {
   }));
 
   api.post('/workitems/:id/deliverables', auth, security.requirePermission('workitem:write'), wrap(async (req, res) => {
-    const wi = db.getWorkItems().find((w) => w.id === req.params.id);
+    const wi = db.getWorkItemById(req.params.id);
     if (!wi) { res.status(404).json({ error: '未找到工作事项' }); return; }
     if (!security.canModifyWorkItem(req.auth!, wi.ownerId, wi.assigneeId, wi.departmentId, wi.projectId, wi.confidentialityLevel, { workItemId: wi.id, priority: wi.priority, tags: wi.tags })) {
       security.denyWithAudit(res, req.auth!, { entityType: 'WorkItem', entityId: wi.id, action: '越权提交任务交付物被拦截', detail: `${req.auth!.user.name} 尝试向未授权任务 ${wi.id} 提交交付物，服务端返回 403。`, message: '数据权限不足：无权向该工作事项提交交付物' });
@@ -2348,7 +2351,7 @@ export function createHAFlowApp(options?: {
         fileName = rawFileName; fileSize = buf.length;
         if (!extractedText) extractedText = `现场拍照/图片证据：${rawFileName}（${Math.max(1, Math.round(buf.length / 1024))} KB）`;
       } else {
-        const parsed = await parseUploadedDocument({ fileName: rawFileName, fileBase64: req.body.fileBase64 });
+        const parsed = await parseDoc({ fileName: rawFileName, fileBase64: req.body.fileBase64 });
         fileName = parsed.fileName; fileSize = parsed.fileSize; extractedText = parsed.text;
       }
     }
@@ -2356,27 +2359,41 @@ export function createHAFlowApp(options?: {
     const summary = String(req.body?.summary || (extractedText ? extractedText.slice(0, 240) : '')).trim();
     if (!title || (!extractedText && !summary)) { res.status(400).json({ error: '请上传交付物文档（.docx/.pdf/.txt/.md/.jpg/.png）或填写交付物标题与正文内容' }); return; }
 
-    const ts = nowTimestamp(), evId = `EV-DEL-${Date.now().toString().slice(-6)}`;
+    // Re-read the latest work item after async document parsing so we verify existence/auth
+    // and never overwrite concurrent status/acceptance/field updates with a stale snapshot.
+    const latestWi = db.getWorkItemById(req.params.id);
+    if (!latestWi) { res.status(404).json({ error: '未找到工作事项（可能已在解析期间被删除）' }); return; }
+    if (!security.canModifyWorkItem(req.auth!, latestWi.ownerId, latestWi.assigneeId, latestWi.departmentId, latestWi.projectId, latestWi.confidentialityLevel, { workItemId: latestWi.id, priority: latestWi.priority, tags: latestWi.tags })) {
+      security.denyWithAudit(res, req.auth!, { entityType: 'WorkItem', entityId: latestWi.id, action: '越权提交任务交付物被拦截', detail: `${req.auth!.user.name} 尝试向未授权任务 ${latestWi.id} 提交交付物，服务端返回 403。`, message: '数据权限不足：无权向该工作事项提交交付物' });
+      return;
+    }
+
+    const ts = nowTimestamp();
+    const uniq = crypto.randomBytes(2).toString('hex');
+    const evId = `EV-DEL-${Date.now().toString().slice(-6)}-${uniq}`;
     const evidence: Evidence = {
       id: evId, type: '交付物附件', title, summary, sourceSystem: '人工提交',
-      sourceExternalId: fileName ? `FILE:${fileName}` : `DEL-${wi.id}`, createdAt: ts, createdBy: req.auth!.user.name,
-      relatedWorkItemId: wi.id, relatedProjectId: wi.projectId ?? undefined, fileName, fileSize, extractedText: extractedText || summary,
+      sourceExternalId: fileName ? `FILE:${fileName}` : `DEL-${latestWi.id}`, createdAt: ts, createdBy: req.auth!.user.name,
+      relatedWorkItemId: latestWi.id, relatedProjectId: latestWi.projectId ?? undefined, fileName, fileSize, extractedText: extractedText || summary,
     };
-    db.upsertEvidence(evidence);
     const fmtSize = (b?: number) => !b || b <= 0 ? '1 KB' : b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`;
-    const updatedWi: WorkItem = {
-      ...wi,
-      attachments: fileName ? [...wi.attachments.filter((a) => a.name !== fileName), { id: `att-${Date.now().toString(36)}`, name: fileName, size: fmtSize(fileSize), type: fileName.split('.').pop()?.toUpperCase() || 'DOC', uploadedAt: ts, uploadedBy: req.auth!.user.name }] : wi.attachments,
-      evidenceIds: wi.evidenceIds.includes(evId) ? wi.evidenceIds : [...wi.evidenceIds, evId], lastUpdatedAt: ts,
-    };
-    db.upsertWorkItem(updatedWi);
-    auditHuman(security, req, '任务编辑', 'WorkItem', wi.id, '提交任务交付物',
-      `${req.auth!.user.name} 为任务 ${wi.id} 提交交付物「${title}」${fileName ? `（文件：${fileName}，${fileSize ?? 0} 字节）` : ''}，留证 ${evId}。`);
+    const attachment = fileName
+      ? { id: `att-${Date.now().toString(36)}-${uniq}`, name: fileName, size: fmtSize(fileSize), type: fileName.split('.').pop()?.toUpperCase() || 'DOC', uploadedAt: ts, uploadedBy: req.auth!.user.name }
+      : undefined;
+    const updatedWi = db.appendWorkItemEvidenceAndAttachment({
+      workItemId: latestWi.id,
+      evidence,
+      attachment,
+      lastUpdatedAt: ts,
+    });
+    if (!updatedWi) { res.status(404).json({ error: '未找到工作事项（可能已在解析期间被删除）' }); return; }
+    auditHuman(security, req, '任务编辑', 'WorkItem', latestWi.id, '提交任务交付物',
+      `${req.auth!.user.name} 为任务 ${latestWi.id} 提交交付物「${title}」${fileName ? `（文件：${fileName}，${fileSize ?? 0} 字节）` : ''}，留证 ${evId}。`);
     res.status(201).json({ evidence, workItem: updatedWi });
   }));
 
   api.post('/workitems/:id/ai-acceptance-review', auth, wrap(async (req, res) => {
-    const wi = db.getWorkItems().find((w) => w.id === req.params.id);
+    const wi = db.getWorkItemById(req.params.id);
     if (!wi) { res.status(404).json({ error: '未找到工作事项' }); return; }
     if (!security.canAcceptWorkItem(req.auth!, wi) && !security.canModifyWorkItem(req.auth!, wi.ownerId, wi.assigneeId, wi.departmentId, wi.projectId, wi.confidentialityLevel, { workItemId: wi.id, priority: wi.priority, tags: wi.tags })) {
       security.denyWithAudit(res, req.auth!, { entityType: 'WorkItem', entityId: wi.id, action: '越权发起交付物 AI 验收辅审被拦截', detail: `${req.auth!.user.name} 尝试对未授权任务 ${wi.id} 发起 AI 验收辅审，服务端返回 403。`, message: '数据权限不足：无权对该工作事项发起 AI 验收辅审' });
@@ -2385,11 +2402,13 @@ export function createHAFlowApp(options?: {
     let deliverableContent = typeof req.body?.deliverableContent === 'string' ? req.body.deliverableContent.trim() : '';
     let deliverableFileName = typeof req.body?.fileName === 'string' ? sanitizeDocumentFileName(req.body.fileName) : undefined;
     if (typeof req.body?.fileBase64 === 'string' && req.body.fileBase64.trim()) {
-      const parsed = await parseUploadedDocument({ fileName: deliverableFileName || 'deliverable.txt', fileBase64: req.body.fileBase64 });
+      const parsed = await parseDoc({ fileName: deliverableFileName || 'deliverable.txt', fileBase64: req.body.fileBase64 });
       deliverableFileName = parsed.fileName; deliverableContent = parsed.text;
     }
+    const latestWi = db.getWorkItemById(req.params.id);
+    if (!latestWi) { res.status(404).json({ error: '未找到工作事项' }); return; }
     res.status(201).json(await acceptanceReviewer.reviewWorkItemDeliverables({
-      workItem: wi, actorId: req.auth!.user.id, actorName: req.auth!.user.name,
+      workItem: latestWi, actorId: req.auth!.user.id, actorName: req.auth!.user.name,
       deliverableTitle: typeof req.body?.deliverableTitle === 'string' ? req.body.deliverableTitle.trim() : undefined,
       deliverableContent, deliverableFileName,
     }));
