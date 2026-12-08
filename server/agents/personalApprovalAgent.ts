@@ -1,8 +1,10 @@
 import crypto from 'node:crypto';
 import { Schema, Type } from '@google/genai';
 import {
-  ApprovalTargetKind, PersonalApprovalBatchDecideItemInput, PersonalApprovalBatchDecideResult,
-  PersonalApprovalDecision, PersonalApprovalPreReviewItem, PersonalApprovalPreReviewResponse,
+  ApprovalFieldOperator, ApprovalFieldPredicate, ApprovalFieldType, ApprovalRuleTier,
+  ApprovalSystemCatalogEntry, ApprovalTargetKind, PersonalApprovalBatchDecideItemInput,
+  PersonalApprovalBatchDecideResult, PersonalApprovalDecision, PersonalApprovalDryRunResult,
+  PersonalApprovalPreReviewItem, PersonalApprovalPreReviewResponse,
   PersonalApprovalProfile, PersonalApprovalRule, PersonalApprovalRuleConditions,
   PersonalApprovalRuleDraft, Priority, WorkItem, WorkItemStatus,
 } from '../../src/types/domain';
@@ -13,15 +15,27 @@ import { EnterpriseLLMClient, LLMConfigurationError } from '../llm/llmClient';
 import { AuthContext, SecurityService } from '../security/auditAndRbac';
 import { PlatformAdminService } from '../platform/platformAdminService';
 import { formatSevenElementsError, validateSevenElements } from '../skills/sevenElements';
+import {
+  buildApprovalProcessCatalog,
+  canonicalizeSystemKey,
+  evaluateFieldPredicate,
+  extractStructuredFormFields,
+  inferCandidateProcess,
+  VALID_FIELD_OPERATORS,
+} from './approvalProcessCatalog';
 import { ExecutionRuntimeAndMasterAgent } from './executionRuntime';
 
 const VALID_DECISIONS = new Set<PersonalApprovalDecision>(['suggest_approve', 'suggest_reject', 'must_review']);
 const VALID_KINDS = new Set<ApprovalTargetKind>(['work_acceptance', 'agent_step', 'workflow_approval', 'discovery', 'standalone']);
 const VALID_PRIORITIES = new Set<Priority>(['P0', 'P1', 'P2', 'P3']);
+const VALID_TIERS = new Set<ApprovalRuleTier>(['hard_guardrail', 'process_scoped', 'global_fallback']);
+const VALID_FIELD_TYPES = new Set<ApprovalFieldType>(['number', 'enum', 'boolean', 'text']);
 
 interface PendingApprovalCandidate {
   targetKey: string; targetKind: ApprovalTargetKind; targetId: string; stepId?: string;
   title: string; subtitle: string; detailText: string; sourceSystem: string;
+  canonicalSystem: string; processId?: string; processName?: string; formName?: string;
+  formFields: Record<string, string | number | boolean | null>;
   ownerName: string; projectName: string; dateLabel: string; priority?: Priority;
   evidenceCount: number; isOverdue: boolean; canDirectDecide: boolean; extractedAmountWan: number | null;
 }
@@ -59,11 +73,92 @@ function sanitizeStringArray(input: unknown, maxItems = 20, maxLen = 40): string
   return out;
 }
 
+function sanitizeFieldPredicates(input: unknown): ApprovalFieldPredicate[] {
+  if (!Array.isArray(input)) return [];
+  const out: ApprovalFieldPredicate[] = [];
+  for (const raw of input) {
+    if (!raw || typeof raw !== 'object') continue;
+    const obj = raw as Record<string, unknown>;
+    const fieldKey = String(obj.fieldKey || '').trim().slice(0, 64);
+    const operator = String(obj.operator || '').trim() as ApprovalFieldOperator;
+    if (!fieldKey || !VALID_FIELD_OPERATORS.has(operator)) continue;
+    const fieldLabel = typeof obj.fieldLabel === 'string' ? obj.fieldLabel.trim().slice(0, 48) : undefined;
+    const fieldType = VALID_FIELD_TYPES.has(obj.fieldType as ApprovalFieldType)
+      ? (obj.fieldType as ApprovalFieldType)
+      : undefined;
+
+    let value: ApprovalFieldPredicate['value'];
+    if (operator === 'is_true' || operator === 'is_false') {
+      value = operator === 'is_true';
+    } else if (operator === 'gt' || operator === 'gte' || operator === 'lt' || operator === 'lte') {
+      const n = Number(obj.value);
+      if (!Number.isFinite(n)) continue;
+      value = n;
+    } else if (operator === 'in' || operator === 'not_in') {
+      const arr = Array.isArray(obj.value)
+        ? sanitizeStringArray(obj.value, 15, 48)
+        : sanitizeStringArray(String(obj.value ?? '').split(/[,，、;]+/), 15, 48);
+      if (arr.length === 0) continue;
+      value = arr;
+    } else {
+      const s = String(obj.value ?? '').trim().slice(0, 80);
+      if (!s) continue;
+      value = s;
+    }
+
+    out.push({ fieldKey, ...(fieldLabel ? { fieldLabel } : {}), ...(fieldType ? { fieldType } : {}), operator, value });
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+
+export function hasEffectiveRuleTrigger(c: PersonalApprovalRuleConditions): boolean {
+  return Boolean(
+    (c.approvalKinds && c.approvalKinds.length > 0) ||
+    (c.sourceSystems && c.sourceSystems.length > 0) ||
+    (c.processIds && c.processIds.length > 0) ||
+    (c.processNames && c.processNames.length > 0) ||
+    (c.fieldPredicates && c.fieldPredicates.length > 0) ||
+    (c.priorities && c.priorities.length > 0) ||
+    (c.titleKeywords && c.titleKeywords.length > 0) ||
+    (c.excludeKeywords && c.excludeKeywords.length > 0) ||
+    c.amountMinWan != null ||
+    c.amountMaxWan != null ||
+    c.requireEvidence === true ||
+    c.missingEvidenceOnly === true ||
+    c.overdueOnly === true
+  );
+}
+
+export function resolveRuleTier(rule: Pick<PersonalApprovalRule, 'decision' | 'priority' | 'conditions'>): ApprovalRuleTier {
+  const explicit = rule.conditions?.ruleTier;
+  if (explicit && VALID_TIERS.has(explicit)) return explicit;
+  if (
+    (rule.conditions?.processIds && rule.conditions.processIds.length > 0) ||
+    (rule.conditions?.processNames && rule.conditions.processNames.length > 0) ||
+    (rule.conditions?.sourceSystems && rule.conditions.sourceSystems.length > 0)
+  ) {
+    return 'process_scoped';
+  }
+  if (rule.decision === 'must_review' && rule.priority <= 20) return 'hard_guardrail';
+  return 'global_fallback';
+}
+
+function tierRank(tier: ApprovalRuleTier): number {
+  return tier === 'hard_guardrail' ? 0 : tier === 'process_scoped' ? 1 : 2;
+}
+
 export function normalizeRuleConditions(raw: unknown): PersonalApprovalRuleConditions {
   if (!raw || typeof raw !== 'object') return {};
   const obj = raw as Record<string, unknown>;
+  const ruleTier = VALID_TIERS.has(obj.ruleTier as ApprovalRuleTier) ? (obj.ruleTier as ApprovalRuleTier) : undefined;
   const approvalKinds = sanitizeStringArray(obj.approvalKinds, 10, 32).filter((k): k is ApprovalTargetKind => VALID_KINDS.has(k as ApprovalTargetKind));
   const sourceSystems = sanitizeStringArray(obj.sourceSystems, 15, 40);
+  const processIds = sanitizeStringArray(obj.processIds, 20, 80);
+  const processNames = sanitizeStringArray(obj.processNames, 20, 60);
+  const formName = typeof obj.formName === 'string' ? obj.formName.trim().slice(0, 60) : '';
+  const fieldLogic = obj.fieldLogic === 'any' ? 'any' : obj.fieldLogic === 'all' ? 'all' : undefined;
+  const fieldPredicates = sanitizeFieldPredicates(obj.fieldPredicates);
   const priorities = sanitizeStringArray(obj.priorities, 5, 10).filter((p): p is Priority => VALID_PRIORITIES.has(p as Priority));
   const titleKeywords = sanitizeStringArray(obj.titleKeywords, 20, 40);
   const excludeKeywords = sanitizeStringArray(obj.excludeKeywords, 20, 40);
@@ -71,8 +166,16 @@ export function normalizeRuleConditions(raw: unknown): PersonalApprovalRuleCondi
   const amountMinWan = numOrNull(obj.amountMinWan);
   const amountMaxWan = numOrNull(obj.amountMaxWan);
   const conditions: PersonalApprovalRuleConditions = {};
+  if (ruleTier) conditions.ruleTier = ruleTier;
   if (approvalKinds.length > 0) conditions.approvalKinds = approvalKinds;
   if (sourceSystems.length > 0) conditions.sourceSystems = sourceSystems;
+  if (processIds.length > 0) conditions.processIds = processIds;
+  if (processNames.length > 0) conditions.processNames = processNames;
+  if (formName) conditions.formName = formName;
+  if (fieldPredicates.length > 0) {
+    conditions.fieldPredicates = fieldPredicates;
+    conditions.fieldLogic = fieldLogic || 'all';
+  }
   if (priorities.length > 0) conditions.priorities = priorities;
   if (titleKeywords.length > 0) conditions.titleKeywords = titleKeywords;
   if (excludeKeywords.length > 0) conditions.excludeKeywords = excludeKeywords;
@@ -112,7 +215,23 @@ const COMPILE_RULES_SCHEMA: Schema = {
         properties: {
           name: { type: Type.STRING }, description: { type: Type.STRING }, priority: { type: Type.NUMBER },
           decision: { type: Type.STRING, description: '必须为 suggest_approve | suggest_reject | must_review 之一' },
-          suggestedNote: { type: Type.STRING }, approvalKinds: STR_ARR, sourceSystems: STR_ARR,
+          suggestedNote: { type: Type.STRING },
+          ruleTier: { type: Type.STRING, description: 'hard_guardrail | process_scoped | global_fallback' },
+          approvalKinds: STR_ARR, sourceSystems: STR_ARR, processIds: STR_ARR, processNames: STR_ARR,
+          fieldLogic: { type: Type.STRING, description: 'all 或 any' },
+          fieldPredicates: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                fieldKey: { type: Type.STRING },
+                fieldLabel: { type: Type.STRING },
+                operator: { type: Type.STRING },
+                value: { type: Type.STRING },
+              },
+              required: ['fieldKey', 'operator'],
+            },
+          },
           priorities: STR_ARR, titleKeywords: STR_ARR, excludeKeywords: STR_ARR,
           amountMinWan: { type: Type.NUMBER, nullable: true }, amountMaxWan: { type: Type.NUMBER, nullable: true },
           requireEvidence: { type: Type.BOOLEAN, nullable: true }, missingEvidenceOnly: { type: Type.BOOLEAN, nullable: true },
@@ -220,7 +339,7 @@ export class PersonalApprovalAgentService {
     if (!name || name.length > 80) throw new Error('规则名称不能为空且不超过 80 字');
     if (!VALID_DECISIONS.has(input.decision)) throw new Error('规则判定必须为 suggest_approve、suggest_reject 或 must_review');
     const conditions = normalizeRuleConditions(input.conditions);
-    if (Object.keys(conditions).length === 0) throw new Error('请至少配置 1 项触发条件（如审批类型、优先级、关键词、来源系统、金额区间或佐证要求）');
+    if (!hasEffectiveRuleTrigger(conditions)) throw new Error('请至少配置 1 项触发条件（如关联业务系统、业务流程、表单字段条件、优先级、关键词、金额区间或佐证要求）');
     const ts = nowTimestamp();
     const saved = this.db.upsertPersonalApprovalRule({
       id: `par-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`,
@@ -245,7 +364,7 @@ export class PersonalApprovalAgentService {
     const decision = patch.decision ?? existing.decision;
     if (!VALID_DECISIONS.has(decision)) throw new Error('无效的规则判定类型');
     const conditions = patch.conditions !== undefined ? normalizeRuleConditions(patch.conditions) : existing.conditions;
-    if (Object.keys(conditions).length === 0) throw new Error('规则至少需保留 1 项触发条件');
+    if (!hasEffectiveRuleTrigger(conditions)) throw new Error('规则至少需保留 1 项触发条件');
     const saved = this.db.upsertPersonalApprovalRule({
       ...existing, name, decision, conditions,
       priority: patch.priority !== undefined ? Math.min(999, Math.max(1, Math.round(Number(patch.priority)))) : existing.priority,
@@ -266,15 +385,151 @@ export class PersonalApprovalAgentService {
     this.auditApproval(auth, 'System', existing.id, '删除个人审批规则', `${auth.user.name} 删除个人审批规则「${existing.name}」。`);
   }
 
+  public getProcessCatalog(_auth: AuthContext): { systems: ApprovalSystemCatalogEntry[] } {
+    return { systems: buildApprovalProcessCatalog(this.db) };
+  }
+
+  public dryRunRule(
+    auth: AuthContext,
+    input: {
+      id?: string;
+      name?: string;
+      priority?: number;
+      decision: PersonalApprovalDecision;
+      conditions: PersonalApprovalRuleConditions;
+    }
+  ): PersonalApprovalDryRunResult {
+    const { rules } = this.getOrInitProfileAndRules(auth);
+    const decision: PersonalApprovalDecision = VALID_DECISIONS.has(input.decision) ? input.decision : 'must_review';
+    const conditions = normalizeRuleConditions(input.conditions);
+    const priority = Math.min(999, Math.max(1, Math.round(Number(input.priority ?? 30))));
+    const draftRule: PersonalApprovalRule = {
+      id: input.id || '__draft__',
+      userId: auth.user.id,
+      name: String(input.name || '待保存规则').trim() || '待保存规则',
+      description: '',
+      enabled: true,
+      priority,
+      decision,
+      conditions,
+      suggestedNote: '',
+      hitCount: 0,
+      lastHitAt: null,
+      sourceOrigin: 'manual',
+      createdAt: '',
+      updatedAt: '',
+    };
+
+    const candidates = this.collectPendingCandidates(auth);
+    if (!hasEffectiveRuleTrigger(conditions)) {
+      return { totalCandidates: candidates.length, matchedCount: 0, matchedItems: [], conflicts: [] };
+    }
+
+    const otherEnabledRules = rules
+      .filter((r) => r.enabled && r.id !== draftRule.id)
+      .toSorted((a, b) => tierRank(resolveRuleTier(a)) - tierRank(resolveRuleTier(b)) || a.priority - b.priority);
+    const compiledOthers = otherEnabledRules.map((r) => this.compileRule(r));
+    const compiledDraft = this.compileRule(draftRule);
+    const draftTierRank = tierRank(resolveRuleTier(draftRule));
+
+    const matchedItems: PersonalApprovalDryRunResult['matchedItems'] = [];
+    for (const cand of candidates) {
+      const haystackLower = `${cand.title}\n${cand.subtitle}\n${cand.detailText}`.toLowerCase();
+      const sourceSystemLower = cand.sourceSystem.toLowerCase();
+      const draftMatch = this.matchesCompiledRule(cand, haystackLower, sourceSystemLower, compiledDraft);
+      if (!draftMatch.matched) continue;
+
+      let currentMatched: PersonalApprovalRule | null = null;
+      for (const cr of compiledOthers) {
+        if (this.matchesCompiledRule(cand, haystackLower, sourceSystemLower, cr).matched) {
+          currentMatched = cr.rule;
+          break;
+        }
+      }
+      const existingWins =
+        currentMatched &&
+        (tierRank(resolveRuleTier(currentMatched)) < draftTierRank ||
+          (tierRank(resolveRuleTier(currentMatched)) === draftTierRank && currentMatched.priority < draftRule.priority));
+
+      matchedItems.push({
+        targetKey: cand.targetKey,
+        title: cand.title,
+        sourceSystem: cand.sourceSystem,
+        processName: cand.processName,
+        currentDecision: currentMatched ? currentMatched.decision : 'must_review',
+        currentMatchedRuleName: currentMatched ? currentMatched.name : null,
+        wouldBecomeDecision: existingWins ? currentMatched!.decision : draftRule.decision,
+        matchedReasons: draftMatch.matchedReasons,
+        overriddenByExistingHigherRule: existingWins ? currentMatched!.name : null,
+      });
+    }
+
+    // Conflict & shadowing checks against existing enabled rules
+    const conflicts: PersonalApprovalDryRunResult['conflicts'] = [];
+    const draftSystems = new Set((conditions.sourceSystems || []).map((s) => canonicalizeSystemKey(s)));
+    const draftProcesses = new Set([...(conditions.processIds || []), ...(conditions.processNames || [])]);
+
+    for (const existing of otherEnabledRules) {
+      const exSystems = new Set((existing.conditions.sourceSystems || []).map((s) => canonicalizeSystemKey(s)));
+      const exProcesses = new Set([...(existing.conditions.processIds || []), ...(existing.conditions.processNames || [])]);
+      const sameSystem =
+        draftSystems.size > 0 && exSystems.size > 0 && Array.from(draftSystems).some((s) => exSystems.has(s));
+      const sameProcess =
+        draftProcesses.size > 0 && exProcesses.size > 0 && Array.from(draftProcesses).some((p) => exProcesses.has(p));
+
+      if (sameSystem && sameProcess) {
+        const exRank = tierRank(resolveRuleTier(existing));
+        if (existing.decision !== draftRule.decision) {
+          conflicts.push({
+            severity: 'warning',
+            existingRuleId: existing.id,
+            existingRuleName: existing.name,
+            message:
+              exRank < draftTierRank || (exRank === draftTierRank && existing.priority <= draftRule.priority)
+                ? `同一系统与流程下，已有更高优先级规则「${existing.name}」（判定：${existing.decision}），可能会优先拦截并遮蔽本规则。`
+                : `同一系统与流程下，本规则与「${existing.name}」判定方向相反，请确认字段条件与优先级顺序。`,
+          });
+        } else if (
+          (!existing.conditions.fieldPredicates || existing.conditions.fieldPredicates.length === 0) &&
+          (exRank < draftTierRank || (exRank === draftTierRank && existing.priority < draftRule.priority))
+        ) {
+          conflicts.push({
+            severity: 'info',
+            existingRuleId: existing.id,
+            existingRuleName: existing.name,
+            message: `已有无字段限制的同流程规则「${existing.name}」优先级更高，如需让本字段微调规则优先生效，请将本规则优先级调小。`,
+          });
+        }
+      }
+    }
+
+    return {
+      totalCandidates: candidates.length,
+      matchedCount: matchedItems.length,
+      matchedItems: matchedItems.slice(0, 12),
+      conflicts: conflicts.slice(0, 6),
+    };
+  }
+
   public async compilePreferencesToRules(auth: AuthContext, plainText: string): Promise<{ summary: string; drafts: PersonalApprovalRuleDraft[]; modelUsed: string }> {
     const text = String(plainText || '').trim();
     if (text.length < 4) throw new Error('请先输入你的大白话审批习惯说明（至少 4 个字）');
     if (!this.llm.getStatus().configured) {
-      throw new LLMConfigurationError('服务端尚未配置真实大模型密钥（GEMINI_API_KEY 或私有模型），无法执行 AI 规则编译；你仍可直接手动新建结构化审批规则。');
+      throw new LLMConfigurationError('服务端尚未配置真实大模型密钥（OpenRouter / 私有模型 / GEMINI_API_KEY），无法执行 AI 规则编译；你仍可直接手动新建结构化审批规则。');
     }
+    const catalogSummary = buildApprovalProcessCatalog(this.db)
+      .map((sys) => `${sys.systemKey}: ${sys.processes.map((p) => `${p.processName}[id=${p.id}, fields=${p.fields.map((f) => `${f.key}(${f.label})`).join('/')}]`).join('; ')}`)
+      .join('\n');
+
     const result = await this.llm.generateJson<{ summary: string; rules: Array<Record<string, unknown>> }>({
-      systemInstruction:
-        '你是企业高管审批策略编译专家。请把领导口述的「大白话审批习惯」严格拆解为可执行的结构化审批规则数组。每条规则必须有明确的 decision（只能是 suggest_approve / suggest_reject / must_review 之一）和至少一项结构化条件。approvalKinds 仅限：work_acceptance（成果验收）、agent_step（高风险执行放行）、workflow_approval（跨系统流程审批）、discovery（立项评估）。priorities 仅限：P0、P1、P2、P3。风险拦截/亲审规则的 priority 数值应更小（如 10~35），常规建议通过规则 priority 应更大（如 55~80）。',
+      systemInstruction: [
+        '你是企业高管审批策略编译专家。请把领导口述的「大白话审批习惯」严格拆解为「系统 → 流程 → 字段条件」三级结构化审批规则数组。',
+        '每条规则必须有明确的 decision（只能是 suggest_approve / suggest_reject / must_review 之一）、ruleTier（hard_guardrail 全局硬红线 / process_scoped 系统流程专属 / global_fallback 全局通用）和至少一项结构化条件。',
+        '凡涉及具体业务系统或具体流程（如泛微OA新建合同审批、费用报销审批、SAP采购订单释放等），必须优先填入 sourceSystems + processIds + processNames + fieldPredicates，而不是只堆砌模糊关键词。',
+        'approvalKinds 仅限：work_acceptance、agent_step、workflow_approval、discovery。priorities 仅限：P0、P1、P2、P3。',
+        '可用系统与流程字段目录：',
+        catalogSummary,
+      ].join('\n'),
       userPrompt: `请将以下高管审批习惯编译为结构化审批规则草案：\n\n${text}`,
       responseSchema: COMPILE_RULES_SCHEMA,
     });
@@ -283,7 +538,7 @@ export class PersonalApprovalAgentService {
         if (!r || typeof r !== 'object') return null;
         const decision: PersonalApprovalDecision = VALID_DECISIONS.has(r.decision as PersonalApprovalDecision) ? (r.decision as PersonalApprovalDecision) : 'must_review';
         const conditions = normalizeRuleConditions(r);
-        if (Object.keys(conditions).length === 0) return null;
+        if (!hasEffectiveRuleTrigger(conditions)) return null;
         return {
           name: String(r.name || `编译规则 ${idx + 1}`).trim().slice(0, 80),
           description: String(r.description || '').trim().slice(0, 300),
@@ -297,9 +552,11 @@ export class PersonalApprovalAgentService {
   }
 
   private collectPendingCandidates(auth: AuthContext): PendingApprovalCandidate[] {
+    const catalog = buildApprovalProcessCatalog(this.db);
     const workItems = this.db.getWorkItems().filter((w) => this.security.canReadWorkItem(auth, w));
     const workItemById = new Map(workItems.map((w) => [w.id, w]));
     const userNameById = new Map(this.db.getUsers().map((u) => [u.id, u.name]));
+    const deptNameById = new Map(this.db.getDepartments().map((d) => [d.id, d.name]));
     const projectNameById = new Map(this.db.getProjects().map((p) => [p.id, p.name]));
     const evidenceByWiId = new Map<string, number>();
     for (const ev of this.db.getEvidence()) {
@@ -312,23 +569,65 @@ export class PersonalApprovalAgentService {
     const seenKeys = new Set<string>();
     const list: PendingApprovalCandidate[] = [];
 
+    const enrichCandidate = (
+      raw: Omit<PendingApprovalCandidate, 'canonicalSystem' | 'processId' | 'processName' | 'formName' | 'formFields'>,
+      extra?: { workflowId?: string; workflowName?: string; payloadFields?: Record<string, unknown> }
+    ): PendingApprovalCandidate => {
+      const canonicalSystem = canonicalizeSystemKey(raw.sourceSystem);
+      const proc = inferCandidateProcess({
+        catalog,
+        sourceSystem: raw.sourceSystem,
+        targetKind: raw.targetKind,
+        title: raw.title,
+        detailText: raw.detailText,
+        workflowId: extra?.workflowId,
+        workflowName: extra?.workflowName,
+      });
+      const formFields = extractStructuredFormFields({
+        detailText: raw.detailText,
+        sourceSystem: raw.sourceSystem,
+        targetKind: raw.targetKind,
+        priority: raw.priority,
+        ownerName: raw.ownerName,
+        evidenceCount: raw.evidenceCount,
+        isOverdue: raw.isOverdue,
+        extractedAmountWan: raw.extractedAmountWan,
+        payloadFields: extra?.payloadFields,
+        processSchema: proc,
+      });
+      return {
+        ...raw,
+        canonicalSystem,
+        processId: proc?.id || extra?.workflowId,
+        processName: proc?.processName || extra?.workflowName,
+        formName: proc?.formName,
+        formFields,
+      };
+    };
+
     for (const wi of workItems) {
       if (wi.status !== '待验收') continue;
       const targetKey = `work_acceptance:${wi.id}`;
       seenKeys.add(targetKey);
-      const detailText = [wi.title, wi.objective, wi.acceptanceCriteria].filter(Boolean).join('\n');
-      list.push({
-        targetKey, targetKind: 'work_acceptance', targetId: wi.id, title: wi.title,
-        subtitle: wi.acceptanceCriteria || wi.objective || '已完成并提交交付成果，等待最终验收确认',
-        detailText, sourceSystem: wi.sourceSystem || '内部任务',
-        ownerName: wi.ownerId ? userNameById.get(wi.ownerId) || '未指定' : '未指定',
-        projectName: wi.projectId ? projectNameById.get(wi.projectId) || '' : '',
-        dateLabel: wi.dueDate ? `截止 ${wi.dueDate}` : '待验收', priority: wi.priority,
-        evidenceCount: Math.max(wi.evidenceIds?.length || 0, evidenceByWiId.get(wi.id) || 0),
-        isOverdue: Boolean(wi.dueDate && wi.dueDate < today),
-        canDirectDecide: canApproveWork && this.security.canAcceptWorkItem(auth, wi),
-        extractedAmountWan: extractAmountInWan(detailText),
-      });
+      const detailText = [wi.title, wi.description, wi.objective, wi.acceptanceCriteria].filter(Boolean).join('\n');
+      const ownerName = wi.ownerId ? userNameById.get(wi.ownerId) || '未指定' : '未指定';
+      const deptName = wi.departmentId ? deptNameById.get(wi.departmentId) || '' : '';
+      list.push(
+        enrichCandidate(
+          {
+            targetKey, targetKind: 'work_acceptance', targetId: wi.id, title: wi.title,
+            subtitle: wi.acceptanceCriteria || wi.objective || '已完成并提交交付成果，等待最终验收确认',
+            detailText, sourceSystem: wi.sourceSystem || '内部任务',
+            ownerName, projectName: wi.projectId ? projectNameById.get(wi.projectId) || '' : '',
+            dateLabel: wi.dueDate ? `截止 ${wi.dueDate}` : '待验收', priority: wi.priority,
+            evidenceCount: Math.max(wi.evidenceIds?.length || 0, evidenceByWiId.get(wi.id) || 0),
+            isOverdue: Boolean(wi.dueDate && wi.dueDate < today),
+            canDirectDecide: canApproveWork && this.security.canAcceptWorkItem(auth, wi),
+            extractedAmountWan: extractAmountInWan(detailText),
+          },
+          { payloadFields: deptName ? { department: deptName } : undefined }
+        )
+      );
     }
 
     for (const ex of this.db.getExecutions()) {
@@ -339,39 +638,55 @@ export class PersonalApprovalAgentService {
         const targetKey = `agent_step:${ex.id}:${st.id}`;
         seenKeys.add(targetKey);
         const detailText = [parentWi.title, st.title, st.logDetail || ''].filter(Boolean).join('\n');
-        list.push({
-          targetKey, targetKind: 'agent_step', targetId: ex.id, stepId: st.id,
-          title: `${parentWi.title} — ${st.title}`,
-          subtitle: st.logDetail || '涉及关键外部系统写操作，需审批确认后继续自动推进',
-          detailText, sourceSystem: parentWi.sourceSystem || '自动流程',
-          ownerName: parentWi.ownerId ? userNameById.get(parentWi.ownerId) || '系统协作' : '系统协作',
-          projectName: parentWi.projectId ? projectNameById.get(parentWi.projectId) || '' : '',
-          dateLabel: st.timestamp ? st.timestamp.slice(5, 16) : '待审批', priority: parentWi.priority,
-          evidenceCount: parentWi.evidenceIds?.length || 0,
-          isOverdue: Boolean(parentWi.dueDate && parentWi.dueDate < today),
-          canDirectDecide: canApproveHighRisk && this.security.canControlExecution(auth, parentWi),
-          extractedAmountWan: extractAmountInWan(detailText),
-        });
+        list.push(
+          enrichCandidate({
+            targetKey, targetKind: 'agent_step', targetId: ex.id, stepId: st.id,
+            title: `${parentWi.title} — ${st.title}`,
+            subtitle: st.logDetail || '涉及关键外部系统写操作，需审批确认后继续自动推进',
+            detailText, sourceSystem: parentWi.sourceSystem || '自动流程',
+            ownerName: parentWi.ownerId ? userNameById.get(parentWi.ownerId) || '系统协作' : '系统协作',
+            projectName: parentWi.projectId ? projectNameById.get(parentWi.projectId) || '' : '',
+            dateLabel: st.timestamp ? st.timestamp.slice(5, 16) : '待审批', priority: parentWi.priority,
+            evidenceCount: parentWi.evidenceIds?.length || 0,
+            isOverdue: Boolean(parentWi.dueDate && parentWi.dueDate < today),
+            canDirectDecide: canApproveHighRisk && this.security.canControlExecution(auth, parentWi),
+            extractedAmountWan: extractAmountInWan(detailText),
+          })
+        );
       }
     }
 
     if (this.security.hasPermission(auth, 'workflow:read') || canApproveWorkflow) {
       const wfById = new Map(this.db.getWorkflows().map((w) => [w.id, w]));
+      const srcById = new Map(this.db.getSources().map((s) => [s.id, s]));
       for (const run of this.db.getWorkflowRuns()) {
         if (run.status !== '等待审批') continue;
         const targetKey = `workflow_approval:${run.id}`;
         seenKeys.add(targetKey);
         const wf = wfById.get(run.workflowId);
         const title = wf?.name || run.workflowName || '跨系统审批流程';
-        const detailText = `${title}\n${wf?.description || ''}`;
-        list.push({
-          targetKey, targetKind: 'workflow_approval', targetId: run.id, title,
-          subtitle: wf?.description || '跨系统流程已抵达管理审批节点，批准后将自动触发下游流转',
-          detailText, sourceSystem: '跨系统流程', ownerName: '流程触发', projectName: '',
-          dateLabel: run.startedAt ? run.startedAt.slice(5, 16) : '待审批',
-          evidenceCount: 1, isOverdue: false, canDirectDecide: canApproveWorkflow,
-          extractedAmountWan: extractAmountInWan(detailText),
-        });
+        const src = wf?.sourceConnectorId ? srcById.get(wf.sourceConnectorId) : undefined;
+        const sourceSystem = src?.name || wf?.sourceConnectorId || '跨系统流程';
+        const payloadObj = run.inputPayload && typeof run.inputPayload === 'object' ? (run.inputPayload as Record<string, unknown>) : {};
+        const payloadLines = Object.entries(payloadObj)
+          .filter(([, v]) => v !== null && v !== undefined && (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean'))
+          .map(([k, v]) => `${k}：${v}`);
+        const detailText = [title, wf?.description || '', ...payloadLines].filter(Boolean).join('\n');
+        const payloadAmountRaw = payloadObj.amount_wan ?? payloadObj.amountWan ?? payloadObj.amount;
+        const payloadAmount = payloadAmountRaw !== undefined && Number.isFinite(Number(payloadAmountRaw)) ? Number(payloadAmountRaw) : null;
+        list.push(
+          enrichCandidate(
+            {
+              targetKey, targetKind: 'workflow_approval', targetId: run.id, title,
+              subtitle: wf?.description || '跨系统流程已抵达管理审批节点，批准后将自动触发下游流转',
+              detailText, sourceSystem, ownerName: '流程触发', projectName: '',
+              dateLabel: run.startedAt ? run.startedAt.slice(5, 16) : '待审批',
+              evidenceCount: 1, isOverdue: false, canDirectDecide: canApproveWorkflow,
+              extractedAmountWan: payloadAmount ?? extractAmountInWan(detailText),
+            },
+            { workflowId: run.workflowId, workflowName: title, payloadFields: payloadObj }
+          )
+        );
       }
     }
 
@@ -381,24 +696,28 @@ export class PersonalApprovalAgentService {
         const targetKey = `discovery:${d.id}`;
         seenKeys.add(targetKey);
         const detailText = `${d.title}\n${d.problemSummary}`;
-        list.push({
-          targetKey, targetKind: 'discovery', targetId: d.id, title: d.title, subtitle: d.problemSummary,
-          detailText, sourceSystem: '智能洞察', ownerName: '待定负责人', projectName: '',
-          dateLabel: d.createdAt ? d.createdAt.slice(5, 16) : '待评估',
-          evidenceCount: d.relatedSignalIds?.length || 0, isOverdue: false, canDirectDecide: false,
-          extractedAmountWan: extractAmountInWan(detailText),
-        });
+        list.push(
+          enrichCandidate({
+            targetKey, targetKind: 'discovery', targetId: d.id, title: d.title, subtitle: d.problemSummary,
+            detailText, sourceSystem: '智能洞察', ownerName: '待定负责人', projectName: '',
+            dateLabel: d.createdAt ? d.createdAt.slice(5, 16) : '待评估',
+            evidenceCount: d.relatedSignalIds?.length || 0, isOverdue: false, canDirectDecide: false,
+            extractedAmountWan: extractAmountInWan(detailText),
+          })
+        );
       }
     }
 
     for (const ap of this.db.getApprovals()) {
       if (ap.status !== '待审批' || seenKeys.has(`${ap.targetType}:${ap.targetId}`)) continue;
-      list.push({
-        targetKey: `standalone:${ap.id}`, targetKind: 'standalone', targetId: ap.id, title: ap.title,
-        subtitle: '等待管理层核验并确认', detailText: ap.title, sourceSystem: '审批中心', ownerName: '待审批',
-        projectName: '', dateLabel: ap.createdAt ? ap.createdAt.slice(5, 16) : '待审批',
-        evidenceCount: 0, isOverdue: false, canDirectDecide: false, extractedAmountWan: extractAmountInWan(ap.title),
-      });
+      list.push(
+        enrichCandidate({
+          targetKey: `standalone:${ap.id}`, targetKind: 'standalone', targetId: ap.id, title: ap.title,
+          subtitle: '等待管理层核验并确认', detailText: ap.title, sourceSystem: '审批中心', ownerName: '待审批',
+          projectName: '', dateLabel: ap.createdAt ? ap.createdAt.slice(5, 16) : '待审批',
+          evidenceCount: 0, isOverdue: false, canDirectDecide: false, extractedAmountWan: extractAmountInWan(ap.title),
+        })
+      );
     }
     return list;
   }
@@ -409,6 +728,11 @@ export class PersonalApprovalAgentService {
       rule,
       approvalKindSet: c.approvalKinds?.length ? new Set(c.approvalKinds) : null,
       sourceSystemsLower: c.sourceSystems?.length ? c.sourceSystems.map((s) => s.toLowerCase()) : null,
+      sourceSystemsCanonical: c.sourceSystems?.length ? new Set(c.sourceSystems.map((s) => canonicalizeSystemKey(s))) : null,
+      processIdsLower: c.processIds?.length ? new Set(c.processIds.map((p) => p.toLowerCase())) : null,
+      processNamesLower: c.processNames?.length ? c.processNames.map((p) => p.toLowerCase()) : null,
+      fieldLogic: c.fieldLogic === 'any' ? 'any' : 'all',
+      fieldPredicates: c.fieldPredicates?.length ? c.fieldPredicates : null,
       prioritySet: c.priorities?.length ? new Set(c.priorities) : null,
       titleKeywordsPairs: c.titleKeywords?.length ? c.titleKeywords.map((kw) => ({ raw: kw, lower: kw.toLowerCase() })) : null,
       excludeKeywordsLower: c.excludeKeywords?.length ? c.excludeKeywords.map((kw) => kw.toLowerCase()) : null,
@@ -433,9 +757,35 @@ export class PersonalApprovalAgentService {
       if (!cr.approvalKindSet.has(cand.targetKind)) return fail;
       reasons.push('审批类型命中');
     }
-    if (cr.sourceSystemsLower) {
-      if (!cr.sourceSystemsLower.some((s) => sourceSystemLower.includes(s))) return fail;
-      reasons.push(`来源「${cand.sourceSystem}」匹配`);
+    if (cr.sourceSystemsLower && cr.sourceSystemsCanonical) {
+      const sysMatched =
+        cr.sourceSystemsCanonical.has(cand.canonicalSystem) ||
+        cr.sourceSystemsLower.some((s) => sourceSystemLower.includes(s));
+      if (!sysMatched) return fail;
+      reasons.push(`系统「${cand.canonicalSystem}」匹配`);
+    }
+    if (cr.processIdsLower || cr.processNamesLower) {
+      const candProcIdLower = (cand.processId || '').toLowerCase();
+      const candProcNameLower = (cand.processName || '').toLowerCase();
+      const idHit = Boolean(cr.processIdsLower && candProcIdLower && cr.processIdsLower.has(candProcIdLower));
+      const nameHit = Boolean(
+        cr.processNamesLower &&
+          candProcNameLower &&
+          cr.processNamesLower.some((pn) => candProcNameLower === pn || candProcNameLower.includes(pn) || pn.includes(candProcNameLower))
+      );
+      if (!idHit && !nameHit) return fail;
+      reasons.push(`流程「${cand.processName || cand.processId}」匹配`);
+    }
+    if (cr.fieldPredicates) {
+      const evals = cr.fieldPredicates.map((p) => evaluateFieldPredicate(p, cand.formFields));
+      if (cr.fieldLogic === 'any') {
+        const hit = evals.filter((e) => e.matched);
+        if (hit.length === 0) return fail;
+        reasons.push(...hit.map((h) => h.reason));
+      } else {
+        if (!evals.every((e) => e.matched)) return fail;
+        reasons.push(...evals.map((e) => e.reason));
+      }
     }
     if (cr.prioritySet) {
       if (!cand.priority || !cr.prioritySet.has(cand.priority)) return fail;
@@ -491,7 +841,10 @@ export class PersonalApprovalAgentService {
     const governancePolicy = this.platformAdmin?.getGovernancePolicy();
     const candidates = this.collectPendingCandidates(auth);
     const compiledActiveRules = profile.enabled
-      ? rules.filter((r) => r.enabled).toSorted((a, b) => a.priority - b.priority).map((r) => this.compileRule(r))
+      ? rules
+          .filter((r) => r.enabled)
+          .toSorted((a, b) => tierRank(resolveRuleTier(a)) - tierRank(resolveRuleTier(b)) || a.priority - b.priority)
+          .map((r) => this.compileRule(r))
       : [];
     const now = nowTimestamp();
     const evaluatedMap = new Map<string, PersonalApprovalPreReviewItem>();
@@ -548,8 +901,9 @@ export class PersonalApprovalAgentService {
 
       const base = {
         targetKey: cand.targetKey, targetKind: cand.targetKind, targetId: cand.targetId, stepId: cand.stepId,
-        title: cand.title, subtitle: cand.subtitle, sourceSystem: cand.sourceSystem, ownerName: cand.ownerName,
-        projectName: cand.projectName, dateLabel: cand.dateLabel, priority: cand.priority,
+        title: cand.title, subtitle: cand.subtitle, sourceSystem: cand.sourceSystem,
+        processId: cand.processId, processName: cand.processName, formName: cand.formName, formFields: cand.formFields,
+        ownerName: cand.ownerName, projectName: cand.projectName, dateLabel: cand.dateLabel, priority: cand.priority,
         evidenceCount: cand.evidenceCount, canDirectDecide: cand.canDirectDecide, riskFlags,
         extractedAmountWan: cand.extractedAmountWan, reviewedAt: now,
       };

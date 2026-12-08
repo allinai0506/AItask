@@ -368,7 +368,7 @@ export function DashboardView() {
         serverDate={personalData?.serverDate || strategicData?.serverDate}
         isSolarPvActive={isSolarPvActive}
         canDeployDemoPack={canDeployDemoPack}
-        deployingDemoPack={busyAction === 'admin:deploy-demo-pack'}
+        deployingDemoPack={Boolean(busyAction?.startsWith('admin:deploy-demo-pack'))}
         onDeployDemoPack={async (packId) => { await deployDemoPack(packId); }}
         solarGanttNode={
           isSolarPvActive ? (

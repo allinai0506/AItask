@@ -49,6 +49,7 @@ export function InboxView() {
   const minutesSamples = useMemo(() => getMeetingMinutesSamples(), []);
   const manualSamples = useMemo(() => getManualSignalSamples(), []);
   const showDemoTools = authStatus?.allowTestAccounts !== false && authStatus?.demoResetAllowed !== false;
+  const [draftIdx, setDraftIdx] = useState(0);
   const [convertForm, setConvertForm] = useState({
     title: '',
     objective: '',
@@ -60,6 +61,11 @@ export function InboxView() {
     projectId: '',
   });
   const [transferUserId, setTransferUserId] = useState(users[0]?.id || '');
+
+  const todayLocalIso = useMemo(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  }, []);
 
   const checkTmConfig = useCallback(async () => {
     try {
@@ -87,9 +93,36 @@ export function InboxView() {
   });
   const activeSig: Signal | undefined = filtered.find((s) => s.id === selectedId) || filtered[0];
 
+  const activeDrafts = useMemo(() => {
+    if (!activeSig) return [];
+    if (Array.isArray(activeSig.extractedDrafts) && activeSig.extractedDrafts.length > 0) {
+      return activeSig.extractedDrafts;
+    }
+    return activeSig.sevenElementsDraft ? [activeSig.sevenElementsDraft] : [];
+  }, [activeSig]);
+
+  const safeDraftIdx = draftIdx < activeDrafts.length ? draftIdx : 0;
+  const activeDraft = activeDrafts[safeDraftIdx];
+
+  useEffect(() => {
+    setDraftIdx(0);
+  }, [activeSig?.id]);
+
+  const draftSyncKey = useMemo(
+    () =>
+      JSON.stringify({
+        sigId: activeSig?.id || '',
+        idx: safeDraftIdx,
+        status: activeSig?.status || '',
+        draft: activeDraft || null,
+        suggestedProjectId: activeSig?.suggestedTargetProjectId || '',
+      }),
+    [activeSig?.id, activeSig?.status, activeSig?.suggestedTargetProjectId, safeDraftIdx, activeDraft]
+  );
+
   useEffect(() => {
     if (!activeSig) return;
-    const d = activeSig.extractedDrafts?.[0];
+    const d = activeDraft;
     setConvertForm({
       title: d?.title || activeSig.title,
       objective: d?.objective || activeSig.summary,
@@ -100,7 +133,7 @@ export function InboxView() {
       acceptanceCriteria: d?.acceptanceCriteria || '',
       projectId: d?.projectId || activeSig.suggestedTargetProjectId || '',
     });
-  }, [activeSig?.id]);
+  }, [draftSyncKey]);
 
   const handleUploadFile = async (e: ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
@@ -268,8 +301,8 @@ export function InboxView() {
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <button type="button" disabled={busyAction !== null} onClick={() => void runAiAnalysisOnSignal(activeSig.id)} className={btnSecondary}>
-                    <Sparkles className="w-3.5 h-3.5" />
-                    AI 解析拆解
+                    <Sparkles className={`w-3.5 h-3.5 ${busyAction === `analyze:${activeSig.id}` ? 'animate-spin text-blue-600' : ''}`} />
+                    {busyAction === `analyze:${activeSig.id}` ? 'AI 解析拆解中...' : 'AI 解析拆解'}
                   </button>
                   <button type="button" disabled={busyAction !== null} onClick={() => void ignoreSignal(activeSig.id, '经确认无需立项')} className={btnSecondary}>
                     忽略
@@ -281,6 +314,41 @@ export function InboxView() {
                 {activeSig.rawContent || activeSig.summary}
               </div>
 
+              {activeDrafts.length > 0 && (
+                <div className="p-2.5 bg-blue-50/50 border border-blue-200/80 rounded-lg space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-800">
+                      AI 已提取 {activeDrafts.length} 条任务草案
+                    </span>
+                    {activeDraft && activeDraft.missingFields.length > 0 ? (
+                      <span className="text-amber-700 font-medium">
+                        原文缺失要素（按红线留空待人工补全）：{activeDraft.missingFields.join('、')}
+                      </span>
+                    ) : (
+                      <span className="text-emerald-700 font-medium">七要素已齐备，可直接转正</span>
+                    )}
+                  </div>
+                  {activeDrafts.length > 1 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {activeDrafts.map((d, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => setDraftIdx(idx)}
+                          className={`px-2.5 py-1 rounded border text-xs transition cursor-pointer ${
+                            safeDraftIdx === idx
+                              ? 'bg-blue-600 text-white border-blue-600 font-medium'
+                              : 'bg-white text-slate-700 border-slate-200 hover:border-blue-300'
+                          }`}
+                        >
+                          草案 {idx + 1}：{d.title.slice(0, 18)}{d.title.length > 18 ? '…' : ''}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <form onSubmit={(e) => void handleConvert(e)} className="space-y-3">
                 <div className="text-[13px] font-semibold text-slate-900">转正为任务（七要素核验：缺项将暂存「待确认」）</div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -291,7 +359,21 @@ export function InboxView() {
                       {users.map((u) => <option key={u.id} value={u.id}>{u.name}（{u.title}）</option>)}
                     </select>
                   </Field>
-                  <Field label="开始日期"><input type="date" value={convertForm.startDate} onChange={(e) => setConvertForm({ ...convertForm, startDate: e.target.value })} className={inputCls} /></Field>
+                  <Field label="开始日期">
+                    <input type="date" value={convertForm.startDate} onChange={(e) => setConvertForm({ ...convertForm, startDate: e.target.value })} className={inputCls} />
+                    {!convertForm.startDate && activeDraft?.missingFields?.includes('开始时间') && (
+                      <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-amber-700">
+                        <span>原文未提开始时间，按红线留空</span>
+                        <button
+                          type="button"
+                          onClick={() => setConvertForm((prev) => ({ ...prev, startDate: todayLocalIso }))}
+                          className="text-blue-700 hover:underline font-medium shrink-0 cursor-pointer"
+                        >
+                          填入今日 ({todayLocalIso})
+                        </button>
+                      </div>
+                    )}
+                  </Field>
                   <Field label="截止日期"><input type="date" value={convertForm.dueDate} onChange={(e) => setConvertForm({ ...convertForm, dueDate: e.target.value })} className={inputCls} /></Field>
                   <Field label="优先级">
                     <select value={convertForm.priority} onChange={(e) => setConvertForm({ ...convertForm, priority: e.target.value as Priority })} className={`${selectCls} w-full`}>

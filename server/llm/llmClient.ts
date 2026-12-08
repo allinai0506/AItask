@@ -160,8 +160,15 @@ export class EnterpriseLLMClient {
         : {}),
     };
 
+    const schemaGuide = options.responseSchema
+      ? `\n\n必须严格遵守以下 JSON 字段结构与字段名（严禁自行改名或遗漏必填字段）：\n${renderSchemaContract(options.responseSchema)}`
+      : '';
+
     const messages = [
-      { role: 'system', content: `${options.systemInstruction}\n严格输出合法 JSON，不要包含 Markdown 代码块或多余解释。` },
+      {
+        role: 'system',
+        content: `${options.systemInstruction}${schemaGuide}\n严格输出合法 JSON，不要包含 Markdown 代码块或多余解释。`,
+      },
       { role: 'user', content: options.userPrompt },
     ];
 
@@ -247,4 +254,28 @@ export function parseModelJson<T>(raw: string): T {
   }
 }
 
+export function renderSchemaContract(schema: Schema, depth = 0): string {
+  const indent = '  '.repeat(depth);
+  const nextIndent = '  '.repeat(depth + 1);
+  const typeName = String(schema.type || 'STRING').toLowerCase();
+  const nullable = schema.nullable ? ' | null' : '';
+  const desc = schema.description ? ` // ${schema.description}` : '';
+
+  if (typeName === 'object' && schema.properties) {
+    const reqSet = new Set(Array.isArray(schema.required) ? schema.required : []);
+    const entries = Object.entries(schema.properties).map(([key, prop]) => {
+      const optMark = reqSet.size > 0 && !reqSet.has(key) ? '?' : '';
+      return `${nextIndent}"${key}"${optMark}: ${renderSchemaContract(prop, depth + 1)}`;
+    });
+    return `{\n${entries.join(',\n')}\n${indent}}${nullable}`;
+  }
+
+  if (typeName === 'array' && schema.items) {
+    return `[${renderSchemaContract(schema.items, depth)}]${nullable}${desc}`;
+  }
+
+  return `${typeName}${nullable}${desc}`;
+}
+
 export const defaultLLMClient = new EnterpriseLLMClient();
+

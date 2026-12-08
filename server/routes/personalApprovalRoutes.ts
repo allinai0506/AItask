@@ -84,6 +84,25 @@ export function createPersonalApprovalRouter(deps: {
     } catch (err) { handleRuleOwnershipError(err, req, res, '删除'); }
   });
 
+  router.get('/approval-agent/catalog', security.requireAuth, (req, res) => {
+    try { res.json(approvalAgent.getProcessCatalog(req.auth!)); }
+    catch (err) { handleRouteError(err, res); }
+  });
+
+  router.post('/approval-agent/rules/dry-run', security.requireAuth, (req, res) => {
+    try {
+      const b = req.body || {};
+      const result = approvalAgent.dryRunRule(req.auth!, {
+        id: typeof b.id === 'string' ? b.id : undefined,
+        name: typeof b.name === 'string' ? b.name : undefined,
+        priority: b.priority !== undefined ? Number(b.priority) : 30,
+        decision: String(b.decision || 'must_review') as PersonalApprovalDecision,
+        conditions: (b.conditions || {}) as PersonalApprovalRuleConditions,
+      });
+      res.json(result);
+    } catch (err) { handleRouteError(err, res); }
+  });
+
   router.post('/approval-agent/compile-preference', security.requireAuth, async (req, res) => {
     try { res.json(await approvalAgent.compilePreferencesToRules(req.auth!, String(req.body?.plainLanguagePreferences || ''))); }
     catch (err) { handleRouteError(err, res); }

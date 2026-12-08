@@ -2108,10 +2108,67 @@ export type ApprovalTargetKind =
   | 'discovery'
   | 'standalone';
 export type PersonalApprovalRuleOrigin = 'default_template' | 'manual' | 'distilled' | 'ai_compiled';
+export type ApprovalRuleTier = 'hard_guardrail' | 'process_scoped' | 'global_fallback';
+export type ApprovalFieldType = 'number' | 'enum' | 'boolean' | 'text';
+export type ApprovalFieldOperator =
+  | 'eq'
+  | 'neq'
+  | 'in'
+  | 'not_in'
+  | 'gt'
+  | 'gte'
+  | 'lt'
+  | 'lte'
+  | 'contains'
+  | 'not_contains'
+  | 'is_true'
+  | 'is_false';
+
+export interface ApprovalFormFieldDefinition {
+  key: string;
+  label: string;
+  type: ApprovalFieldType;
+  unit?: string;
+  options?: string[];
+  placeholder?: string;
+  aliases?: string[];
+}
+
+export interface ApprovalProcessSchema {
+  id: string;
+  systemKey: string;
+  processCode: string;
+  processName: string;
+  formName: string;
+  approvalKind: ApprovalTargetKind;
+  fields: ApprovalFormFieldDefinition[];
+  source: 'builtin' | 'connector_synced' | 'workflow_engine';
+}
+
+export interface ApprovalSystemCatalogEntry {
+  systemKey: string;
+  displayName: string;
+  connected: boolean;
+  processes: ApprovalProcessSchema[];
+}
+
+export interface ApprovalFieldPredicate {
+  fieldKey: string;
+  fieldLabel?: string;
+  fieldType?: ApprovalFieldType;
+  operator: ApprovalFieldOperator;
+  value?: string | number | boolean | string[];
+}
 
 export interface PersonalApprovalRuleConditions {
+  ruleTier?: ApprovalRuleTier;
   approvalKinds?: ApprovalTargetKind[];
   sourceSystems?: string[];
+  processIds?: string[];
+  processNames?: string[];
+  formName?: string;
+  fieldLogic?: 'all' | 'any';
+  fieldPredicates?: ApprovalFieldPredicate[];
   priorities?: Priority[];
   titleKeywords?: string[];
   excludeKeywords?: string[];
@@ -2161,6 +2218,10 @@ export interface PersonalApprovalPreReviewItem {
   title: string;
   subtitle: string;
   sourceSystem: string;
+  processId?: string;
+  processName?: string;
+  formName?: string;
+  formFields?: Record<string, string | number | boolean | null>;
   ownerName: string;
   projectName: string;
   dateLabel: string;
@@ -2207,6 +2268,28 @@ export interface PersonalApprovalRuleDraft {
   suggestedNote: string;
 }
 
+export interface PersonalApprovalDryRunResult {
+  totalCandidates: number;
+  matchedCount: number;
+  matchedItems: Array<{
+    targetKey: string;
+    title: string;
+    sourceSystem: string;
+    processName?: string;
+    currentDecision: PersonalApprovalDecision;
+    currentMatchedRuleName: string | null;
+    wouldBecomeDecision: PersonalApprovalDecision;
+    matchedReasons: string[];
+    overriddenByExistingHigherRule?: string | null;
+  }>;
+  conflicts: Array<{
+    severity: 'warning' | 'info';
+    existingRuleId: string;
+    existingRuleName: string;
+    message: string;
+  }>;
+}
+
 export interface PersonalApprovalBatchDecideItemInput {
   targetKind: ApprovalTargetKind;
   targetId: string;
@@ -2227,6 +2310,7 @@ export interface PersonalApprovalBatchDecideResult {
     message: string;
   }>;
 }
+
 
 
 

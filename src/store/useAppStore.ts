@@ -1506,7 +1506,7 @@ export const useAppStore = create<AppState>()((set, get) => {
 
     deployDemoPack: (packId: DemoPackId = 'enterprise_general', mode: DemoPackDeployMode = 'standard') =>
       runMut<DemoPackDeployResult, DemoPackDeployResult | null>({
-        key: 'admin:deploy-demo-pack', path: '/admin/deploy-demo-pack', body: { packId, mode }, fallback: null,
+        key: `admin:deploy-demo-pack:${packId}`, path: '/admin/deploy-demo-pack', body: { packId, mode }, fallback: null,
         after: (res) => set({ dashboardIncludeDemo: false, dashboardDemoToggledByUser: true, lastDemoPackDeploy: res }),
         toast: (r) =>
           `已装载【${r.packName}】：${r.projectsCount} 个项目、${r.meetingTasksCount} 条任务${r.pendingSignalsCount ? `、${r.pendingSignalsCount} 条待拆解信号/纪要` : ''}${r.discoveriesCount ? `、${r.discoveriesCount} 条 AI 业务发现` : ''}`,

@@ -437,4 +437,229 @@ describe('Leader Personal Approval Agent (Rules, Plain-Language Preferences, Hyb
       haflow.db.close();
     }
   });
+
+  it('3. Supports 3-tier System -> Process -> Form Field rules, Fail-Closed missing fields, L0>L1>L2 precedence & read-only Dry-Run', async () => {
+    const haflow = createHAFlowApp({
+      dbPath: ':memory:',
+      llmClient: new UnconfiguredLLM(),
+    });
+    const server = http.createServer(haflow.app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw new Error('bind failed');
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const execToken = await loginAs(baseUrl, 'usr-shen');
+      const projId = haflow.db.getProjects()[0]?.id || null;
+
+      // 3a. Catalog endpoint returns connected systems -> processes -> auto-bound form & typed fields
+      const catRes = await fetch(`${baseUrl}/api/approval-agent/catalog`, {
+        headers: { Authorization: `Bearer ${execToken}` },
+      });
+      assert.equal(catRes.status, 200);
+      const catJson = (await catRes.json()) as {
+        systems: Array<{
+          systemKey: string;
+          processes: Array<{ id: string; processName: string; formName: string; fields: Array<{ key: string }> }>;
+        }>;
+      };
+      const weaver = catJson.systems.find((s) => s.systemKey === '泛微OA');
+      assert.ok(weaver, 'catalog should include 泛微OA');
+      const contractProc = weaver.processes.find((p) => p.id === 'weaver:contract_new');
+      const expenseProc = weaver.processes.find((p) => p.id === 'weaver:expense_reimburse');
+      assert.ok(contractProc && contractProc.formName === '合同审批主表');
+      assert.ok(contractProc.fields.some((f) => f.key === 'is_standard_template'));
+      assert.ok(expenseProc && expenseProc.formName === '费用报销单');
+      assert.ok(expenseProc.fields.some((f) => f.key === 'is_over_budget'));
+
+      // Disable default starter rules so we test 3-tier precedence & field predicates cleanly
+      const initProf = await fetch(`${baseUrl}/api/approval-agent/profile`, {
+        headers: { Authorization: `Bearer ${execToken}` },
+      });
+      const initProfJson = (await initProf.json()) as { rules: Array<{ id: string }> };
+      for (const r of initProfJson.rules) {
+        await fetch(`${baseUrl}/api/approval-agent/rules/${r.id}`, {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${execToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: false }),
+        });
+      }
+
+      // Seed 3 pending Weaver OA items that ALL contain the word "合同" in their title/description
+      // Item 1: Expense reimbursement mentioning contract attachment (within budget, 0.8万)
+      haflow.db.upsertWorkItem(
+        makeWorkItem({
+          id: 'WI-3T-EXPENSE-OK',
+          title: '差旅费用报销单（附合同扫描件，0.8万元）',
+          objective: '流程类型：费用报销审批\n费用类别：差旅费\n是否超预算：否\n发票/佐证齐备：是',
+          sourceSystem: '泛微OA',
+          projectId: projId,
+          evidenceIds: ['EV-3T-1'],
+        })
+      );
+
+      // Item 2: New contract approval using non-standard template (3.5万)
+      haflow.db.upsertWorkItem(
+        makeWorkItem({
+          id: 'WI-3T-CONTRACT-NONSTD',
+          title: '新建采购合同审批单（总价 3.5 万元）',
+          objective: '流程类型：新建合同审批\n合同类型：采购合同\n是否使用标准模板：否\n付款方式：预付款',
+          sourceSystem: '泛微OA',
+          projectId: projId,
+          evidenceIds: ['EV-3T-2'],
+        })
+      );
+
+      // Item 3: Expense reimbursement MISSING the "是否超预算" field (must Fail-Closed on is_over_budget=false)
+      haflow.db.upsertWorkItem(
+        makeWorkItem({
+          id: 'WI-3T-EXPENSE-MISSING',
+          title: '业务招待费用报销单（附合同影印件，0.6万元）',
+          objective: '流程类型：费用报销审批\n费用类别：业务招待费',
+          sourceSystem: '泛微OA',
+          projectId: projId,
+          evidenceIds: ['EV-3T-3'],
+        })
+      );
+
+      // Create L1 rule for 泛微OA -> 费用报销审批: is_over_budget=false AND amount_wan<=2 -> suggest_approve
+      const r1Res = await fetch(`${baseUrl}/api/approval-agent/rules`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${execToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: '泛微OA·费用报销（预算内≤2万）建议通过',
+          priority: 1,
+          decision: 'suggest_approve',
+          suggestedNote: '预算内小额报销通过',
+          conditions: {
+            ruleTier: 'process_scoped',
+            sourceSystems: ['泛微OA'],
+            processIds: ['weaver:expense_reimburse'],
+            processNames: ['费用报销审批'],
+            formName: '费用报销单',
+            fieldLogic: 'all',
+            fieldPredicates: [
+              { fieldKey: 'is_over_budget', fieldLabel: '是否超预算', fieldType: 'boolean', operator: 'is_false' },
+              { fieldKey: 'amount_wan', fieldLabel: '报销金额', fieldType: 'number', operator: 'lte', value: 2 },
+            ],
+          },
+        }),
+      });
+      assert.equal(r1Res.status, 201);
+      const r1 = ((await r1Res.json()) as { rule: { id: string } }).rule;
+
+      // Create L1 rule for 泛微OA -> 新建合同审批: is_standard_template=false -> must_review
+      const r2Res = await fetch(`${baseUrl}/api/approval-agent/rules`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${execToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: '泛微OA·新建合同（非标准模板）必须亲审',
+          priority: 5,
+          decision: 'must_review',
+          conditions: {
+            ruleTier: 'process_scoped',
+            sourceSystems: ['泛微OA'],
+            processIds: ['weaver:contract_new'],
+            processNames: ['新建合同审批'],
+            formName: '合同审批主表',
+            fieldLogic: 'all',
+            fieldPredicates: [
+              { fieldKey: 'is_standard_template', fieldLabel: '是否使用标准模板', fieldType: 'boolean', operator: 'is_false' },
+            ],
+          },
+        }),
+      });
+      assert.equal(r2Res.status, 201);
+      const r2 = ((await r2Res.json()) as { rule: { id: string } }).rule;
+
+      // 3b. Run pre-review: verify zero keyword collision + Fail-Closed missing field
+      const preRes = await fetch(`${baseUrl}/api/approval-agent/pre-review`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${execToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ useAi: false }),
+      });
+      assert.equal(preRes.status, 200);
+      const preJson = (await preRes.json()) as {
+        items: Array<{ targetId: string; processId?: string; processName?: string; decision: string; matchedRuleId: string | null }>;
+      };
+      const expenseOk = preJson.items.find((i) => i.targetId === 'WI-3T-EXPENSE-OK');
+      const contractNonStd = preJson.items.find((i) => i.targetId === 'WI-3T-CONTRACT-NONSTD');
+      const expenseMissing = preJson.items.find((i) => i.targetId === 'WI-3T-EXPENSE-MISSING');
+
+      assert.equal(expenseOk?.processId, 'weaver:expense_reimburse');
+      assert.equal(expenseOk?.decision, 'suggest_approve');
+      assert.equal(expenseOk?.matchedRuleId, r1.id);
+
+      assert.equal(contractNonStd?.processId, 'weaver:contract_new');
+      assert.equal(contractNonStd?.decision, 'must_review');
+      assert.equal(contractNonStd?.matchedRuleId, r2.id);
+
+      // Fail-Closed: missing is_over_budget field MUST NOT satisfy is_false predicate
+      assert.notEqual(expenseMissing?.matchedRuleId, r1.id);
+      assert.equal(expenseMissing?.decision, 'must_review');
+
+      // 3c. Dry-Run preview is pure read-only and detects shadowing & conflicts accurately
+      const versionBeforeDryRun = haflow.db.mutationVersion;
+      const dryRes = await fetch(`${baseUrl}/api/approval-agent/rules/dry-run`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${execToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: '试跑：泛微OA费用报销建议退回',
+          priority: 20,
+          decision: 'suggest_reject',
+          conditions: {
+            ruleTier: 'process_scoped',
+            sourceSystems: ['泛微OA'],
+            processIds: ['weaver:expense_reimburse'],
+            processNames: ['费用报销审批'],
+          },
+        }),
+      });
+      assert.equal(dryRes.status, 200);
+      assert.equal(haflow.db.mutationVersion, versionBeforeDryRun, 'dry-run must not mutate DB');
+      const dryJson = (await dryRes.json()) as {
+        matchedCount: number;
+        matchedItems: Array<{ targetKey: string; overriddenByExistingHigherRule?: string | null }>;
+        conflicts: Array<{ severity: string; existingRuleId: string }>;
+      };
+      assert.ok(dryJson.matchedCount >= 2);
+      const dryExpenseOk = dryJson.matchedItems.find((m) => m.targetKey.includes('WI-3T-EXPENSE-OK'));
+      assert.ok(dryExpenseOk?.overriddenByExistingHigherRule?.includes('费用报销'));
+      assert.ok(dryJson.conflicts.some((c) => c.existingRuleId === r1.id));
+
+      // 3d. L0 hard_guardrail overrides L1 process_scoped even with a larger priority number (50 vs 1)
+      const guardrailRes = await fetch(`${baseUrl}/api/approval-agent/rules`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${execToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'L0硬红线：凡涉及合同扫描件均需亲审',
+          priority: 50,
+          decision: 'must_review',
+          conditions: {
+            ruleTier: 'hard_guardrail',
+            titleKeywords: ['合同扫描件'],
+          },
+        }),
+      });
+      assert.equal(guardrailRes.status, 201);
+      const guardrail = ((await guardrailRes.json()) as { rule: { id: string } }).rule;
+
+      const preAfterGuardrail = await fetch(`${baseUrl}/api/approval-agent/pre-review`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${execToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ useAi: false }),
+      });
+      const preAfterGuardrailJson = (await preAfterGuardrail.json()) as {
+        items: Array<{ targetId: string; decision: string; matchedRuleId: string | null }>;
+      };
+      const expenseNowBlocked = preAfterGuardrailJson.items.find((i) => i.targetId === 'WI-3T-EXPENSE-OK');
+      assert.equal(expenseNowBlocked?.decision, 'must_review');
+      assert.equal(expenseNowBlocked?.matchedRuleId, guardrail.id);
+    } finally {
+      server.close();
+      haflow.db.close();
+    }
+  });
 });
+

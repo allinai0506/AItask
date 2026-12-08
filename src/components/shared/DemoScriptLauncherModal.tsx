@@ -137,12 +137,12 @@ export function DemoScriptLauncherModal({ open, onClose }: DemoScriptLauncherMod
                   <div className="flex flex-wrap gap-2 pt-1">
                     <button
                       type="button"
-                      disabled={!canDeployPack || busyAction === 'admin:deploy-demo-pack'}
+                      disabled={!canDeployPack || Boolean(busyAction?.startsWith('admin:deploy-demo-pack'))}
                       onClick={() => void handleDeployPlayable('enterprise_general', true)}
                       className={btnPrimary + ' flex-1 justify-center'}
                     >
                       <PackagePlus className="w-3.5 h-3.5" />
-                      {busyAction === 'admin:deploy-demo-pack' ? '装载中...' : '一键装载并去拆解纪要'}
+                      {busyAction === 'admin:deploy-demo-pack:enterprise_general' ? '正在装载通用企业剧本...' : '一键装载并去拆解纪要'}
                     </button>
                   </div>
                 </div>
@@ -165,12 +165,12 @@ export function DemoScriptLauncherModal({ open, onClose }: DemoScriptLauncherMod
                   <div className="flex flex-wrap gap-2 pt-1">
                     <button
                       type="button"
-                      disabled={!canDeployPack || busyAction === 'admin:deploy-demo-pack'}
+                      disabled={!canDeployPack || Boolean(busyAction?.startsWith('admin:deploy-demo-pack'))}
                       onClick={() => void handleDeployPlayable('solar_pv_ci', true)}
                       className={btnPrimary + ' flex-1 justify-center'}
                     >
                       <PackagePlus className="w-3.5 h-3.5" />
-                      {busyAction === 'admin:deploy-demo-pack' ? '装载中...' : '一键装载并去拆解纪要'}
+                      {busyAction === 'admin:deploy-demo-pack:solar_pv_ci' ? '正在装载光伏行业剧本...' : '一键装载并去拆解纪要'}
                     </button>
                   </div>
                 </div>
