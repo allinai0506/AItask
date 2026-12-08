@@ -90,14 +90,17 @@ export interface WeComOAuthPublicStatus {
 }
 
 export type DemoPackId = 'enterprise_general' | 'solar_pv_ci';
+export type DemoPackDeployMode = 'standard' | 'playable';
 
 export interface DemoPackDeployResult {
   ok: true;
   packId: DemoPackId;
+  mode?: DemoPackDeployMode;
   packName: string;
   deployedAt: string;
   projectsCount: number;
   meetingTasksCount: number;
+  pendingSignalsCount?: number;
   strategicGoalsCount: number;
   memberProfilesCount: number;
   discoveriesCount?: number;
@@ -535,7 +538,7 @@ export interface AppState {
   decideWorkflowApproval: (runId: string, approved: boolean, comment?: string) => Promise<WorkflowRun | null>;
 
   generatePersonalSummaryWithAI: (userId?: string, includeDemo?: boolean) => Promise<PersonalSummaryReport | null>;
-  deployDemoPack: (packId?: DemoPackId) => Promise<DemoPackDeployResult | null>;
+  deployDemoPack: (packId?: DemoPackId, mode?: DemoPackDeployMode) => Promise<DemoPackDeployResult | null>;
   resetDemoData: () => Promise<void>;
 }
 
@@ -1501,12 +1504,12 @@ export const useAppStore = create<AppState>()((set, get) => {
       });
     },
 
-    deployDemoPack: (packId: DemoPackId = 'enterprise_general') =>
+    deployDemoPack: (packId: DemoPackId = 'enterprise_general', mode: DemoPackDeployMode = 'standard') =>
       runMut<DemoPackDeployResult, DemoPackDeployResult | null>({
-        key: 'admin:deploy-demo-pack', path: '/admin/deploy-demo-pack', body: { packId }, fallback: null,
+        key: 'admin:deploy-demo-pack', path: '/admin/deploy-demo-pack', body: { packId, mode }, fallback: null,
         after: (res) => set({ dashboardIncludeDemo: false, dashboardDemoToggledByUser: true, lastDemoPackDeploy: res }),
         toast: (r) =>
-          `已切换【${r.packName}】：写入 ${r.projectsCount} 个跨部门项目、${r.meetingTasksCount} 条合规任务、${r.strategicGoalsCount} 项战略目标、${r.memberProfilesCount} 名岗位技能画像${r.discoveriesCount ? `、${r.discoveriesCount} 条 AI 业务发现` : ''}`,
+          `已装载【${r.packName}】：${r.projectsCount} 个项目、${r.meetingTasksCount} 条任务${r.pendingSignalsCount ? `、${r.pendingSignalsCount} 条待拆解信号/纪要` : ''}${r.discoveriesCount ? `、${r.discoveriesCount} 条 AI 业务发现` : ''}`,
       }),
 
     resetDemoData: () =>

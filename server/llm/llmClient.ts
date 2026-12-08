@@ -40,18 +40,58 @@ export interface LLMProviderStatus {
 }
 
 export class EnterpriseLLMClient {
+  private resolveOpenAICompatibleConfig(): {
+    active: boolean;
+    isOpenRouter: boolean;
+    baseUrl: string;
+    model: string;
+    apiKey: string;
+    configured: boolean;
+  } {
+    const rawProvider = (process.env.LLM_PROVIDER || '').trim().toLowerCase();
+    const rawBaseUrl = (process.env.LLM_BASE_URL || '').trim().replace(/\/$/, '');
+    const openRouterKey = readConfiguredSecret('OPENROUTER_API_KEY');
+    const llmApiKey = readConfiguredSecret('LLM_API_KEY');
+    const geminiKey = readConfiguredSecret('GEMINI_API_KEY');
+
+    const explicitOpenAICompat = rawProvider === 'openai_compatible' || rawProvider === 'openrouter';
+    const implicitOpenRouter =
+      !explicitOpenAICompat &&
+      rawProvider !== 'gemini' &&
+      (rawBaseUrl.toLowerCase().includes('openrouter.ai') || (Boolean(openRouterKey) && !geminiKey));
+
+    if (!explicitOpenAICompat && !implicitOpenRouter) {
+      return { active: false, isOpenRouter: false, baseUrl: '', model: '', apiKey: '', configured: false };
+    }
+
+    const isOpenRouter =
+      rawProvider === 'openrouter' ||
+      rawBaseUrl.toLowerCase().includes('openrouter.ai') ||
+      (!rawBaseUrl && Boolean(openRouterKey));
+    const baseUrl = rawBaseUrl || (isOpenRouter ? 'https://openrouter.ai/api/v1' : '');
+    const model = (process.env.LLM_MODEL || '').trim() || (isOpenRouter ? 'openai/gpt-4o-mini' : '');
+    const apiKey = llmApiKey || (isOpenRouter ? openRouterKey : '');
+    const configured = isOpenRouter
+      ? Boolean(baseUrl && model && apiKey)
+      : Boolean(baseUrl && model);
+
+    return { active: true, isOpenRouter, baseUrl, model, apiKey, configured };
+  }
+
   public getStatus(): LLMProviderStatus {
-    const provider = (process.env.LLM_PROVIDER || 'gemini') as 'gemini' | 'openai_compatible';
-    if (provider === 'openai_compatible') {
-      const configured = Boolean((process.env.LLM_BASE_URL || '').trim() && (process.env.LLM_MODEL || '').trim());
+    const compat = this.resolveOpenAICompatibleConfig();
+    if (compat.active) {
+      const label = compat.isOpenRouter ? 'OpenRouter' : '私有化/OpenAI兼容';
       return {
         provider: 'openai_compatible',
-        model: process.env.LLM_MODEL || '未配置私有模型',
-        configured,
-        privateMode: true,
-        message: configured
-          ? `已接入私有化/OpenAI兼容模型端点 (${process.env.LLM_MODEL})`
-          : 'LLM_PROVIDER=openai_compatible 但未配置 LLM_BASE_URL 或 LLM_MODEL',
+        model: compat.model || '未配置模型',
+        configured: compat.configured,
+        privateMode: !compat.isOpenRouter,
+        message: compat.configured
+          ? `已接入 ${label} 模型端点 (${compat.model})`
+          : compat.isOpenRouter
+            ? '检测到 OpenRouter 模式但缺少 LLM_API_KEY（或 OPENROUTER_API_KEY）或 LLM_MODEL，请在运行环境 Secrets 中补全'
+            : 'LLM_PROVIDER=openai_compatible 但未配置 LLM_BASE_URL 或 LLM_MODEL',
       };
     }
 
@@ -67,7 +107,7 @@ export class EnterpriseLLMClient {
         ? `已配置服务端 Gemini 模型 (${model})`
         : isPlaceholderSecretValue(rawKey)
           ? '检测到 GEMINI_API_KEY 仍为示例占位符，请在运行环境 Secrets 中替换为真实密钥'
-          : '服务端未配置 GEMINI_API_KEY，请在运行环境 Secrets 中配置后启用真实 AI 能力',
+          : '服务端未配置大模型密钥（支持 OpenRouter: LLM_PROVIDER=openai_compatible + LLM_BASE_URL=https://openrouter.ai/api/v1 + LLM_API_KEY + LLM_MODEL，或 GEMINI_API_KEY）',
     };
   }
 
@@ -106,28 +146,59 @@ export class EnterpriseLLMClient {
   }
 
   private async callOpenAICompatible<T>(options: LLMCallOptions, model: string): Promise<T> {
-    const baseUrl = (process.env.LLM_BASE_URL || '').trim().replace(/\/$/, '');
-    const apiKey = readConfiguredSecret('LLM_API_KEY');
+    const compat = this.resolveOpenAICompatibleConfig();
+    const baseUrl = compat.baseUrl;
+    const apiKey = compat.apiKey;
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+      ...(compat.isOpenRouter
+        ? {
+            'HTTP-Referer': (process.env.APP_URL || '').trim() || 'https://haflow.local',
+            'X-Title': 'HAFlow Enterprise AI Hub',
+          }
+        : {}),
     };
-    const resp = await fetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        model,
-        response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: `${options.systemInstruction}\n严格输出合法 JSON，不要包含 Markdown 代码块。` },
-          { role: 'user', content: options.userPrompt },
-        ],
-      }),
-    });
-    if (!resp.ok) throw new Error(`私有模型接口返回 HTTP ${resp.status}: ${(await resp.text().catch(() => '')).slice(0, 200)}`);
-    const payload = (await resp.json()) as { choices?: { message?: { content?: string } }[] };
-    const content = payload.choices?.[0]?.message?.content;
-    if (!content) throw new Error('私有模型返回空响应');
+
+    const messages = [
+      { role: 'system', content: `${options.systemInstruction}\n严格输出合法 JSON，不要包含 Markdown 代码块或多余解释。` },
+      { role: 'user', content: options.userPrompt },
+    ];
+
+    const invoke = async (useResponseFormat: boolean) => {
+      const bodyPayload: Record<string, unknown> = { model, messages };
+      if (useResponseFormat) bodyPayload.response_format = { type: 'json_object' };
+      return fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(bodyPayload),
+        signal: AbortSignal.timeout(45_000),
+      });
+    };
+
+    let resp = await invoke(true);
+    if (!resp.ok && (resp.status === 400 || resp.status === 422)) {
+      const errBody = await resp.text().catch(() => '');
+      // Many OpenRouter upstream models reject response_format=json_object; retry cleanly without it.
+      if (/response_format|json_object|unsupported|invalid/i.test(errBody) || compat.isOpenRouter) {
+        resp = await invoke(false);
+      } else {
+        throw new Error(`模型接口返回 HTTP ${resp.status}: ${errBody.slice(0, 200)}`);
+      }
+    }
+
+    if (!resp.ok) {
+      throw new Error(`模型接口返回 HTTP ${resp.status}: ${(await resp.text().catch(() => '')).slice(0, 200)}`);
+    }
+
+    const payload = (await resp.json()) as {
+      choices?: { message?: { content?: string | Array<{ type?: string; text?: string }> } }[];
+    };
+    const rawContent = payload.choices?.[0]?.message?.content;
+    const content = Array.isArray(rawContent)
+      ? rawContent.map((part) => (typeof part?.text === 'string' ? part.text : '')).join('')
+      : rawContent;
+    if (!content || !content.trim()) throw new Error('模型返回空响应');
     return this.safeParseJson<T>(content);
   }
 

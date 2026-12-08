@@ -7,6 +7,7 @@ import { nowTimestamp, shiftDate } from './seedBootstrap';
 import { buildSolarPvDemoPackBundle, type DemoPackBundleData, type MemberProfilePatch } from './solarDemoPackData';
 
 export type DemoPackId = 'enterprise_general' | 'solar_pv_ci';
+export type DemoPackDeployMode = 'standard' | 'playable';
 export interface DemoPackCatalogItem { id: DemoPackId; name: string; shortName: string; industry: string; description: string; }
 
 export const DEMO_PACK_CATALOG: Record<DemoPackId, DemoPackCatalogItem> = {
@@ -23,9 +24,11 @@ export const DEMO_PACK_CATALOG: Record<DemoPackId, DemoPackCatalogItem> = {
 };
 
 export const isValidDemoPackId = (value: unknown): value is DemoPackId => value === 'enterprise_general' || value === 'solar_pv_ci';
+export const isValidDemoPackMode = (value: unknown): value is DemoPackDeployMode => value === 'standard' || value === 'playable';
 
 export interface DemoPackDeployResult {
-  ok: true; packId: DemoPackId; packName: string; deployedAt: string; projectsCount: number; meetingTasksCount: number;
+  ok: true; packId: DemoPackId; mode: DemoPackDeployMode; packName: string; deployedAt: string; projectsCount: number; meetingTasksCount: number;
+  pendingSignalsCount: number;
   strategicGoalsCount: number; memberProfilesCount: number; discoveriesCount: number;
   projectIds: string[]; workItemIds: string[]; signalIds: string[];
   summary: {
@@ -304,16 +307,142 @@ function buildEnterpriseGeneralDemoPackBundle(actor: { id: string; name: string 
   };
 }
 
+function buildLivePlayableMeetingSignals(packId: DemoPackId): Signal[] {
+  const today = shiftDate(0);
+  const plus3 = shiftDate(3);
+  const plus7 = shiftDate(7);
+  if (packId === 'solar_pv_ci') {
+    return [
+      {
+        id: 'SIG-LIVE-01',
+        dataOrigin: 'runtime_real',
+        sourceId: 'src-tm',
+        sourceSystem: '腾讯会议',
+        sourceExternalId: 'TM-LIVE-PV-01',
+        title: '【待拆解纪要】华东工商业光伏屋顶集群 Q4 并网保供与组件质检例会',
+        rawContent: [
+          `会议时间：${today} 09:30-10:30（腾讯会议）`,
+          '参会人：沈明哲、林致远、陈墨、赵凯、孙悦、吴静、许晴',
+          '关联项目：宁夏 100MW 集中式光伏电站全容量并网与涉网验收专项（PRJ-PACK-01）、N 型组件采购与 EPC 工程业财对账专项（PRJ-PACK-02）',
+          '',
+          '【会议决议与行动项】',
+          `1. [P0] 宁夏 100MW 末批逆变器涉网性能测试报告电网备案：由陈墨牵头负责、孙悦具体执行，起止时间 ${today} 至 ${plus3}，目标是完成末批 16 台逆变器高穿/低穿测试报告整理并提交国网宁夏调度中心备案，验收标准为国网调度回执零补正项且全部测试曲线归档。`,
+          `2. [P1] 6 家 EPC 承包商 12 月进度款防超付规则上线：由林致远负责、赵凯主开发，起止时间 ${today} 至 ${plus7}，目标是在 SAP-用友双向对账链路中启用“到货 EL 合格率 < 98% 自动阻断付款”规则，验收标准为通过 6 家 EPC 模拟超付拦截回归用例并由吴静签字确认。`,
+        ].join('\n'),
+        summary: '待现场 AI 拆解：含 2 条完整七要素行动项（宁夏逆变器涉网备案 + EPC 防超付规则上线），适合演示一键解析拆解与派发。',
+        receivedAt: `${today} 10:35`,
+        relatedUserIds: ['usr-chen', 'usr-sun', 'usr-lin', 'usr-zhao', 'usr-wu'],
+        status: '待 AI 处理',
+        aiRecognizedIntent: '待 AI 拆解的多任务光伏工程与业财联席会议纪要',
+        aiConfidence: 0.96,
+        aiReasoning: '演示剧本预置未拆解纪要：可直接点击「AI 解析拆解」触发大模型提取多任务七要素。',
+        aiSuggestedAction: '创建新任务',
+        suggestedTargetProjectId: 'PRJ-PACK-01',
+        processingHistory: [
+          { id: 'ph-live-pv-1', timestamp: `${today} 10:35`, actor: '演示剧本注入器', action: '写入待拆解会议纪要', detail: '已保持未拆解态，可直接演示「AI 解析拆解 → 七要素核验 → 转正式任务」。' },
+        ],
+      },
+      {
+        id: 'SIG-LIVE-02',
+        dataOrigin: 'runtime_real',
+        sourceId: 'src-wecom',
+        sourceSystem: '企业微信',
+        sourceExternalId: 'WECOM-LIVE-PV-02',
+        title: '【七要素缺项演示】无锡高新区 12MW 厂房屋顶储能加装临时沟通纪要',
+        rawContent: [
+          `会议时间：${today} 11:00（企业微信语音转文字）`,
+          '会议摘要：',
+          '大客户反馈希望在无锡高新区 12MW 已投运屋顶光伏旁加装 2MWh 工商业储能柜用于峰谷套利，需要尽快做一套消防间距评估和收益测算方案给业主看看。',
+          '（注：本次临时沟通尚未敲定牵头责任人、具体截止日期、优先级与验收标准，用于演示七要素门禁严格拦截并暂存「待确认」机制。）',
+        ].join('\n'),
+        summary: '待人工补全七要素：缺少责任人、起止日期与验收标准，适合现场演示「绝不静默补造、缺项暂存待确认」。',
+        receivedAt: `${today} 11:10`,
+        relatedUserIds: ['usr-zhou', 'usr-tang'],
+        status: '待人工确认',
+        aiRecognizedIntent: '缺少七要素的新增工商业储能加装评估需求',
+        aiConfidence: 0.88,
+        aiReasoning: '故意缺省责任人、截止日期与验收标准，用于演示直接转单时被七要素门禁拦截为「待确认」。',
+        aiSuggestedAction: '创建新任务',
+        suggestedTargetProjectId: 'PRJ-PACK-03',
+        processingHistory: [
+          { id: 'ph-live-pv-2', timestamp: `${today} 11:10`, actor: '演示剧本注入器', action: '写入缺项门禁测试纪要', detail: '可用于现场演示七要素缺项拦截（不填责任人/日期直接转单会暂存待确认）。' },
+        ],
+      },
+    ];
+  }
+
+  return [
+    {
+      id: 'SIG-LIVE-01',
+      dataOrigin: 'runtime_real',
+      sourceId: 'src-tm',
+      sourceSystem: '腾讯会议',
+      sourceExternalId: 'TM-LIVE-GEN-01',
+      title: '【待拆解纪要】Q4 大客户业财联调与工业 PDA 弱网优化产研例会',
+      rawContent: [
+        `会议时间：${today} 09:30-10:30（腾讯会议）`,
+        '参会人：沈明哲、陈墨、赵凯、林致远、何思敏、吴静、许晴、马骁',
+        '关联项目：华东智造大客户 SAP-用友业财一体化协同专项（PRJ-PACK-01）、Q4 大客户 SLA 防流失与多端现场风控闭环专项（PRJ-PACK-03）',
+        '',
+        '【会议决议与行动项】',
+        `1. [P0] 工业 PDA 弱网图片压缩与断点续传上线：由陈墨牵头负责、赵凯主开发并协同马骁现场复测，起止时间 ${today} 至 ${plus3}，目标是将车间 6MB 原图在客户端压缩至 400KB 以内并支持断网自动续传，验收标准为华南制造基地连续 48 小时弱网回传成功率 ≥ 99.5% 且无超时告警。`,
+        `2. [P1] 华东大客户 12 月 SAP-用友自动对账预检清单：由吴静负责、宋雪执行，起止时间 ${today} 至 ${plus7}，目标是提前梳理 3 家头部客户跨月在途发票与应收差异映射规则，验收标准为输出差异清单并完成 100% 源单据号溯源核对。`,
+      ].join('\n'),
+      summary: '待现场 AI 拆解：含 2 条完整七要素行动项（PDA 弱网优化 + SAP-用友预检），适合直接点击「AI 解析拆解」演示全链路。',
+      receivedAt: `${today} 10:35`,
+      relatedUserIds: ['usr-chen', 'usr-zhao', 'usr-ma', 'usr-wu', 'usr-song'],
+      status: '待 AI 处理',
+      aiRecognizedIntent: '待 AI 拆解的跨部门产研与财务周例会纪要',
+      aiConfidence: 0.96,
+      aiReasoning: '演示剧本预置未拆解纪要：可直接点击「AI 解析拆解」触发大模型提取多任务七要素。',
+      aiSuggestedAction: '创建新任务',
+      suggestedTargetProjectId: 'PRJ-PACK-01',
+      processingHistory: [
+        { id: 'ph-live-gen-1', timestamp: `${today} 10:35`, actor: '演示剧本注入器', action: '写入待拆解会议纪要', detail: '已保持未拆解态，可直接演示「AI 解析拆解 → 七要素核验 → 转正式任务」。' },
+      ],
+    },
+    {
+      id: 'SIG-LIVE-02',
+      dataOrigin: 'runtime_real',
+      sourceId: 'src-wecom',
+      sourceSystem: '企业微信',
+      sourceExternalId: 'WECOM-LIVE-GEN-02',
+      title: '【七要素缺项演示】华南大客户等保三级复测临时沟通纪要',
+      rawContent: [
+        `会议时间：${today} 11:00（企业微信群聊纪要）`,
+        '会议摘要：',
+        '客户信息安全部临时提出希望在年底前补充一次等保三级接口渗透测试报告和日志留存说明，请团队尽快评估一下工作量并安排推进。',
+        '（注：本次临时沟通尚未敲定牵头责任人、具体起止日期与量化验收标准，用于现场演示七要素合规门禁拦截并暂存「待确认」。）',
+      ].join('\n'),
+      summary: '待人工补全七要素：故意缺少责任人、日期与验收标准，用于现场演示「严禁静默补造、缺项暂存待确认」。',
+      receivedAt: `${today} 11:10`,
+      relatedUserIds: ['usr-zhou', 'usr-chen'],
+      status: '待人工确认',
+      aiRecognizedIntent: '缺少七要素的等保三级复测评估需求',
+      aiConfidence: 0.87,
+      aiReasoning: '故意缺省责任人、截止日期与验收标准，用于演示直接转单时被七要素门禁拦截为「待确认」。',
+      aiSuggestedAction: '创建新任务',
+      suggestedTargetProjectId: 'PRJ-PACK-03',
+      processingHistory: [
+        { id: 'ph-live-gen-2', timestamp: `${today} 11:10`, actor: '演示剧本注入器', action: '写入缺项门禁测试纪要', detail: '可用于现场演示七要素缺项拦截（不填责任人/日期直接转单会暂存待确认）。' },
+      ],
+    },
+  ];
+}
+
 export function deployEnterpriseDemoPack(
   db: HAFlowDatabase,
   actor: { id: string; name: string },
-  packId: DemoPackId = 'enterprise_general'
+  packId: DemoPackId = 'enterprise_general',
+  mode: DemoPackDeployMode = 'standard'
 ): DemoPackDeployResult {
   const ts = nowTimestamp();
   const org = db.getOrganization();
   const userIdsSet = new Set(db.getUsers().map((u) => u.id));
   const catalogItem = DEMO_PACK_CATALOG[packId];
   const bundle = packId === 'solar_pv_ci' ? buildSolarPvDemoPackBundle(actor) : buildEnterpriseGeneralDemoPackBundle(actor);
+  const livePlayableSignals = mode === 'playable' ? buildLivePlayableMeetingSignals(packId) : [];
+  const allSignals = [...bundle.signals, ...livePlayableSignals];
 
   const existingExtraGoals = (org.strategicGoals || []).filter((g) => !bundle.strategicGoals.some((pg) => pg.id === g.id));
   const mergedStrategicGoals = [...bundle.strategicGoals, ...existingExtraGoals];
@@ -359,6 +488,10 @@ export function deployEnterpriseDemoPack(
       db.db.prepare('DELETE FROM discoveries WHERE id IN (?, ?)').run('DISC-PACK-01', 'DISC-PACK-02');
     }
 
+    if (mode !== 'playable') {
+      db.db.prepare('DELETE FROM signals WHERE id IN (?, ?)').run('SIG-LIVE-01', 'SIG-LIVE-02');
+    }
+
     db.db.prepare('DELETE FROM project_members WHERE project_id IN (?, ?, ?)').run('PRJ-PACK-01', 'PRJ-PACK-02', 'PRJ-PACK-03');
     db.db.prepare('UPDATE organizations SET name = ?, industry = ? WHERE id = ?').run(bundle.organizationPatch.name, bundle.organizationPatch.industry, org.id);
     db.updateOrganizationStrategicGoals(org.id, mergedStrategicGoals);
@@ -370,7 +503,7 @@ export function deployEnterpriseDemoPack(
 
     for (const prj of bundle.projects) db.upsertProject(prj);
     for (const pm of projectMembers) db.upsertProjectMember(pm);
-    for (const sig of bundle.signals) db.upsertSignal(sig);
+    for (const sig of allSignals) db.upsertSignal(sig);
     for (const wi of bundle.workItems) db.upsertWorkItem(wi);
     for (const ex of bundle.executions) db.upsertExecution(ex);
     for (const ev of bundle.evidenceList) db.upsertEvidence(ev);
@@ -383,12 +516,13 @@ export function deployEnterpriseDemoPack(
     db.checkpointWal();
 
     return {
-      ok: true, packId, packName: catalogItem.name, deployedAt: ts,
+      ok: true, packId, mode, packName: catalogItem.name, deployedAt: ts,
       projectsCount: bundle.projects.length, meetingTasksCount: bundle.workItems.length,
+      pendingSignalsCount: allSignals.filter((s) => s.status === '待 AI 处理' || s.status === '待人工确认').length,
       strategicGoalsCount: mergedStrategicGoals.length, memberProfilesCount: updatedProfilesCount,
       discoveriesCount: bundle.discoveries.length,
       projectIds: bundle.projects.map((p) => p.id), workItemIds: bundle.workItems.map((w) => w.id),
-      signalIds: bundle.signals.map((s) => s.id),
+      signalIds: allSignals.map((s) => s.id),
       summary: {
         projects: bundle.projects.map((p) => ({ id: p.id, code: p.code, name: p.name, departmentId: p.departmentId, strategicGoalId: p.strategicGoalId })),
         tasks: bundle.workItems.map((w) => ({ id: w.id, title: w.title, status: w.status, projectId: w.projectId || '', ownerId: w.ownerId })),

@@ -1,9 +1,12 @@
-import { FileUp, Inbox, Plus, Sparkles, Video, X } from 'lucide-react';
-import { ChangeEvent, FormEvent, useCallback, useEffect, useState } from 'react';
+import { FileUp, Inbox, Play, Plus, Sparkles, Video, X } from 'lucide-react';
+import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { apiRequest } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
 import { Priority, Signal } from '../../types/domain';
+import { getManualSignalSamples, getMeetingMinutesSamples } from '../../utils/demoSampleLibrary';
 import { useRefreshOnModuleReactivated } from '../../utils/moduleVisibility';
+import { DemoSampleBar } from '../shared/DemoSampleBar';
+import { DemoScriptLauncherModal } from '../shared/DemoScriptLauncherModal';
 import { NativeDialog } from '../shared/NativeDialog';
 import { SignalStatusBadge } from '../shared/StatusLabels';
 import { btnPrimary, btnSecondary, Card, EmptyBox, Field, inputCls, SectionHeader, selectCls, TabStrip } from '../shared/ui';
@@ -15,6 +18,7 @@ export function InboxView() {
     signals,
     projects,
     users,
+    authStatus,
     selectedSignalId,
     busyAction,
     navigate,
@@ -40,6 +44,11 @@ export function InboxView() {
   const [manualModal, setManualModal] = useState(false);
   const [manualTitle, setManualTitle] = useState('');
   const [manualSummary, setManualSummary] = useState('');
+  const [demoLauncherOpen, setDemoLauncherOpen] = useState(false);
+
+  const minutesSamples = useMemo(() => getMeetingMinutesSamples(), []);
+  const manualSamples = useMemo(() => getManualSignalSamples(), []);
+  const showDemoTools = authStatus?.allowTestAccounts !== false && authStatus?.demoResetAllowed !== false;
   const [convertForm, setConvertForm] = useState({
     title: '',
     objective: '',
@@ -161,6 +170,12 @@ export function InboxView() {
           icon={<Inbox className="w-5 h-5 text-blue-700 shrink-0" />}
           actions={
             <>
+              {showDemoTools && (
+                <button type="button" onClick={() => setDemoLauncherOpen(true)} className={btnSecondary}>
+                  <Play className="w-4 h-4 text-[#21569E]" />
+                  加载演示剧本 / AI 定制
+                </button>
+              )}
               <button type="button" onClick={() => setManualModal(true)} className={btnSecondary}>
                 <Plus className="w-4 h-4" />
                 手工录入信号
@@ -205,7 +220,21 @@ export function InboxView() {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <Card className="lg:col-span-5 divide-y divide-slate-200 max-h-[70vh] overflow-y-auto">
           {filtered.length === 0 ? (
-            <div className="p-6"><EmptyBox title="当前分组暂无信号" /></div>
+            <div className="p-6 space-y-3 text-center">
+              <EmptyBox title="当前分组暂无待处理信号" />
+              {showDemoTools && (
+                <div className="flex flex-wrap justify-center gap-2">
+                  <button type="button" onClick={() => setDemoLauncherOpen(true)} className={btnPrimary}>
+                    <Play className="w-3.5 h-3.5" />
+                    一键装载可拆解会议纪要剧本
+                  </button>
+                  <button type="button" onClick={() => setMinutesModal(true)} className={btnSecondary}>
+                    <FileUp className="w-3.5 h-3.5" />
+                    用内置样例上传纪要
+                  </button>
+                </div>
+              )}
+            </div>
           ) : (
             filtered.map((sig) => (
               <button
@@ -293,7 +322,7 @@ export function InboxView() {
         </Card>
       </div>
 
-      <NativeDialog open={minutesModal} onClose={() => setMinutesModal(false)} ariaLabel="上传会议纪要" className="max-w-lg">
+      <NativeDialog open={minutesModal} onClose={() => setMinutesModal(false)} ariaLabel="上传会议纪要" className="max-w-2xl">
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -310,9 +339,27 @@ export function InboxView() {
             <button type="button" onClick={() => setMinutesModal(false)} className="p-1 text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
           </div>
           <div className="p-5 space-y-3">
-            <input type="file" accept=".txt,.md,.docx,.pdf,.csv" onChange={(e) => void handleUploadFile(e)} className="text-xs" />
+            <DemoSampleBar
+              sampleType="meeting_minutes"
+              presets={minutesSamples}
+              allowDownload
+              currentTitle={minutesTitle}
+              currentContent={minutesBody}
+              defaultFileName="会议纪要样例.md"
+              onApplyPreset={(p) => {
+                setMinutesTitle(p.title);
+                setMinutesBody(p.content);
+              }}
+              onApplyGenerated={(s) => {
+                setMinutesTitle(s.title);
+                setMinutesBody(s.content);
+              }}
+            />
+            <Field label="从本地上传文件（支持 .txt/.md/.docx/.pdf/.csv）">
+              <input type="file" accept=".txt,.md,.docx,.pdf,.csv" onChange={(e) => void handleUploadFile(e)} className="text-xs text-slate-600" />
+            </Field>
             <Field label="会议主题"><input required value={minutesTitle} onChange={(e) => setMinutesTitle(e.target.value)} className={inputCls} /></Field>
-            <Field label="纪要正文"><textarea required rows={6} value={minutesBody} onChange={(e) => setMinutesBody(e.target.value)} className={inputCls} /></Field>
+            <Field label="纪要正文"><textarea required rows={7} value={minutesBody} onChange={(e) => setMinutesBody(e.target.value)} className={inputCls} /></Field>
           </div>
           <div className="px-5 py-3 border-t border-slate-200 flex justify-end gap-2 bg-slate-50">
             <button type="button" onClick={() => setMinutesModal(false)} className={btnSecondary}>取消</button>
@@ -321,7 +368,7 @@ export function InboxView() {
         </form>
       </NativeDialog>
 
-      <NativeDialog open={manualModal} onClose={() => setManualModal(false)} ariaLabel="手工录入信号" className="max-w-md">
+      <NativeDialog open={manualModal} onClose={() => setManualModal(false)} ariaLabel="手工录入信号" className="max-w-xl">
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -338,6 +385,18 @@ export function InboxView() {
             <button type="button" onClick={() => setManualModal(false)} className="p-1 text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
           </div>
           <div className="p-5 space-y-3">
+            <DemoSampleBar
+              sampleType="manual_signal"
+              presets={manualSamples}
+              onApplyPreset={(p) => {
+                setManualTitle(p.title);
+                setManualSummary(p.content);
+              }}
+              onApplyGenerated={(s) => {
+                setManualTitle(s.title);
+                setManualSummary(s.content);
+              }}
+            />
             <Field label="标题"><input required value={manualTitle} onChange={(e) => setManualTitle(e.target.value)} className={inputCls} /></Field>
             <Field label="详细内容"><textarea required rows={4} value={manualSummary} onChange={(e) => setManualSummary(e.target.value)} className={inputCls} /></Field>
           </div>
@@ -347,6 +406,8 @@ export function InboxView() {
           </div>
         </form>
       </NativeDialog>
+
+      {demoLauncherOpen && <DemoScriptLauncherModal open={demoLauncherOpen} onClose={() => setDemoLauncherOpen(false)} />}
     </div>
   );
 }

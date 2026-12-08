@@ -33,7 +33,14 @@ import { ConnectorManager, WorkflowEngine } from './connectors/connectorAndWorkf
 import { TransactionManager } from './connectors/mappingAndTransaction';
 import { WeaverOaService } from './connectors/weaverOaService';
 import { HAFlowDatabase } from './db/database';
-import { deployEnterpriseDemoPack, isValidDemoPackId, type DemoPackId } from './db/demoPack';
+import {
+  deployEnterpriseDemoPack,
+  isValidDemoPackId,
+  isValidDemoPackMode,
+  type DemoPackDeployMode,
+  type DemoPackId,
+} from './db/demoPack';
+import { generateIndustryDemoSample, isValidDemoSampleType } from './demo/demoSampleGenerator';
 import { hashPasswordWithSalt, nowTimestamp, todayIso } from './db/seedBootstrap';
 import { DocStudioService } from './docstudio/docStudioService';
 import { KnowledgeHubService } from './knowledge/knowledgeService';
@@ -1896,10 +1903,62 @@ export function createHAFlowApp(options?: {
       if (!isValidDemoPackId(rawPackId)) { res.status(400).json({ error: '不支持的演示数据包类型，仅允许 enterprise_general 或 solar_pv_ci', code: 'INVALID_DEMO_PACK_ID' }); return; }
       packId = rawPackId;
     }
-    const result = deployEnterpriseDemoPack(db, { id: req.auth!.user.id, name: req.auth!.user.name }, packId);
+    const rawMode = req.body?.mode;
+    let mode: DemoPackDeployMode = 'standard';
+    if (rawMode !== undefined && rawMode !== null && String(rawMode).trim() !== '') {
+      if (!isValidDemoPackMode(rawMode)) { res.status(400).json({ error: '不支持的部署模式，仅允许 standard 或 playable', code: 'INVALID_DEMO_PACK_MODE' }); return; }
+      mode = rawMode;
+    }
+    const result = deployEnterpriseDemoPack(db, { id: req.auth!.user.id, name: req.auth!.user.name }, packId, mode);
     const auditEv = auditHuman(security, req, '系统集成', 'System', 'DEMO_PACK', '一键部署企业演示数据包',
-      `${req.auth!.user.name} 已一键部署【${result.packName}】（${result.packId}）：${result.projectsCount} 个跨部门项目案例、${result.meetingTasksCount} 条会议纪要合规任务、${result.strategicGoalsCount} 项战略目标及 ${result.memberProfilesCount} 名成员技能画像，看板即刻可视。`);
+      `${req.auth!.user.name} 已一键部署【${result.packName}】（${result.packId} / ${result.mode}）：${result.projectsCount} 个跨部门项目案例、${result.meetingTasksCount} 条会议纪要合规任务、${result.pendingSignalsCount} 条待处理演示信号、${result.strategicGoalsCount} 项战略目标及 ${result.memberProfilesCount} 名成员技能画像，看板即刻可视。`);
     res.status(201).json({ ...result, auditEventId: auditEv.id });
+  }));
+
+  api.post('/demo/generate-sample', auth, wrap(async (req, res) => {
+    if (isProductionEnv()) {
+      auditHuman(security, req, '权限变更', 'Auth', 'SYSTEM', '生产环境拦截 AI 演示样例生成请求', `${req.auth!.user.name} 尝试在生产环境生成行业演示样例，服务端已强制拒绝。`, '拒绝');
+      res.status(403).json({ error: '生产环境禁止生成合成演示样例', code: 'PRODUCTION_DEMO_SAMPLE_FORBIDDEN' });
+      return;
+    }
+    const industry = String(req.body?.industry || '').trim();
+    const sampleType = req.body?.sampleType;
+    const scenarioHint = typeof req.body?.scenarioHint === 'string' ? req.body.scenarioHint.trim().slice(0, 200) : undefined;
+    const injectToInbox = Boolean(req.body?.injectToInbox);
+
+    if (industry.length < 2 || industry.length > 60) {
+      res.status(400).json({ error: '请输入 2-60 字的目标客户行业名称', code: 'INVALID_INDUSTRY' });
+      return;
+    }
+    if (!isValidDemoSampleType(sampleType)) {
+      res.status(400).json({ error: '不支持的样例类型', code: 'INVALID_SAMPLE_TYPE' });
+      return;
+    }
+    if (injectToInbox && !req.auth!.permissions.includes('signal:write')) {
+      security.denyWithAudit(res, req.auth!, {
+        entityType: 'Signal',
+        entityId: 'DEMO_SAMPLE',
+        action: '无权限将行业样例写入收件箱被拦截',
+        detail: `${req.auth!.user.name} 缺少 signal:write 权限，无法将生成样例写入收件箱。`,
+        message: '权限不足：需要信号录入权限（signal:write）才能写入收件箱',
+      });
+      return;
+    }
+
+    const sample = await generateIndustryDemoSample(db, llm, { industry, sampleType, scenarioHint });
+    let injectedSignal: Signal | null = null;
+    if (injectToInbox && (sampleType === 'meeting_minutes' || sampleType === 'manual_signal')) {
+      injectedSignal = fieldCollection.ingestSignal({
+        sourceSystem: sampleType === 'meeting_minutes' ? '会议纪要' : '人工提交',
+        title: sample.title,
+        rawContent: sample.content,
+        actorId: req.auth!.user.id,
+        actorName: req.auth!.user.name,
+      });
+      auditHuman(security, req, '系统集成', 'Signal', injectedSignal.id, 'AI 生成并注入行业演示信号',
+        `${req.auth!.user.name} 基于行业「${industry}」通过 ${sample.model} 生成演示素材并注入收件箱信号 ${injectedSignal.id}。`);
+    }
+    res.status(201).json({ sample, injectedSignal });
   }));
 
   // ---- Signals & Document Parsing ----

@@ -216,5 +216,185 @@ describe('One-Click Enterprise Demo Pack Deployment', () => {
       ctx.db.close();
     }
   });
+
+  it('4. Deploys playable mode with unprocessed meeting minutes (complete 7-elements + missing-field gate) and cleans them in standard mode', async () => {
+    const ctx = createHAFlowApp({ dbPath: ':memory:' });
+    const srv = http.createServer(ctx.app);
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
+    const addr = srv.address() as net.AddressInfo;
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const execToken = await login(baseUrl, 'shen.mz@xinghai.cn');
+
+      // Invalid mode rejected with 400
+      const badMode = await apiReq(baseUrl, 'POST', '/api/admin/deploy-demo-pack', execToken, {
+        packId: 'enterprise_general',
+        mode: 'invalid_mode',
+      });
+      assert.equal(badMode.status, 400);
+      assert.equal(badMode.data.code, 'INVALID_DEMO_PACK_MODE');
+
+      // Playable general pack includes SIG-LIVE-01 (待 AI 处理) and SIG-LIVE-02 (待人工确认)
+      const playableGen = await apiReq(baseUrl, 'POST', '/api/admin/deploy-demo-pack', execToken, {
+        packId: 'enterprise_general',
+        mode: 'playable',
+      });
+      assert.equal(playableGen.status, 201);
+      assert.equal(playableGen.data.mode, 'playable');
+      assert.equal(playableGen.data.pendingSignalsCount, 2);
+      const genSignals = ctx.db.getSignals();
+      assert.ok(genSignals.some((s) => s.id === 'SIG-LIVE-01' && s.status === '待 AI 处理'));
+      assert.ok(genSignals.some((s) => s.id === 'SIG-LIVE-02' && s.status === '待人工确认'));
+
+      // Playable solar pack includes 3 pending signals (SIG-PACK-06 + SIG-LIVE-01 + SIG-LIVE-02)
+      const playableSolar = await apiReq(baseUrl, 'POST', '/api/admin/deploy-demo-pack', execToken, {
+        packId: 'solar_pv_ci',
+        mode: 'playable',
+      });
+      assert.equal(playableSolar.status, 201);
+      assert.equal(playableSolar.data.pendingSignalsCount, 3);
+      assert.ok(ctx.db.getSignals().some((s) => s.id === 'SIG-LIVE-01' && s.title.includes('光伏')));
+
+      // Switching back to standard removes SIG-LIVE-01 / SIG-LIVE-02
+      const stdRes = await apiReq(baseUrl, 'POST', '/api/admin/deploy-demo-pack', execToken, {
+        packId: 'enterprise_general',
+        mode: 'standard',
+      });
+      assert.equal(stdRes.status, 201);
+      assert.equal(stdRes.data.pendingSignalsCount, 0);
+      assert.equal(ctx.db.getSignals().some((s) => s.id === 'SIG-LIVE-01'), false);
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+      ctx.db.close();
+    }
+  });
+
+  it('5. /api/demo/generate-sample enforces auth, production guard, validation, Fail-Closed 503, and OpenRouter response_format fallback + inbox injection', async () => {
+    const prevEnv = {
+      NODE_ENV: process.env.NODE_ENV,
+      LLM_PROVIDER: process.env.LLM_PROVIDER,
+      LLM_BASE_URL: process.env.LLM_BASE_URL,
+      LLM_MODEL: process.env.LLM_MODEL,
+      LLM_API_KEY: process.env.LLM_API_KEY,
+      GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+      OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
+    };
+
+    // Mock OpenRouter-like OpenAI-compatible server that rejects response_format=json_object on first try
+    let llmCallCount = 0;
+    const mockOpenRouter = http.createServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+        let raw = '';
+        req.on('data', (c) => { raw += c; });
+        req.on('end', () => {
+          llmCallCount += 1;
+          const body = JSON.parse(raw || '{}') as Record<string, unknown>;
+          if (body.response_format) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: 'response_format json_object is unsupported by this model' } }));
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    title: '汽配制造华东产线交付与质量复盘周会',
+                    summary: '涵盖 2 条完整七要素行动项及 1 条缺项待确认事项',
+                    content: '会议时间：今日 10:00\n1. [P0] 冲压模具良率提升专项：由陈墨负责、赵凯执行，需在 3 日内将良率提升至 99.2% 以上并通过质检签字验收。\n2. [待确认] 客户提出希望补充自动化质检报表，暂未明确责任人与截止日期。',
+                  }),
+                },
+              },
+            ],
+          }));
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => mockOpenRouter.listen(0, '127.0.0.1', () => resolve()));
+    const mockPort = (mockOpenRouter.address() as net.AddressInfo).port;
+
+    const ctx = createHAFlowApp({ dbPath: ':memory:' });
+    const srv = http.createServer(ctx.app);
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
+    const baseUrl = `http://127.0.0.1:${(srv.address() as net.AddressInfo).port}`;
+
+    try {
+      const execToken = await login(baseUrl, 'shen.mz@xinghai.cn');
+
+      // 1) Unauthenticated -> 401
+      const unauth = await apiReq(baseUrl, 'POST', '/api/demo/generate-sample', undefined, {
+        industry: '汽配制造',
+        sampleType: 'meeting_minutes',
+      });
+      assert.equal(unauth.status, 401);
+
+      // 2) Production mode -> 403
+      process.env.NODE_ENV = 'production';
+      const prodBlocked = await apiReq(baseUrl, 'POST', '/api/demo/generate-sample', execToken, {
+        industry: '汽配制造',
+        sampleType: 'meeting_minutes',
+      });
+      assert.equal(prodBlocked.status, 403);
+      assert.equal(prodBlocked.data.code, 'PRODUCTION_DEMO_SAMPLE_FORBIDDEN');
+      delete process.env.NODE_ENV;
+
+      // 3) Invalid input -> 400
+      const badIndustry = await apiReq(baseUrl, 'POST', '/api/demo/generate-sample', execToken, {
+        industry: 'a',
+        sampleType: 'meeting_minutes',
+      });
+      assert.equal(badIndustry.status, 400);
+      assert.equal(badIndustry.data.code, 'INVALID_INDUSTRY');
+
+      // 4) Unconfigured LLM -> strict Fail-Closed 503
+      delete process.env.LLM_PROVIDER;
+      delete process.env.LLM_BASE_URL;
+      delete process.env.LLM_MODEL;
+      delete process.env.LLM_API_KEY;
+      delete process.env.GEMINI_API_KEY;
+      delete process.env.OPENROUTER_API_KEY;
+      const noLlm = await apiReq(baseUrl, 'POST', '/api/demo/generate-sample', execToken, {
+        industry: '汽配制造',
+        sampleType: 'meeting_minutes',
+      });
+      assert.equal(noLlm.status, 503);
+      assert.equal(noLlm.data.code, 'LLM_NOT_CONFIGURED');
+
+      // 5) Configured OpenAI-compatible/OpenRouter endpoint with response_format 400 fallback + inbox injection
+      process.env.LLM_PROVIDER = 'openai_compatible';
+      process.env.LLM_BASE_URL = `http://127.0.0.1:${mockPort}/v1`;
+      process.env.LLM_MODEL = 'anthropic/claude-3.7-sonnet';
+      process.env.LLM_API_KEY = 'sk-or-v1-test-key-for-unit-test';
+
+      const okRes = await apiReq(baseUrl, 'POST', '/api/demo/generate-sample', execToken, {
+        industry: '汽配制造',
+        sampleType: 'meeting_minutes',
+        injectToInbox: true,
+      });
+      assert.equal(okRes.status, 201);
+      assert.equal(llmCallCount, 2, 'Should gracefully retry once without response_format after 400');
+      const sample = okRes.data.sample as Record<string, unknown>;
+      const injected = okRes.data.injectedSignal as Record<string, unknown>;
+      assert.ok(String(sample.title).includes('汽配制造'));
+      assert.equal(sample.model, 'anthropic/claude-3.7-sonnet');
+      assert.ok(injected && typeof injected.id === 'string');
+      assert.ok(ctx.db.getSignals().some((s) => s.id === injected.id));
+    } finally {
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+      await new Promise<void>((resolve) => mockOpenRouter.close(() => resolve()));
+      ctx.db.close();
+    }
+  });
 });
+
 

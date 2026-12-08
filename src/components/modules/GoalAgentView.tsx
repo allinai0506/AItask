@@ -4,6 +4,7 @@ import { ApiRequestError, apiRequest, peekApiCache } from '../../services/apiCli
 import { useAppStore } from '../../store/useAppStore';
 import { EnterpriseSkillInfo, GoalAgentFocusArea, GoalAgentMission, GoalAgentProposedAction } from '../../types/domain';
 import { useRefreshOnModuleReactivated } from '../../utils/moduleVisibility';
+import { DemoSampleBar } from '../shared/DemoSampleBar';
 import { NativeDialog } from '../shared/NativeDialog';
 import { btnDanger, btnPrimary, btnSecondary, Card, EmptyBox, Field, inputCls, KpiStrip, NoticeBar, SectionHeader, selectCls } from '../shared/ui';
 
@@ -130,14 +131,27 @@ export function GoalAgentView() {
       />
 
       <Card className="p-4 space-y-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs text-slate-500">快捷指令：</span>
-          {PRESETS.map((p) => (
-            <button key={p.label} type="button" onClick={() => { setFocusArea(p.focusArea); setGoalText(p.goalText); }} className="px-2.5 py-1 text-xs bg-slate-50 border border-slate-200 rounded hover:border-blue-400 cursor-pointer">
-              {p.label}
-            </button>
-          ))}
-        </div>
+        <DemoSampleBar
+          sampleType="goal_mission"
+          presets={PRESETS.map((p, idx) => ({
+            id: `goal-${idx}`,
+            label: p.label,
+            badge: p.focusArea,
+            title: p.label,
+            content: p.goalText,
+          }))}
+          onApplyPreset={(p) => {
+            const matched = PRESETS.find((x) => x.label === p.label);
+            if (matched) setFocusArea(matched.focusArea);
+            setGoalText(p.content);
+          }}
+          onApplyGenerated={(s) => {
+            if (s.focusArea && FOCUS_AREAS.includes(s.focusArea as GoalAgentFocusArea)) {
+              setFocusArea(s.focusArea as GoalAgentFocusArea);
+            }
+            setGoalText(s.content);
+          }}
+        />
         <form onSubmit={handleRun} className="space-y-2.5">
           <div className="flex flex-wrap gap-2">
             <select value={focusArea} onChange={(e) => setFocusArea(e.target.value as GoalAgentFocusArea)} className={selectCls}>

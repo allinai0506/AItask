@@ -16,6 +16,7 @@ import {
   LogOut,
   Menu,
   PackagePlus,
+  Play,
   Plug,
   Plus,
   RotateCcw,
@@ -31,6 +32,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { NavModule } from '../../types/domain';
 import { preloadModule } from '../../utils/modulePreload';
 import { CreateWorkItemModal } from '../shared/CreateWorkItemModal';
+import { DemoScriptLauncherModal } from '../shared/DemoScriptLauncherModal';
 import { GlobalSemanticSearchModal } from '../shared/GlobalSemanticSearchModal';
 import { JitAccessModal } from '../shared/JitAccessModal';
 import { NativeDialog } from '../shared/NativeDialog';
@@ -163,6 +165,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [notifOpen, setNotifOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
+  const [demoLauncherOpen, setDemoLauncherOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [jitOpen, setJitOpen] = useState(false);
   const [pwdOpen, setPwdOpen] = useState(false);
@@ -474,6 +477,17 @@ export function AppShell({ children }: { children: ReactNode }) {
             )}
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            {authStatus?.allowTestAccounts && authStatus?.demoResetAllowed !== false && (
+              <button
+                type="button"
+                onClick={() => setDemoLauncherOpen(true)}
+                className={btnSecondary}
+                title="从零开演：一键加载可操作演示剧本或 AI 按客户行业定制会议纪要"
+              >
+                <Play className="w-3.5 h-3.5 text-[#21569E]" />
+                <span className="hidden md:inline">演示剧本</span>
+              </button>
+            )}
             <button type="button" onClick={() => setSearchOpen(true)} className={btnSecondary}>
               <Search className="w-3.5 h-3.5 text-[#465B78]" />
               <span className="hidden sm:inline">全局检索</span>
@@ -577,6 +591,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         }
       />
       {createOpen && <CreateWorkItemModal open={createOpen} onClose={() => setCreateOpen(false)} />}
+      {demoLauncherOpen && <DemoScriptLauncherModal open={demoLauncherOpen} onClose={() => setDemoLauncherOpen(false)} />}
       {searchOpen && <GlobalSemanticSearchModal open={searchOpen} onClose={() => setSearchOpen(false)} />}
       {notifOpen && <NotificationAndApprovalDrawer open={notifOpen} onClose={() => setNotifOpen(false)} />}
       {jitOpen && <JitAccessModal open={jitOpen} onClose={() => setJitOpen(false)} />}

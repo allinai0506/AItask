@@ -1,5 +1,5 @@
 import { ClipboardCheck, Copy, Download, FileCheck2, FilePenLine, Plus, RefreshCw, Save, Send, ShieldAlert, Sparkles } from 'lucide-react';
-import { ChangeEvent, FormEvent, useCallback, useEffect, useState } from 'react';
+import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { ApiRequestError, apiRequest, peekApiCache } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
 import {
@@ -7,7 +7,9 @@ import {
   DocGeneratedDraft, DocRiskLevel, DocStudioOverview, KnowledgeBusinessProfile,
   KnowledgeDocTemplate, KnowledgeReviewRule, KnowledgeRuleScenario,
 } from '../../types/domain';
+import { getContractReviewSamples, getDocDraftSamples } from '../../utils/demoSampleLibrary';
 import { useRefreshOnModuleReactivated } from '../../utils/moduleVisibility';
+import { DemoSampleBar } from '../shared/DemoSampleBar';
 import { NativeDialog } from '../shared/NativeDialog';
 import { btnPrimary, btnSecondary, Card, EmptyBox, Field, inputCls, KpiStrip, NoticeBar, SectionHeader, selectCls, TabStrip } from '../shared/ui';
 
@@ -84,6 +86,8 @@ export function DocStudioView() {
     templateId: initTpl?.templates?.[0]?.id || '', projectTitle: '', targetProfileId: '', requirements: '', mode: 'zero_hallucination_only' as DocDraftGenerationMode,
   });
   const [genFile, setGenFile] = useState<{ name: string; base64: string } | null>(null);
+  const contractSamples = useMemo(() => getContractReviewSamples(), []);
+  const draftSamples = useMemo(() => getDocDraftSamples(), []);
 
   const showErr = (err: unknown) =>
     setNotice({ type: 'error', text: err instanceof ApiRequestError || err instanceof Error ? err.message : '操作失败，请稍后重试' });
@@ -403,8 +407,30 @@ export function DocStudioView() {
         </div>
       )}
 
-      <NativeDialog open={reviewOpen} onClose={() => setReviewOpen(false)} title="发起合同/标书合规审查" maxWidthClass="max-w-xl">
+      <NativeDialog open={reviewOpen} onClose={() => setReviewOpen(false)} title="发起合同/标书合规审查" maxWidthClass="max-w-2xl">
         <form onSubmit={handleRunReview} className="space-y-3">
+          <DemoSampleBar
+            sampleType="contract_review"
+            presets={contractSamples}
+            allowDownload
+            currentTitle={revTitle}
+            currentContent={revText}
+            defaultFileName="合同合规审查样例.md"
+            onApplyPreset={(p) => {
+              if (p.scenario) setRevScenario(p.scenario);
+              setRevTitle(p.title);
+              setRevText(p.content);
+              setRevFile(null);
+            }}
+            onApplyGenerated={(s) => {
+              if (s.scenario && SCENARIOS.includes(s.scenario as KnowledgeRuleScenario)) {
+                setRevScenario(s.scenario as KnowledgeRuleScenario);
+              }
+              setRevTitle(s.title);
+              setRevText(s.content);
+              setRevFile(null);
+            }}
+          />
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Field label="审查场景">
               <select value={revScenario} onChange={(e) => setRevScenario(e.target.value as KnowledgeRuleScenario)} className={selectCls + ' w-full'}>
@@ -454,8 +480,18 @@ export function DocStudioView() {
         </form>
       </NativeDialog>
 
-      <NativeDialog open={draftOpen} onClose={() => setDraftOpen(false)} title="零幻觉文书起草" maxWidthClass="max-w-xl">
+      <NativeDialog open={draftOpen} onClose={() => setDraftOpen(false)} title="零幻觉文书起草" maxWidthClass="max-w-2xl">
         <form onSubmit={handleGenerateDraft} className="space-y-3">
+          <DemoSampleBar
+            sampleType="doc_draft"
+            presets={draftSamples}
+            onApplyPreset={(p) => {
+              setGenForm((prev) => ({ ...prev, projectTitle: p.title, requirements: p.content }));
+            }}
+            onApplyGenerated={(s) => {
+              setGenForm((prev) => ({ ...prev, projectTitle: s.title, requirements: s.content }));
+            }}
+          />
           <Field label="文书模板 *">
             <select value={genForm.templateId} onChange={(e) => setGenForm({ ...genForm, templateId: e.target.value })} className={selectCls + ' w-full'} required>
               {templates.map((t) => <option key={t.id} value={t.id}>{t.name}（{t.docType}）</option>)}
