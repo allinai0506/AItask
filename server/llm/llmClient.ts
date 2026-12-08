@@ -125,10 +125,17 @@ export class EnterpriseLLMClient {
         return { data, model: status.model, provider: status.provider, latencyMs: Date.now() - started };
       } catch (err) {
         lastError = err;
+        // Never blindly retry a full client-side timeout; doubling 45-75s guarantees proxy 502/504 errors.
+        if (isTimeoutError(err)) break;
         if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
       }
     }
-    throw new LLMInvocationError(`大模型调用失败（严禁伪造结果）：${lastError instanceof Error ? lastError.message : String(lastError)}`);
+    const reason = isTimeoutError(lastError)
+      ? '上游大模型响应超时，请稍后重试或在环境变量中切换响应更快的模型'
+      : lastError instanceof Error
+        ? lastError.message
+        : String(lastError);
+    throw new LLMInvocationError(`大模型调用失败（严禁伪造结果）：${reason}`);
   }
 
   private async callGemini<T>(options: LLMCallOptions, model: string): Promise<T> {
@@ -172,22 +179,27 @@ export class EnterpriseLLMClient {
       { role: 'user', content: options.userPrompt },
     ];
 
-    const invoke = async (useResponseFormat: boolean) => {
+    const invoke = async (useOptionalHints: boolean) => {
       const bodyPayload: Record<string, unknown> = { model, messages };
-      if (useResponseFormat) bodyPayload.response_format = { type: 'json_object' };
+      if (useOptionalHints) {
+        bodyPayload.response_format = { type: 'json_object' };
+        if (compat.isOpenRouter) {
+          bodyPayload.reasoning = { effort: 'low' };
+        }
+      }
       return fetch(`${baseUrl}/chat/completions`, {
         method: 'POST',
         headers,
         body: JSON.stringify(bodyPayload),
-        signal: AbortSignal.timeout(45_000),
+        signal: AbortSignal.timeout(75_000),
       });
     };
 
     let resp = await invoke(true);
     if (!resp.ok && (resp.status === 400 || resp.status === 422)) {
       const errBody = await resp.text().catch(() => '');
-      // Many OpenRouter upstream models reject response_format=json_object; retry cleanly without it.
-      if (/response_format|json_object|unsupported|invalid/i.test(errBody) || compat.isOpenRouter) {
+      // Many OpenRouter upstream models reject response_format=json_object or reasoning hints; retry cleanly without them.
+      if (/response_format|json_object|reasoning|unsupported|invalid/i.test(errBody) || compat.isOpenRouter) {
         resp = await invoke(false);
       } else {
         throw new Error(`模型接口返回 HTTP ${resp.status}: ${errBody.slice(0, 200)}`);
@@ -212,6 +224,11 @@ export class EnterpriseLLMClient {
   private safeParseJson<T>(raw: string): T {
     return parseModelJson<T>(raw);
   }
+}
+
+function isTimeoutError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  return err.name === 'TimeoutError' || err.name === 'AbortError' || /aborted due to timeout|timed?\s*out/i.test(err.message);
 }
 
 export function stripReasoningThinkTags(raw: string): string {

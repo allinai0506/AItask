@@ -320,7 +320,7 @@ export function InboxView() {
                     <span className="font-semibold text-slate-800">
                       AI 已提取 {activeDrafts.length} 条任务草案
                     </span>
-                    {activeDraft && activeDraft.missingFields.length > 0 ? (
+                    {activeDraft && Array.isArray(activeDraft.missingFields) && activeDraft.missingFields.length > 0 ? (
                       <span className="text-amber-700 font-medium">
                         原文缺失要素（按红线留空待人工补全）：{activeDraft.missingFields.join('、')}
                       </span>
@@ -330,20 +330,23 @@ export function InboxView() {
                   </div>
                   {activeDrafts.length > 1 && (
                     <div className="flex flex-wrap gap-1.5">
-                      {activeDrafts.map((d, idx) => (
-                        <button
-                          key={idx}
-                          type="button"
-                          onClick={() => setDraftIdx(idx)}
-                          className={`px-2.5 py-1 rounded border text-xs transition cursor-pointer ${
-                            safeDraftIdx === idx
-                              ? 'bg-blue-600 text-white border-blue-600 font-medium'
-                              : 'bg-white text-slate-700 border-slate-200 hover:border-blue-300'
-                          }`}
-                        >
-                          草案 {idx + 1}：{d.title.slice(0, 18)}{d.title.length > 18 ? '…' : ''}
-                        </button>
-                      ))}
+                      {activeDrafts.map((d, idx) => {
+                        const draftTitle = d?.title || '未命名草案';
+                        return (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => setDraftIdx(idx)}
+                            className={`px-2.5 py-1 rounded border text-xs transition cursor-pointer ${
+                              safeDraftIdx === idx
+                                ? 'bg-blue-600 text-white border-blue-600 font-medium'
+                                : 'bg-white text-slate-700 border-slate-200 hover:border-blue-300'
+                            }`}
+                          >
+                            草案 {idx + 1}：{draftTitle.slice(0, 18)}{draftTitle.length > 18 ? '…' : ''}
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
