@@ -1,7 +1,7 @@
 import {
-  RiskAlert, RiskNotificationDeliveryStatus, RiskNotificationRecord, RiskType, Source, User, WorkItem,
+  Approval, Evidence, Execution, RiskAlert, RiskNotificationDeliveryStatus, RiskNotificationRecord, RiskType, Source, User, WorkItem,
 } from '../../src/types/domain';
-import { addDaysStr, getTodayStr, getUserWorkload } from '../../src/utils/metrics';
+import { addDaysStr, computeAllUserWorkloads, getTodayStr } from '../../src/utils/metrics';
 import { ConnectorManager } from '../connectors/connectorAndWorkflowEngine';
 import { HAFlowDatabase } from '../db/database';
 import { nowTimestamp } from '../db/seedBootstrap';
@@ -17,8 +17,11 @@ export interface RiskScanSummary {
 
 const DEFAULT_COOLDOWN_MINUTES = 60;
 const MESSAGING_CONNECTOR_IDS = ['src-dingtalk', 'src-feishu', 'src-wecom'];
+const AUTO_REMIND_CONCURRENCY = 6;
 
 export class AutomatedRiskMonitor {
+  private notifySeq = 0;
+
   constructor(
     private readonly db: HAFlowDatabase,
     private readonly security: SecurityService,
@@ -45,12 +48,58 @@ export class AutomatedRiskMonitor {
     const newlyDetected: RiskAlert[] = [], autoActionsExecuted: string[] = [], notificationsDispatched: RiskNotificationRecord[] = [];
     let skippedDuplicateCount = 0;
 
+    // Pre-build O(1) indexes once instead of O(n^2) nested .find()/.filter()/.some() scans
+    const activeRiskKeys = new Set<string>();
+    for (const r of existingRisks) {
+      if (r.status !== '已缓解') activeRiskKeys.add(`${r.workItemId}::${r.riskType}`);
+    }
+
+    const workItemById = new Map<string, WorkItem>();
+    const firstActiveHumanTaskByUserId = new Map<string, WorkItem>();
+    for (const w of workItems) {
+      workItemById.set(w.id, w);
+      if (w.status !== '已完成' && w.status !== '已取消' && w.assigneeType === 'human' && w.assigneeId && !firstActiveHumanTaskByUserId.has(w.assigneeId)) {
+        firstActiveHumanTaskByUserId.set(w.assigneeId, w);
+      }
+    }
+
+    const blockingPrereqsByTarget = new Map<string, WorkItem[]>();
+    for (const d of dependencies) {
+      if (d.type !== 'blocks') continue;
+      const prereq = workItemById.get(d.fromWorkItemId);
+      if (!prereq || prereq.status === '已完成') continue;
+      let list = blockingPrereqsByTarget.get(d.toWorkItemId);
+      if (!list) { list = []; blockingPrereqsByTarget.set(d.toWorkItemId, list); }
+      list.push(prereq);
+    }
+
+    const failedExecByWiId = new Map<string, Execution>();
+    for (const ex of executions) {
+      if (ex.status === '失败' && !failedExecByWiId.has(ex.workItemId)) {
+        failedExecByWiId.set(ex.workItemId, ex);
+      }
+    }
+
+    const rejectedApprovalByWiId = new Map<string, Approval>();
+    for (const a of approvals) {
+      if (a.targetType === 'work_acceptance' && a.status === '已驳回' && !rejectedApprovalByWiId.has(a.targetId)) {
+        rejectedApprovalByWiId.set(a.targetId, a);
+      }
+    }
+
+    const rejectedEvidenceByWiId = new Map<string, Evidence>();
+    for (const ev of evidence) {
+      if (ev.relatedWorkItemId && ev.type === '验收记录' && /退回|驳回/.test(ev.title) && !rejectedEvidenceByWiId.has(ev.relatedWorkItemId)) {
+        rejectedEvidenceByWiId.set(ev.relatedWorkItemId, ev);
+      }
+    }
+
+    const riskIdPrefix = `RISK-${Date.now().toString().slice(-5)}`;
     const pushRisk = (alert: Omit<RiskAlert, 'id' | 'detectedAt' | 'status' | 'actionsTaken'>) => {
-      const dup = existingRisks.some((r) => r.workItemId === alert.workItemId && r.riskType === alert.riskType && r.status !== '已缓解') ||
-        newlyDetected.some((r) => r.workItemId === alert.workItemId && r.riskType === alert.riskType);
-      if (dup) return;
-      const fullAlert: RiskAlert = { ...alert, id: `RISK-${Date.now().toString().slice(-5)}-${newlyDetected.length + 1}`, detectedAt: ts, status: '待处理', actionsTaken: [] };
-      this.db.upsertRiskAlert(fullAlert);
+      const key = `${alert.workItemId}::${alert.riskType}`;
+      if (activeRiskKeys.has(key)) return;
+      activeRiskKeys.add(key);
+      const fullAlert: RiskAlert = { ...alert, id: `${riskIdPrefix}-${newlyDetected.length + 1}`, detectedAt: ts, status: '待处理', actionsTaken: [] };
       newlyDetected.push(fullAlert);
     };
 
@@ -62,25 +111,22 @@ export class AutomatedRiskMonitor {
         pushRisk({ workItemId: wi.id, riskType: '即将延期', severity: wi.priority === 'P0' ? '高' : '中', title: `${wi.id} 将在 48 小时内到期 (${wi.dueDate})`, reason: `任务「${wi.title}」临近截止日期 ${wi.dueDate}，当前状态「${wi.status}」。`, aiSuggestion: '建议提前核对交付物进度，必要时开启 Agent 辅助加速交付。' });
       }
 
-      const unfinishedPrereqs = dependencies
-        .filter((d) => d.toWorkItemId === wi.id && d.type === 'blocks')
-        .map((d) => workItems.find((w) => w.id === d.fromWorkItemId))
-        .filter((p): p is WorkItem => Boolean(p && p.status !== '已完成'));
-      if (unfinishedPrereqs.length) {
+      const unfinishedPrereqs = blockingPrereqsByTarget.get(wi.id);
+      if (unfinishedPrereqs && unfinishedPrereqs.length > 0) {
         pushRisk({ workItemId: wi.id, riskType: '前置条件未满足', severity: '高', title: `${wi.id} 前置依赖任务尚未完成`, reason: `依赖前置任务 ${unfinishedPrereqs.map((u) => `${u.id}(${u.status})`).join('、')} 尚未完成。`, aiSuggestion: '建议先推动前置阻塞任务责任人释放依赖，或由调度 Skill 进行路径重规划。' });
       }
       if (wi.status === '阻塞') {
         pushRisk({ workItemId: wi.id, riskType: '依赖任务阻塞', severity: '高', title: `${wi.id} 处于阻塞状态等待解除`, reason: `任务「${wi.title}」当前状态为「阻塞」，需跨部门协调或人工决策解除卡点。`, aiSuggestion: '建议升级通知部门主管协调外部卡点，或拆解非阻塞子任务先行推进。' });
       }
-      const failedExec = executions.find((ex) => ex.workItemId === wi.id && ex.status === '失败');
+      const failedExec = failedExecByWiId.get(wi.id);
       if (failedExec) {
         pushRisk({ workItemId: wi.id, executionId: failedExec.id, riskType: '执行失败', severity: '高', title: `${wi.id} Agent 执行失败 (${failedExec.id})`, reason: failedExec.failureReason || '执行步骤返回异常状态，需要重试、重规划或人工接管。', aiSuggestion: '建议触发「Agent 重试」或「AI 动态重规划」避开故障步骤，必要时由责任人直接人工接管。' });
       }
       if (wi.status === '待验收' && !wi.evidenceIds.length && !wi.attachments.length) {
         pushRisk({ workItemId: wi.id, riskType: '交付物缺失', severity: '中', title: `${wi.id} 待验收但未挂载交付证据`, reason: '任务已进入「待验收」状态，但证据库与附件列表均为空，无法支撑可审计验收。', aiSuggestion: '请要求执行人补交交付产物或执行报告后再执行验收终审。' });
       }
-      const rejectedApproval = approvals.find((a) => a.targetType === 'work_acceptance' && a.targetId === wi.id && a.status === '已驳回');
-      const rejectedEvidence = evidence.find((ev) => ev.relatedWorkItemId === wi.id && ev.type === '验收记录' && /退回|驳回/.test(ev.title));
+      const rejectedApproval = rejectedApprovalByWiId.get(wi.id);
+      const rejectedEvidence = rejectedEvidenceByWiId.get(wi.id);
       if (rejectedApproval || rejectedEvidence) {
         pushRisk({ workItemId: wi.id, riskType: '验收被退回', severity: '中', title: `${wi.id} 验收被退回需限期整改`, reason: `验收意见：${rejectedApproval?.comment || rejectedEvidence?.summary || '交付物未达到交付标准，已退回修订'}。`, aiSuggestion: '建议对照交付标准逐项核查缺陷并重新提交验收证据。' });
       }
@@ -92,13 +138,20 @@ export class AutomatedRiskMonitor {
       }
     }
 
-    for (const u of users.filter((usr) => usr.active)) {
-      const wl = getUserWorkload(u, workItems);
+    const activeUsers = users.filter((usr) => usr.active);
+    const workloadsByUserId = computeAllUserWorkloads(activeUsers, workItems);
+    for (const u of activeUsers) {
+      const wl = workloadsByUserId.get(u.id)!;
       if (wl.loadPercent < 100) continue;
-      const heavyTask = workItems.find((w) => w.status !== '已完成' && w.status !== '已取消' && w.assigneeType === 'human' && w.assigneeId === u.id);
+      const heavyTask = firstActiveHumanTaskByUserId.get(u.id);
       if (heavyTask) {
         pushRisk({ workItemId: heavyTask.id, riskType: '成员负载异常', severity: wl.loadPercent >= 120 ? '高' : '中', title: `成员 ${u.name} 当前任务负载达 ${wl.loadPercent}%`, reason: `${u.name} 当前承接 ${wl.activeCount} 项进行中工作（${wl.activePoints}/${u.weeklyCapacityPoints} pt），存在交付延期风险。`, aiSuggestion: '建议调用智能责任人匹配算法将部分可分流任务重新分配给同部门空闲成员或委派 Agent。' });
       }
+    }
+
+    // Persist all newly detected risk alerts in a single SQLite transaction (1 WAL commit instead of N)
+    if (newlyDetected.length > 0) {
+      this.db.upsertRiskAlertsBatch(newlyDetected);
     }
 
     let skippedUnconfiguredChannel = false;
@@ -110,29 +163,53 @@ export class AutomatedRiskMonitor {
         const cooldownMinutes = params.cooldownMinutes ?? DEFAULT_COOLDOWN_MINUTES;
         const activeRisks = this.db.getRiskAlerts().filter((r) => r.status !== '已缓解' && (!allowedDepts || scopedWorkItemIds.has(r.workItemId)));
         const actorId = params.actorId || 'agt-followup', actorName = params.actorName || 'FlowPilot · 自动跟进闭环';
+        const recipientIdx = this.buildRecipientLookup(allUsers);
 
-        for (const risk of activeRisks) {
-          const wi = workItems.find((w) => w.id === risk.workItemId);
-          const owner = this.resolveOwnerRecipient(wi, allUsers);
-          const escalationTarget = this.resolveEscalationRecipient(wi, owner, allUsers);
-          let updatedRisk = risk, deliveredAny = false;
+        type PerRiskOutcome = {
+          actions: string[];
+          records: RiskNotificationRecord[];
+          skipped: number;
+        };
+        const perRiskOutcomes: PerRiskOutcome[] = new Array(activeRisks.length);
+        let cursor = 0;
 
-          const runNotify = async (actionType: '催办' | '升级通知', recipient: User, note: string) => {
-            const res = await this.dispatchRiskNotification({ risk: updatedRisk, workItem: wi, actionType, recipient, note, connectorId: params.connectorId || targetConnector.id, cooldownMinutes, actorId, actorName });
-            if (res.skippedDuplicate) skippedDuplicateCount += 1;
-            else if (res.record) {
-              notificationsDispatched.push(res.record);
-              if (res.record.deliveryStatus === '发送成功') deliveredAny = true;
-              updatedRisk = this.appendActionToRisk(updatedRisk, res.actionEntry, deliveredAny);
-              autoActionsExecuted.push(`${updatedRisk.id} (${updatedRisk.riskType}) -> ${actionType} ${recipient.name} [${res.record.deliveryStatus}]`);
+        const worker = async () => {
+          while (cursor < activeRisks.length) {
+            const idx = cursor++;
+            const risk = activeRisks[idx];
+            const outcome: PerRiskOutcome = { actions: [], records: [], skipped: 0 };
+            const wi = workItemById.get(risk.workItemId);
+            const owner = this.resolveOwnerRecipientIndexed(wi, recipientIdx);
+            const escalationTarget = this.resolveEscalationRecipientIndexed(wi, owner, recipientIdx);
+            let updatedRisk = risk, deliveredAny = false;
+
+            const runNotify = async (actionType: '催办' | '升级通知', recipient: User, note: string) => {
+              const res = await this.dispatchRiskNotification({ risk: updatedRisk, workItem: wi, actionType, recipient, note, connectorId: params.connectorId || targetConnector.id, cooldownMinutes, actorId, actorName });
+              if (res.skippedDuplicate) outcome.skipped += 1;
+              else if (res.record) {
+                outcome.records.push(res.record);
+                if (res.record.deliveryStatus === '发送成功') deliveredAny = true;
+                updatedRisk = this.appendActionToRisk(updatedRisk, res.actionEntry, deliveredAny);
+                outcome.actions.push(`${updatedRisk.id} (${updatedRisk.riskType}) -> ${actionType} ${recipient.name} [${res.record.deliveryStatus}]`);
+              }
+            };
+
+            if (owner) await runNotify('催办', owner, `自动巡检识别「${updatedRisk.riskType}」：${updatedRisk.reason}`);
+            const shouldEscalate = updatedRisk.severity === '高' || (updatedRisk.riskType === '已经延期' && updatedRisk.actionsTaken.some((a) => a.actionType === '催办'));
+            if (shouldEscalate && escalationTarget) {
+              await runNotify('升级通知', escalationTarget, `高优/持续逾期风险自动升级：任务 ${updatedRisk.workItemId}（${updatedRisk.title}）需主管介入协调。`);
             }
-          };
-
-          if (owner) await runNotify('催办', owner, `自动巡检识别「${updatedRisk.riskType}」：${updatedRisk.reason}`);
-          const shouldEscalate = updatedRisk.severity === '高' || (updatedRisk.riskType === '已经延期' && updatedRisk.actionsTaken.some((a) => a.actionType === '催办'));
-          if (shouldEscalate && escalationTarget) {
-            await runNotify('升级通知', escalationTarget, `高优/持续逾期风险自动升级：任务 ${updatedRisk.workItemId}（${updatedRisk.title}）需主管介入协调。`);
+            perRiskOutcomes[idx] = outcome;
           }
+        };
+
+        const workerCount = Math.min(AUTO_REMIND_CONCURRENCY, activeRisks.length);
+        await Promise.all(Array.from({ length: workerCount }, () => worker()));
+        for (const out of perRiskOutcomes) {
+          if (!out) continue;
+          skippedDuplicateCount += out.skipped;
+          autoActionsExecuted.push(...out.actions);
+          notificationsDispatched.push(...out.records);
         }
       }
     }
@@ -332,8 +409,9 @@ export class AutomatedRiskMonitor {
       }
     }
 
+    const seq = ++this.notifySeq;
     const record: RiskNotificationRecord = {
-      id: `RNF-${nowMs.toString().slice(-6)}-${Math.floor(Math.random() * 90 + 10)}`,
+      id: `RNF-${nowMs.toString().slice(-6)}-${seq}`,
       riskId: params.risk.id, workItemId: params.risk.workItemId, actionType: params.actionType,
       recipientId: params.recipient.id, recipientName: params.recipient.name,
       connectorId: connector?.id || 'unconfigured', connectorName: connector?.name || '未配置通知连接器',
@@ -342,7 +420,7 @@ export class AutomatedRiskMonitor {
     this.db.insertRiskNotification(record);
 
     const actionEntry: RiskAlert['actionsTaken'][number] = {
-      id: `ra-${nowMs}-${Math.floor(Math.random() * 100)}`, timestamp: sentAt, actorName: params.actorName, actionType: params.actionType,
+      id: `ra-${nowMs}-${seq}`, timestamp: sentAt, actorName: params.actorName, actionType: params.actionType,
       note: deliveryStatus === '发送成功'
         ? `已通过「${record.connectorName}」向 ${record.recipientName} 真实送达${params.actionType}${externalReceiptId ? `（回执 ${externalReceiptId}）` : ''}`
         : deliveryStatus === '待配置连接器'
@@ -372,6 +450,40 @@ export class AutomatedRiskMonitor {
     // never silently fall back to an unconfigured vendor (e.g. DingTalk).
     const ready = this.connectorManager.getDiagnostics().find((d) => MESSAGING_CONNECTOR_IDS.includes(d.id) && d.credentialCheck.ready);
     return ready ? sources.find((s) => s.id === ready.id) : undefined;
+  }
+
+  private buildRecipientLookup(users: User[]) {
+    const activeUserById = new Map<string, User>();
+    let firstActiveUser: User | undefined;
+    for (const u of users) {
+      if (!u.active) continue;
+      if (!firstActiveUser) firstActiveUser = u;
+      activeUserById.set(u.id, u);
+    }
+    const deptManagerIdByDeptId = new Map<string, string>();
+    for (const d of this.db.getDepartments()) {
+      if (d.managerId) deptManagerIdByDeptId.set(d.id, d.managerId);
+    }
+    const execRole = this.db.getRoles().find((r) => r.code === 'EXECUTIVE');
+    let fallbackExecUser: User | undefined;
+    if (execRole) {
+      for (const u of users) {
+        if (u.active && u.roleId === execRole.id) { fallbackExecUser = u; break; }
+      }
+    }
+    return { activeUserById, firstActiveUser, deptManagerIdByDeptId, fallbackExecUser };
+  }
+
+  private resolveOwnerRecipientIndexed(wi: WorkItem | undefined, idx: ReturnType<AutomatedRiskMonitor['buildRecipientLookup']>): User | undefined {
+    if (!wi) return idx.firstActiveUser;
+    return idx.activeUserById.get(wi.ownerId) || (wi.assigneeType === 'human' ? idx.activeUserById.get(wi.assigneeId) : undefined);
+  }
+
+  private resolveEscalationRecipientIndexed(wi: WorkItem | undefined, owner: User | undefined, idx: ReturnType<AutomatedRiskMonitor['buildRecipientLookup']>): User | undefined {
+    const managerId = wi?.departmentId ? idx.deptManagerIdByDeptId.get(wi.departmentId) : undefined;
+    const manager = managerId ? idx.activeUserById.get(managerId) : undefined;
+    if (manager && manager.id !== owner?.id) return manager;
+    return idx.fallbackExecUser || manager;
   }
 
   private resolveOwnerRecipient(wi: WorkItem | undefined, users: User[]): User | undefined {

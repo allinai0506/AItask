@@ -1939,6 +1939,28 @@ export class SecurityService {
     };
   }
 
+  private canReadSignalIndexed(
+    ctx: AuthContext,
+    sig: Signal,
+    access: ReturnType<SecurityService['resolveEffectiveDataAccess']>,
+    indexes: {
+      readableWorkItemIds: Set<string>;
+      readableProjectIds: Set<string>;
+      scopedUserIds: Set<string>;
+      scopedUserNames: Set<string>;
+    }
+  ): boolean {
+    if (access.isEnterprise || sig.assignedReviewerId === ctx.user.id || sig.relatedUserIds.includes(ctx.user.id)) return true;
+    if (sig.convertedWorkItemId && indexes.readableWorkItemIds.has(sig.convertedWorkItemId)) return true;
+    if (sig.linkedWorkItemId && indexes.readableWorkItemIds.has(sig.linkedWorkItemId)) return true;
+    const prjId = sig.linkedProjectId || sig.suggestedTargetProjectId || sig.sevenElementsDraft?.projectId;
+    if (prjId && indexes.readableProjectIds.has(prjId)) return true;
+    if (access.readDeptIds.size === 0) return false;
+    if (sig.relatedUserIds.some((uid) => indexes.scopedUserIds.has(uid))) return true;
+    if (sig.sevenElementsDraft?.ownerId && indexes.scopedUserIds.has(sig.sevenElementsDraft.ownerId)) return true;
+    return sig.processingHistory.some((h) => indexes.scopedUserNames.has(h.actor));
+  }
+
   public canReadSignal(ctx: AuthContext, sig: Signal, users: User[], workItems: WorkItem[], projects: Project[]): boolean {
     const access = this.resolveEffectiveDataAccess(ctx);
     if (access.isEnterprise || sig.assignedReviewerId === ctx.user.id || sig.relatedUserIds.includes(ctx.user.id)) return true;
@@ -1952,13 +1974,17 @@ export class SecurityService {
       if (prj && this.canReadProject(ctx, prj)) return true;
     }
     if (access.readDeptIds.size === 0) return false;
-    const scopedUsers = new Set(users.filter((u) => access.readDeptIds.has(u.departmentId)).map((u) => u.id));
+    const scopedUsers = new Set<string>();
+    const scopedUserNames = new Set<string>();
+    for (const u of users) {
+      if (access.readDeptIds.has(u.departmentId)) {
+        scopedUsers.add(u.id);
+        scopedUserNames.add(u.name);
+      }
+    }
     if (sig.relatedUserIds.some((uid) => scopedUsers.has(uid))) return true;
     if (sig.sevenElementsDraft?.ownerId && scopedUsers.has(sig.sevenElementsDraft.ownerId)) return true;
-    return sig.processingHistory.some((h) => {
-      const actor = users.find((u) => u.name === h.actor);
-      return Boolean(actor && access.readDeptIds.has(actor.departmentId));
-    });
+    return sig.processingHistory.some((h) => scopedUserNames.has(h.actor));
   }
 
   public canReadDiscovery(ctx: AuthContext, disc: WorkDiscovery, signals: Signal[], workItems: WorkItem[], projects: Project[], users: User[]): boolean {
@@ -1967,14 +1993,21 @@ export class SecurityService {
     if (access.isEnterprise) return true;
     if (disc.suggestedProjectDraft?.departmentId && access.readDeptIds.has(disc.suggestedProjectDraft.departmentId)) return true;
     if (disc.suggestedWorkItemDraft?.departmentId && access.readDeptIds.has(disc.suggestedWorkItemDraft.departmentId)) return true;
-    if (disc.relatedWorkItemIds.some((id) => {
-      const wi = workItems.find((w) => w.id === id);
-      return Boolean(wi && this.canReadWorkItem(ctx, wi));
-    })) return true;
-    return disc.relatedSignalIds.some((id) => {
-      const sig = signals.find((s) => s.id === id);
-      return Boolean(sig && this.canReadSignal(ctx, sig, users, workItems, projects));
-    });
+    if (disc.relatedWorkItemIds.length > 0) {
+      const wiById = new Map(workItems.map((w) => [w.id, w]));
+      if (disc.relatedWorkItemIds.some((id) => {
+        const wi = wiById.get(id);
+        return Boolean(wi && this.canReadWorkItem(ctx, wi));
+      })) return true;
+    }
+    if (disc.relatedSignalIds.length > 0) {
+      const sigById = new Map(signals.map((s) => [s.id, s]));
+      return disc.relatedSignalIds.some((id) => {
+        const sig = sigById.get(id);
+        return Boolean(sig && this.canReadSignal(ctx, sig, users, workItems, projects));
+      });
+    }
+    return false;
   }
 
   public filterAuditLogs(ctx: AuthContext, logs: AuditEvent[], users: User[], workItems: WorkItem[], projects: Project[]): AuditEvent[] {
@@ -2040,7 +2073,35 @@ export class SecurityService {
     const memberUserIds = new Set(projectMembers.map((m) => m.userId));
     const workItems = raw.workItems.filter((w) => this.canReadWorkItem(ctx, w));
     const workItemIds = new Set(workItems.map((w) => w.id));
-    const discoveries = raw.discoveries.filter((d) => this.canReadDiscovery(ctx, d, raw.signals, raw.workItems, raw.projects, raw.users));
+
+    // Pre-build O(1) lookup sets once so signals & discoveries filter in linear O(S + D) time instead of O(D * S * (W + U))
+    const scopedUserIds = new Set<string>();
+    const scopedUserNames = new Set<string>();
+    if (access.readDeptIds.size > 0) {
+      for (const u of raw.users) {
+        if (access.readDeptIds.has(u.departmentId)) {
+          scopedUserIds.add(u.id);
+          scopedUserNames.add(u.name);
+        }
+      }
+    }
+    const signalIndexes = {
+      readableWorkItemIds: workItemIds,
+      readableProjectIds: projectIds,
+      scopedUserIds,
+      scopedUserNames,
+    };
+    const signals = raw.signals.filter((s) => this.canReadSignalIndexed(ctx, s, access, signalIndexes));
+    const readableSignalIds = new Set(signals.map((s) => s.id));
+    const canReadDiscPerm = this.hasPermission(ctx, 'discovery:read');
+    const discoveries = !canReadDiscPerm
+      ? []
+      : raw.discoveries.filter((d) =>
+          Boolean(d.suggestedProjectDraft?.departmentId && access.readDeptIds.has(d.suggestedProjectDraft.departmentId))
+          || Boolean(d.suggestedWorkItemDraft?.departmentId && access.readDeptIds.has(d.suggestedWorkItemDraft.departmentId))
+          || d.relatedWorkItemIds.some((id) => workItemIds.has(id))
+          || d.relatedSignalIds.some((id) => readableSignalIds.has(id))
+        );
     const discoveryIds = new Set(discoveries.map((d) => d.id));
     const isExternal = ctx.user.employmentType === 'external';
     const userOwnDepts = new Set([ctx.user.departmentId, ...userSecondaryDepts]);
@@ -2067,7 +2128,7 @@ export class SecurityService {
       departments: raw.departments.filter((d) => visibleDeptIds.has(d.id)),
       users: visibleUsers.map((u) => this.sanitizeUserForAuth(ctx, u)),
       sources: this.hasPermission(ctx, 'connector:read') ? raw.sources : [],
-      signals: raw.signals.filter((s) => this.canReadSignal(ctx, s, raw.users, raw.workItems, raw.projects)),
+      signals,
       workItems, projects, projectMembers,
       dependencies: raw.dependencies.filter((d) => workItemIds.has(d.fromWorkItemId) && workItemIds.has(d.toWorkItemId)),
       executions: raw.executions.filter((e) => workItemIds.has(e.workItemId)),

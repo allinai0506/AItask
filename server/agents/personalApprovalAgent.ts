@@ -145,6 +145,8 @@ const LLM_PRE_REVIEW_SCHEMA: Schema = {
 };
 
 export class PersonalApprovalAgentService {
+  private readOnlyPreReviewCache = new Map<string, { mv: number; rv: number; today: string; value: PersonalApprovalPreReviewResponse }>();
+
   constructor(
     private readonly db: HAFlowDatabase,
     private readonly llm: EnterpriseLLMClient,
@@ -164,22 +166,26 @@ export class PersonalApprovalAgentService {
   public getOrInitProfileAndRules(auth: AuthContext): { profile: PersonalApprovalProfile; rules: PersonalApprovalRule[] } {
     const userId = auth.user.id;
     let profile = this.db.getPersonalApprovalProfile(userId);
-    if (!profile) {
-      profile = this.db.upsertPersonalApprovalProfile({
-        userId, enabled: true, agentName: `${auth.user.name}的审批代理`, autonomyMode: 'batch_confirm',
-        plainLanguagePreferences: '1. 常规验收若已上传交付佐证且不涉及合同、付款、采购预算，可以归入「建议通过」方便我一键批量批复；\n2. 没附任何交付佐证材料的验收申请直接归入「建议退回」；\n3. 涉及大额资金（超过 5 万元）、外部系统写操作、P0 紧急项和战略立项的，一律放进「必须亲审」留给我亲自把关。',
-        fallbackDecision: 'must_review', autoApproveMaxAmountWan: 5, requireEvidenceForAcceptance: true,
-        defaultApproveNote: '已按个人审批标准复核通过',
-        defaultRejectNote: '材料或条件暂未满足审批要求，请补充完善后重新提报',
-        updatedAt: nowTimestamp(),
-      });
-    }
     let rules = this.db.getPersonalApprovalRules(userId);
-    if (rules.length === 0) {
-      for (const r of buildStarterRules(userId)) this.db.upsertPersonalApprovalRule(r);
+    if (!profile || rules.length === 0) {
+      this.db.runInTransaction(() => {
+        if (!profile) {
+          profile = this.db.upsertPersonalApprovalProfile({
+            userId, enabled: true, agentName: `${auth.user.name}的审批代理`, autonomyMode: 'batch_confirm',
+            plainLanguagePreferences: '1. 常规验收若已上传交付佐证且不涉及合同、付款、采购预算，可以归入「建议通过」方便我一键批量批复；\n2. 没附任何交付佐证材料的验收申请直接归入「建议退回」；\n3. 涉及大额资金（超过 5 万元）、外部系统写操作、P0 紧急项和战略立项的，一律放进「必须亲审」留给我亲自把关。',
+            fallbackDecision: 'must_review', autoApproveMaxAmountWan: 5, requireEvidenceForAcceptance: true,
+            defaultApproveNote: '已按个人审批标准复核通过',
+            defaultRejectNote: '材料或条件暂未满足审批要求，请补充完善后重新提报',
+            updatedAt: nowTimestamp(),
+          });
+        }
+        if (rules.length === 0) {
+          for (const r of buildStarterRules(userId)) this.db.upsertPersonalApprovalRule(r);
+        }
+      });
       rules = this.db.getPersonalApprovalRules(userId);
     }
-    return { profile, rules };
+    return { profile: profile!, rules };
   }
 
   public updateProfile(auth: AuthContext, patch: Partial<Omit<PersonalApprovalProfile, 'userId' | 'updatedAt'>>): PersonalApprovalProfile {
@@ -397,50 +403,70 @@ export class PersonalApprovalAgentService {
     return list;
   }
 
-  private matchesRule(cand: PendingApprovalCandidate, rule: PersonalApprovalRule): { matched: boolean; matchedReasons: string[] } {
+  private compileRule(rule: PersonalApprovalRule) {
     const c = rule.conditions || {};
+    return {
+      rule,
+      approvalKindSet: c.approvalKinds?.length ? new Set(c.approvalKinds) : null,
+      sourceSystemsLower: c.sourceSystems?.length ? c.sourceSystems.map((s) => s.toLowerCase()) : null,
+      prioritySet: c.priorities?.length ? new Set(c.priorities) : null,
+      titleKeywordsPairs: c.titleKeywords?.length ? c.titleKeywords.map((kw) => ({ raw: kw, lower: kw.toLowerCase() })) : null,
+      excludeKeywordsLower: c.excludeKeywords?.length ? c.excludeKeywords.map((kw) => kw.toLowerCase()) : null,
+      amountMinWan: c.amountMinWan,
+      amountMaxWan: c.amountMaxWan,
+      missingEvidenceOnly: c.missingEvidenceOnly === true,
+      requireEvidence: c.requireEvidence === true,
+      overdueOnly: c.overdueOnly === true,
+    };
+  }
+
+  private matchesCompiledRule(
+    cand: PendingApprovalCandidate,
+    haystackLower: string,
+    sourceSystemLower: string,
+    cr: ReturnType<PersonalApprovalAgentService['compileRule']>
+  ): { matched: boolean; matchedReasons: string[] } {
     const reasons: string[] = [];
-    const haystack = `${cand.title}\n${cand.subtitle}\n${cand.detailText}`.toLowerCase();
     const fail = { matched: false, matchedReasons: [] as string[] };
 
-    if (c.approvalKinds?.length) {
-      if (!c.approvalKinds.includes(cand.targetKind)) return fail;
+    if (cr.approvalKindSet) {
+      if (!cr.approvalKindSet.has(cand.targetKind)) return fail;
       reasons.push('审批类型命中');
     }
-    if (c.sourceSystems?.length) {
-      if (!c.sourceSystems.some((s) => cand.sourceSystem.toLowerCase().includes(s.toLowerCase()))) return fail;
+    if (cr.sourceSystemsLower) {
+      if (!cr.sourceSystemsLower.some((s) => sourceSystemLower.includes(s))) return fail;
       reasons.push(`来源「${cand.sourceSystem}」匹配`);
     }
-    if (c.priorities?.length) {
-      if (!cand.priority || !c.priorities.includes(cand.priority)) return fail;
+    if (cr.prioritySet) {
+      if (!cand.priority || !cr.prioritySet.has(cand.priority)) return fail;
       reasons.push(`优先级 ${cand.priority} 匹配`);
     }
-    if (c.titleKeywords?.length) {
-      const hitKw = c.titleKeywords.find((kw) => haystack.includes(kw.toLowerCase()));
+    if (cr.titleKeywordsPairs) {
+      const hitKw = cr.titleKeywordsPairs.find((kw) => haystackLower.includes(kw.lower));
       if (!hitKw) return fail;
-      reasons.push(`命中关键词「${hitKw}」`);
+      reasons.push(`命中关键词「${hitKw.raw}」`);
     }
-    if (c.excludeKeywords?.length) {
-      if (c.excludeKeywords.some((kw) => haystack.includes(kw.toLowerCase()))) return fail;
+    if (cr.excludeKeywordsLower) {
+      if (cr.excludeKeywordsLower.some((kw) => haystackLower.includes(kw))) return fail;
       reasons.push('已排除敏感词');
     }
-    if (c.amountMinWan !== null && c.amountMinWan !== undefined) {
-      if (cand.extractedAmountWan === null || cand.extractedAmountWan < c.amountMinWan) return fail;
-      reasons.push(`识别金额 ${cand.extractedAmountWan} 万元 ≥ ${c.amountMinWan} 万元`);
+    if (cr.amountMinWan !== null && cr.amountMinWan !== undefined) {
+      if (cand.extractedAmountWan === null || cand.extractedAmountWan < cr.amountMinWan) return fail;
+      reasons.push(`识别金额 ${cand.extractedAmountWan} 万元 ≥ ${cr.amountMinWan} 万元`);
     }
-    if (c.amountMaxWan !== null && c.amountMaxWan !== undefined) {
-      if (cand.extractedAmountWan !== null && cand.extractedAmountWan > c.amountMaxWan) return fail;
-      reasons.push(cand.extractedAmountWan !== null ? `金额 ${cand.extractedAmountWan} 万元 ≤ ${c.amountMaxWan} 万元` : `未超 ${c.amountMaxWan} 万元限额`);
+    if (cr.amountMaxWan !== null && cr.amountMaxWan !== undefined) {
+      if (cand.extractedAmountWan !== null && cand.extractedAmountWan > cr.amountMaxWan) return fail;
+      reasons.push(cand.extractedAmountWan !== null ? `金额 ${cand.extractedAmountWan} 万元 ≤ ${cr.amountMaxWan} 万元` : `未超 ${cr.amountMaxWan} 万元限额`);
     }
-    if (c.missingEvidenceOnly === true) {
+    if (cr.missingEvidenceOnly) {
       if (cand.evidenceCount > 0) return fail;
       reasons.push('未提交交付佐证材料');
     }
-    if (c.requireEvidence === true) {
+    if (cr.requireEvidence) {
       if (cand.evidenceCount <= 0) return fail;
       reasons.push(`已附 ${cand.evidenceCount} 份佐证材料`);
     }
-    if (c.overdueOnly === true) {
+    if (cr.overdueOnly) {
       if (!cand.isOverdue) return fail;
       reasons.push('事项已超期');
     }
@@ -448,14 +474,30 @@ export class PersonalApprovalAgentService {
   }
 
   public async runPreReview(auth: AuthContext, options?: { useAi?: boolean; persistHits?: boolean }): Promise<PersonalApprovalPreReviewResponse> {
+    const shouldPersistHits = options?.persistHits !== false;
+    const useAi = Boolean(options?.useAi);
+    const isPureReadOnly = !shouldPersistHits && !useAi;
+    const today = todayIso();
+
+    if (isPureReadOnly) {
+      const cacheKey = `${auth.user.id}:${auth.role.id}`;
+      const hit = this.readOnlyPreReviewCache.get(cacheKey);
+      if (hit && hit.mv === this.db.mutationVersion && hit.rv === this.db.rbacVersion && hit.today === today) {
+        return hit.value;
+      }
+    }
+
     const { profile, rules } = this.getOrInitProfileAndRules(auth);
     const governancePolicy = this.platformAdmin?.getGovernancePolicy();
     const candidates = this.collectPendingCandidates(auth);
-    const activeRules = profile.enabled ? rules.filter((r) => r.enabled).toSorted((a, b) => a.priority - b.priority) : [];
+    const compiledActiveRules = profile.enabled
+      ? rules.filter((r) => r.enabled).toSorted((a, b) => a.priority - b.priority).map((r) => this.compileRule(r))
+      : [];
     const now = nowTimestamp();
-    const shouldPersistHits = options?.persistHits !== false;
     const evaluatedMap = new Map<string, PersonalApprovalPreReviewItem>();
     const unmatchedForAi: PendingApprovalCandidate[] = [];
+    const unmatchedByKey = new Map<string, PendingApprovalCandidate>();
+    const hitCountsByRuleId = new Map<string, number>();
     let ruleMatchedCount = 0;
 
     const noteFor = (d: PersonalApprovalDecision, custom?: string) =>
@@ -512,16 +554,20 @@ export class PersonalApprovalAgentService {
         extractedAmountWan: cand.extractedAmountWan, reviewedAt: now,
       };
 
+      const haystackLower = `${cand.title}\n${cand.subtitle}\n${cand.detailText}`.toLowerCase();
+      const sourceSystemLower = cand.sourceSystem.toLowerCase();
       let matchedRule: PersonalApprovalRule | null = null;
       let matchedReasons: string[] = [];
-      for (const rule of activeRules) {
-        const res = this.matchesRule(cand, rule);
-        if (res.matched) { matchedRule = rule; matchedReasons = res.matchedReasons; break; }
+      for (const cr of compiledActiveRules) {
+        const res = this.matchesCompiledRule(cand, haystackLower, sourceSystemLower, cr);
+        if (res.matched) { matchedRule = cr.rule; matchedReasons = res.matchedReasons; break; }
       }
 
       if (matchedRule) {
         ruleMatchedCount++;
-        if (shouldPersistHits) this.db.incrementPersonalApprovalRuleHit(matchedRule.id, now);
+        if (shouldPersistHits) {
+          hitCountsByRuleId.set(matchedRule.id, (hitCountsByRuleId.get(matchedRule.id) || 0) + 1);
+        }
         let finalDecision = matchedRule.decision;
         let reasonText = `命中个人规则「${matchedRule.name}」（${matchedReasons.join('，')}）。`;
         const govGuarded = applyEnterpriseGovernanceGuard(finalDecision, cand, riskFlags, reasonText);
@@ -544,6 +590,7 @@ export class PersonalApprovalAgentService {
         });
       } else {
         unmatchedForAi.push(cand);
+        unmatchedByKey.set(cand.targetKey, cand);
         let fallbackDecision: PersonalApprovalDecision = !cand.canDirectDecide && profile.fallbackDecision === 'suggest_approve' ? 'must_review' : profile.fallbackDecision;
         let fallbackReason = profile.enabled ? '未命中已启用的个人结构化规则，按兜底策略处理（可在批复后一键沉淀为新规则）。' : '个人审批代理当前处于暂停状态，所有事项均保留为您亲自审阅。';
         const govGuarded = applyEnterpriseGovernanceGuard(fallbackDecision, cand, riskFlags, fallbackReason);
@@ -561,7 +608,7 @@ export class PersonalApprovalAgentService {
     let aiStatus: 'completed' | 'skipped' | 'not_configured' | 'failed' = 'skipped';
     let aiMessage = '本次仅执行确定性个人规则引擎预审';
 
-    if (options?.useAi && profile.enabled) {
+    if (useAi && profile.enabled) {
       if (!this.llm.getStatus().configured) {
         aiStatus = 'not_configured';
         aiMessage = '服务端未配置大模型密钥，已严格保持 Fail-Closed，仅使用确定性规则库完成预审（绝不伪造 AI 意见）。';
@@ -598,7 +645,7 @@ export class PersonalApprovalAgentService {
             if (dec === 'suggest_approve' && (!existing.canDirectDecide || (existing.extractedAmountWan !== null && existing.extractedAmountWan > profile.autoApproveMaxAmountWan))) {
               dec = 'must_review';
             }
-            const candRef = unmatchedForAi.find((c) => c.targetKey === ev.targetKey);
+            const candRef = unmatchedByKey.get(ev.targetKey);
             if (candRef) {
               const govGuarded = applyEnterpriseGovernanceGuard(dec, candRef, existing.riskFlags, llmReason);
               dec = govGuarded.decision;
@@ -622,25 +669,56 @@ export class PersonalApprovalAgentService {
     }
 
     const items = Array.from(evaluatedMap.values());
-    this.db.savePersonalApprovalReviews(auth.user.id, items.map((i) => ({
-      targetKey: i.targetKey, targetKind: i.targetKind, targetId: i.targetId, decision: i.decision,
-      engineSource: i.engineSource, matchedRuleId: i.matchedRuleId, matchedRuleName: i.matchedRuleName,
-      reason: i.reason, suggestedNote: i.suggestedNote, confidence: i.confidence,
-      riskFlags: i.riskFlags, extractedAmountWan: i.extractedAmountWan, reviewedAt: i.reviewedAt,
-    })));
+    if (shouldPersistHits || useAi) {
+      this.db.runInTransaction(() => {
+        if (shouldPersistHits && hitCountsByRuleId.size > 0) {
+          this.db.batchIncrementPersonalApprovalRuleHits(hitCountsByRuleId, now);
+        }
+        this.db.savePersonalApprovalReviews(auth.user.id, items.map((i) => ({
+          targetKey: i.targetKey, targetKind: i.targetKind, targetId: i.targetId, decision: i.decision,
+          engineSource: i.engineSource, matchedRuleId: i.matchedRuleId, matchedRuleName: i.matchedRuleName,
+          reason: i.reason, suggestedNote: i.suggestedNote, confidence: i.confidence,
+          riskFlags: i.riskFlags, extractedAmountWan: i.extractedAmountWan, reviewedAt: i.reviewedAt,
+        })));
+      });
+    }
 
-    return {
+    let suggestApproveCount = 0;
+    let suggestRejectCount = 0;
+    let mustReviewCount = 0;
+    for (const i of items) {
+      if (i.decision === 'suggest_approve') suggestApproveCount += 1;
+      else if (i.decision === 'suggest_reject') suggestRejectCount += 1;
+      else mustReviewCount += 1;
+    }
+
+    const response: PersonalApprovalPreReviewResponse = {
       profile,
-      rules: this.db.getPersonalApprovalRules(auth.user.id),
+      rules: shouldPersistHits && hitCountsByRuleId.size > 0 ? this.db.getPersonalApprovalRules(auth.user.id) : rules,
       summary: {
         totalPending: items.length,
-        suggestApproveCount: items.filter((i) => i.decision === 'suggest_approve').length,
-        suggestRejectCount: items.filter((i) => i.decision === 'suggest_reject').length,
-        mustReviewCount: items.filter((i) => i.decision === 'must_review').length,
+        suggestApproveCount,
+        suggestRejectCount,
+        mustReviewCount,
         ruleMatchedCount, aiEvaluatedCount, aiStatus, aiMessage, reviewedAt: now,
       },
       items,
     };
+
+    if (isPureReadOnly) {
+      if (this.readOnlyPreReviewCache.size >= 64) {
+        const oldest = this.readOnlyPreReviewCache.keys().next().value;
+        if (oldest !== undefined) this.readOnlyPreReviewCache.delete(oldest);
+      }
+      this.readOnlyPreReviewCache.set(`${auth.user.id}:${auth.role.id}`, {
+        mv: this.db.mutationVersion,
+        rv: this.db.rbacVersion,
+        today,
+        value: response,
+      });
+    }
+
+    return response;
   }
 
   public async batchDecide(auth: AuthContext, params: {
@@ -655,6 +733,20 @@ export class PersonalApprovalAgentService {
     const fallbackNote = String(params.noteOverride || '').trim() || (approved ? profile.defaultApproveNote : profile.defaultRejectNote);
     const results: PersonalApprovalBatchDecideResult['results'] = [];
 
+    // Pre-load & index snapshots once instead of N+1 DB full-table queries inside the loop
+    const users = this.db.getUsers();
+    const projects = this.db.getProjects();
+    const workItemById = new Map(this.db.getWorkItems().map((w) => [w.id, w]));
+    const executionById = new Map(this.db.getExecutions().map((e) => [e.id, e]));
+    const pendingApprovalsByTarget = new Map<string, ReturnType<HAFlowDatabase['getApprovals']>>();
+    for (const ap of this.db.getApprovals()) {
+      if (ap.status !== '待审批') continue;
+      let bucket = pendingApprovalsByTarget.get(ap.targetId);
+      if (!bucket) { bucket = []; pendingApprovalsByTarget.set(ap.targetId, bucket); }
+      bucket.push(ap);
+    }
+    let nextEvSeq = 300 + this.db.getEvidence().length;
+
     for (const item of params.items) {
       const kind = item.targetKind;
       const targetId = String(item.targetId || '').trim();
@@ -664,40 +756,43 @@ export class PersonalApprovalAgentService {
       try {
         if (kind === 'work_acceptance') {
           if (!this.security.hasPermission(auth, 'workitem:accept')) throw new Error('权限不足：当前角色缺少 workitem:accept 验收权限');
-          const wi = this.db.getWorkItems().find((w) => w.id === targetId);
+          const wi = workItemById.get(targetId);
           if (!wi) throw new Error('未找到对应工作事项');
           if (!this.security.canAcceptWorkItem(auth, wi)) throw new Error('数据权限不足：无权验收该部门或项目的工作事项');
           if (wi.status !== '待验收') throw new Error(`当前状态为「${wi.status}」，已非待验收状态`);
-          const acceptCheck = validateSevenElements(wi, { users: this.db.getUsers(), projects: this.db.getProjects() });
+          const acceptCheck = validateSevenElements(wi, { users, projects });
           if (!acceptCheck.valid) throw new Error(formatSevenElementsError(acceptCheck, '任务七要素不完整，拒绝流转'));
           const newStatus: WorkItemStatus = approved ? '已完成' : '进行中';
           this.runtime.assertStatusTransition(wi, newStatus);
           const ts = nowTimestamp();
-          const evId = `EV-${300 + this.db.getEvidence().length + 1}`;
-          this.db.upsertEvidence({
-            id: evId, type: '验收记录', title: approved ? `审批代理批量验收通过：${wi.id}` : `审批代理批量验收退回：${wi.id}`,
-            summary: note, sourceSystem: '人工提交', sourceExternalId: `BATCH-ACCEPT-${wi.id}`,
-            createdAt: ts, createdBy: auth.user.name, relatedWorkItemId: wi.id,
-          });
+          const evId = `EV-${++nextEvSeq}`;
           const updated: WorkItem = {
             ...wi, status: newStatus, completedAt: approved ? todayIso() : undefined, acceptanceNote: note,
             acceptedBy: approved ? auth.user.name : undefined, acceptedAt: approved ? ts : undefined,
             evidenceIds: [...wi.evidenceIds, evId], lastUpdatedAt: ts,
           };
-          this.db.upsertWorkItem(updated);
-          for (const ap of this.db.getApprovals()) {
-            if (ap.targetId === wi.id && ap.status === '待审批') {
+          const pendingAps = pendingApprovalsByTarget.get(wi.id) || [];
+          this.db.runInTransaction(() => {
+            this.db.upsertEvidence({
+              id: evId, type: '验收记录', title: approved ? `审批代理批量验收通过：${wi.id}` : `审批代理批量验收退回：${wi.id}`,
+              summary: note, sourceSystem: '人工提交', sourceExternalId: `BATCH-ACCEPT-${wi.id}`,
+              createdAt: ts, createdBy: auth.user.name, relatedWorkItemId: wi.id,
+            });
+            this.db.upsertWorkItem(updated);
+            for (const ap of pendingAps) {
               this.db.upsertApproval({ ...ap, status: approved ? '已批准' : '已驳回', decidedAt: ts, comment: note });
             }
-          }
-          this.auditApproval(auth, 'WorkItem', wi.id, approved ? '通过个人审批代理批量验收通过' : '通过个人审批代理批量验收退回', `${auth.user.name} 经「${profile.agentName}」批量${approved ? '批准通过' : '退回修改'}任务「${wi.title}」，批示：${note}`);
+            this.auditApproval(auth, 'WorkItem', wi.id, approved ? '通过个人审批代理批量验收通过' : '通过个人审批代理批量验收退回', `${auth.user.name} 经「${profile.agentName}」批量${approved ? '批准通过' : '退回修改'}任务「${wi.title}」，批示：${note}`);
+          });
+          workItemById.set(wi.id, updated);
+          pendingApprovalsByTarget.delete(wi.id);
           results.push({ targetKey, targetKind: kind, targetId, ok: true, message: approved ? '已验收通过' : '已退回修改' });
         } else if (kind === 'agent_step') {
           if (!this.security.hasPermission(auth, 'agent:execute_high_risk')) throw new Error('权限不足：当前角色缺少高风险步骤放行权限');
           if (!stepId) throw new Error('缺少执行步骤编号 stepId');
-          const ex = this.db.getExecutions().find((e) => e.id === targetId);
+          const ex = executionById.get(targetId);
           if (!ex) throw new Error('未找到执行实例');
-          const wi = this.db.getWorkItems().find((w) => w.id === ex.workItemId);
+          const wi = workItemById.get(ex.workItemId);
           if (!wi || !this.security.canControlExecution(auth, wi)) throw new Error('权限不足：无权审批该执行实例的高风险步骤');
           this.runtime.approveHighRiskStep({ executionId: targetId, stepId, approved, comment: note, actorId: auth.user.id, actorName: auth.user.name });
           results.push({ targetKey, targetKind: kind, targetId, ok: true, message: approved ? '已批准放行执行' : '已驳回执行申请' });

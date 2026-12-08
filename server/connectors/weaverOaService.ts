@@ -1018,10 +1018,12 @@ export class WeaverOaService {
     const signals: Signal[] = [];
 
     if (shouldIngest && items.length > 0) {
-      const existingSignals = this.db.getSignals();
+      const existingByExternalId = new Map(this.db.getSignals().map((s) => [s.sourceExternalId, s]));
+      const newlyIngestedSlots: Array<{ index: number; signalId: string }> = [];
+
       for (const item of items) {
         const externalKey = `WEAVER-E9-REQ-${item.requestId}`;
-        const existing = existingSignals.find((s) => s.sourceExternalId === externalKey);
+        const existing = existingByExternalId.get(externalKey);
         if (existing) {
           deduplicatedCount += 1;
           signals.push(existing);
@@ -1037,7 +1039,7 @@ export class WeaverOaService {
           item.createTime ? `发起时间：${item.createTime}` : '',
           item.status ? `当前状态：${item.status}` : '',
         ].filter(Boolean);
-        let sig = this.fieldCollection.ingestSignal({
+        const sig = this.fieldCollection.ingestSignal({
           sourceId: 'src-weaver-oa',
           sourceSystem: '泛微OA',
           sourceExternalId: externalKey,
@@ -1046,20 +1048,34 @@ export class WeaverOaService {
           actorId: params.actorId,
           actorName: params.actorName,
         });
-        if (shouldAnalyze) {
-          try {
-            const analyzed = await this.fieldCollection.analyzeSignalWithLLM(
-              sig.id,
-              params.actorId,
-              params.actorName
-            );
-            sig = analyzed.signal;
-          } catch {
-            // Keep ingested signal even if LLM is not configured (Fail-Closed)
-          }
-        }
+        existingByExternalId.set(externalKey, sig);
         ingestedCount += 1;
-        signals.push(sig);
+        const slotIndex = signals.push(sig) - 1;
+        if (shouldAnalyze) {
+          newlyIngestedSlots.push({ index: slotIndex, signalId: sig.id });
+        }
+      }
+
+      if (shouldAnalyze && newlyIngestedSlots.length > 0) {
+        let cursor = 0;
+        const workerCount = Math.min(4, newlyIngestedSlots.length);
+        await Promise.all(
+          Array.from({ length: workerCount }, async () => {
+            while (cursor < newlyIngestedSlots.length) {
+              const slot = newlyIngestedSlots[cursor++];
+              try {
+                const analyzed = await this.fieldCollection.analyzeSignalWithLLM(
+                  slot.signalId,
+                  params.actorId,
+                  params.actorName
+                );
+                signals[slot.index] = analyzed.signal;
+              } catch {
+                // Keep ingested signal even if LLM is not configured (Fail-Closed)
+              }
+            }
+          })
+        );
       }
     }
 

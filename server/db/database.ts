@@ -228,6 +228,7 @@ export class HAFlowDatabase {
   public rbacVersion = 1;
   public sessionVersion = 1;
   private closed = false;
+  private txDepth = 0;
   private auditIntegrityCache: { key: string; value: AuditIntegrityStatus } | null = null;
   private stmtCache = new Map<string, StatementSync>();
   private readCache = new Map<string, unknown>();
@@ -299,15 +300,25 @@ export class HAFlowDatabase {
   }
 
   private inTx<T>(fn: () => T): T {
+    if (this.txDepth > 0) {
+      return fn();
+    }
+    this.txDepth = 1;
     this.db.exec('BEGIN');
     try {
       const res = fn();
       this.db.exec('COMMIT');
       return res;
     } catch (err) {
-      this.db.exec('ROLLBACK');
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore rollback error */ }
       throw err;
+    } finally {
+      this.txDepth = 0;
     }
+  }
+
+  public runInTransaction<T>(fn: () => T): T {
+    return this.inTx(fn);
   }
 
   private replaceRow(table: string, cols: string[], vals: SqlVal[]) {
@@ -1752,21 +1763,23 @@ export class HAFlowDatabase {
   // ---- Leader Personal Approval Agent Persistence ----
 
   public getPersonalApprovalProfile(userId: string): PersonalApprovalProfile | null {
-    const r = this.db.prepare('SELECT * FROM personal_approval_profiles WHERE user_id = ?').get(userId) as SqlRow | undefined;
-    if (!r) return null;
-    const mode = String(r.autonomy_mode || 'batch_confirm');
-    const fallback = String(r.fallback_decision || 'must_review');
-    return {
-      userId: String(r.user_id), enabled: Number(r.enabled) !== 0, agentName: String(r.agent_name || '我的审批代理'),
-      autonomyMode: mode === 'suggest_only' ? 'suggest_only' : 'batch_confirm',
-      plainLanguagePreferences: String(r.plain_language_preferences || ''),
-      fallbackDecision: fallback === 'suggest_approve' || fallback === 'suggest_reject' ? fallback : 'must_review',
-      autoApproveMaxAmountWan: Number.isFinite(Number(r.auto_approve_max_amount_wan)) ? Number(r.auto_approve_max_amount_wan) : 5,
-      requireEvidenceForAcceptance: Number(r.require_evidence_for_acceptance) !== 0,
-      defaultApproveNote: String(r.default_approve_note || '已按个人审批标准复核通过'),
-      defaultRejectNote: String(r.default_reject_note || '暂不符合审批要求，请补充材料后重新提交'),
-      updatedAt: String(r.updated_at || nowTimestamp()),
-    };
+    return this.cachedRead(`personal_approval_profile:${userId}`, () => {
+      const r = this.db.prepare('SELECT * FROM personal_approval_profiles WHERE user_id = ?').get(userId) as SqlRow | undefined;
+      if (!r) return null;
+      const mode = String(r.autonomy_mode || 'batch_confirm');
+      const fallback = String(r.fallback_decision || 'must_review');
+      return {
+        userId: String(r.user_id), enabled: Number(r.enabled) !== 0, agentName: String(r.agent_name || '我的审批代理'),
+        autonomyMode: mode === 'suggest_only' ? 'suggest_only' : 'batch_confirm',
+        plainLanguagePreferences: String(r.plain_language_preferences || ''),
+        fallbackDecision: fallback === 'suggest_approve' || fallback === 'suggest_reject' ? fallback : 'must_review',
+        autoApproveMaxAmountWan: Number.isFinite(Number(r.auto_approve_max_amount_wan)) ? Number(r.auto_approve_max_amount_wan) : 5,
+        requireEvidenceForAcceptance: Number(r.require_evidence_for_acceptance) !== 0,
+        defaultApproveNote: String(r.default_approve_note || '已按个人审批标准复核通过'),
+        defaultRejectNote: String(r.default_reject_note || '暂不符合审批要求，请补充材料后重新提交'),
+        updatedAt: String(r.updated_at || nowTimestamp()),
+      };
+    });
   }
 
   public upsertPersonalApprovalProfile(profile: PersonalApprovalProfile): PersonalApprovalProfile {
@@ -1780,7 +1793,9 @@ export class HAFlowDatabase {
   }
 
   public getPersonalApprovalRules(userId: string): PersonalApprovalRule[] {
-    return (this.db.prepare('SELECT * FROM personal_approval_rules WHERE user_id = ? ORDER BY priority ASC, created_at ASC, id ASC').all(userId) as SqlRow[]).map((r) => this.mapPersonalApprovalRuleRow(r));
+    return this.cachedRead(`personal_approval_rules:${userId}`, () =>
+      (this.db.prepare('SELECT * FROM personal_approval_rules WHERE user_id = ? ORDER BY priority ASC, created_at ASC, id ASC').all(userId) as SqlRow[]).map((r) => this.mapPersonalApprovalRuleRow(r))
+    ).slice();
   }
 
   public getPersonalApprovalRuleById(id: string): PersonalApprovalRule | null {
@@ -1819,6 +1834,16 @@ export class HAFlowDatabase {
     this.db.prepare('UPDATE personal_approval_rules SET hit_count = hit_count + 1, last_hit_at = ? WHERE id = ?').run(hitAt, ruleId);
   }
 
+  public batchIncrementPersonalApprovalRuleHits(countsByRuleId: Map<string, number>, hitAt: string): void {
+    if (countsByRuleId.size === 0) return;
+    this.inTx(() => {
+      const stmt = this.db.prepare('UPDATE personal_approval_rules SET hit_count = hit_count + ?, last_hit_at = ? WHERE id = ?');
+      for (const [ruleId, delta] of countsByRuleId.entries()) {
+        if (delta > 0) stmt.run(delta, hitAt, ruleId);
+      }
+    });
+  }
+
   public deletePersonalApprovalRule(id: string): boolean {
     return Number(this.db.prepare('DELETE FROM personal_approval_rules WHERE id = ?').run(id).changes) > 0;
   }
@@ -1832,27 +1857,30 @@ export class HAFlowDatabase {
       extractedAmountWan: number | null; reviewedAt: string;
     }>
   ): void {
-    const stmt = this.db.prepare(
-      `INSERT INTO personal_approval_reviews (
-         user_id, target_key, target_kind, target_id, decision, engine_source,
-         matched_rule_id, matched_rule_name, reason, suggested_note, confidence,
-         risk_flags_json, extracted_amount_wan, reviewed_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(user_id, target_key) DO UPDATE SET
-         target_kind = excluded.target_kind, target_id = excluded.target_id, decision = excluded.decision,
-         engine_source = excluded.engine_source, matched_rule_id = excluded.matched_rule_id,
-         matched_rule_name = excluded.matched_rule_name, reason = excluded.reason,
-         suggested_note = excluded.suggested_note, confidence = excluded.confidence,
-         risk_flags_json = excluded.risk_flags_json, extracted_amount_wan = excluded.extracted_amount_wan,
-         reviewed_at = excluded.reviewed_at`
-    );
-    for (const rv of reviews) {
-      stmt.run(
-        userId, rv.targetKey, rv.targetKind, rv.targetId, rv.decision, rv.engineSource, rv.matchedRuleId,
-        rv.matchedRuleName, rv.reason, rv.suggestedNote, rv.confidence, JSON.stringify(rv.riskFlags || []),
-        rv.extractedAmountWan, rv.reviewedAt
+    if (reviews.length === 0) return;
+    this.inTx(() => {
+      const stmt = this.db.prepare(
+        `INSERT INTO personal_approval_reviews (
+           user_id, target_key, target_kind, target_id, decision, engine_source,
+           matched_rule_id, matched_rule_name, reason, suggested_note, confidence,
+           risk_flags_json, extracted_amount_wan, reviewed_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, target_key) DO UPDATE SET
+           target_kind = excluded.target_kind, target_id = excluded.target_id, decision = excluded.decision,
+           engine_source = excluded.engine_source, matched_rule_id = excluded.matched_rule_id,
+           matched_rule_name = excluded.matched_rule_name, reason = excluded.reason,
+           suggested_note = excluded.suggested_note, confidence = excluded.confidence,
+           risk_flags_json = excluded.risk_flags_json, extracted_amount_wan = excluded.extracted_amount_wan,
+           reviewed_at = excluded.reviewed_at`
       );
-    }
+      for (const rv of reviews) {
+        stmt.run(
+          userId, rv.targetKey, rv.targetKind, rv.targetId, rv.decision, rv.engineSource, rv.matchedRuleId,
+          rv.matchedRuleName, rv.reason, rv.suggestedNote, rv.confidence, JSON.stringify(rv.riskFlags || []),
+          rv.extractedAmountWan, rv.reviewedAt
+        );
+      }
+    });
   }
 
   public getPersonalApprovalReviews(userId: string) {
@@ -2045,30 +2073,36 @@ export class HAFlowDatabase {
   }
 
   public getSources(): Source[] {
-    return (this.db.prepare('SELECT * FROM sources ORDER BY id').all() as SqlRow[]).map((r) => {
-      const reqEnv = parseJson<string[]>(r.required_env_vars_json, []);
-      const supportsWriteback = Boolean(r.supports_writeback);
-      const syncInterval = Number(r.sync_interval_minutes);
-      const defaults = this.buildDefaultDomainSyncPolicies(String(r.code || r.id), syncInterval, supportsWriteback);
-      const parsed = parseJson<Partial<ConnectorDomainSyncPolicies>>(r.domain_sync_json, {});
-      return {
-        id: String(r.id), code: String(r.code), name: String(r.name) as Source['name'], vendor: String(r.vendor),
-        protocol: r.protocol as Source['protocol'], connectionStatus: r.connection_status as Source['connectionStatus'],
-        externalEnvReady: reqEnv.length > 0 && reqEnv.every((k) => Boolean(process.env[k])),
-        requiredEnvVars: reqEnv, integrationMode: String(r.integration_mode), endpoint: String(r.endpoint),
-        lastSyncAt: String(r.last_sync_at), syncSuccessRate: Number(r.sync_success_rate),
-        avgLatencyMs: Number(r.avg_latency_ms), syncedEventCount: Number(r.synced_event_count),
-        failedEventCount: Number(r.failed_event_count), syncIntervalMinutes: syncInterval, supportsWriteback,
-        isCustom: Boolean(r.is_custom),
-        domainSyncPolicies: {
-          organization: { ...defaults.organization, ...(parsed.organization || {}) },
-          messaging: { ...defaults.messaging, ...(parsed.messaging || {}) },
-          approvals: { ...defaults.approvals, ...(parsed.approvals || {}) },
-        },
-        fieldMappings: parseJson(r.field_mappings_json, []),
-        recentSyncLogs: parseJson(r.recent_sync_logs_json, []),
-      };
-    });
+    const base = this.cachedRead('sources_base', () =>
+      (this.db.prepare('SELECT * FROM sources ORDER BY id').all() as SqlRow[]).map((r) => {
+        const reqEnv = parseJson<string[]>(r.required_env_vars_json, []);
+        const supportsWriteback = Boolean(r.supports_writeback);
+        const syncInterval = Number(r.sync_interval_minutes);
+        const defaults = this.buildDefaultDomainSyncPolicies(String(r.code || r.id), syncInterval, supportsWriteback);
+        const parsed = parseJson<Partial<ConnectorDomainSyncPolicies>>(r.domain_sync_json, {});
+        return {
+          id: String(r.id), code: String(r.code), name: String(r.name) as Source['name'], vendor: String(r.vendor),
+          protocol: r.protocol as Source['protocol'], connectionStatus: r.connection_status as Source['connectionStatus'],
+          externalEnvReady: false,
+          requiredEnvVars: reqEnv, integrationMode: String(r.integration_mode), endpoint: String(r.endpoint),
+          lastSyncAt: String(r.last_sync_at), syncSuccessRate: Number(r.sync_success_rate),
+          avgLatencyMs: Number(r.avg_latency_ms), syncedEventCount: Number(r.synced_event_count),
+          failedEventCount: Number(r.failed_event_count), syncIntervalMinutes: syncInterval, supportsWriteback,
+          isCustom: Boolean(r.is_custom),
+          domainSyncPolicies: {
+            organization: { ...defaults.organization, ...(parsed.organization || {}) },
+            messaging: { ...defaults.messaging, ...(parsed.messaging || {}) },
+            approvals: { ...defaults.approvals, ...(parsed.approvals || {}) },
+          },
+          fieldMappings: parseJson(r.field_mappings_json, []),
+          recentSyncLogs: parseJson(r.recent_sync_logs_json, []),
+        };
+      })
+    );
+    return base.map((s) => ({
+      ...s,
+      externalEnvReady: s.requiredEnvVars.length > 0 && s.requiredEnvVars.every((k) => Boolean(process.env[k])),
+    }));
   }
 
   public deleteSource(sourceId: string): boolean {
@@ -2076,34 +2110,38 @@ export class HAFlowDatabase {
   }
 
   public getProjects(): Project[] {
-    return (this.db.prepare('SELECT * FROM projects ORDER BY id DESC').all() as SqlRow[]).map((r) => ({
-      id: String(r.id), code: String(r.code), name: String(r.name), objective: String(r.objective),
-      ownerId: String(r.owner_id), departmentId: String(r.department_id), memberIds: parseJson(r.member_ids_json, []),
-      startDate: String(r.start_date), endDate: String(r.end_date), status: r.status as Project['status'],
-      priority: r.priority as Project['priority'],
-      confidentialityLevel: normalizeConfidentialityLevel(r.confidentiality_level, 'public'),
-      strategicGoalId: String(r.strategic_goal_id),
-      riskSummary: String(r.risk_summary), deliverables: parseJson(r.deliverables_json, []),
-      originDiscoveryId: optStr(r.origin_discovery_id), dataOrigin: dataOrigin(r.data_origin),
-    }));
+    return this.cachedRead('projects', () =>
+      (this.db.prepare('SELECT * FROM projects ORDER BY id DESC').all() as SqlRow[]).map((r) => ({
+        id: String(r.id), code: String(r.code), name: String(r.name), objective: String(r.objective),
+        ownerId: String(r.owner_id), departmentId: String(r.department_id), memberIds: parseJson(r.member_ids_json, []),
+        startDate: String(r.start_date), endDate: String(r.end_date), status: r.status as Project['status'],
+        priority: r.priority as Project['priority'],
+        confidentialityLevel: normalizeConfidentialityLevel(r.confidentiality_level, 'public'),
+        strategicGoalId: String(r.strategic_goal_id),
+        riskSummary: String(r.risk_summary), deliverables: parseJson(r.deliverables_json, []),
+        originDiscoveryId: optStr(r.origin_discovery_id), dataOrigin: dataOrigin(r.data_origin),
+      }))
+    ).slice();
   }
 
   public getSignals(): Signal[] {
-    return (this.db.prepare('SELECT * FROM signals ORDER BY received_at DESC, id DESC').all() as SqlRow[]).map((r) => ({
-      id: String(r.id), sourceId: String(r.source_id), sourceSystem: r.source_system as Signal['sourceSystem'],
-      sourceExternalId: String(r.source_external_id), title: String(r.title), rawContent: String(r.raw_content),
-      summary: String(r.summary), receivedAt: String(r.received_at), relatedUserIds: parseJson(r.related_user_ids_json, []),
-      status: r.status as Signal['status'], aiRecognizedIntent: String(r.ai_recognized_intent),
-      aiConfidence: Number(r.ai_confidence), aiReasoning: String(r.ai_reasoning),
-      aiSuggestedAction: r.ai_suggested_action as Signal['aiSuggestedAction'],
-      suggestedTargetWorkItemId: optStr(r.suggested_target_work_item_id), suggestedTargetProjectId: optStr(r.suggested_target_project_id),
-      duplicateOfSignalId: optStr(r.duplicate_of_signal_id), sevenElementsDraft: parseJson(r.seven_elements_draft_json, undefined),
-      extractedDrafts: parseJson(r.extracted_drafts_json, undefined), convertedWorkItemId: optStr(r.converted_work_item_id),
-      linkedWorkItemId: optStr(r.linked_work_item_id), linkedProjectId: optStr(r.linked_project_id),
-      mergedIntoSignalId: optStr(r.merged_into_signal_id), assignedReviewerId: optStr(r.assigned_reviewer_id),
-      failureReason: optStr(r.failure_reason), processingHistory: parseJson(r.processing_history_json, []),
-      dataOrigin: dataOrigin(r.data_origin),
-    }));
+    return this.cachedRead('signals', () =>
+      (this.db.prepare('SELECT * FROM signals ORDER BY received_at DESC, id DESC').all() as SqlRow[]).map((r) => ({
+        id: String(r.id), sourceId: String(r.source_id), sourceSystem: r.source_system as Signal['sourceSystem'],
+        sourceExternalId: String(r.source_external_id), title: String(r.title), rawContent: String(r.raw_content),
+        summary: String(r.summary), receivedAt: String(r.received_at), relatedUserIds: parseJson(r.related_user_ids_json, []),
+        status: r.status as Signal['status'], aiRecognizedIntent: String(r.ai_recognized_intent),
+        aiConfidence: Number(r.ai_confidence), aiReasoning: String(r.ai_reasoning),
+        aiSuggestedAction: r.ai_suggested_action as Signal['aiSuggestedAction'],
+        suggestedTargetWorkItemId: optStr(r.suggested_target_work_item_id), suggestedTargetProjectId: optStr(r.suggested_target_project_id),
+        duplicateOfSignalId: optStr(r.duplicate_of_signal_id), sevenElementsDraft: parseJson(r.seven_elements_draft_json, undefined),
+        extractedDrafts: parseJson(r.extracted_drafts_json, undefined), convertedWorkItemId: optStr(r.converted_work_item_id),
+        linkedWorkItemId: optStr(r.linked_work_item_id), linkedProjectId: optStr(r.linked_project_id),
+        mergedIntoSignalId: optStr(r.merged_into_signal_id), assignedReviewerId: optStr(r.assigned_reviewer_id),
+        failureReason: optStr(r.failure_reason), processingHistory: parseJson(r.processing_history_json, []),
+        dataOrigin: dataOrigin(r.data_origin),
+      }))
+    ).slice();
   }
 
   private mapWorkItemRow(r: SqlRow): WorkItem {
@@ -2126,36 +2164,51 @@ export class HAFlowDatabase {
     };
   }
 
+  private getWorkItemsCachedBundle(): { list: WorkItem[]; byId: Map<string, WorkItem> } {
+    return this.cachedRead('work_items_bundle', () => {
+      const list = (this.db.prepare('SELECT * FROM work_items ORDER BY last_updated_at DESC, id DESC').all() as SqlRow[]).map((r) => this.mapWorkItemRow(r));
+      const byId = new Map<string, WorkItem>();
+      for (const w of list) byId.set(w.id, w);
+      return { list, byId };
+    });
+  }
+
   public getWorkItems(): WorkItem[] {
-    return (this.db.prepare('SELECT * FROM work_items ORDER BY last_updated_at DESC, id DESC').all() as SqlRow[]).map((r) => this.mapWorkItemRow(r));
+    return this.getWorkItemsCachedBundle().list.slice();
   }
 
   public getWorkItemById(id: string): WorkItem | null {
+    const cached = this.readCache.get('work_items_bundle') as { list: WorkItem[]; byId: Map<string, WorkItem> } | undefined;
+    if (cached) return cached.byId.get(id) ?? null;
     const row = this.db.prepare('SELECT * FROM work_items WHERE id = ?').get(id) as SqlRow | undefined;
     return row ? this.mapWorkItemRow(row) : null;
   }
 
   public getDependencies(): TaskDependency[] {
-    return (this.db.prepare('SELECT * FROM task_dependencies').all() as SqlRow[]).map((r) => ({
-      id: String(r.id), fromWorkItemId: String(r.from_work_item_id), toWorkItemId: String(r.to_work_item_id),
-      type: r.type as TaskDependency['type'], note: optStr(r.note),
-    }));
+    return this.cachedRead('dependencies', () =>
+      (this.db.prepare('SELECT * FROM task_dependencies').all() as SqlRow[]).map((r) => ({
+        id: String(r.id), fromWorkItemId: String(r.from_work_item_id), toWorkItemId: String(r.to_work_item_id),
+        type: r.type as TaskDependency['type'], note: optStr(r.note),
+      }))
+    ).slice();
   }
 
   public getExecutions(): Execution[] {
-    return (this.db.prepare('SELECT * FROM executions ORDER BY started_at DESC, id DESC').all() as SqlRow[]).map((r) => ({
-      id: String(r.id), workItemId: String(r.work_item_id), agentId: String(r.agent_id),
-      status: r.status as Execution['status'], planSummary: String(r.plan_summary),
-      proposedSubtasks: parseJson(r.proposed_subtasks_json, []), planNodes: parseJson(r.plan_nodes_json, []),
-      highRiskWarning: optStr(r.high_risk_warning), approvedBy: optStr(r.approved_by), approvedAt: optStr(r.approved_at),
-      startedAt: String(r.started_at), completedAt: optStr(r.completed_at), progressPercent: Number(r.progress_percent),
-      currentStepTitle: String(r.current_step_title), steps: parseJson(r.steps_json, []),
-      resultSummary: optStr(r.result_summary), deliverableArtifacts: parseJson(r.deliverable_artifacts_json, []),
-      retryCount: Number(r.retry_count), replanCount: Number(r.replan_count || 0), failureReason: optStr(r.failure_reason),
-      runtimeState: parseJson(r.runtime_state_json, {}), lastHeartbeatAt: optStr(r.last_heartbeat_at),
-      recoveredCount: Number(r.recovered_count || 0), humanInterventions: parseJson(r.human_interventions_json, []),
-      dataOrigin: dataOrigin(r.data_origin),
-    }));
+    return this.cachedRead('executions', () =>
+      (this.db.prepare('SELECT * FROM executions ORDER BY started_at DESC, id DESC').all() as SqlRow[]).map((r) => ({
+        id: String(r.id), workItemId: String(r.work_item_id), agentId: String(r.agent_id),
+        status: r.status as Execution['status'], planSummary: String(r.plan_summary),
+        proposedSubtasks: parseJson(r.proposed_subtasks_json, []), planNodes: parseJson(r.plan_nodes_json, []),
+        highRiskWarning: optStr(r.high_risk_warning), approvedBy: optStr(r.approved_by), approvedAt: optStr(r.approved_at),
+        startedAt: String(r.started_at), completedAt: optStr(r.completed_at), progressPercent: Number(r.progress_percent),
+        currentStepTitle: String(r.current_step_title), steps: parseJson(r.steps_json, []),
+        resultSummary: optStr(r.result_summary), deliverableArtifacts: parseJson(r.deliverable_artifacts_json, []),
+        retryCount: Number(r.retry_count), replanCount: Number(r.replan_count || 0), failureReason: optStr(r.failure_reason),
+        runtimeState: parseJson(r.runtime_state_json, {}), lastHeartbeatAt: optStr(r.last_heartbeat_at),
+        recoveredCount: Number(r.recovered_count || 0), humanInterventions: parseJson(r.human_interventions_json, []),
+        dataOrigin: dataOrigin(r.data_origin),
+      }))
+    ).slice();
   }
 
   public getStepInvocations(executionId?: string, limit = 100): ExecutionStepInvocation[] {
@@ -2181,58 +2234,66 @@ export class HAFlowDatabase {
   }
 
   public getEvidence(): Evidence[] {
-    const rows = this.db.prepare(
-      `SELECT e.*, m.file_name, m.file_size, m.extracted_text, m.structured_json
-       FROM evidence e LEFT JOIN evidence_meta m ON m.evidence_id = e.id
-       ORDER BY e.created_at DESC, e.id DESC`
-    ).all() as SqlRow[];
-    return rows.map((r) => ({
-      id: String(r.id), type: r.type as Evidence['type'], title: String(r.title), summary: String(r.summary),
-      sourceSystem: r.source_system as Evidence['sourceSystem'], sourceExternalId: String(r.source_external_id),
-      createdAt: String(r.created_at), createdBy: String(r.created_by), relatedWorkItemId: optStr(r.related_work_item_id),
-      relatedProjectId: optStr(r.related_project_id), relatedDiscoveryId: optStr(r.related_discovery_id),
-      dataOrigin: dataOrigin(r.data_origin), fileName: optStr(r.file_name),
-      fileSize: r.file_size !== null && r.file_size !== undefined ? Number(r.file_size) : undefined,
-      extractedText: optStr(r.extracted_text),
-      reviewReport: r.structured_json ? parseJson<DeliverableReviewReport | undefined>(r.structured_json, undefined) : undefined,
-    }));
+    return this.cachedRead('evidence', () => {
+      const rows = this.db.prepare(
+        `SELECT e.*, m.file_name, m.file_size, m.extracted_text, m.structured_json
+         FROM evidence e LEFT JOIN evidence_meta m ON m.evidence_id = e.id
+         ORDER BY e.created_at DESC, e.id DESC`
+      ).all() as SqlRow[];
+      return rows.map((r) => ({
+        id: String(r.id), type: r.type as Evidence['type'], title: String(r.title), summary: String(r.summary),
+        sourceSystem: r.source_system as Evidence['sourceSystem'], sourceExternalId: String(r.source_external_id),
+        createdAt: String(r.created_at), createdBy: String(r.created_by), relatedWorkItemId: optStr(r.related_work_item_id),
+        relatedProjectId: optStr(r.related_project_id), relatedDiscoveryId: optStr(r.related_discovery_id),
+        dataOrigin: dataOrigin(r.data_origin), fileName: optStr(r.file_name),
+        fileSize: r.file_size !== null && r.file_size !== undefined ? Number(r.file_size) : undefined,
+        extractedText: optStr(r.extracted_text),
+        reviewReport: r.structured_json ? parseJson<DeliverableReviewReport | undefined>(r.structured_json, undefined) : undefined,
+      }));
+    }).slice();
   }
 
   public getApprovals(): Approval[] {
-    return (this.db.prepare('SELECT * FROM approvals ORDER BY created_at DESC, id DESC').all() as SqlRow[]).map((r) => ({
-      id: String(r.id), targetType: r.target_type as Approval['targetType'], targetId: String(r.target_id),
-      title: String(r.title), requesterType: r.requester_type as Approval['requesterType'],
-      requesterId: String(r.requester_id), approverId: String(r.approver_id), status: r.status as Approval['status'],
-      createdAt: String(r.created_at), decidedAt: optStr(r.decided_at), comment: optStr(r.comment),
-    }));
+    return this.cachedRead('approvals', () =>
+      (this.db.prepare('SELECT * FROM approvals ORDER BY created_at DESC, id DESC').all() as SqlRow[]).map((r) => ({
+        id: String(r.id), targetType: r.target_type as Approval['targetType'], targetId: String(r.target_id),
+        title: String(r.title), requesterType: r.requester_type as Approval['requesterType'],
+        requesterId: String(r.requester_id), approverId: String(r.approver_id), status: r.status as Approval['status'],
+        createdAt: String(r.created_at), decidedAt: optStr(r.decided_at), comment: optStr(r.comment),
+      }))
+    ).slice();
   }
 
   public getDiscoveries(): WorkDiscovery[] {
-    return (this.db.prepare('SELECT * FROM discoveries ORDER BY created_at DESC, id DESC').all() as SqlRow[]).map((r) => ({
-      id: String(r.id), category: r.category as WorkDiscovery['category'], title: String(r.title),
-      problemSummary: String(r.problem_summary), relatedSignalIds: parseJson(r.related_signal_ids_json, []),
-      relatedWorkItemIds: parseJson(r.related_work_item_ids_json, []), relatedDependencyIds: parseJson(r.related_dependency_ids_json, []),
-      sourceSystems: parseJson(r.source_systems_json, []), evidenceChain: parseJson(r.evidence_chain_json, []),
-      factVerification: parseJson(r.fact_verification_json, undefined), evidenceSummary: String(r.evidence_summary),
-      aiReasoning: String(r.ai_reasoning), suggestedActionType: r.suggested_action_type as WorkDiscovery['suggestedActionType'],
-      suggestedActionLabel: String(r.suggested_action_label), suggestedProjectDraft: parseJson(r.suggested_project_draft_json, undefined),
-      suggestedWorkItemDraft: parseJson(r.suggested_work_item_draft_json, undefined), impactScope: String(r.impact_scope),
-      priority: r.priority as WorkDiscovery['priority'], confidence: Number(r.confidence),
-      hasCounterEvidence: Boolean(r.has_counter_evidence), counterEvidenceDetail: optStr(r.counter_evidence_detail),
-      status: r.status as WorkDiscovery['status'], createdAt: String(r.created_at), createdProjectId: optStr(r.created_project_id),
-      createdWorkItemId: optStr(r.created_work_item_id), linkedWorkItemId: optStr(r.linked_work_item_id),
-      decisionNote: optStr(r.decision_note), dataOrigin: dataOrigin(r.data_origin),
-    }));
+    return this.cachedRead('discoveries', () =>
+      (this.db.prepare('SELECT * FROM discoveries ORDER BY created_at DESC, id DESC').all() as SqlRow[]).map((r) => ({
+        id: String(r.id), category: r.category as WorkDiscovery['category'], title: String(r.title),
+        problemSummary: String(r.problem_summary), relatedSignalIds: parseJson(r.related_signal_ids_json, []),
+        relatedWorkItemIds: parseJson(r.related_work_item_ids_json, []), relatedDependencyIds: parseJson(r.related_dependency_ids_json, []),
+        sourceSystems: parseJson(r.source_systems_json, []), evidenceChain: parseJson(r.evidence_chain_json, []),
+        factVerification: parseJson(r.fact_verification_json, undefined), evidenceSummary: String(r.evidence_summary),
+        aiReasoning: String(r.ai_reasoning), suggestedActionType: r.suggested_action_type as WorkDiscovery['suggestedActionType'],
+        suggestedActionLabel: String(r.suggested_action_label), suggestedProjectDraft: parseJson(r.suggested_project_draft_json, undefined),
+        suggestedWorkItemDraft: parseJson(r.suggested_work_item_draft_json, undefined), impactScope: String(r.impact_scope),
+        priority: r.priority as WorkDiscovery['priority'], confidence: Number(r.confidence),
+        hasCounterEvidence: Boolean(r.has_counter_evidence), counterEvidenceDetail: optStr(r.counter_evidence_detail),
+        status: r.status as WorkDiscovery['status'], createdAt: String(r.created_at), createdProjectId: optStr(r.created_project_id),
+        createdWorkItemId: optStr(r.created_work_item_id), linkedWorkItemId: optStr(r.linked_work_item_id),
+        decisionNote: optStr(r.decision_note), dataOrigin: dataOrigin(r.data_origin),
+      }))
+    ).slice();
   }
 
   public getRiskAlerts(): RiskAlert[] {
-    return (this.db.prepare('SELECT * FROM risk_alerts ORDER BY detected_at DESC, id DESC').all() as SqlRow[]).map((r) => ({
-      id: String(r.id), workItemId: String(r.work_item_id), executionId: optStr(r.execution_id),
-      riskType: r.risk_type as RiskAlert['riskType'], severity: r.severity as RiskAlert['severity'],
-      title: String(r.title), reason: String(r.reason), aiSuggestion: String(r.ai_suggestion),
-      detectedAt: String(r.detected_at), status: r.status as RiskAlert['status'],
-      actionsTaken: parseJson(r.actions_taken_json, []), dataOrigin: dataOrigin(r.data_origin),
-    }));
+    return this.cachedRead('risk_alerts', () =>
+      (this.db.prepare('SELECT * FROM risk_alerts ORDER BY detected_at DESC, id DESC').all() as SqlRow[]).map((r) => ({
+        id: String(r.id), workItemId: String(r.work_item_id), executionId: optStr(r.execution_id),
+        riskType: r.risk_type as RiskAlert['riskType'], severity: r.severity as RiskAlert['severity'],
+        title: String(r.title), reason: String(r.reason), aiSuggestion: String(r.ai_suggestion),
+        detectedAt: String(r.detected_at), status: r.status as RiskAlert['status'],
+        actionsTaken: parseJson(r.actions_taken_json, []), dataOrigin: dataOrigin(r.data_origin),
+      }))
+    ).slice();
   }
 
   public getRiskNotifications(riskId?: string, limit = 100): RiskNotificationRecord[] {
@@ -2332,24 +2393,29 @@ export class HAFlowDatabase {
   }
 
   public getWorkflows(): WorkflowDefinition[] {
-    return (this.db.prepare('SELECT * FROM workflows ORDER BY updated_at DESC').all() as SqlRow[]).map((r) => ({
-      id: String(r.id), name: String(r.name), description: String(r.description), status: r.status as WorkflowDefinition['status'],
-      triggerType: r.trigger_type as WorkflowDefinition['triggerType'], sourceConnectorId: String(r.source_connector_id),
-      targetConnectorId: String(r.target_connector_id), nodes: parseJson(r.nodes_json, []), edges: parseJson(r.edges_json, []),
-      version: Number(r.version), updatedAt: String(r.updated_at), createdBy: String(r.created_by),
-    }));
+    return this.cachedRead('workflows', () =>
+      (this.db.prepare('SELECT * FROM workflows ORDER BY updated_at DESC').all() as SqlRow[]).map((r) => ({
+        id: String(r.id), name: String(r.name), description: String(r.description), status: r.status as WorkflowDefinition['status'],
+        triggerType: r.trigger_type as WorkflowDefinition['triggerType'], sourceConnectorId: String(r.source_connector_id),
+        targetConnectorId: String(r.target_connector_id), nodes: parseJson(r.nodes_json, []), edges: parseJson(r.edges_json, []),
+        version: Number(r.version), updatedAt: String(r.updated_at), createdBy: String(r.created_by),
+      }))
+    ).slice();
   }
 
   public getWorkflowRuns(limit = 50): WorkflowRun[] {
-    return (this.db.prepare('SELECT * FROM workflow_runs ORDER BY started_at DESC, id DESC LIMIT ?').all(limit) as SqlRow[]).map((r) => ({
-      id: String(r.id), workflowId: String(r.workflow_id), workflowName: String(r.workflow_name),
-      status: r.status as WorkflowRun['status'], startedAt: String(r.started_at), completedAt: String(r.completed_at),
-      durationMs: Number(r.duration_ms), idempotencyKey: String(r.idempotency_key),
-      inputPayload: parseJson(r.input_payload_json, {}), outputPayload: parseJson(r.output_payload_json, undefined),
-      nodeLogs: parseJson(r.node_logs_json, []), pendingNodeId: optStr(r.pending_node_id),
-      pendingApprovalId: optStr(r.pending_approval_id), compensationSummary: optStr(r.compensation_summary),
-      errorMessage: optStr(r.error_message),
-    }));
+    const cached = this.cachedRead(`workflow_runs:${limit}`, () =>
+      (this.db.prepare('SELECT * FROM workflow_runs ORDER BY started_at DESC, id DESC LIMIT ?').all(limit) as SqlRow[]).map((r) => ({
+        id: String(r.id), workflowId: String(r.workflow_id), workflowName: String(r.workflow_name),
+        status: r.status as WorkflowRun['status'], startedAt: String(r.started_at), completedAt: String(r.completed_at),
+        durationMs: Number(r.duration_ms), idempotencyKey: String(r.idempotency_key),
+        inputPayload: parseJson(r.input_payload_json, {}), outputPayload: parseJson(r.output_payload_json, undefined),
+        nodeLogs: parseJson(r.node_logs_json, []), pendingNodeId: optStr(r.pending_node_id),
+        pendingApprovalId: optStr(r.pending_approval_id), compensationSummary: optStr(r.compensation_summary),
+        errorMessage: optStr(r.error_message),
+      }))
+    );
+    return cached.map((run) => ({ ...run, nodeLogs: run.nodeLogs.slice() }));
   }
 
   public getWorkflowRunContext(runId: string): Record<string, unknown> | null {
@@ -2463,9 +2529,11 @@ export class HAFlowDatabase {
   }
 
   public deleteWorkItem(id: string) {
-    this.db.prepare('DELETE FROM work_items WHERE id = ?').run(id);
-    this.db.prepare('DELETE FROM task_dependencies WHERE from_work_item_id = ? OR to_work_item_id = ?').run(id, id);
-    this.db.prepare('DELETE FROM risk_alerts WHERE work_item_id = ?').run(id);
+    this.inTx(() => {
+      this.db.prepare('DELETE FROM work_items WHERE id = ?').run(id);
+      this.db.prepare('DELETE FROM task_dependencies WHERE from_work_item_id = ? OR to_work_item_id = ?').run(id, id);
+      this.db.prepare('DELETE FROM risk_alerts WHERE work_item_id = ?').run(id);
+    });
   }
 
   public upsertDependency(dep: TaskDependency) {
@@ -2523,6 +2591,13 @@ export class HAFlowDatabase {
       ['id', 'work_item_id', 'execution_id', 'risk_type', 'severity', 'title', 'reason', 'ai_suggestion', 'detected_at', 'status', 'actions_taken_json', 'data_origin'],
       [r.id, r.workItemId, r.executionId ?? null, r.riskType, r.severity, r.title, r.reason, r.aiSuggestion, r.detectedAt, r.status, JSON.stringify(r.actionsTaken), dataOrigin(r.dataOrigin)]
     );
+  }
+
+  public upsertRiskAlertsBatch(alerts: RiskAlert[]) {
+    if (alerts.length === 0) return;
+    this.inTx(() => {
+      for (const r of alerts) this.upsertRiskAlert(r);
+    });
   }
 
   public insertAuditLog(ev: AuditEvent, options?: { skipIfExists?: boolean }): AuditEvent {
