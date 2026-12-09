@@ -220,9 +220,9 @@ export function GlobalSemanticSearchModal({ open, onClose, onCreateTask }: Globa
       },
       {
         id: 'cmd-projects',
-        title: '项目总览',
+        title: '项目管理',
         subtitle: '查看所有项目进度、里程碑与交付状态',
-        keywords: '项目 总览 进度 里程碑 project',
+        keywords: '项目 管理 总览 进度 里程碑 project',
         icon: Briefcase,
         action: () => {
           onClose();
@@ -231,7 +231,7 @@ export function GlobalSemanticSearchModal({ open, onClose, onCreateTask }: Globa
       },
       {
         id: 'cmd-analytics',
-        title: '经营复盘周报',
+        title: '经营复盘与报表',
         subtitle: '浏览经营效能指标、趋势与周期复盘',
         keywords: '报表 复盘 周报 分析 经营 analytics',
         icon: BarChart3,

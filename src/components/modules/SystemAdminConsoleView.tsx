@@ -658,7 +658,7 @@ export function SystemAdminConsoleView() {
             </div>
             <div className="flex flex-wrap gap-2 pt-1">
               <button type="button" onClick={() => navigate('knowledge')} className={btnSecondary}>进入分类知识文档库</button>
-              <button type="button" onClick={() => navigate('goalagent')} className={btnSecondary}>进入目标自主智能体</button>
+              <button type="button" onClick={() => navigate('goalagent')} className={btnSecondary}>进入 AI 专项排查</button>
               <button type="button" onClick={openWeaverConnector} className={btnSecondary}>配置泛微 OA 连接器</button>
             </div>
           </Card>

@@ -1174,7 +1174,7 @@ export function AiGovernancePanel({
                   </p>
                 </div>
                 <button type="button" onClick={onNavigateGoalAgent} className={btnSecondary}>
-                  前往目标自主智能体
+                  前往 AI 专项排查
                   <ArrowUpRight className="w-3.5 h-3.5" />
                 </button>
               </div>
