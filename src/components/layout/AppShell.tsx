@@ -510,7 +510,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
         {isInExecutiveWorkbench && (
           <div className="bg-white border-b border-[#DCE5F2] px-4 lg:px-6 py-2.5">
-            <div className="max-w-[1440px] mx-auto overflow-x-auto">
+            <div className="w-full overflow-x-auto">
               <div
                 role="tablist"
                 aria-label="今日工作台视图切换"
@@ -555,7 +555,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
         )}
 
-        <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 p-4 lg:p-6 w-full">
           {workspaceMode === 'executive' && !isExecutiveCore && (
             <div className="mb-4 px-4 py-2.5 bg-white border border-[#DCE5F2] rounded-lg flex items-center justify-between text-[13px]">
               <span className="text-[#465B78]">
