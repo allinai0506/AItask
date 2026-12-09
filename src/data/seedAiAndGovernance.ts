@@ -111,7 +111,7 @@ export const SEED_EXECUTIONS: Execution[] = [
     resultSummary: '14 份精工重科安全准入材料全部通过完整性与脱敏校验，建议人工终审通过后移交销售部。',
     deliverableArtifacts: [
       { id: 'art-3002-1', title: '精工重科_等保与数据隔离交付包_v1.2.pdf', format: 'PDF 合规交付包', summary: '含新版等保三级备案证明、数据隔离架构图与脱敏校验签章页。' },
-      { id: 'art-3002-2', title: 'Veritas_14项交付标准核验清单.json', format: '结构化核验单', summary: '逐项对照交付标准并附校验时间戳。' },
+      { id: 'art-3002-2', title: '质量验收_14项交付标准核验清单.json', format: '结构化核验单', summary: '逐项对照交付标准并附校验时间戳。' },
     ],
     retryCount: 0, humanInterventions: [],
   },
@@ -132,12 +132,12 @@ export const SEED_EXECUTIONS: Execution[] = [
 
 export const SEED_EVIDENCE: Evidence[] = [
   { id: 'EV-201', type: '会议纪要', title: 'Q4 续费目标对齐会决议摘要', summary: '明确 28 家重点客户分层口径，将华东 3 家对账波动客户列为 Top 5 高层回访对象。', sourceSystem: '会议纪要', sourceExternalId: 'TMEET-701-118-009', createdAt: '2026-11-20 15:30', createdBy: '林致远', relatedWorkItemId: 'WI-1001', relatedProjectId: 'PRJ-104' },
-  { id: 'EV-202', type: '执行产物', title: 'GitHub PR #1482 多租户隔离 64 项用例测试日志', summary: 'CI 构建 #8921 全部 64 项越权测试用例通过，零高危安全告警。', sourceSystem: 'GitHub', sourceExternalId: 'GH-PR-1482', createdAt: '2026-11-25 21:10', createdBy: 'Atlas · 执行 Agent', relatedWorkItemId: 'WI-1002', relatedProjectId: 'PRJ-102' },
-  { id: 'EV-203', type: '原始信号', title: '立讯配套厂财务来函原件（差异 ¥1,240.50）', summary: '客户明确指出 3 笔部分退货冲红与税率两位截断导致 10 月账单差异。', sourceSystem: '邮件', sourceExternalId: 'MAIL-RFC-440219', createdAt: '2026-11-22 14:10', createdBy: 'Pulse · 信息采集 Agent', relatedWorkItemId: 'WI-1003', relatedProjectId: 'PRJ-101', relatedDiscoveryId: 'DISC-301' },
+  { id: 'EV-202', type: '执行产物', title: 'GitHub PR #1482 多租户隔离 64 项用例测试日志', summary: 'CI 构建 #8921 全部 64 项越权测试用例通过，零高危安全告警。', sourceSystem: 'GitHub', sourceExternalId: 'GH-PR-1482', createdAt: '2026-11-25 21:10', createdBy: '自动执行智能体', relatedWorkItemId: 'WI-1002', relatedProjectId: 'PRJ-102' },
+  { id: 'EV-203', type: '原始信号', title: '立讯配套厂财务来函原件（差异 ¥1,240.50）', summary: '客户明确指出 3 笔部分退货冲红与税率两位截断导致 10 月账单差异。', sourceSystem: '邮件', sourceExternalId: 'MAIL-RFC-440219', createdAt: '2026-11-22 14:10', createdBy: '信息采集智能体', relatedWorkItemId: 'WI-1003', relatedProjectId: 'PRJ-101', relatedDiscoveryId: 'DISC-301' },
   { id: 'EV-204', type: '系统日志', title: 'ERP 对账导出接口慢查询与 504 网关追踪日志', summary: '单月 1.8 万行明细触发全表扫描，平均耗时 34.2 秒导致 504 断开。', sourceSystem: 'GitHub', sourceExternalId: 'GH-ISS-412', createdAt: '2026-11-21 16:30', createdBy: '赵凯', relatedWorkItemId: 'WI-1004', relatedProjectId: 'PRJ-101', relatedDiscoveryId: 'DISC-301' },
   { id: 'EV-205', type: '执行产物', title: '库存预警 Webhook 字段契约初稿', summary: '已定义 ERP 库存事件与内部 WorkItem 映射字段 14 项。', sourceSystem: '人工提交', sourceExternalId: 'MAN-2026-041', createdAt: '2026-11-24 16:20', createdBy: '何思敏', relatedWorkItemId: 'WI-1005', relatedProjectId: 'PRJ-103' },
-  { id: 'EV-206', type: '验收记录', title: 'Veritas 验收 Agent 预检报告：14/14 项合规材料通过', summary: '已完成等保三级证书有效期核验与拓扑图脱敏检查，附校验快照。', sourceSystem: 'HAFlow Agent', sourceExternalId: 'EXEC-3002', createdAt: '2026-11-25 21:05', createdBy: 'Veritas · 验收 Agent', relatedWorkItemId: 'WI-1006', relatedProjectId: 'PRJ-102' },
-  { id: 'EV-207', type: '系统日志', title: 'ERP Connector 熔断告警日志（504 Timeout × 3）', summary: '2026-11-25 20:15 连续 3 次请求 ERP 回执接口超时，自动停止重试。', sourceSystem: 'ERP', sourceExternalId: 'ERP-CRON-NIGHTLY-02', createdAt: '2026-11-25 20:15', createdBy: 'Beacon · 跟进 Agent', relatedWorkItemId: 'WI-1007', relatedProjectId: 'PRJ-101' },
+  { id: 'EV-206', type: '验收记录', title: '质量验收智能体预检报告：14/14 项合规材料通过', summary: '已完成等保三级证书有效期核验与拓扑图脱敏检查，附校验快照。', sourceSystem: 'HAFlow Agent', sourceExternalId: 'EXEC-3002', createdAt: '2026-11-25 21:05', createdBy: '质量验收智能体', relatedWorkItemId: 'WI-1006', relatedProjectId: 'PRJ-102' },
+  { id: 'EV-207', type: '系统日志', title: 'ERP Connector 熔断告警日志（504 Timeout × 3）', summary: '2026-11-25 20:15 连续 3 次请求 ERP 回执接口超时，自动停止重试。', sourceSystem: 'ERP', sourceExternalId: 'ERP-CRON-NIGHTLY-02', createdAt: '2026-11-25 20:15', createdBy: '风险跟进智能体', relatedWorkItemId: 'WI-1007', relatedProjectId: 'PRJ-101' },
   { id: 'EV-208', type: '验收记录', title: '企业连接器统一 Schema v1.0 架构评审会签单', summary: '研发部与产品部共同签收 8 大业务系统字段映射协议。', sourceSystem: 'GitHub', sourceExternalId: 'GH-PR-1431', createdAt: '2026-11-14 18:10', createdBy: '林致远', relatedWorkItemId: 'WI-1011', relatedProjectId: 'PRJ-103' },
   { id: 'EV-209', type: '验收记录', title: '28 家重点客户续费健康度基线签收纪要', summary: 'CEO 审阅确认客观分层基线，作为 Q4 运营部核心交付依据。', sourceSystem: '人工提交', sourceExternalId: 'MAN-2026-028', createdAt: '2026-11-09 16:40', createdBy: '沈明哲', relatedWorkItemId: 'WI-1012', relatedProjectId: 'PRJ-104' },
   { id: 'EV-210', type: '验收记录', title: '2026 年度等保三级备案电子证明归档回执', summary: '证书编号 DJBH-2026-310115-0882，已同步至销售部 CRM 资质库。', sourceSystem: 'OA', sourceExternalId: 'OA-SEC-202610-03', createdAt: '2026-11-17 17:20', createdBy: '林致远', relatedWorkItemId: 'WI-1013', relatedProjectId: 'PRJ-102' },
@@ -145,25 +145,25 @@ export const SEED_EVIDENCE: Evidence[] = [
 
 export const SEED_RISK_ALERTS: RiskAlert[] = [
   { id: 'RISK-401', workItemId: 'WI-1004', riskType: '已经延期', severity: '高', title: 'WI-1004 已逾期 2 天，且下游阻塞 2 项财务核心任务', reason: '原计划 2026-11-23 完成，当前仍在异步流式导出改造阶段；执行人赵凯当前负责多项核心交付，同时华东恒瑞精密已两次催问 11 月对账单。', aiSuggestion: '建议立即催办确认明日合入窗口，并将「50 并发压测与样本比对」重新分配给测试工程师孙悦分担，或由研发负责人陈墨介入协同。', detectedAt: '2026-11-24 09:00', status: '待处理', actionsTaken: [] },
-  { id: 'RISK-402', workItemId: 'WI-1007', executionId: 'EXEC-3003', riskType: '执行失败', severity: '高', title: '跟进 Agent Beacon 调用 ERP 回执接口连续 3 次 504 失败', reason: 'ERP 结算网关响应超时（30s），Agent 已按安全策略触发熔断保护，避免高频重试压垮财务系统。', aiSuggestion: '建议先由财务部人工接管今日异常回执核查，待 WI-1004 修复上线后再点击「Agent 重试」恢复自动巡检。', detectedAt: '2026-11-25 20:15', status: '待处理', actionsTaken: [] },
+  { id: 'RISK-402', workItemId: 'WI-1007', executionId: 'EXEC-3003', riskType: '执行失败', severity: '高', title: '风险跟进智能体调用 ERP 回执接口连续 3 次 504 失败', reason: 'ERP 结算网关响应超时（30s），Agent 已按安全策略触发熔断保护，避免高频重试压垮财务系统。', aiSuggestion: '建议先由财务部人工接管今日异常回执核查，待 WI-1004 修复上线后再点击「Agent 重试」恢复自动巡检。', detectedAt: '2026-11-25 20:15', status: '待处理', actionsTaken: [] },
   { id: 'RISK-403', workItemId: 'WI-1008', riskType: '依赖任务阻塞', severity: '高', title: '12 家华东大客户 11 月正式对账单签章被前置任务阻塞', reason: '前置依赖 WI-1004（导出超时修复）与 WI-1003（差异清单梳理）均未完成，距离月底结账窗口仅剩 4 天。', aiSuggestion: '建议优先调度执行 Agent 加速完成 WI-1003 差异核验，并对恒瑞精密等紧急客户启用分段导出应急方案。', detectedAt: '2026-11-25 10:15', status: '待处理', actionsTaken: [] },
   { id: 'RISK-404', workItemId: 'WI-1009', riskType: '长时间无进展', severity: '中', title: '华南区 6 家客户合同法务复核已逾期 1 天且连续 4 天无状态更新', reason: '任务停留在「等待协作」状态，最近一次更新停留在 2026-11-21，剩余 2 份补充协议法务反馈缺失。', aiSuggestion: '建议向负责人周明发送催办提醒，确认外部法务反馈卡点并重新明确截止日期。', detectedAt: '2026-11-25 08:30', status: '待处理', actionsTaken: [] },
-  { id: 'RISK-405', workItemId: 'WI-1002', executionId: 'EXEC-3001', riskType: '即将延期', severity: '中', title: '多租户隔离回归核验距截止时间不足 24 小时', reason: '截止时间为 2026-11-26，当前执行 Agent 进度 75%，需及时关注最终交付物产出并预留人工验收时间。', aiSuggestion: '当前 Agent 运行正常，建议保持观察，预计 30 分钟内产出证据包后提醒研发负责人陈墨验收。', detectedAt: '2026-11-25 21:00', status: '处理中', actionsTaken: [{ id: 'ra-1', timestamp: '2026-11-25 21:05', actorName: 'Beacon · 跟进 Agent', actionType: '催办', note: '已向陈墨发送明日验收预提醒。' }] },
+  { id: 'RISK-405', workItemId: 'WI-1002', executionId: 'EXEC-3001', riskType: '即将延期', severity: '中', title: '多租户隔离回归核验距截止时间不足 24 小时', reason: '截止时间为 2026-11-26，当前执行 Agent 进度 75%，需及时关注最终交付物产出并预留人工验收时间。', aiSuggestion: '当前 Agent 运行正常，建议保持观察，预计 30 分钟内产出证据包后提醒研发负责人陈墨验收。', detectedAt: '2026-11-25 21:00', status: '处理中', actionsTaken: [{ id: 'ra-1', timestamp: '2026-11-25 21:05', actorName: '风险跟进智能体', actionType: '催办', note: '已向陈墨发送明日验收预提醒。' }] },
   { id: 'RISK-406', workItemId: 'WI-1010', riskType: '缺少交付标准', severity: '低', title: 'WI-1010 处于待确认状态且未填写明确的交付验收标准', reason: '缺少可量化验收条件会导致后续执行结果无法客观核验，违背企业工作事项七要素规范。', aiSuggestion: '建议通知运营部许晴补齐 SLA 响应时间量化指标与演练验收标准后再启动执行。', detectedAt: '2026-11-24 14:00', status: '待处理', actionsTaken: [] },
 ];
 
 export const SEED_APPROVALS: Approval[] = [
   { id: 'APR-501', targetType: 'work_acceptance', targetId: 'WI-1006', title: '验收终审：精工重科等保三级测评与数据隔离交付包', requesterType: 'agent', requesterId: 'agt-qa', approverId: 'usr-lin', status: '待审批', createdAt: '2026-11-25 21:05' },
   { id: 'APR-502', targetType: 'discovery', targetId: 'DISC-301', title: 'AI 发现立项审批：跨区域 ERP 对账稳定性与口径一致性根治专项', requesterType: 'agent', requesterId: 'agt-analyze', approverId: 'usr-lin', status: '待审批', createdAt: '2026-11-25 20:55' },
-  { id: 'APR-503', targetType: 'agent_plan', targetId: 'WI-1003', title: '高风险执行计划授权：允许 Atlas 只读扫描 12 家大客户 ERP 订单与回款明细', requesterType: 'agent', requesterId: 'agt-dispatch', approverId: 'usr-lin', status: '待审批', createdAt: '2026-11-25 19:40' },
+  { id: 'APR-503', targetType: 'agent_plan', targetId: 'WI-1003', title: '高风险执行计划授权：允许自动执行智能体只读扫描 12 家大客户 ERP 订单与回款明细', requesterType: 'agent', requesterId: 'agt-dispatch', approverId: 'usr-lin', status: '待审批', createdAt: '2026-11-25 19:40' },
 ];
 
 export const SEED_EVENTS: AuditEvent[] = [
-  { id: 'EVT-9001', timestamp: '2026-11-25 21:32', actorType: 'agent', actorId: 'agt-exec', actorName: 'Atlas · 执行 Agent', entityType: 'Execution', entityId: 'EXEC-3001', action: '推进执行步骤', detail: '完成 WI-1002 多租户隔离矩阵比对（64/64 通过），进入交付物封装阶段。', sourceRef: 'GH-PR-1482' },
-  { id: 'EVT-9002', timestamp: '2026-11-25 21:05', actorType: 'agent', actorId: 'agt-qa', actorName: 'Veritas · 验收 Agent', entityType: 'WorkItem', entityId: 'WI-1006', action: '提交待验收', detail: '完成 14 份等保合规附件预检，挂接证据 EV-206 并推送给林致远终审。', sourceRef: 'EXEC-3002' },
-  { id: 'EVT-9003', timestamp: '2026-11-25 20:55', actorType: 'agent', actorId: 'agt-analyze', actorName: 'Clarity · 任务分析 Agent', entityType: 'Discovery', entityId: 'DISC-301', action: '发现潜在专项项目', detail: '聚合 5 条跨系统对账超时与尾差信号，生成立项建议（含华北区反证说明）。' },
-  { id: 'EVT-9004', timestamp: '2026-11-25 20:15', actorType: 'agent', actorId: 'agt-followup', actorName: 'Beacon · 跟进 Agent', entityType: 'Risk', entityId: 'RISK-402', action: '触发执行失败告警', detail: 'WI-1007 夜间巡检因 ERP 504 连续失败 3 次已自动熔断并上报风险中心。', sourceRef: 'ERP-CRON-NIGHTLY-02' },
-  { id: 'EVT-9005', timestamp: '2026-11-25 19:13', actorType: 'agent', actorId: 'agt-analyze', actorName: 'Clarity · 任务分析 Agent', entityType: 'Signal', entityId: 'SIG-2026-091', action: '提取会议纪要七要素', detail: '从腾讯会议纪要抽取任务草案，标识「截止时间」「交付标准」缺失，待人工确认。', sourceRef: 'TMEET-884-219-063' },
+  { id: 'EVT-9001', timestamp: '2026-11-25 21:32', actorType: 'agent', actorId: 'agt-exec', actorName: '自动执行智能体', entityType: 'Execution', entityId: 'EXEC-3001', action: '推进执行步骤', detail: '完成 WI-1002 多租户隔离矩阵比对（64/64 通过），进入交付物封装阶段。', sourceRef: 'GH-PR-1482' },
+  { id: 'EVT-9002', timestamp: '2026-11-25 21:05', actorType: 'agent', actorId: 'agt-qa', actorName: '质量验收智能体', entityType: 'WorkItem', entityId: 'WI-1006', action: '提交待验收', detail: '完成 14 份等保合规附件预检，挂接证据 EV-206 并推送给林致远终审。', sourceRef: 'EXEC-3002' },
+  { id: 'EVT-9003', timestamp: '2026-11-25 20:55', actorType: 'agent', actorId: 'agt-analyze', actorName: '任务分析智能体', entityType: 'Discovery', entityId: 'DISC-301', action: '发现潜在专项项目', detail: '聚合 5 条跨系统对账超时与尾差信号，生成立项建议（含华北区反证说明）。' },
+  { id: 'EVT-9004', timestamp: '2026-11-25 20:15', actorType: 'agent', actorId: 'agt-followup', actorName: '风险跟进智能体', entityType: 'Risk', entityId: 'RISK-402', action: '触发执行失败告警', detail: 'WI-1007 夜间巡检因 ERP 504 连续失败 3 次已自动熔断并上报风险中心。', sourceRef: 'ERP-CRON-NIGHTLY-02' },
+  { id: 'EVT-9005', timestamp: '2026-11-25 19:13', actorType: 'agent', actorId: 'agt-analyze', actorName: '任务分析智能体', entityType: 'Signal', entityId: 'SIG-2026-091', action: '提取会议纪要七要素', detail: '从腾讯会议纪要抽取任务草案，标识「截止时间」「交付标准」缺失，待人工确认。', sourceRef: 'TMEET-884-219-063' },
 ];
 
 export const SEED_METRIC_DEFINITIONS: MetricDefinition[] = [

@@ -221,7 +221,7 @@ export class AutomatedRiskMonitor {
 
     this.security.recordAudit({
       actorType: params?.actorId ? 'human' : 'agent', actorId: params?.actorId || 'agt-followup',
-      actorName: params?.actorName || 'Beacon · 自动风险扫描引擎', category: '催办升级', entityType: 'Risk',
+      actorName: params?.actorName || '自动风险扫描引擎', category: '催办升级', entityType: 'Risk',
       entityId: `SCAN-${Date.now().toString().slice(-5)}`, action: '自动化风险巡检与跟进闭环',
       result: failedCount > 0 && deliveredCount === 0 ? '失败' : '成功',
       detail: skippedUnconfiguredChannel

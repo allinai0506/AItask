@@ -70,8 +70,8 @@ export const SEED_SIGNALS: Signal[] = [
       missingFields: ['截止时间', '交付标准'],
     },
     processingHistory: [
-      { id: 'ph-91-1', timestamp: '2026-11-25 19:12', actor: 'Pulse · 信息采集 Agent', action: '信号接入', detail: '从腾讯会议云端纪要同步原文，绑定外部会议号 TMEET-884-219-063。' },
-      { id: 'ph-91-2', timestamp: '2026-11-25 19:13', actor: 'Clarity · 任务分析 Agent', action: 'AI 七要素提取', detail: '提取 5/7 项工作要素，检测到「截止时间」「交付标准」缺失，标记为待人工确认。' },
+      { id: 'ph-91-1', timestamp: '2026-11-25 19:12', actor: '信息采集智能体', action: '信号接入', detail: '从腾讯会议云端纪要同步原文，绑定外部会议号 TMEET-884-219-063。' },
+      { id: 'ph-91-2', timestamp: '2026-11-25 19:13', actor: '任务分析智能体', action: 'AI 七要素提取', detail: '提取 5/7 项工作要素，检测到「截止时间」「交付标准」缺失，标记为待人工确认。' },
     ],
   },
   {
@@ -89,8 +89,8 @@ export const SEED_SIGNALS: Signal[] = [
       acceptanceCriteria: '恒瑞精密 11 月 1.8 万行对账单在 5 秒内成功导出，财务抽检金额零偏差。', projectId: 'PRJ-101', missingFields: [],
     },
     processingHistory: [
-      { id: 'ph-92-1', timestamp: '2026-11-25 20:45', actor: 'Pulse · 信息采集 Agent', action: '信号接入', detail: '捕获钉钉华东交付群高优告警消息 DT-MSG-992841。' },
-      { id: 'ph-92-2', timestamp: '2026-11-25 20:46', actor: 'Clarity · 任务分析 Agent', action: '关联查重完成', detail: '识别与 WI-1004 语义相似度 94%，推荐关联已有任务并追加证据。' },
+      { id: 'ph-92-1', timestamp: '2026-11-25 20:45', actor: '信息采集智能体', action: '信号接入', detail: '捕获钉钉华东交付群高优告警消息 DT-MSG-992841。' },
+      { id: 'ph-92-2', timestamp: '2026-11-25 20:46', actor: '任务分析智能体', action: '关联查重完成', detail: '识别与 WI-1004 语义相似度 94%，推荐关联已有任务并追加证据。' },
     ],
   },
   {
@@ -103,8 +103,8 @@ export const SEED_SIGNALS: Signal[] = [
     aiReasoning: '客户主体、时间窗口与核心诉求与钉钉信号 SIG-2026-092 完全一致，建议合并重复信息并保留企微外部单号。',
     aiSuggestedAction: '合并重复信息', duplicateOfSignalId: 'SIG-2026-092',
     processingHistory: [
-      { id: 'ph-93-1', timestamp: '2026-11-25 21:05', actor: 'Pulse · 信息采集 Agent', action: '信号接入', detail: '从企业微信客户外部群接入 WECOM-EXT-55102。' },
-      { id: 'ph-93-2', timestamp: '2026-11-25 21:06', actor: 'Clarity · 任务分析 Agent', action: '重复识别', detail: '判定与 SIG-2026-092 高度重复，建议执行信号合并。' },
+      { id: 'ph-93-1', timestamp: '2026-11-25 21:05', actor: '信息采集智能体', action: '信号接入', detail: '从企业微信客户外部群接入 WECOM-EXT-55102。' },
+      { id: 'ph-93-2', timestamp: '2026-11-25 21:06', actor: '任务分析智能体', action: '重复识别', detail: '判定与 SIG-2026-092 高度重复，建议执行信号合并。' },
     ],
   },
   {
@@ -117,7 +117,7 @@ export const SEED_SIGNALS: Signal[] = [
     aiReasoning: '信号刚由 CRM Webhook 接入，点击「运行 AI 解析」即可自动抽取任务七要素并匹配所属项目。',
     aiSuggestedAction: '创建新任务', suggestedTargetProjectId: 'PRJ-102',
     processingHistory: [
-      { id: 'ph-94-1', timestamp: '2026-11-25 21:25', actor: 'Pulse · 信息采集 Agent', action: '信号接入', detail: 'CRM Webhook 推送商机阻塞更新 CRM-OPP-7719。' },
+      { id: 'ph-94-1', timestamp: '2026-11-25 21:25', actor: '信息采集智能体', action: '信号接入', detail: 'CRM Webhook 推送商机阻塞更新 CRM-OPP-7719。' },
     ],
   },
   {
@@ -130,7 +130,7 @@ export const SEED_SIGNALS: Signal[] = [
     aiReasoning: '已关联至任务 WI-1004 并作为跨区域共性问题证据输入工作发现中心 DISC-301。',
     aiSuggestedAction: '关联已有任务', linkedWorkItemId: 'WI-1004',
     processingHistory: [
-      { id: 'ph-89-1', timestamp: '2026-11-24 18:20', actor: 'Pulse · 信息采集 Agent', action: '信号接入', detail: '捕获 ERP 网关异常事件 ERP-BILL-202611-881。' },
+      { id: 'ph-89-1', timestamp: '2026-11-24 18:20', actor: '信息采集智能体', action: '信号接入', detail: '捕获 ERP 网关异常事件 ERP-BILL-202611-881。' },
       { id: 'ph-89-2', timestamp: '2026-11-24 18:35', actor: '陈墨', action: '关联已有任务', detail: '人工确认关联至 WI-1004 并同步进入 AI 跨区域故障聚类分析。' },
     ],
   },
@@ -144,7 +144,7 @@ export const SEED_SIGNALS: Signal[] = [
     aiReasoning: '已转化为正式任务 WI-1003，并由财务部与执行 Agent 协同处理。',
     aiSuggestedAction: '创建新任务', convertedWorkItemId: 'WI-1003',
     processingHistory: [
-      { id: 'ph-87-1', timestamp: '2026-11-22 14:10', actor: 'Pulse · 信息采集 Agent', action: '信号接入', detail: 'IMAP 接入客户财务对账核对邮件 MAIL-RFC-440219。' },
+      { id: 'ph-87-1', timestamp: '2026-11-22 14:10', actor: '信息采集智能体', action: '信号接入', detail: 'IMAP 接入客户财务对账核对邮件 MAIL-RFC-440219。' },
       { id: 'ph-87-2', timestamp: '2026-11-22 15:02', actor: '吴静', action: '转化为正式任务', detail: '核验七要素后创建正式任务 WI-1003 并关联 PRJ-101。' },
     ],
   },
@@ -158,7 +158,7 @@ export const SEED_SIGNALS: Signal[] = [
     aiReasoning: '识别为非业务型园区公告，已建议并经确认标记为无需处理。',
     aiSuggestedAction: '无需处理',
     processingHistory: [
-      { id: 'ph-86-1', timestamp: '2026-11-24 11:00', actor: 'Pulse · 信息采集 Agent', action: '信号接入', detail: '同步 OA 公告 OA-REQ-20261124-08。' },
+      { id: 'ph-86-1', timestamp: '2026-11-24 11:00', actor: '信息采集智能体', action: '信号接入', detail: '同步 OA 公告 OA-REQ-20261124-08。' },
       { id: 'ph-86-2', timestamp: '2026-11-24 11:15', actor: '马骁', action: '标记为无需处理', detail: '确认属于纯知会类行政通知，不创建任务。' },
     ],
   },
@@ -172,7 +172,7 @@ export const SEED_SIGNALS: Signal[] = [
     aiReasoning: '外部 ERP 推送报文缺少必填主键 customer_code，无法自动关联客户项目，已暂停自动转化并保留原始报文供人工介入。',
     aiSuggestedAction: '转交人工判断', failureReason: '缺少外部必填字段 customer_code，违反 ERP 连接器字段映射规则',
     processingHistory: [
-      { id: 'ph-85-1', timestamp: '2026-11-25 17:40', actor: 'Pulse · 信息采集 Agent', action: '解析失败', detail: '字段映射校验失败：customer_code 为空，进入处理失败队列。' },
+      { id: 'ph-85-1', timestamp: '2026-11-25 17:40', actor: '信息采集智能体', action: '解析失败', detail: '字段映射校验失败：customer_code 为空，进入处理失败队列。' },
     ],
   },
   {
@@ -185,7 +185,7 @@ export const SEED_SIGNALS: Signal[] = [
     aiReasoning: '已转化为正式任务 WI-1004，并与 ERP/客户投诉信号交叉关联至工作发现 DISC-301。',
     aiSuggestedAction: '创建新任务', convertedWorkItemId: 'WI-1004',
     processingHistory: [
-      { id: 'ph-82-1', timestamp: '2026-11-21 16:30', actor: 'Pulse · 信息采集 Agent', action: '信号接入', detail: '同步 GitHub Issue GH-ISS-412。' },
+      { id: 'ph-82-1', timestamp: '2026-11-21 16:30', actor: '信息采集智能体', action: '信号接入', detail: '同步 GitHub Issue GH-ISS-412。' },
       { id: 'ph-82-2', timestamp: '2026-11-21 16:45', actor: '陈墨', action: '转化为正式任务', detail: '创建 P0 任务 WI-1004 并指派给赵凯。' },
     ],
   },
@@ -211,7 +211,7 @@ export const SEED_WORK_ITEMS: WorkItem[] = [
   },
   {
     id: 'WI-1002', title: '自动化核验多租户权限隔离回归测试报告',
-    description: '由执行 Agent Atlas 读取 GitHub PR #1482 测试输出与多租户权限矩阵，校验 64 项越权边界用例并输出合规摘要，供精工重科安全终审使用。',
+    description: '由自动执行智能体读取 GitHub PR #1482 测试输出与多租户权限矩阵，校验 64 项越权边界用例并输出合规摘要，供精工重科安全终审使用。',
     sourceSystem: 'GitHub', sourceExternalId: 'GH-PR-1482', objective: '验证多租户隔离 64 项用例 100% 通过并生成可交付安全审计摘要。',
     ownerId: 'usr-chen', assigneeType: 'agent', assigneeId: 'agt-exec', departmentId: 'dept-rd',
     startDate: '2026-11-23', dueDate: '2026-11-26', priority: 'P0',
@@ -238,7 +238,7 @@ export const SEED_WORK_ITEMS: WorkItem[] = [
       { id: 'st-1003-1', title: '导出 12 家客户 10-11 月 ERP 结算明细', done: false, assigneeType: 'human', assigneeId: 'usr-song' },
       { id: 'st-1003-2', title: '交叉比对退货冲红单与银行回款流水', done: false, assigneeType: 'human', assigneeId: 'usr-wu' },
     ],
-    comments: [{ id: 'cm-3', authorType: 'human', authorId: 'usr-wu', content: '手工逐条核对预计需要 2 天，建议直接调度执行 Agent Atlas 先跑一轮自动化差异扫描。', createdAt: '2026-11-25 14:15' }],
+    comments: [{ id: 'cm-3', authorType: 'human', authorId: 'usr-wu', content: '手工逐条核对预计需要 2 天，建议直接调度自动执行智能体先跑一轮自动化差异扫描。', createdAt: '2026-11-25 14:15' }],
     attachments: [{ id: 'att-2', name: '立讯配套厂_10月差异来函原件.pdf', size: '286 KB', type: 'PDF', uploadedAt: '2026-11-22 15:02', uploadedBy: '吴静' }],
     evidenceIds: ['EV-203'], lastUpdatedAt: '2026-11-25 14:15',
   },
@@ -275,7 +275,7 @@ export const SEED_WORK_ITEMS: WorkItem[] = [
   },
   {
     id: 'WI-1006', title: '完成精工重科等保三级测评材料与数据隔离架构包预审',
-    description: 'Veritas 验收 Agent 已完成全部 14 份等保材料与架构白皮书合规字段核对，等待产品总监林致远终审签收后发给销售部。',
+    description: '质量验收智能体已完成全部 14 份等保材料与架构白皮书合规字段核对，等待产品总监林致远终审签收后发给销售部。',
     sourceSystem: 'CRM', sourceExternalId: 'CRM-OPP-7719-PRE', objective: '确保提交给精工重科安全部的合规材料无缺漏项，推进 ¥186 万合同签章。',
     ownerId: 'usr-lin', assigneeType: 'agent', assigneeId: 'agt-qa', departmentId: 'dept-prod',
     startDate: '2026-11-19', dueDate: '2026-11-25', priority: 'P0',
@@ -286,12 +286,12 @@ export const SEED_WORK_ITEMS: WorkItem[] = [
       { id: 'st-1006-2', title: '检查架构白皮书敏感域名脱敏', done: true, assigneeType: 'agent', assigneeId: 'agt-qa' },
     ],
     comments: [{ id: 'cm-6', authorType: 'agent', authorId: 'agt-qa', content: '已完成 14/14 项交付标准核验，全部通过，已生成验收证据 EV-206，请林致远终审验收。', createdAt: '2026-11-25 21:05' }],
-    attachments: [{ id: 'att-6', name: '精工重科_等保与数据隔离交付包_v1.2.pdf', size: '3.4 MB', type: 'PDF', uploadedAt: '2026-11-25 21:04', uploadedBy: 'Veritas · 验收 Agent' }],
+    attachments: [{ id: 'att-6', name: '精工重科_等保与数据隔离交付包_v1.2.pdf', size: '3.4 MB', type: 'PDF', uploadedAt: '2026-11-25 21:04', uploadedBy: '质量验收智能体' }],
     evidenceIds: ['EV-206'], lastUpdatedAt: '2026-11-25 21:05',
   },
   {
     id: 'WI-1007', title: '自动巡检 ERP 夜间对账单回执状态并推送异常提醒',
-    description: '由跟进 Agent Beacon 每晚自动拉取 ERP 结算单回执状态，识别滞留超过 12 小时的客户单据并向财务部推送提醒。',
+    description: '由风险跟进智能体每晚自动拉取 ERP 结算单回执状态，识别滞留超过 12 小时的客户单据并向财务部推送提醒。',
     sourceSystem: 'ERP', sourceExternalId: 'ERP-CRON-NIGHTLY-02', objective: '实现 ERP 回执异常早发现，避免月底集中积压。',
     ownerId: 'usr-wu', assigneeType: 'agent', assigneeId: 'agt-followup', departmentId: 'dept-fin',
     startDate: '2026-11-20', dueDate: '2026-11-25', priority: 'P1',
