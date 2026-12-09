@@ -1,11 +1,17 @@
 import {
+  AlignJustify,
   ArrowRight,
   BellRing,
   Bot,
   Check,
+  CheckCheck,
   CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
   ChevronRight,
   FileUp,
+  List,
+  Search,
   Send,
   Sun,
   Wand2,
@@ -17,6 +23,7 @@ import { apiRequest } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
 import {
   ApprovalTargetKind,
+  PersonalApprovalBatchDecideResult,
   PersonalApprovalPreReviewItem,
   PersonalApprovalPreReviewResponse,
   Priority,
@@ -30,6 +37,8 @@ import { btnDanger, btnPrimary, btnSecondary, Card, EmptyBox, inputCls, selectCl
 import { DistillApprovalRuleDialog, DistillSeedItem } from './PersonalApprovalAgentPanel';
 
 type ActionCategory = 'all' | 'approval' | 'alert' | 'decision';
+type SortMode = 'urgency' | 'due_date' | 'project';
+type ListDensity = 'comfortable' | 'compact';
 
 interface ExecutiveActionItem {
   id: string;
@@ -41,6 +50,7 @@ interface ExecutiveActionItem {
   ownerName: string;
   projectName: string;
   dateLabel: string;
+  sortDateKey: string;
   priority?: Priority;
   urgencyRank: number;
   workItem?: WorkItem;
@@ -53,6 +63,17 @@ interface ExecutiveActionItem {
     onReject?: (note: string) => Promise<void>;
     onOpenTarget: () => void;
   };
+}
+
+const DENSITY_STORAGE_KEY = 'haflow_exec_density_v1';
+const ROUTINE_PREVIEW_LIMIT = 5;
+
+function readInitialDensity(): ListDensity {
+  try {
+    return window.localStorage.getItem(DENSITY_STORAGE_KEY) === 'compact' ? 'compact' : 'comfortable';
+  } catch {
+    return 'comfortable';
+  }
 }
 
 function getGreeting(): string {
@@ -86,6 +107,7 @@ export function ExecutiveWorkspaceView({
     permissions,
     navigate,
     showToast,
+    refreshBootstrap,
     acceptWorkItem,
     approveExecutionStep,
     decideWorkflowApproval,
@@ -108,6 +130,7 @@ export function ExecutiveWorkspaceView({
       permissions: s.permissions,
       navigate: s.navigate,
       showToast: s.showToast,
+      refreshBootstrap: s.refreshBootstrap,
       acceptWorkItem: s.acceptWorkItem,
       approveExecutionStep: s.approveExecutionStep,
       decideWorkflowApproval: s.decideWorkflowApproval,
@@ -119,7 +142,20 @@ export function ExecutiveWorkspaceView({
 
   const [categoryFilter, setCategoryFilter] = useState<ActionCategory>('all');
   const [sourceFilter, setSourceFilter] = useState('全部');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sortMode, setSortMode] = useState<SortMode>('urgency');
+  const [density, setDensity] = useState<ListDensity>(() => readInitialDensity());
+  const [priorityGroupOpen, setPriorityGroupOpen] = useState(true);
+  const [routineGroupOpen, setRoutineGroupOpen] = useState(true);
+  const [showAllRoutine, setShowAllRoutine] = useState(false);
+
+  const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
+  const [batchBusy, setBatchBusy] = useState<string | null>(null);
+  const [aiBatchConfirmOpen, setAiBatchConfirmOpen] = useState(false);
+  const [aiBatchNote, setAiBatchNote] = useState('');
+
   const [activeItemId, setActiveItemId] = useState<string | null>(null);
+  const [autoAdvance, setAutoAdvance] = useState(true);
   const [noteInput, setNoteInput] = useState('');
   const [actingKey, setActingKey] = useState<string | null>(null);
   const [transferReviewerId, setTransferReviewerId] = useState('');
@@ -132,14 +168,30 @@ export function ExecutiveWorkspaceView({
     setPreReviewMap(next);
   }, []);
 
+  const reloadPreReview = useCallback(async () => {
+    try {
+      const resp = await apiRequest<PersonalApprovalPreReviewResponse>('/approval-agent/pre-review', {
+        method: 'POST',
+        body: { useAi: false, persistHits: false },
+      });
+      syncPreReviewMap(resp);
+    } catch {
+      // Ignore transient pre-review fetch errors on initial load
+    }
+  }, [syncPreReviewMap]);
+
   useEffect(() => {
-    void apiRequest<PersonalApprovalPreReviewResponse>('/approval-agent/pre-review', {
-      method: 'POST',
-      body: { useAi: false, persistHits: false },
-    })
-      .then(syncPreReviewMap)
-      .catch(() => {});
-  }, [syncPreReviewMap, workItems.length, executions.length, workflowRuns.length]);
+    void reloadPreReview();
+  }, [reloadPreReview, workItems.length, executions.length, workflowRuns.length]);
+
+  const changeDensity = (next: ListDensity) => {
+    setDensity(next);
+    try {
+      window.localStorage.setItem(DENSITY_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage errors
+    }
+  };
 
   const today = serverDate || getTodayStr();
   const currentUser = users.find((u) => u.id === currentUserId) || users[0];
@@ -169,6 +221,7 @@ export function ExecutiveWorkspaceView({
         ownerName: (wi.ownerId && userNameById.get(wi.ownerId)) || '未指定',
         projectName: (wi.projectId && projectNameById.get(wi.projectId)) || '',
         dateLabel: wi.dueDate ? `截止 ${wi.dueDate}` : '待验收',
+        sortDateKey: wi.dueDate || '9999-12-31',
         priority: wi.priority,
         urgencyRank: wi.priority === 'P0' ? 6 : 10,
         workItem: wi,
@@ -202,6 +255,7 @@ export function ExecutiveWorkspaceView({
           ownerName: (parentWi?.ownerId && userNameById.get(parentWi.ownerId)) || '系统协作',
           projectName: (parentWi?.projectId && projectNameById.get(parentWi.projectId)) || '',
           dateLabel: st.timestamp ? st.timestamp.slice(5, 16) : '待审批',
+          sortDateKey: parentWi?.dueDate || (st.timestamp ? st.timestamp.slice(0, 10) : '9999-12-31'),
           priority: parentWi?.priority,
           urgencyRank: 8,
           workItem: parentWi,
@@ -235,6 +289,7 @@ export function ExecutiveWorkspaceView({
         ownerName: '流程触发',
         projectName: '',
         dateLabel: run.startedAt ? run.startedAt.slice(5, 16) : '待审批',
+        sortDateKey: run.startedAt ? run.startedAt.slice(0, 10) : '9999-12-31',
         urgencyRank: 12,
         approvalMeta: {
           kind: 'workflow_approval',
@@ -268,6 +323,7 @@ export function ExecutiveWorkspaceView({
         ownerName: '待定负责人',
         projectName: '',
         dateLabel: d.createdAt ? d.createdAt.slice(5, 16) : '待评估',
+        sortDateKey: d.createdAt ? d.createdAt.slice(0, 10) : '9999-12-31',
         urgencyRank: 14,
         approvalMeta: {
           kind: 'discovery',
@@ -293,6 +349,7 @@ export function ExecutiveWorkspaceView({
         ownerName: '待审批',
         projectName: '',
         dateLabel: ap.createdAt ? ap.createdAt.slice(5, 16) : '待审批',
+        sortDateKey: ap.createdAt ? ap.createdAt.slice(0, 10) : '9999-12-31',
         urgencyRank: 15,
         approvalMeta: {
           kind: 'standalone',
@@ -321,6 +378,7 @@ export function ExecutiveWorkspaceView({
         ownerName: (wi.ownerId && userNameById.get(wi.ownerId)) || '待指定',
         projectName: (wi.projectId && projectNameById.get(wi.projectId)) || '',
         dateLabel: wi.dueDate ? `截止 ${wi.dueDate}` : '未设截止日',
+        sortDateKey: wi.dueDate || '9999-12-31',
         priority: wi.priority,
         urgencyRank: blocked ? 18 : 24,
         workItem: wi,
@@ -339,6 +397,7 @@ export function ExecutiveWorkspaceView({
         ownerName: (sig.assignedReviewerId && userNameById.get(sig.assignedReviewerId)) || '待分派',
         projectName: (sig.suggestedTargetProjectId && projectNameById.get(sig.suggestedTargetProjectId)) || '',
         dateLabel: sig.receivedAt ? sig.receivedAt.slice(5, 16) : '',
+        sortDateKey: sig.receivedAt ? sig.receivedAt.slice(0, 10) : '9999-12-31',
         urgencyRank: 30,
         signal: sig,
       });
@@ -352,9 +411,28 @@ export function ExecutiveWorkspaceView({
     acceptWorkItem, approveExecutionStep, decideWorkflowApproval, navigate,
   ]);
 
+  const isMustHandleItem = useCallback(
+    (item: ExecutiveActionItem): boolean => {
+      if (item.priority === 'P0') return true;
+      if (item.category === 'alert') return true;
+      if (item.id.startsWith('approval:')) {
+        const pre = preReviewMap[item.id.slice(9)];
+        if (pre?.decision === 'must_review' || pre?.decision === 'suggest_reject') return true;
+        if (pre?.decision === 'suggest_approve') return false;
+      }
+      return item.urgencyRank <= 10;
+    },
+    [preReviewMap]
+  );
+
   const approvalCount = allActionItems.filter((i) => i.category === 'approval').length;
   const alertCount = allActionItems.filter((i) => i.category === 'alert').length;
   const decisionCount = allActionItems.filter((i) => i.category === 'decision').length;
+  const totalMustHandleCount = useMemo(
+    () => allActionItems.filter(isMustHandleItem).length,
+    [allActionItems, isMustHandleItem]
+  );
+
   const validItems = workItems.filter((w) => w.status !== '已取消');
   const doneCount = validItems.filter((w) => w.status === '已完成').length;
   const completionPct = validItems.length > 0 ? Math.round((doneCount / validItems.length) * 100) : 0;
@@ -363,18 +441,112 @@ export function ExecutiveWorkspaceView({
     () => Array.from(new Set(allActionItems.map((i) => i.sourceSystem))).filter(Boolean),
     [allActionItems]
   );
-  const visibleItems = allActionItems.filter(
-    (i) => (categoryFilter === 'all' || i.category === categoryFilter) && (sourceFilter === '全部' || i.sourceSystem === sourceFilter)
+
+  const visibleItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = allActionItems.filter((i) => {
+      if (categoryFilter !== 'all' && i.category !== categoryFilter) return false;
+      if (sourceFilter !== '全部' && i.sourceSystem !== sourceFilter) return false;
+      if (q) {
+        const hay = `${i.title} ${i.subtitle} ${i.ownerName} ${i.projectName} ${i.sourceSystem} ${i.badgeLabel}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (sortMode === 'due_date') {
+      return filtered.toSorted((a, b) => a.sortDateKey.localeCompare(b.sortDateKey) || a.urgencyRank - b.urgencyRank);
+    }
+    if (sortMode === 'project') {
+      return filtered.toSorted((a, b) => (a.projectName || 'zzzz').localeCompare(b.projectName || 'zzzz', 'zh-CN') || a.urgencyRank - b.urgencyRank);
+    }
+    return filtered;
+  }, [allActionItems, categoryFilter, sourceFilter, searchQuery, sortMode]);
+
+  const { priorityItems, routineItems } = useMemo(() => {
+    const priority: ExecutiveActionItem[] = [];
+    const routine: ExecutiveActionItem[] = [];
+    for (const item of visibleItems) {
+      if (isMustHandleItem(item)) priority.push(item);
+      else routine.push(item);
+    }
+    return { priorityItems: priority, routineItems: routine };
+  }, [visibleItems, isMustHandleItem]);
+
+  const orderedVisibleItems = useMemo(
+    () => [...priorityItems, ...routineItems],
+    [priorityItems, routineItems]
   );
-  const activeItem = activeItemId ? allActionItems.find((i) => i.id === activeItemId) || null : null;
+
+  const routineLimit = priorityItems.length === 0 ? 8 : ROUTINE_PREVIEW_LIMIT;
+  const displayedRoutineItems = showAllRoutine ? routineItems : routineItems.slice(0, routineLimit);
+  const hiddenRoutineCount = Math.max(0, routineItems.length - displayedRoutineItems.length);
+
+  const renderedItems = useMemo(() => {
+    const out: ExecutiveActionItem[] = [];
+    if (priorityGroupOpen) out.push(...priorityItems);
+    if (routineGroupOpen) out.push(...displayedRoutineItems);
+    return out;
+  }, [priorityGroupOpen, routineGroupOpen, priorityItems, displayedRoutineItems]);
+
+  const activeItemIndex = activeItemId ? orderedVisibleItems.findIndex((i) => i.id === activeItemId) : -1;
+  const activeItem = activeItemIndex >= 0 ? orderedVisibleItems[activeItemIndex] : null;
+
+  useEffect(() => {
+    if (!activeItem) return;
+    setTransferReviewerId(
+      activeItem.signal?.assignedReviewerId || users.find((u) => u.id !== currentUserId)?.id || users[0]?.id || ''
+    );
+  }, [activeItem, users, currentUserId]);
+
+  const selectedVisibleItems = useMemo(
+    () => visibleItems.filter((i) => selectedIds[i.id]),
+    [visibleItems, selectedIds]
+  );
+  const allRenderedSelected =
+    renderedItems.length > 0 && renderedItems.every((i) => Boolean(selectedIds[i.id]));
+
+  const toggleSelectItem = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = { ...prev };
+      if (next[id]) delete next[id];
+      else next[id] = true;
+      return next;
+    });
+  };
+
+  const toggleSelectAllRendered = () => {
+    if (allRenderedSelected) {
+      setSelectedIds({});
+      return;
+    }
+    const next: Record<string, boolean> = {};
+    for (const it of renderedItems) next[it.id] = true;
+    setSelectedIds(next);
+  };
+
+  const selectedDirectApprovals = useMemo(
+    () => selectedVisibleItems.filter((i) => i.category === 'approval' && i.approvalMeta?.canDirectDecide && i.approvalMeta?.onApprove),
+    [selectedVisibleItems]
+  );
+  const selectedAlerts = useMemo(
+    () => selectedVisibleItems.filter((i) => i.category === 'alert' && i.workItem),
+    [selectedVisibleItems]
+  );
+  const selectedSignals = useMemo(
+    () => selectedVisibleItems.filter((i) => i.category === 'decision' && i.signal),
+    [selectedVisibleItems]
+  );
 
   const preReviewSummary = useMemo(() => {
     const vals = Object.values(preReviewMap);
+    const directApproveTargets = vals.filter((v) => v.decision === 'suggest_approve' && v.canDirectDecide);
     return {
       total: vals.length,
       approve: vals.filter((v) => v.decision === 'suggest_approve').length,
       reject: vals.filter((v) => v.decision === 'suggest_reject').length,
       review: vals.filter((v) => v.decision === 'must_review').length,
+      directApproveTargets,
     };
   }, [preReviewMap]);
 
@@ -383,7 +555,9 @@ export function ExecutiveWorkspaceView({
       projects.map((p) => {
         const pTasks = workItems.filter((w) => w.projectId === p.id && w.status !== '已取消');
         const pDone = pTasks.filter((w) => w.status === '已完成').length;
-        const pBlocked = pTasks.filter((w) => w.status === '阻塞' || (Boolean(w.dueDate) && isOverdue(w, today) && w.status !== '已完成')).length;
+        const pBlocked = pTasks.filter(
+          (w) => w.status === '阻塞' || (Boolean(w.dueDate) && isOverdue(w, today) && w.status !== '已完成')
+        ).length;
         const pct = pTasks.length ? Math.round((pDone / pTasks.length) * 100) : 0;
         return { project: p, total: pTasks.length, done: pDone, blocked: pBlocked, pct };
       }),
@@ -393,29 +567,153 @@ export function ExecutiveWorkspaceView({
   const openDrawer = (item: ExecutiveActionItem) => {
     setActiveItemId(item.id);
     setNoteInput('');
-    setTransferReviewerId(item.signal?.assignedReviewerId || users.find((u) => u.id !== currentUserId)?.id || users[0]?.id || '');
   };
 
-  const runItemAction = async (key: string, fn: () => Promise<void>) => {
+  const stepDrawer = (delta: -1 | 1) => {
+    if (activeItemIndex < 0 || orderedVisibleItems.length <= 1) return;
+    const nextIndex = activeItemIndex + delta;
+    if (nextIndex < 0 || nextIndex >= orderedVisibleItems.length) return;
+    setActiveItemId(orderedVisibleItems[nextIndex].id);
+    setNoteInput('');
+  };
+
+  const runItemAction = async (key: string, fn: () => Promise<void>, opts?: { allowAdvance?: boolean }) => {
+    const isFromDrawer = activeItemId === key;
+    const allowAdvance = opts?.allowAdvance ?? isFromDrawer;
+    let nextCandidateId: string | null = null;
+    if (isFromDrawer && allowAdvance && autoAdvance) {
+      const idx = orderedVisibleItems.findIndex((i) => i.id === key);
+      if (idx >= 0) {
+        nextCandidateId = orderedVisibleItems[idx + 1]?.id || orderedVisibleItems[idx - 1]?.id || null;
+      }
+    }
+
     setActingKey(key);
     try {
       await fn();
-      if (activeItemId === key) setActiveItemId(null);
+      setSelectedIds((prev) => {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
       setNoteInput('');
+      if (isFromDrawer) {
+        if (allowAdvance && autoAdvance && nextCandidateId) {
+          setActiveItemId(nextCandidateId);
+        } else {
+          setActiveItemId(null);
+          if (allowAdvance && autoAdvance && !nextCandidateId) {
+            showToast('当前列表已全部处理完成', 'success');
+          }
+        }
+      }
     } finally {
       setActingKey(null);
     }
   };
 
+  const handleAiBatchApprove = async () => {
+    const targets = preReviewSummary.directApproveTargets;
+    if (!targets.length) return;
+    setBatchBusy('ai_approve');
+    try {
+      const res = await apiRequest<PersonalApprovalBatchDecideResult>('/approval-agent/batch-decide', {
+        method: 'POST',
+        body: {
+          action: 'approve',
+          noteOverride: aiBatchNote.trim() || '经 AI 预审确认，领导工作台一键批量放行',
+          items: targets.map((i) => ({
+            targetKey: i.targetKey,
+            targetKind: i.targetKind,
+            targetId: i.targetId,
+            note: i.suggestedNote,
+          })),
+        },
+      });
+      showToast(`已一键放行 ${res.succeededCount} 项建议通过审批`, 'success');
+      setAiBatchConfirmOpen(false);
+      setAiBatchNote('');
+      setSelectedIds({});
+      await refreshBootstrap();
+      await reloadPreReview();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '批量放行失败', 'warning');
+    } finally {
+      setBatchBusy(null);
+    }
+  };
+
+  const handleBatchApproveSelected = async () => {
+    if (!selectedDirectApprovals.length) return;
+    setBatchBusy('sel_approve');
+    let ok = 0;
+    try {
+      for (const item of selectedDirectApprovals) {
+        try {
+          await item.approvalMeta!.onApprove!('领导工作台批量批准');
+          ok += 1;
+        } catch {
+          // Continue remaining items and report exact succeeded count
+        }
+      }
+      showToast(`批量批准完成：成功 ${ok}/${selectedDirectApprovals.length} 项`, ok > 0 ? 'success' : 'warning');
+      setSelectedIds({});
+      await reloadPreReview();
+    } finally {
+      setBatchBusy(null);
+    }
+  };
+
+  const handleBatchUrgeSelected = async () => {
+    if (!selectedAlerts.length) return;
+    setBatchBusy('sel_urge');
+    let ok = 0;
+    try {
+      for (const item of selectedAlerts) {
+        try {
+          await addWorkItemComment(item.workItem!.id, '[领导批量督办批示] 请今日下班前同步卡点与预计闭环时间。');
+          ok += 1;
+        } catch {
+          // Continue remaining alerts
+        }
+      }
+      showToast(`已向 ${ok} 项异常任务下发督办批示`, ok > 0 ? 'success' : 'warning');
+      setSelectedIds({});
+    } finally {
+      setBatchBusy(null);
+    }
+  };
+
+  const handleBatchIgnoreSelected = async () => {
+    if (!selectedSignals.length) return;
+    setBatchBusy('sel_ignore');
+    let ok = 0;
+    try {
+      for (const item of selectedSignals) {
+        try {
+          await ignoreSignal(item.signal!.id, '领导工作台批量忽略归档');
+          ok += 1;
+        } catch {
+          // Continue remaining signals
+        }
+      }
+      showToast(`已批量忽略归档 ${ok} 条消息来源`, ok > 0 ? 'success' : 'warning');
+      setSelectedIds({});
+    } finally {
+      setBatchBusy(null);
+    }
+  };
+
   const renderPrimaryQuickAction = (item: ExecutiveActionItem, compact = false) => {
-    const isBusy = actingKey === item.id;
+    const isBusy = actingKey === item.id || batchBusy !== null;
     if (item.category === 'approval' && item.approvalMeta?.canDirectDecide) {
       return (
         <button
           type="button"
           disabled={isBusy}
-          onClick={() => void runItemAction(item.id, () => item.approvalMeta!.onApprove!(''))}
-          className={btnPrimary}
+          onClick={() => void runItemAction(item.id, () => item.approvalMeta!.onApprove!(''), { allowAdvance: false })}
+          className={compact ? `${btnSecondary} !px-2.5 !py-1 !text-[12px]` : btnPrimary}
         >
           <Check className="w-3.5 h-3.5" />
           {compact ? '批准' : '一键批准'}
@@ -428,12 +726,16 @@ export function ExecutiveWorkspaceView({
           type="button"
           disabled={isBusy}
           onClick={() =>
-            void runItemAction(item.id, async () => {
-              await addWorkItemComment(item.workItem!.id, '[领导督办批示] 请今日下班前同步卡点与预计闭环时间。');
-              showToast('已下发督办批示', 'success');
-            })
+            void runItemAction(
+              item.id,
+              async () => {
+                await addWorkItemComment(item.workItem!.id, '[领导督办批示] 请今日下班前同步卡点与预计闭环时间。');
+                showToast('已下发督办批示', 'success');
+              },
+              { allowAdvance: false }
+            )
           }
-          className={compact ? btnSecondary : btnPrimary}
+          className={compact ? `${btnSecondary} !px-2.5 !py-1 !text-[12px]` : btnPrimary}
         >
           <BellRing className="w-3.5 h-3.5" />
           {compact ? '催办' : '立即督办'}
@@ -441,6 +743,146 @@ export function ExecutiveWorkspaceView({
       );
     }
     return null;
+  };
+
+  const renderActionRow = (item: ExecutiveActionItem, isLeadPriority: boolean) => {
+    const isSelected = Boolean(selectedIds[item.id]);
+    const tone =
+      item.category === 'approval'
+        ? 'text-[#21569E]'
+        : item.category === 'alert'
+          ? 'text-red-700'
+          : 'text-amber-700';
+    const pre = item.id.startsWith('approval:') ? preReviewMap[item.id.slice(9)] : undefined;
+    const isCompact = density === 'compact';
+
+    if (isCompact) {
+      return (
+        <div
+          key={item.id}
+          onClick={() => openDrawer(item)}
+          className={`px-4 py-2 hover:bg-[#F4F7FB] transition-colors flex items-center justify-between gap-3 cursor-pointer ${
+            isSelected ? 'bg-[#EEF4FB]/80' : isLeadPriority ? 'bg-[#F5F9FF]/60 border-l-[3px] border-l-[#21569E]' : ''
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <input
+              type="checkbox"
+              aria-label={`选择 ${item.title}`}
+              checked={isSelected}
+              onClick={(e) => e.stopPropagation()}
+              onChange={() => toggleSelectItem(item.id)}
+              className="w-4 h-4 rounded border-[#B8D0EC] text-[#21569E] focus:ring-[#21569E] shrink-0 cursor-pointer"
+            />
+            <span className={`text-[12px] font-semibold whitespace-nowrap shrink-0 ${tone}`}>{item.badgeLabel}</span>
+            <span className="text-[13px] font-medium text-[#0F2544] truncate">{item.title}</span>
+            {item.priority && <PriorityBadge priority={item.priority} />}
+            {pre && (
+              <span
+                className={`hidden md:inline text-[11.5px] font-medium whitespace-nowrap shrink-0 ${
+                  pre.decision === 'suggest_approve'
+                    ? 'text-[#0D9478]'
+                    : pre.decision === 'suggest_reject'
+                      ? 'text-red-700'
+                      : 'text-[#21569E]'
+                }`}
+              >
+                · {pre.decision === 'suggest_approve' ? 'AI建议通过' : pre.decision === 'suggest_reject' ? 'AI建议退回' : '必须亲审'}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2.5 shrink-0">
+            <span className="hidden lg:inline text-[12px] text-[#697D9B] whitespace-nowrap tabular-nums">
+              {item.ownerName}
+              {item.dateLabel ? ` · ${item.dateLabel}` : ''}
+            </span>
+            <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+              {renderPrimaryQuickAction(item, true)}
+              <button
+                type="button"
+                onClick={() => openDrawer(item)}
+                aria-label="打开处置抽屉"
+                className="p-1 text-[#697D9B] hover:text-[#0D306F] hover:bg-[#E8EFF8] rounded cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        key={item.id}
+        onClick={() => openDrawer(item)}
+        className={`px-4 py-3 hover:bg-[#F4F7FB] transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer ${
+          isSelected ? 'bg-[#EEF4FB]/80' : isLeadPriority ? 'bg-[#F5F9FF]/70 border-l-[3px] border-l-[#21569E]' : ''
+        }`}
+      >
+        <div className="flex items-start gap-3 min-w-0 flex-1">
+          <input
+            type="checkbox"
+            aria-label={`选择 ${item.title}`}
+            checked={isSelected}
+            onClick={(e) => e.stopPropagation()}
+            onChange={() => toggleSelectItem(item.id)}
+            className="w-4 h-4 mt-1 rounded border-[#B8D0EC] text-[#21569E] focus:ring-[#21569E] shrink-0 cursor-pointer"
+          />
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              {isLeadPriority && (
+                <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[#21569E] text-white whitespace-nowrap">
+                  优先处理
+                </span>
+              )}
+              <span className={`text-[13px] font-semibold whitespace-nowrap ${tone}`}>{item.badgeLabel}</span>
+              <span aria-hidden="true" className="text-[#B8D0EC]">·</span>
+              <span className="text-sm font-semibold text-[#0F2544] truncate">{item.title}</span>
+              {item.priority && <PriorityBadge priority={item.priority} />}
+              {pre && (
+                <span
+                  className={`text-[12px] font-medium ${
+                    pre.decision === 'suggest_approve'
+                      ? 'text-[#0D9478]'
+                      : pre.decision === 'suggest_reject'
+                        ? 'text-red-700'
+                        : 'text-[#21569E]'
+                  }`}
+                >
+                  · AI：{pre.decision === 'suggest_approve' ? '建议通过' : pre.decision === 'suggest_reject' ? '建议退回' : '必须亲审'}
+                </span>
+              )}
+            </div>
+            <p className="text-[13px] text-[#465B78] line-clamp-1">{item.subtitle}</p>
+            <div className="text-[12.5px] text-[#697D9B] tabular-nums">
+              {item.ownerName}
+              <span aria-hidden="true" className="mx-1.5 text-[#B8D0EC]">·</span>
+              {item.sourceSystem}
+              {item.projectName ? (
+                <>
+                  <span aria-hidden="true" className="mx-1.5 text-[#B8D0EC]">·</span>
+                  {item.projectName}
+                </>
+              ) : null}
+              {item.dateLabel ? (
+                <>
+                  <span aria-hidden="true" className="mx-1.5 text-[#B8D0EC]">·</span>
+                  {item.dateLabel}
+                </>
+              ) : null}
+            </div>
+          </div>
+        </div>
+        <div className="flex items-center gap-2 shrink-0 pl-7 sm:pl-0" onClick={(e) => e.stopPropagation()}>
+          {renderPrimaryQuickAction(item, !isLeadPriority)}
+          <button type="button" onClick={() => openDrawer(item)} className={btnSecondary}>
+            处置
+            <ChevronRight className="w-3.5 h-3.5 text-[#697D9B]" />
+          </button>
+        </div>
+      </div>
+    );
   };
 
   const showApprovalPreReviewBar = categoryFilter === 'all' || categoryFilter === 'approval';
@@ -456,7 +898,9 @@ export function ExecutiveWorkspaceView({
           <p className="text-[13px] text-[#465B78] tabular-nums">
             {today}
             <span aria-hidden="true" className="mx-2 text-[#B8D0EC]">·</span>
-            今日待处理 <strong className="text-[#0D306F] font-semibold">{allActionItems.length}</strong> 项
+            今日必办 <strong className="text-[#21569E] font-semibold">{totalMustHandleCount}</strong> 项
+            <span aria-hidden="true" className="mx-2 text-[#B8D0EC]">·</span>
+            待处理共 <strong className="text-[#0D306F] font-semibold">{allActionItems.length}</strong> 项
             <span aria-hidden="true" className="mx-2 text-[#B8D0EC]">·</span>
             在管项目整体进度 <strong className="text-[#0D306F] font-semibold">{completionPct}%</strong>
           </p>
@@ -470,11 +914,12 @@ export function ExecutiveWorkspaceView({
       </div>
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-        {/* 左栏：唯一待办与审批工作区 */}
+        {/* 左栏：高管分诊待办与审批工作区 */}
         <div className="xl:col-span-8 min-w-0">
           <Card className="overflow-hidden">
+            {/* 第一层工具栏：分类切换 + 视图密度 */}
             <div className="px-4 py-3 border-b border-[#DCE5F2] bg-[#F8FAFD] flex flex-wrap items-center justify-between gap-3">
-              <div className="inline-flex items-center bg-[#E8EFF8] border border-[#D4E1F2] p-0.5 rounded-lg text-[13px]">
+              <div className="inline-flex items-center bg-[#E8EFF8] border border-[#D4E1F2] p-0.5 rounded-lg text-[13px] overflow-x-auto max-w-full">
                 {(
                   [
                     ['all', `全部待办 (${allActionItems.length})`],
@@ -486,7 +931,10 @@ export function ExecutiveWorkspaceView({
                   <button
                     key={id}
                     type="button"
-                    onClick={() => setCategoryFilter(id)}
+                    onClick={() => {
+                      setCategoryFilter(id);
+                      setSelectedIds({});
+                    }}
                     className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
                       categoryFilter === id
                         ? 'bg-[#21569E] text-white font-semibold'
@@ -497,7 +945,74 @@ export function ExecutiveWorkspaceView({
                   </button>
                 ))}
               </div>
-              <select aria-label="来源渠道" value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)} className={selectCls}>
+
+              <div className="inline-flex items-center bg-[#E8EFF8] border border-[#D4E1F2] p-0.5 rounded-lg shrink-0" role="group" aria-label="列表显示密度">
+                <button
+                  type="button"
+                  onClick={() => changeDensity('comfortable')}
+                  title="舒适双行视图"
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[12px] transition-colors cursor-pointer ${
+                    density === 'comfortable' ? 'bg-white text-[#0D306F] font-semibold shadow-xs' : 'text-[#697D9B] hover:text-[#0F2544]'
+                  }`}
+                >
+                  <List className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">舒适</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => changeDensity('compact')}
+                  title="紧凑单行视图（适合大量待办）"
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[12px] transition-colors cursor-pointer ${
+                    density === 'compact' ? 'bg-white text-[#0D306F] font-semibold shadow-xs' : 'text-[#697D9B] hover:text-[#0F2544]'
+                  }`}
+                >
+                  <AlignJustify className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">紧凑</span>
+                </button>
+              </div>
+            </div>
+
+            {/* 第二层工具栏：全选 + 框内快搜 + 来源 + 排序 */}
+            <div className="px-4 py-2 border-b border-[#E8EFF8] bg-white flex flex-wrap items-center gap-2">
+              <label className="inline-flex items-center gap-2 text-[12.5px] text-[#465B78] select-none cursor-pointer pr-1">
+                <input
+                  type="checkbox"
+                  checked={allRenderedSelected}
+                  onChange={toggleSelectAllRendered}
+                  disabled={renderedItems.length === 0}
+                  className="w-4 h-4 rounded border-[#B8D0EC] text-[#21569E] focus:ring-[#21569E] cursor-pointer"
+                />
+                <span className="whitespace-nowrap">全选</span>
+              </label>
+
+              <div className="relative flex-1 min-w-[180px]">
+                <Search className="w-3.5 h-3.5 text-[#8EA3C0] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="按标题、负责人、项目快速筛选..."
+                  aria-label="在待办列表中搜索"
+                  className="w-full h-8 pl-8 pr-7 text-[12.5px] bg-[#F4F7FB] border border-[#DCE5F2] rounded-md text-[#0F2544] placeholder:text-[#8EA3C0] focus:bg-white focus:border-[#21569E] focus:outline-none transition-colors"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="清空筛选词"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[#697D9B] hover:text-[#0F2544] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <select
+                aria-label="来源渠道"
+                value={sourceFilter}
+                onChange={(e) => setSourceFilter(e.target.value)}
+                className="h-8 px-2.5 text-[12.5px] bg-[#F4F7FB] border border-[#DCE5F2] rounded-md text-[#0F2544] focus:border-[#21569E] focus:outline-none cursor-pointer"
+              >
                 <option value="全部">全部来源</option>
                 {uniqueSources.map((s) => (
                   <option key={s} value={s}>
@@ -505,8 +1020,20 @@ export function ExecutiveWorkspaceView({
                   </option>
                 ))}
               </select>
+
+              <select
+                aria-label="排序方式"
+                value={sortMode}
+                onChange={(e) => setSortMode(e.target.value as SortMode)}
+                className="h-8 px-2.5 text-[12.5px] bg-[#F4F7FB] border border-[#DCE5F2] rounded-md text-[#0F2544] focus:border-[#21569E] focus:outline-none cursor-pointer"
+              >
+                <option value="urgency">按紧急度优先</option>
+                <option value="due_date">按截止时间</option>
+                <option value="project">按所属项目</option>
+              </select>
             </div>
 
+            {/* AI 审批预审与一键批量放行条 */}
             {showApprovalPreReviewBar && (
               <div className="px-4 py-2.5 border-b border-[#DCE5F2] bg-[#EEF4FB]/70 flex flex-wrap items-center justify-between gap-2.5 text-[13px]">
                 <div className="flex flex-wrap items-center gap-2 tabular-nums">
@@ -540,101 +1067,159 @@ export function ExecutiveWorkspaceView({
                     建议退回 <strong>{preReviewSummary.reject}</strong>
                   </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => navigate('approvalagent', { approvalTab: 'rules' })}
-                  className="text-[13px] font-medium text-[#21569E] hover:text-[#174A8D] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                >
-                  管理审批规则
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
+
+                <div className="flex items-center gap-2.5">
+                  {preReviewSummary.directApproveTargets.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={batchBusy !== null}
+                      onClick={() => setAiBatchConfirmOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#0D9478] hover:bg-[#0B7D65] text-white text-[12px] font-semibold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                    >
+                      <CheckCheck className="w-3.5 h-3.5" />
+                      一键放行建议通过 ({preReviewSummary.directApproveTargets.length})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => navigate('approvalagent', { approvalTab: 'rules' })}
+                    className="text-[12.5px] font-medium text-[#21569E] hover:text-[#174A8D] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    管理审批规则
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
             )}
 
+            {/* 多选浮动批量操作条 */}
+            {selectedVisibleItems.length > 0 && (
+              <div className="px-4 py-2.5 bg-[#0D306F] text-white flex flex-wrap items-center justify-between gap-2 text-[13px]">
+                <div className="flex items-center gap-3">
+                  <span className="font-semibold tabular-nums">已选 {selectedVisibleItems.length} 项</span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIds({})}
+                    className="text-[12px] text-[#B8D0EC] hover:text-white underline cursor-pointer"
+                  >
+                    取消选择
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {selectedDirectApprovals.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={batchBusy !== null}
+                      onClick={() => void handleBatchApproveSelected()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#0D9478] hover:bg-[#0B7D65] text-white text-[12px] font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      {batchBusy === 'sel_approve' ? '批准中...' : `批量批准 (${selectedDirectApprovals.length})`}
+                    </button>
+                  )}
+                  {selectedAlerts.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={batchBusy !== null}
+                      onClick={() => void handleBatchUrgeSelected()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#21569E] hover:bg-[#174A8D] border border-[#5589CB] text-white text-[12px] font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      <BellRing className="w-3.5 h-3.5" />
+                      {batchBusy === 'sel_urge' ? '催办中...' : `批量督办 (${selectedAlerts.length})`}
+                    </button>
+                  )}
+                  {selectedSignals.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={batchBusy !== null}
+                      onClick={() => void handleBatchIgnoreSelected()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white/15 hover:bg-white/25 text-white text-[12px] font-medium cursor-pointer disabled:opacity-50"
+                    >
+                      {batchBusy === 'sel_ignore' ? '处理中...' : `批量忽略 (${selectedSignals.length})`}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* 分级待办列表主体 */}
             {visibleItems.length === 0 ? (
               <div className="p-8">
-                <EmptyBox title="当前分组已全部清零" desc="暂无待审批、红灯督办或消息待确认事项，团队运行平稳。" />
+                <EmptyBox
+                  title={searchQuery.trim() ? '未找到匹配的待办事项' : '当前分组已全部清零'}
+                  desc={searchQuery.trim() ? '试试调整搜索关键词或清空来源筛选。' : '暂无待审批、红灯督办或消息待确认事项，团队运行平稳。'}
+                />
               </div>
             ) : (
-              <div className="divide-y divide-[#DCE5F2]">
-                {visibleItems.map((item, idx) => {
-                  const isTopPriority = idx === 0;
-                  const tone =
-                    item.category === 'approval'
-                      ? 'text-[#21569E]'
-                      : item.category === 'alert'
-                        ? 'text-red-700'
-                        : 'text-amber-700';
-                  const pre = item.id.startsWith('approval:') ? preReviewMap[item.id.slice(9)] : undefined;
-                  return (
-                    <div
-                      key={item.id}
-                      onClick={() => openDrawer(item)}
-                      className={`px-4 py-3.5 hover:bg-[#F4F7FB] transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer ${
-                        isTopPriority ? 'bg-[#F5F9FF]/70 border-l-[3px] border-l-[#21569E]' : ''
-                      }`}
+              <div>
+                {/* 分组 1：优先必办 */}
+                {priorityItems.length > 0 && (
+                  <div className="border-b border-[#DCE5F2] last:border-b-0">
+                    <button
+                      type="button"
+                      onClick={() => setPriorityGroupOpen((v) => !v)}
+                      className="w-full px-4 py-2 bg-[#F8FAFD] hover:bg-[#EEF4FB]/60 border-b border-[#E8EFF8] flex items-center justify-between text-[12.5px] cursor-pointer"
                     >
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          {isTopPriority && (
-                            <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[#21569E] text-white whitespace-nowrap">
-                              优先处理
-                            </span>
-                          )}
-                          <span className={`text-[13px] font-semibold whitespace-nowrap ${tone}`}>{item.badgeLabel}</span>
-                          <span aria-hidden="true" className="text-[#B8D0EC]">·</span>
-                          <span className="text-sm font-semibold text-[#0F2544] truncate">{item.title}</span>
-                          {item.priority && <PriorityBadge priority={item.priority} />}
-                          {pre && (
-                            <span
-                              className={`text-[12px] font-medium ${
-                                pre.decision === 'suggest_approve'
-                                  ? 'text-[#0D9478]'
-                                  : pre.decision === 'suggest_reject'
-                                    ? 'text-red-700'
-                                    : 'text-[#21569E]'
-                              }`}
+                      <span className="inline-flex items-center gap-2 font-semibold text-[#0D306F]">
+                        <ChevronDown className={`w-3.5 h-3.5 text-[#465B78] transition-transform ${priorityGroupOpen ? '' : '-rotate-90'}`} />
+                        <span>优先必办</span>
+                        <span className="text-[#21569E] tabular-nums">({priorityItems.length})</span>
+                        <span className="hidden sm:inline font-normal text-[#697D9B]">P0 紧急 · 红灯阻塞 · 必须亲审</span>
+                      </span>
+                      <span className="text-[12px] text-[#697D9B]">{priorityGroupOpen ? '收起' : '展开'}</span>
+                    </button>
+                    {priorityGroupOpen && (
+                      <div className="divide-y divide-[#E8EFF8]">
+                        {priorityItems.map((item, idx) => renderActionRow(item, idx === 0))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 分组 2：常规待办（默认预览前 5 条，支持一键展开） */}
+                {routineItems.length > 0 && (
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => setRoutineGroupOpen((v) => !v)}
+                      className="w-full px-4 py-2 bg-[#F8FAFD] hover:bg-[#EEF4FB]/60 border-b border-[#E8EFF8] flex items-center justify-between text-[12.5px] cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2 font-semibold text-[#465B78]">
+                        <ChevronDown className={`w-3.5 h-3.5 text-[#697D9B] transition-transform ${routineGroupOpen ? '' : '-rotate-90'}`} />
+                        <span>常规待办</span>
+                        <span className="text-[#697D9B] tabular-nums">({routineItems.length})</span>
+                        <span className="hidden sm:inline font-normal text-[#8EA3C0]">AI 建议通过 · 常规流转与消息确认</span>
+                      </span>
+                      <span className="text-[12px] text-[#697D9B]">{routineGroupOpen ? '收起' : '展开'}</span>
+                    </button>
+                    {routineGroupOpen && (
+                      <>
+                        <div className="divide-y divide-[#E8EFF8]">
+                          {displayedRoutineItems.map((item) => renderActionRow(item, false))}
+                        </div>
+                        {routineItems.length > routineLimit && (
+                          <div className="px-4 py-2.5 bg-[#FAFBFD] border-t border-[#E8EFF8] flex items-center justify-center">
+                            <button
+                              type="button"
+                              onClick={() => setShowAllRoutine((v) => !v)}
+                              className="text-[12.5px] font-medium text-[#21569E] hover:text-[#0D306F] inline-flex items-center gap-1 cursor-pointer"
                             >
-                              · AI：{pre.decision === 'suggest_approve' ? '建议通过' : pre.decision === 'suggest_reject' ? '建议退回' : '必须亲审'}
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[13px] text-[#465B78] line-clamp-1">{item.subtitle}</p>
-                        <div className="text-[13px] text-[#697D9B] tabular-nums">
-                          {item.ownerName}
-                          <span aria-hidden="true" className="mx-1.5 text-[#B8D0EC]">·</span>
-                          {item.sourceSystem}
-                          {item.projectName ? (
-                            <>
-                              <span aria-hidden="true" className="mx-1.5 text-[#B8D0EC]">·</span>
-                              {item.projectName}
-                            </>
-                          ) : null}
-                          {item.dateLabel ? (
-                            <>
-                              <span aria-hidden="true" className="mx-1.5 text-[#B8D0EC]">·</span>
-                              {item.dateLabel}
-                            </>
-                          ) : null}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
-                        {renderPrimaryQuickAction(item, !isTopPriority)}
-                        <button type="button" onClick={() => openDrawer(item)} className={btnSecondary}>
-                          处置
-                          <ChevronRight className="w-3.5 h-3.5 text-[#697D9B]" />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
+                              {showAllRoutine ? `收起常规待办（保留前 ${routineLimit} 项）` : `展开其余 ${hiddenRoutineCount} 项常规待办`}
+                              <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showAllRoutine ? 'rotate-180' : ''}`} />
+                            </button>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </Card>
         </div>
 
-        {/* 右栏：唯一项目进展总览区 */}
-        <div className="xl:col-span-4 space-y-4">
+        {/* 右栏：唯一项目进展总览区（Sticky 吸顶跟随滚动） */}
+        <div className="xl:col-span-4 space-y-4 xl:sticky xl:top-20">
           <Card className="p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-semibold text-[#0D306F]">
@@ -669,13 +1254,13 @@ export function ExecutiveWorkspaceView({
             {projectSummaries.length === 0 ? (
               <EmptyBox title="暂无在管项目" desc="可在「项目集」中新建并管理项目。" />
             ) : (
-              <div className="divide-y divide-[#E8EFF8]">
-                {projectSummaries.slice(0, 6).map(({ project, done, total, blocked, pct }) => (
+              <div className="divide-y divide-[#E8EFF8] max-h-[calc(100dvh-260px)] overflow-y-auto pr-0.5">
+                {projectSummaries.slice(0, 8).map(({ project, done, total, blocked, pct }) => (
                   <button
                     key={project.id}
                     type="button"
                     onClick={() => navigate('projects', { projectId: project.id })}
-                    className="w-full py-2.5 text-left space-y-1.5 hover:bg-[#F4F7FB] -mx-1 px-1 rounded-lg transition-colors cursor-pointer"
+                    className="w-full py-2.5 text-left space-y-1.5 hover:bg-[#F4F7FB] px-1 rounded-lg transition-colors cursor-pointer"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[13px] font-medium text-[#0F2544] truncate">{project.name}</span>
@@ -700,17 +1285,117 @@ export function ExecutiveWorkspaceView({
         </div>
       </div>
 
-      <NativeDialog open={Boolean(activeItem)} onClose={() => setActiveItemId(null)} variant="drawer-right" ariaLabel="事项处置抽屉" className="max-w-lg">
+      {/* 一键放行 AI 建议通过审批的二次确认弹窗 */}
+      <NativeDialog
+        open={aiBatchConfirmOpen}
+        onClose={() => setAiBatchConfirmOpen(false)}
+        ariaLabel="确认一键批量放行"
+        className="max-w-md"
+      >
+        <div className="bg-white rounded-xl border border-[#DCE5F2] shadow-xl overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-[#DCE5F2] flex items-center justify-between bg-[#F8FAFD]">
+            <h3 className="text-sm font-semibold text-[#0D306F]">确认一键放行 AI 建议通过项</h3>
+            <button
+              type="button"
+              onClick={() => setAiBatchConfirmOpen(false)}
+              aria-label="关闭"
+              className="p-1 text-[#697D9B] hover:text-[#0F2544] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="p-5 space-y-3 text-[13px]">
+            <p className="text-[#0F2544] leading-relaxed">
+              即将批量批准 <strong className="text-[#0D9478]">{preReviewSummary.directApproveTargets.length}</strong> 项经审批规则预审为「建议通过」的单据。所有操作均记入审计日志。
+            </p>
+            <textarea
+              rows={2}
+              value={aiBatchNote}
+              onChange={(e) => setAiBatchNote(e.target.value)}
+              placeholder="可选：填写统一批示意见（留空则使用默认放行说明）..."
+              className={inputCls}
+            />
+          </div>
+          <div className="px-5 py-3 border-t border-[#DCE5F2] bg-[#F8FAFD] flex items-center justify-end gap-2">
+            <button type="button" onClick={() => setAiBatchConfirmOpen(false)} className={btnSecondary}>
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={batchBusy !== null}
+              onClick={() => void handleAiBatchApprove()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0D9478] hover:bg-[#0B7D65] text-white text-[13px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <CheckCheck className="w-4 h-4" />
+              {batchBusy === 'ai_approve' ? '批量放行中...' : `确认放行 (${preReviewSummary.directApproveTargets.length})`}
+            </button>
+          </div>
+        </div>
+      </NativeDialog>
+
+      {/* 连续审阅右侧满高处置抽屉 */}
+      <NativeDialog
+        open={Boolean(activeItem)}
+        onClose={() => setActiveItemId(null)}
+        variant="drawer-right"
+        ariaLabel="事项连续处置抽屉"
+        className="max-w-lg"
+      >
         {activeItem && (
           <div className="h-full flex flex-col bg-white">
-            <div className="px-5 py-4 border-b border-[#DCE5F2] flex items-center justify-between gap-2 bg-[#F4F7FB]">
+            {/* 抽屉顶栏：连续审阅进度 + 上下切换 */}
+            <div className="px-5 py-3.5 border-b border-[#DCE5F2] bg-[#F8FAFD] space-y-2.5 shrink-0">
+              <div className="flex items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-2 text-[12px] text-[#465B78] tabular-nums">
+                  <span className="font-semibold text-[#0D306F]">
+                    第 {activeItemIndex + 1} / {orderedVisibleItems.length} 项
+                  </span>
+                  <div className="inline-flex items-center border border-[#DCE5F2] rounded-md bg-white overflow-hidden">
+                    <button
+                      type="button"
+                      disabled={activeItemIndex <= 0}
+                      onClick={() => stepDrawer(-1)}
+                      aria-label="上一条待办"
+                      className="p-1 text-[#465B78] hover:bg-[#EEF4FB] hover:text-[#0D306F] disabled:opacity-35 cursor-pointer"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={activeItemIndex >= orderedVisibleItems.length - 1}
+                      onClick={() => stepDrawer(1)}
+                      aria-label="下一条待办"
+                      className="p-1 text-[#465B78] hover:bg-[#EEF4FB] hover:text-[#0D306F] border-l border-[#DCE5F2] disabled:opacity-35 cursor-pointer"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+                <div className="flex items-center gap-3">
+                  <label className="inline-flex items-center gap-1.5 text-[12px] text-[#465B78] cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={autoAdvance}
+                      onChange={(e) => setAutoAdvance(e.target.checked)}
+                      className="w-3.5 h-3.5 rounded border-[#B8D0EC] text-[#21569E] focus:ring-[#21569E] cursor-pointer"
+                    />
+                    <span>处理后自动下一条</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setActiveItemId(null)}
+                    aria-label="关闭抽屉"
+                    className="p-1 text-[#697D9B] hover:text-[#0F2544] rounded hover:bg-[#E8EFF8] cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
               <div className="min-w-0">
-                <div className="text-[13px] font-semibold text-[#21569E]">{activeItem.badgeLabel}</div>
+                <div className="text-[12.5px] font-semibold text-[#21569E]">{activeItem.badgeLabel}</div>
                 <h3 className="text-base font-bold text-[#0D306F] truncate">{activeItem.title}</h3>
               </div>
-              <button type="button" onClick={() => setActiveItemId(null)} aria-label="关闭抽屉" className="p-1 text-[#697D9B] hover:text-[#0F2544] cursor-pointer">
-                <X className="w-4 h-4" />
-              </button>
             </div>
 
             <div className="p-5 flex-1 overflow-y-auto space-y-4 text-[13px]">
@@ -783,7 +1468,7 @@ export function ExecutiveWorkspaceView({
               )}
             </div>
 
-            <div className="px-5 py-3.5 border-t border-[#DCE5F2] flex flex-wrap items-center justify-between gap-2 bg-[#F4F7FB]">
+            <div className="px-5 py-3.5 border-t border-[#DCE5F2] flex flex-wrap items-center justify-between gap-2 bg-[#F4F7FB] shrink-0">
               {activeItem.approvalMeta ? (
                 <>
                   <div className="flex gap-2">
@@ -866,7 +1551,9 @@ export function ExecutiveWorkspaceView({
         open={Boolean(drawerDistillSeed)}
         seed={drawerDistillSeed}
         onClose={() => setDrawerDistillSeed(null)}
-        onSaved={() => {}}
+        onSaved={() => {
+          void reloadPreReview();
+        }}
       />
     </div>
   );
