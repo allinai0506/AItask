@@ -1,4 +1,4 @@
-import { ClipboardCheck, Copy, Download, FileCheck2, FilePenLine, Plus, RefreshCw, Save, Send, ShieldAlert, Sparkles } from 'lucide-react';
+import { ClipboardCheck, Copy, Download, FileCheck2, FilePenLine, Loader2, Plus, RefreshCw, Save, Send, ShieldAlert, Sparkles } from 'lucide-react';
 import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { ApiRequestError, apiRequest, peekApiCache } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
@@ -73,15 +73,18 @@ export function DocStudioView() {
   const [editingDirty, setEditingDirty] = useState(false);
 
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [reviewErr, setReviewErr] = useState<string | null>(null);
   const [revScenario, setRevScenario] = useState<KnowledgeRuleScenario>('采购合同');
   const [revTitle, setRevTitle] = useState('');
   const [revText, setRevText] = useState('');
   const [revFile, setRevFile] = useState<{ name: string; base64: string } | null>(null);
 
   const [todoOpen, setTodoOpen] = useState(false);
+  const [todoErr, setTodoErr] = useState<string | null>(null);
   const [todoForm, setTodoForm] = useState({ ownerId: '', projectId: '', startDate: '', dueDate: '' });
 
   const [draftOpen, setDraftOpen] = useState(false);
+  const [draftErr, setDraftErr] = useState<string | null>(null);
   const [genForm, setGenForm] = useState({
     templateId: initTpl?.templates?.[0]?.id || '', projectTitle: '', targetProfileId: '', requirements: '', mode: 'zero_hallucination_only' as DocDraftGenerationMode,
   });
@@ -136,24 +139,42 @@ export function DocStudioView() {
     }
   }, [activeDraft?.id, activeDraft?.updatedAt]);
 
-  const runAction = async (key: string, fn: () => Promise<void>) => {
+  const runAction = async (key: string, fn: () => Promise<void>, onError?: (msg: string) => void) => {
     setBusyKey(key);
     setNotice(null);
-    try { await fn(); } catch (err) { showErr(err); } finally { setBusyKey(null); }
+    try {
+      await fn();
+    } catch (err) {
+      const msg = err instanceof ApiRequestError || err instanceof Error ? err.message : '操作失败，请稍后重试';
+      if (onError) onError(msg);
+      else showErr(err);
+    } finally {
+      setBusyKey(null);
+    }
   };
 
   const handleRunReview = (e: FormEvent) => {
     e.preventDefault();
-    void runAction('run-review', async () => {
-      const created = await apiRequest<DocComplianceReview>('/doc-studio/reviews/run', {
-        method: 'POST',
-        body: { scenario: revScenario, title: revTitle.trim(), sourceText: revFile ? undefined : revText, fileName: revFile?.name, fileBase64: revFile?.base64 },
-      });
-      setReviewOpen(false); setRevTitle(''); setRevText(''); setRevFile(null);
-      await loadAll();
-      setSelectedReviewId(created.id); setActiveTab('review');
-      setNotice({ type: 'success', text: `合规审查完成：《${created.title}》评级「${created.riskLevel}」，检出 ${created.findings.length} 项关注点` });
-    });
+    setReviewErr(null);
+    void runAction(
+      'run-review',
+      async () => {
+        const created = await apiRequest<DocComplianceReview>('/doc-studio/reviews/run', {
+          method: 'POST',
+          body: { scenario: revScenario, title: revTitle.trim(), sourceText: revFile ? undefined : revText, fileName: revFile?.name, fileBase64: revFile?.base64 },
+        });
+        setReviewOpen(false);
+        setReviewErr(null);
+        setRevTitle('');
+        setRevText('');
+        setRevFile(null);
+        await loadAll();
+        setSelectedReviewId(created.id);
+        setActiveTab('review');
+        setNotice({ type: 'success', text: `合规审查完成：《${created.title}》评级「${created.riskLevel}」，检出 ${created.findings.length} 项关注点` });
+      },
+      (msg) => setReviewErr(msg)
+    );
   };
 
   const handleDisposition = (reviewId: string, findingId: string, disposition: DocFindingDisposition) =>
@@ -168,38 +189,53 @@ export function DocStudioView() {
   const handleCreateTodo = (e: FormEvent) => {
     e.preventDefault();
     if (!activeReview) return;
-    void runAction('create-todo', async () => {
-      const res = await apiRequest<{ sevenElementsComplete: boolean; missingFields: string[] }>(
-        `/doc-studio/reviews/${encodeURIComponent(activeReview.id)}/create-todo`,
-        { method: 'POST', body: { ownerId: todoForm.ownerId || undefined, projectId: todoForm.projectId || undefined, startDate: todoForm.startDate || undefined, dueDate: todoForm.dueDate || undefined } }
-      );
-      setTodoOpen(false);
-      await loadAll();
-      setNotice({
-        type: 'success',
-        text: res.sevenElementsComplete
-          ? '已核验七要素并正式创建合规整改任务'
-          : `已按七要素门禁暂存为「待确认」整改任务（尚缺：${res.missingFields.join('、')}）`,
-      });
-    });
+    setTodoErr(null);
+    void runAction(
+      'create-todo',
+      async () => {
+        const res = await apiRequest<{ sevenElementsComplete: boolean; missingFields: string[] }>(
+          `/doc-studio/reviews/${encodeURIComponent(activeReview.id)}/create-todo`,
+          { method: 'POST', body: { ownerId: todoForm.ownerId || undefined, projectId: todoForm.projectId || undefined, startDate: todoForm.startDate || undefined, dueDate: todoForm.dueDate || undefined } }
+        );
+        setTodoOpen(false);
+        setTodoErr(null);
+        await loadAll();
+        setNotice({
+          type: 'success',
+          text: res.sevenElementsComplete
+            ? '已核验七要素并正式创建合规整改任务'
+            : `已按七要素门禁暂存为「待确认」整改任务（尚缺：${res.missingFields.join('、')}）`,
+        });
+      },
+      (msg) => setTodoErr(msg)
+    );
   };
 
   const handleGenerateDraft = (e: FormEvent) => {
     e.preventDefault();
-    void runAction('gen-draft', async () => {
-      const created = await apiRequest<DocGeneratedDraft>('/doc-studio/drafts/generate', {
-        method: 'POST',
-        body: {
-          templateId: genForm.templateId, projectTitle: genForm.projectTitle.trim(),
-          targetProfileId: genForm.targetProfileId || undefined, requirementsText: genForm.requirements.trim(),
-          requirementsFileName: genFile?.name, requirementsFileBase64: genFile?.base64, mode: genForm.mode,
-        },
-      });
-      setDraftOpen(false); setGenForm((p) => ({ ...p, projectTitle: '', requirements: '' })); setGenFile(null);
-      await loadAll();
-      setSelectedDraftId(created.id); setActiveTab('draft');
-      setNotice({ type: 'success', text: `已生成文书底稿：《${created.title}》` });
-    });
+    setDraftErr(null);
+    void runAction(
+      'gen-draft',
+      async () => {
+        const created = await apiRequest<DocGeneratedDraft>('/doc-studio/drafts/generate', {
+          method: 'POST',
+          body: {
+            templateId: genForm.templateId, projectTitle: genForm.projectTitle.trim(),
+            targetProfileId: genForm.targetProfileId || undefined, requirementsText: genForm.requirements.trim(),
+            requirementsFileName: genFile?.name, requirementsFileBase64: genFile?.base64, mode: genForm.mode,
+          },
+        });
+        setDraftOpen(false);
+        setDraftErr(null);
+        setGenForm((p) => ({ ...p, projectTitle: '', requirements: '' }));
+        setGenFile(null);
+        await loadAll();
+        setSelectedDraftId(created.id);
+        setActiveTab('draft');
+        setNotice({ type: 'success', text: `已生成文书底稿：《${created.title}》` });
+      },
+      (msg) => setDraftErr(msg)
+    );
   };
 
   const handleSaveDraft = (status?: DocDraftStatus) => {
@@ -335,7 +371,7 @@ export function DocStudioView() {
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="text-sm font-medium text-slate-900">[{f.severity}] {f.ruleTitle}</div>
                         <div className="flex items-center gap-1.5">
-                          {(['待处理', '已采纳改写', '人工豁免'] as DocFindingDisposition[]).map((d) => (
+                          {(['待处理', '已采纳改写', '已忽略说明'] as DocFindingDisposition[]).map((d) => (
                             <button
                               key={d}
                               type="button"
@@ -407,8 +443,22 @@ export function DocStudioView() {
         </div>
       )}
 
-      <NativeDialog open={reviewOpen} onClose={() => setReviewOpen(false)} title="发起合同/标书合规审查" maxWidthClass="max-w-2xl">
+      <NativeDialog
+        open={reviewOpen}
+        onClose={() => {
+          if (busyKey === 'run-review') return;
+          setReviewOpen(false);
+          setReviewErr(null);
+        }}
+        title="发起合同/标书合规审查"
+        maxWidthClass="max-w-2xl"
+      >
         <form onSubmit={handleRunReview} className="space-y-3">
+          {reviewErr && (
+            <div role="alert" className="text-[13px] text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3.5 py-2.5 leading-relaxed">
+              {reviewErr}
+            </div>
+          )}
           <DemoSampleBar
             sampleType="contract_review"
             presets={contractSamples}
@@ -417,12 +467,14 @@ export function DocStudioView() {
             currentContent={revText}
             defaultFileName="合同合规审查样例.md"
             onApplyPreset={(p) => {
+              setReviewErr(null);
               if (p.scenario) setRevScenario(p.scenario);
               setRevTitle(p.title);
               setRevText(p.content);
               setRevFile(null);
             }}
             onApplyGenerated={(s) => {
+              setReviewErr(null);
               if (s.scenario && SCENARIOS.includes(s.scenario as KnowledgeRuleScenario)) {
                 setRevScenario(s.scenario as KnowledgeRuleScenario);
               }
@@ -448,15 +500,38 @@ export function DocStudioView() {
               <textarea rows={7} value={revText} onChange={(e) => setRevText(e.target.value)} className={inputCls} required />
             </Field>
           )}
+          {busyKey === 'run-review' && (
+            <div className="flex items-center gap-2 text-[12.5px] text-[#21569E] bg-[#EEF4FB] border border-[#C6D8F0] rounded-lg px-3 py-2">
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              <span>AI 正在对照企业启用规则与制度红线逐条核查，通常需要 15～45 秒，请稍候...</span>
+            </div>
+          )}
           <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setReviewOpen(false)} className={btnSecondary}>取消</button>
-            <button type="submit" disabled={busyKey === 'run-review'} className={btnPrimary}><Sparkles className="w-4 h-4" /> 开始审查</button>
+            <button type="button" disabled={busyKey === 'run-review'} onClick={() => { setReviewOpen(false); setReviewErr(null); }} className={btnSecondary}>取消</button>
+            <button type="submit" disabled={busyKey === 'run-review'} className={btnPrimary}>
+              {busyKey === 'run-review' ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  AI 审查中...
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-4 h-4" />
+                  开始审查
+                </>
+              )}
+            </button>
           </div>
         </form>
       </NativeDialog>
 
-      <NativeDialog open={todoOpen} onClose={() => setTodoOpen(false)} title="合规审查转整改任务（七要素门禁）" maxWidthClass="max-w-lg">
+      <NativeDialog open={todoOpen} onClose={() => { setTodoOpen(false); setTodoErr(null); }} title="合规审查转整改任务（七要素门禁）" maxWidthClass="max-w-lg">
         <form onSubmit={handleCreateTodo} className="space-y-3">
+          {todoErr && (
+            <div role="alert" className="text-[13px] text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3.5 py-2.5">
+              {todoErr}
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Field label="责任人">
               <select value={todoForm.ownerId} onChange={(e) => setTodoForm({ ...todoForm, ownerId: e.target.value })} className={selectCls + ' w-full'}>
@@ -474,21 +549,30 @@ export function DocStudioView() {
             <Field label="截止日期"><input type="date" value={todoForm.dueDate} onChange={(e) => setTodoForm({ ...todoForm, dueDate: e.target.value })} className={inputCls} /></Field>
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setTodoOpen(false)} className={btnSecondary}>取消</button>
-            <button type="submit" disabled={busyKey === 'create-todo'} className={btnPrimary}>确认创建</button>
+            <button type="button" onClick={() => { setTodoOpen(false); setTodoErr(null); }} className={btnSecondary}>取消</button>
+            <button type="submit" disabled={busyKey === 'create-todo'} className={btnPrimary}>
+              {busyKey === 'create-todo' ? (<><Loader2 className="w-4 h-4 animate-spin" /> 创建中...</>) : '确认创建'}
+            </button>
           </div>
         </form>
       </NativeDialog>
 
-      <NativeDialog open={draftOpen} onClose={() => setDraftOpen(false)} title="零幻觉文书起草" maxWidthClass="max-w-2xl">
+      <NativeDialog open={draftOpen} onClose={() => { if (busyKey === 'gen-draft') return; setDraftOpen(false); setDraftErr(null); }} title="零幻觉文书起草" maxWidthClass="max-w-2xl">
         <form onSubmit={handleGenerateDraft} className="space-y-3">
+          {draftErr && (
+            <div role="alert" className="text-[13px] text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3.5 py-2.5 leading-relaxed">
+              {draftErr}
+            </div>
+          )}
           <DemoSampleBar
             sampleType="doc_draft"
             presets={draftSamples}
             onApplyPreset={(p) => {
+              setDraftErr(null);
               setGenForm((prev) => ({ ...prev, projectTitle: p.title, requirements: p.content }));
             }}
             onApplyGenerated={(s) => {
+              setDraftErr(null);
               setGenForm((prev) => ({ ...prev, projectTitle: s.title, requirements: s.content }));
             }}
           />
@@ -517,9 +601,17 @@ export function DocStudioView() {
             <input type="file" accept=".docx,.pdf,.txt,.md" onChange={(e) => void onFilePick(e, 'gen')} className="text-xs text-slate-600" />
             {genFile && <span className="text-xs text-blue-700">已选择：{genFile.name}</span>}
           </Field>
+          {busyKey === 'gen-draft' && (
+            <div className="flex items-center gap-2 text-[12.5px] text-[#21569E] bg-[#EEF4FB] border border-[#C6D8F0] rounded-lg px-3 py-2">
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              <span>正在套用企业主数据台账与模板生成文书底稿，请稍候...</span>
+            </div>
+          )}
           <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setDraftOpen(false)} className={btnSecondary}>取消</button>
-            <button type="submit" disabled={busyKey === 'gen-draft'} className={btnPrimary}>生成文书</button>
+            <button type="button" disabled={busyKey === 'gen-draft'} onClick={() => { setDraftOpen(false); setDraftErr(null); }} className={btnSecondary}>取消</button>
+            <button type="submit" disabled={busyKey === 'gen-draft'} className={btnPrimary}>
+              {busyKey === 'gen-draft' ? (<><Loader2 className="w-4 h-4 animate-spin" /> 生成中...</>) : '生成文书'}
+            </button>
           </div>
         </form>
       </NativeDialog>

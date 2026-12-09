@@ -94,30 +94,30 @@ export class DocStudioService {
 
     const policyExcerpt = this.knowledge
       .listDocuments(params.scope, { bucket: '制度与红线', includeObsolete: false })
-      .slice(0, 4)
-      .map((d) => `《${d.title}》(${d.version} · 现行有效)\n${d.chunks.slice(0, 4).map((c) => `  - [${c.heading}] ${c.content.slice(0, 260)}`).join('\n')}`)
+      .slice(0, 3)
+      .map((d) => `《${d.title}》(${d.version})\n${d.chunks.slice(0, 3).map((c) => `  - [${c.heading}] ${c.content.slice(0, 180)}`).join('\n')}`)
       .join('\n\n');
 
     const matchedProfiles = this.detectMentionedProfiles(params.sourceText, params.scope);
     const rulesPrompt = appliedRules.length > 0
-      ? appliedRules.map((r, i) => `${i + 1}. [规则编号:${r.id}][${r.severity}] ${r.title}\n   审查要点：${r.checkCriteria}\n   参考改写：${r.suggestedClause || '无'}\n   依据制度：${r.policyRef || '企业现行制度'}`).join('\n')
+      ? appliedRules.map((r, i) => `${i + 1}. [规则:${r.id}][${r.severity}] ${r.title}｜要点：${r.checkCriteria.slice(0, 160)}｜依据：${r.policyRef || '现行制度'}`).join('\n')
       : '当前场景暂无自定义审查规则，请基于企业现行制度与通用合同/招投标法务底线进行严格审查。';
     const profilesPrompt = matchedProfiles.length > 0
-      ? matchedProfiles.map((p) => `- [${p.kind}] ${p.name}（文中称呼：${p.matchedAlias}）｜历史踩坑提醒：${p.pitfalls || '无特殊提醒'}`).join('\n')
-      : '未在正文中命中已登记的特定客户/供应商别名。';
+      ? matchedProfiles.map((p) => `- [${p.kind}] ${p.name}（${p.matchedAlias}）｜提醒：${(p.pitfalls || '无').slice(0, 140)}`).join('\n')
+      : '无特定档案命中。';
 
     const llmRes = await this.llm.generateJson<{
       riskLevel: DocRiskLevel;
       summary: string;
       findings: Array<{ ruleId?: string; ruleTitle: string; severity: KnowledgeRuleSeverity; quote: string; riskAnalysis: string; suggestedRewrite: string; policyRef: string }>;
     }>({
-      systemInstruction: `你是企业资深法务与招投标合规官。请严格依据企业已启用的审查规则、现行有效制度以及识别到的业务档案提醒，逐项核查用户提交的文书正文。
+      systemInstruction: `你是企业资深法务与招投标合规官。请依据企业启用规则、现行制度与业务档案核查文书正文。
 铁律：
-1. 只能针对正文里真实出现的条款或明显缺失的必签条款提出问题，quote 必须引用原文片段或注明「原文缺失该条款」，严禁编造原文中不存在的金额或承诺。
-2. riskLevel 仅允许取值：「高风险」「中风险」「低风险」「合规通过」。
-3. 每条 finding 的 severity 仅允许取值：「红线必拦」「高风险提示」「建议优化」。
-4. 输出严格 JSON：{ "riskLevel": "...", "summary": "...", "findings": [{ "ruleId": "...", "ruleTitle": "...", "severity": "...", "quote": "...", "riskAnalysis": "...", "suggestedRewrite": "...", "policyRef": "..." }] }。`,
-      userPrompt: `审查场景：${params.scenario}\n文书标题：${params.title}\n\n【一、本企业已启用审查规则（共 ${appliedRules.length} 条）】\n${rulesPrompt}\n\n【二、本企业「制度与红线」现行有效摘要（已自动剔除废止版本）】\n${policyExcerpt || '暂无额外制度摘要'}\n\n【三、自动识别到的业务对象与踩坑提醒】\n${profilesPrompt}\n\n【四、待审查文书正文】\n${params.sourceText.slice(0, 14000)}`,
+1. quote 必须引用原文片段或注明「原文缺失该条款」，严禁编造原文中不存在的金额或承诺。
+2. riskLevel 仅允许：「高风险」「中风险」「低风险」「合规通过」；severity 仅允许：「红线必拦」「高风险提示」「建议优化」。
+3. 精炼聚焦：最多输出 8 条最核心的风险点；summary 不超过 120 字，每条 quote、riskAnalysis、suggestedRewrite 各不超过 120 字，直击要害。
+4. 仅输出合法 JSON：{ "riskLevel": "...", "summary": "...", "findings": [{ "ruleId": "...", "ruleTitle": "...", "severity": "...", "quote": "...", "riskAnalysis": "...", "suggestedRewrite": "...", "policyRef": "..." }] }。`,
+      userPrompt: `审查场景：${params.scenario}\n文书标题：${params.title}\n\n【启用规则（${appliedRules.length}条）】\n${rulesPrompt}\n\n【现行制度摘要】\n${policyExcerpt || '无'}\n\n【命中业务对象】\n${profilesPrompt}\n\n【待审查正文】\n${params.sourceText.slice(0, 10000)}`,
     });
 
     const findings: DocComplianceFinding[] = (Array.isArray(llmRes.data?.findings) ? llmRes.data.findings : [])

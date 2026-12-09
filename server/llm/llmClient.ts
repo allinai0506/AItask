@@ -191,7 +191,7 @@ export class EnterpriseLLMClient {
         method: 'POST',
         headers,
         body: JSON.stringify(bodyPayload),
-        signal: AbortSignal.timeout(75_000),
+        signal: AbortSignal.timeout(95_000),
       });
     };
 
