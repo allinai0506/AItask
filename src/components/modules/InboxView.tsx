@@ -1,4 +1,4 @@
-import { FileUp, Inbox, Play, Plus, Sparkles, Video, X } from 'lucide-react';
+import { FileUp, Inbox, Plus, Sparkles, Video, X } from 'lucide-react';
 import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { apiRequest } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
@@ -6,7 +6,6 @@ import { Priority, Signal } from '../../types/domain';
 import { getManualSignalSamples, getMeetingMinutesSamples } from '../../utils/demoSampleLibrary';
 import { useRefreshOnModuleReactivated } from '../../utils/moduleVisibility';
 import { DemoSampleBar } from '../shared/DemoSampleBar';
-import { DemoScriptLauncherModal } from '../shared/DemoScriptLauncherModal';
 import { NativeDialog } from '../shared/NativeDialog';
 import { SignalStatusBadge } from '../shared/StatusLabels';
 import { btnPrimary, btnSecondary, Card, EmptyBox, Field, inputCls, SectionHeader, selectCls, TabStrip } from '../shared/ui';
@@ -18,7 +17,6 @@ export function InboxView() {
     signals,
     projects,
     users,
-    authStatus,
     selectedSignalId,
     busyAction,
     navigate,
@@ -44,11 +42,9 @@ export function InboxView() {
   const [manualModal, setManualModal] = useState(false);
   const [manualTitle, setManualTitle] = useState('');
   const [manualSummary, setManualSummary] = useState('');
-  const [demoLauncherOpen, setDemoLauncherOpen] = useState(false);
 
   const minutesSamples = useMemo(() => getMeetingMinutesSamples(), []);
   const manualSamples = useMemo(() => getManualSignalSamples(), []);
-  const showDemoTools = authStatus?.allowTestAccounts !== false && authStatus?.demoResetAllowed !== false;
   const [draftIdx, setDraftIdx] = useState(0);
   const [convertForm, setConvertForm] = useState({
     title: '',
@@ -203,12 +199,6 @@ export function InboxView() {
           icon={<Inbox className="w-5 h-5 text-blue-700 shrink-0" />}
           actions={
             <>
-              {showDemoTools && (
-                <button type="button" onClick={() => setDemoLauncherOpen(true)} className={btnSecondary}>
-                  <Play className="w-4 h-4 text-[#21569E]" />
-                  加载演示剧本 / AI 定制
-                </button>
-              )}
               <button type="button" onClick={() => setManualModal(true)} className={btnSecondary}>
                 <Plus className="w-4 h-4" />
                 手工录入信号
@@ -255,18 +245,12 @@ export function InboxView() {
           {filtered.length === 0 ? (
             <div className="p-6 space-y-3 text-center">
               <EmptyBox title="当前分组暂无待处理信号" />
-              {showDemoTools && (
-                <div className="flex flex-wrap justify-center gap-2">
-                  <button type="button" onClick={() => setDemoLauncherOpen(true)} className={btnPrimary}>
-                    <Play className="w-3.5 h-3.5" />
-                    一键装载可拆解会议纪要剧本
-                  </button>
-                  <button type="button" onClick={() => setMinutesModal(true)} className={btnSecondary}>
-                    <FileUp className="w-3.5 h-3.5" />
-                    用内置样例上传纪要
-                  </button>
-                </div>
-              )}
+              <div className="flex flex-wrap justify-center gap-2">
+                <button type="button" onClick={() => setMinutesModal(true)} className={btnPrimary}>
+                  <FileUp className="w-3.5 h-3.5" />
+                  上传会议纪要
+                </button>
+              </div>
             </div>
           ) : (
             filtered.map((sig) => (
@@ -390,7 +374,14 @@ export function InboxView() {
                     </select>
                   </Field>
                 </div>
-                <Field label="目标与交付物"><input value={convertForm.objective} onChange={(e) => setConvertForm({ ...convertForm, objective: e.target.value })} className={inputCls} /></Field>
+                <Field label="目标与交付物">
+                  <textarea
+                    rows={3}
+                    value={convertForm.objective}
+                    onChange={(e) => setConvertForm({ ...convertForm, objective: e.target.value })}
+                    className={`${inputCls} resize-y leading-relaxed`}
+                  />
+                </Field>
                 <Field label="验收标准"><input value={convertForm.acceptanceCriteria} onChange={(e) => setConvertForm({ ...convertForm, acceptanceCriteria: e.target.value })} className={inputCls} /></Field>
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
                   <div className="flex items-center gap-2">
@@ -491,8 +482,6 @@ export function InboxView() {
           </div>
         </form>
       </NativeDialog>
-
-      {demoLauncherOpen && <DemoScriptLauncherModal open={demoLauncherOpen} onClose={() => setDemoLauncherOpen(false)} />}
     </div>
   );
 }

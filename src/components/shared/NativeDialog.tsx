@@ -2,7 +2,7 @@ import { X } from 'lucide-react';
 import { ReactNode, useEffect, useRef } from 'react';
 import { useIsModuleActive } from '../../utils/moduleVisibility';
 
-export type NativeDialogVariant = 'center' | 'top' | 'drawer-right' | 'drawer-left' | 'bottom-sheet';
+export type NativeDialogVariant = 'center' | 'top' | 'command' | 'drawer-right' | 'drawer-left' | 'bottom-sheet';
 
 interface NativeDialogProps {
   open: boolean;
@@ -21,6 +21,7 @@ interface NativeDialogProps {
 const VARIANT_CLASSES: Record<NativeDialogVariant, string> = {
   center: 'm-auto w-[calc(100vw-2rem)]',
   top: 'mx-auto mt-[8dvh] mb-auto w-[calc(100vw-2rem)]',
+  command: 'mx-auto mt-[min(12dvh,96px)] mb-auto w-[calc(100vw-2rem)]',
   'bottom-sheet': 'mx-auto mt-auto mb-3 sm:my-auto w-[calc(100vw-1.5rem)]',
   'drawer-right': 'ml-auto mr-0 my-0 h-dvh w-full',
   'drawer-left': 'mr-auto ml-0 my-0 h-dvh',
@@ -69,7 +70,7 @@ export function NativeDialog({
         const r = el.getBoundingClientRect();
         if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) el.close();
       }}
-      className={`haflow-dialog ${BACKDROP_TONE_CLASSES[backdropTone]} ${VARIANT_CLASSES[variant]} ${maxWidthClass} ${className}`.trim()}
+      className={`haflow-dialog ${BACKDROP_TONE_CLASSES[backdropTone]} ${variant === 'drawer-right' ? 'haflow-dialog--drawer-right' : ''} ${VARIANT_CLASSES[variant]} ${maxWidthClass} ${className}`.trim()}
     >
       {title ? (
         <div className="bg-white border border-slate-200 rounded-lg w-full shadow-xl overflow-hidden">

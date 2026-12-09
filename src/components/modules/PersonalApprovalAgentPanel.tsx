@@ -308,6 +308,9 @@ export function PersonalApprovalAgentPanel({
 }) {
   const showToast = useAppStore((s) => s.showToast);
   const refreshBootstrap = useAppStore((s) => s.refreshBootstrap);
+  const approvalAgentBucket = useAppStore((s) => s.approvalAgentBucket);
+  const approvalAgentTab = useAppStore((s) => s.approvalAgentTab);
+  const approvalAgentJumpSeq = useAppStore((s) => s.approvalAgentJumpSeq);
 
   const initialPreReview = peekApiCache<PersonalApprovalPreReviewResponse>('/approval-agent/pre-review', {
     method: 'POST',
@@ -315,8 +318,15 @@ export function PersonalApprovalAgentPanel({
   });
   const initialCatalog = peekApiCache<{ systems: ApprovalSystemCatalogEntry[] }>('/approval-agent/catalog');
 
-  const [subTab, setSubTab] = useState<'triage' | 'rules'>('triage');
-  const [bucket, setBucket] = useState<'all' | PersonalApprovalDecision>('all');
+  const [subTab, setSubTab] = useState<'triage' | 'rules'>(approvalAgentTab);
+  const [bucket, setBucket] = useState<'all' | PersonalApprovalDecision>(approvalAgentBucket);
+
+  useEffect(() => {
+    if (approvalAgentJumpSeq > 0) {
+      setSubTab(approvalAgentTab);
+      setBucket(approvalAgentBucket);
+    }
+  }, [approvalAgentJumpSeq, approvalAgentTab, approvalAgentBucket]);
   const [loading, setLoading] = useState(!initialPreReview);
   const [busy, setBusy] = useState<string | null>(null);
   const [data, setData] = useState<PersonalApprovalPreReviewResponse | null>(() =>

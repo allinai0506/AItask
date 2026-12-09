@@ -6,16 +6,15 @@ import {
   CheckCircle2,
   ChevronRight,
   FileUp,
-  Inbox,
   Send,
-  Sparkles,
+  Sun,
   Wand2,
   X,
 } from 'lucide-react';
-import { ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { apiRequest } from '../../services/apiClient';
-import { DemoPackId, useAppStore } from '../../store/useAppStore';
+import { useAppStore } from '../../store/useAppStore';
 import {
   ApprovalTargetKind,
   PersonalApprovalPreReviewItem,
@@ -27,7 +26,7 @@ import {
 import { getTodayStr, isOverdue } from '../../utils/metrics';
 import { NativeDialog } from '../shared/NativeDialog';
 import { PriorityBadge } from '../shared/StatusLabels';
-import { btnDanger, btnPrimary, btnSecondary, Card, EmptyBox, inputCls, KpiStrip, selectCls } from '../shared/ui';
+import { btnDanger, btnPrimary, btnSecondary, Card, EmptyBox, inputCls, selectCls } from '../shared/ui';
 import { DistillApprovalRuleDialog, DistillSeedItem } from './PersonalApprovalAgentPanel';
 
 type ActionCategory = 'all' | 'approval' | 'alert' | 'decision';
@@ -68,17 +67,9 @@ function progressBarClass(pct: number): string {
 export function ExecutiveWorkspaceView({
   serverDate,
   isSolarPvActive,
-  canDeployDemoPack,
-  deployingDemoPack,
-  onDeployDemoPack,
-  solarGanttNode,
 }: {
   serverDate?: string;
   isSolarPvActive: boolean;
-  canDeployDemoPack: boolean;
-  deployingDemoPack: boolean;
-  onDeployDemoPack: (packId: DemoPackId) => Promise<void>;
-  solarGanttNode?: ReactNode;
 }) {
   const {
     currentUserId,
@@ -375,8 +366,6 @@ export function ExecutiveWorkspaceView({
   const visibleItems = allActionItems.filter(
     (i) => (categoryFilter === 'all' || i.category === categoryFilter) && (sourceFilter === '全部' || i.sourceSystem === sourceFilter)
   );
-  const focusItem = visibleItems[0] || null;
-  const queueItems = focusItem ? visibleItems.slice(1) : [];
   const activeItem = activeItemId ? allActionItems.find((i) => i.id === activeItemId) || null : null;
 
   const preReviewSummary = useMemo(() => {
@@ -454,6 +443,9 @@ export function ExecutiveWorkspaceView({
     return null;
   };
 
+  const showApprovalPreReviewBar = categoryFilter === 'all' || categoryFilter === 'approval';
+  const totalBlockedTasks = projectSummaries.reduce((sum, p) => sum + p.blocked, 0);
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-4">
@@ -464,30 +456,12 @@ export function ExecutiveWorkspaceView({
           <p className="text-[13px] text-[#465B78] tabular-nums">
             {today}
             <span aria-hidden="true" className="mx-2 text-[#B8D0EC]">·</span>
-            待审批 <strong className="text-[#21569E] font-semibold">{approvalCount}</strong> 项
+            今日待处理 <strong className="text-[#0D306F] font-semibold">{allActionItems.length}</strong> 项
             <span aria-hidden="true" className="mx-2 text-[#B8D0EC]">·</span>
-            红灯督办 <strong className="text-red-700 font-semibold">{alertCount}</strong> 项
-            <span aria-hidden="true" className="mx-2 text-[#B8D0EC]">·</span>
-            待拍板 <strong className="text-amber-700 font-semibold">{decisionCount}</strong> 项
+            在管项目整体进度 <strong className="text-[#0D306F] font-semibold">{completionPct}%</strong>
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {canDeployDemoPack && (
-            <select
-              aria-label="切换行业场景"
-              disabled={deployingDemoPack}
-              value={isSolarPvActive ? 'solar_pv_ci' : 'enterprise_general'}
-              onChange={(e) => void onDeployDemoPack(e.target.value as DemoPackId)}
-              className={selectCls}
-            >
-              <option value="solar_pv_ci">场景：工商业光伏电站</option>
-              <option value="enterprise_general">场景：通用企业协同</option>
-            </select>
-          )}
-          <button type="button" onClick={() => navigate('approvalagent')} className={btnSecondary}>
-            <Bot className="w-4 h-4 text-[#21569E]" />
-            我的审批代理
-          </button>
           <button type="button" onClick={() => navigate('inbox')} className={btnPrimary}>
             <FileUp className="w-4 h-4" />
             上传会议纪要
@@ -495,260 +469,208 @@ export function ExecutiveWorkspaceView({
         </div>
       </div>
 
-      <KpiStrip
-        items={[
-          {
-            label: '待我审批',
-            value: approvalCount,
-            sub: approvalCount ? '需确认放行' : '已清零',
-            tone: 'text-[#21569E]',
-            active: categoryFilter === 'approval',
-            onClick: () => setCategoryFilter(categoryFilter === 'approval' ? 'all' : 'approval'),
-          },
-          {
-            label: '红灯督办',
-            value: alertCount,
-            sub: alertCount ? '阻塞或逾期' : '运行平稳',
-            tone: alertCount > 0 ? 'text-red-700' : 'text-[#0D9478]',
-            active: categoryFilter === 'alert',
-            onClick: () => setCategoryFilter(categoryFilter === 'alert' ? 'all' : 'alert'),
-          },
-          {
-            label: '待拍板消息',
-            value: decisionCount,
-            sub: '会议与跨系统',
-            tone: 'text-amber-700',
-            active: categoryFilter === 'decision',
-            onClick: () => setCategoryFilter(categoryFilter === 'decision' ? 'all' : 'decision'),
-          },
-          {
-            label: '全局项目进度',
-            value: `${completionPct}%`,
-            sub: `${projects.length} 个在管项目`,
-            tone: completionPct >= 100 ? 'text-[#0D9478]' : 'text-[#0D306F]',
-            onClick: () => navigate('projects'),
-          },
-        ]}
-      />
-
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex items-center bg-[#E8EFF8] border border-[#D4E1F2] p-0.5 rounded-lg text-[13px]">
-          {(
-            [
-              ['all', `全部聚焦 (${allActionItems.length})`],
-              ['approval', `待审批 (${approvalCount})`],
-              ['alert', `红灯督办 (${alertCount})`],
-              ['decision', `待拍板 (${decisionCount})`],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setCategoryFilter(id)}
-              className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
-                categoryFilter === id
-                  ? 'bg-[#21569E] text-white font-semibold'
-                  : 'text-[#465B78] hover:text-[#0F2544] font-medium'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        <select aria-label="来源渠道" value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)} className={selectCls}>
-          <option value="全部">全部来源</option>
-          {uniqueSources.map((s) => (
-            <option key={s} value={s}>
-              {s}
-            </option>
-          ))}
-        </select>
-      </div>
-
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-        <div className="xl:col-span-8 space-y-4 min-w-0">
-            {!focusItem ? (
-              <Card className="p-6">
-                <EmptyBox title="当前分组已全部清零" desc="暂无待审批、红灯督办或待拍板事项，团队运行平稳。" />
-              </Card>
-            ) : (
-              <>
-                <section className="bg-[#EEF4FB] border border-[#B8D0EC] rounded-xl p-5 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2 text-[13px]">
-                      <span className="font-semibold text-[#0D306F]">首要处理焦点</span>
-                      <span aria-hidden="true" className="text-[#87B0DF]">·</span>
-                      <span
-                        className={`font-semibold ${
-                          focusItem.category === 'approval'
-                            ? 'text-[#21569E]'
-                            : focusItem.category === 'alert'
-                              ? 'text-red-700'
-                              : 'text-amber-700'
-                        }`}
-                      >
-                        {focusItem.badgeLabel}
-                      </span>
-                      {focusItem.priority && (
-                        <>
-                          <span aria-hidden="true" className="text-[#87B0DF]">·</span>
-                          <PriorityBadge priority={focusItem.priority} />
-                        </>
-                      )}
-                    </div>
-                    <span className="text-[13px] text-[#465B78] tabular-nums">{focusItem.dateLabel}</span>
-                  </div>
+        {/* 左栏：唯一待办与审批工作区 */}
+        <div className="xl:col-span-8 min-w-0">
+          <Card className="overflow-hidden">
+            <div className="px-4 py-3 border-b border-[#DCE5F2] bg-[#F8FAFD] flex flex-wrap items-center justify-between gap-3">
+              <div className="inline-flex items-center bg-[#E8EFF8] border border-[#D4E1F2] p-0.5 rounded-lg text-[13px]">
+                {(
+                  [
+                    ['all', `全部待办 (${allActionItems.length})`],
+                    ['approval', `待我审批 (${approvalCount})`],
+                    ['alert', `红灯督办 (${alertCount})`],
+                    ['decision', `消息待确认 (${decisionCount})`],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setCategoryFilter(id)}
+                    className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                      categoryFilter === id
+                        ? 'bg-[#21569E] text-white font-semibold'
+                        : 'text-[#465B78] hover:text-[#0F2544] font-medium'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <select aria-label="来源渠道" value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)} className={selectCls}>
+                <option value="全部">全部来源</option>
+                {uniqueSources.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-                  <div className="space-y-1">
-                    <h2 className="text-base font-bold text-[#0D306F] leading-snug">{focusItem.title}</h2>
-                    <p className="text-[13px] text-[#465B78] line-clamp-2 leading-relaxed">{focusItem.subtitle}</p>
-                  </div>
-
-                  <div className="pt-2 border-t border-[#D4E1F2] flex flex-wrap items-center justify-between gap-3">
-                    <div className="text-[13px] text-[#465B78] tabular-nums">
-                      责任人 <span className="text-[#0F2544] font-medium">{focusItem.ownerName}</span>
-                      <span aria-hidden="true" className="mx-1.5 text-[#87B0DF]">·</span>
-                      {focusItem.sourceSystem}
-                      {focusItem.projectName ? (
-                        <>
-                          <span aria-hidden="true" className="mx-1.5 text-[#87B0DF]">·</span>
-                          {focusItem.projectName}
-                        </>
-                      ) : null}
-                    </div>
-                    <div className="flex items-center gap-2">
-                      {renderPrimaryQuickAction(focusItem, false)}
-                      <button type="button" onClick={() => openDrawer(focusItem)} className={btnSecondary}>
-                        展开处置
-                        <ChevronRight className="w-4 h-4 text-[#465B78]" />
-                      </button>
-                    </div>
-                  </div>
-                </section>
-
-                {queueItems.length > 0 && (
-                  <Card className="overflow-hidden">
-                    <div className="px-4 py-3 border-b border-[#DCE5F2] flex items-center justify-between bg-[#F4F7FB]/60">
-                      <span className="text-[13px] font-semibold text-[#0D306F]">其余待办队列（{queueItems.length}）</span>
-                      <span className="text-[13px] text-[#697D9B]">点击任意行打开右侧快速处置抽屉</span>
-                    </div>
-                    <div className="divide-y divide-[#DCE5F2]">
-                      {queueItems.map((item) => {
-                        const tone =
-                          item.category === 'approval'
-                            ? 'text-[#21569E]'
-                            : item.category === 'alert'
-                              ? 'text-red-700'
-                              : 'text-amber-700';
-                        const pre = item.id.startsWith('approval:') ? preReviewMap[item.id.slice(9)] : undefined;
-                        return (
-                          <div
-                            key={item.id}
-                            onClick={() => openDrawer(item)}
-                            className="px-4 py-3.5 hover:bg-[#F4F7FB] transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer"
-                          >
-                            <div className="min-w-0 flex-1 space-y-1">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className={`text-[13px] font-semibold whitespace-nowrap ${tone}`}>{item.badgeLabel}</span>
-                                <span aria-hidden="true" className="text-[#B8D0EC]">·</span>
-                                <span className="text-sm font-semibold text-[#0F2544] truncate">{item.title}</span>
-                                {item.priority && <PriorityBadge priority={item.priority} />}
-                                {pre && (
-                                  <span
-                                    className={`text-[13px] font-medium ${
-                                      pre.decision === 'suggest_approve'
-                                        ? 'text-[#0D9478]'
-                                        : pre.decision === 'suggest_reject'
-                                          ? 'text-red-700'
-                                          : 'text-[#21569E]'
-                                    }`}
-                                  >
-                                    · 代理：{pre.decision === 'suggest_approve' ? '建议通过' : pre.decision === 'suggest_reject' ? '建议退回' : '必须亲审'}
-                                  </span>
-                                )}
-                              </div>
-                              <p className="text-[13px] text-[#465B78] line-clamp-1">{item.subtitle}</p>
-                              <div className="text-[13px] text-[#697D9B] tabular-nums">
-                                {item.ownerName}
-                                <span aria-hidden="true" className="mx-1.5 text-[#B8D0EC]">·</span>
-                                {item.sourceSystem}
-                                {item.projectName ? (
-                                  <>
-                                    <span aria-hidden="true" className="mx-1.5 text-[#B8D0EC]">·</span>
-                                    {item.projectName}
-                                  </>
-                                ) : null}
-                                {item.dateLabel ? (
-                                  <>
-                                    <span aria-hidden="true" className="mx-1.5 text-[#B8D0EC]">·</span>
-                                    {item.dateLabel}
-                                  </>
-                                ) : null}
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
-                              {renderPrimaryQuickAction(item, true)}
-                              <button type="button" onClick={() => openDrawer(item)} className={btnSecondary}>
-                                详情
-                                <ChevronRight className="w-3.5 h-3.5 text-[#697D9B]" />
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </Card>
-                )}
-              </>
+            {showApprovalPreReviewBar && (
+              <div className="px-4 py-2.5 border-b border-[#DCE5F2] bg-[#EEF4FB]/70 flex flex-wrap items-center justify-between gap-2.5 text-[13px]">
+                <div className="flex flex-wrap items-center gap-2 tabular-nums">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-[#0D306F]">
+                    <Bot className="w-4 h-4 text-[#21569E]" />
+                    AI 审批预审
+                  </span>
+                  <span aria-hidden="true" className="text-[#B8D0EC]">|</span>
+                  <button
+                    type="button"
+                    onClick={() => navigate('approvalagent', { approvalTab: 'triage', approvalBucket: 'suggest_approve' })}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/80 border border-[#CFE4DF] text-[#0D9478] hover:bg-[#E6F4F0] font-medium transition-colors cursor-pointer"
+                    title="直接查看「建议通过」的待审批流程"
+                  >
+                    建议通过 <strong>{preReviewSummary.approve}</strong>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigate('approvalagent', { approvalTab: 'triage', approvalBucket: 'must_review' })}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/80 border border-[#C6D8F0] text-[#21569E] hover:bg-[#E5EFFB] font-medium transition-colors cursor-pointer"
+                    title="直接查看「必须亲审」的待审批流程"
+                  >
+                    必须亲审 <strong>{preReviewSummary.review}</strong>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigate('approvalagent', { approvalTab: 'triage', approvalBucket: 'suggest_reject' })}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/80 border border-red-200 text-red-700 hover:bg-red-50 font-medium transition-colors cursor-pointer"
+                    title="直接查看「建议退回」的待审批流程"
+                  >
+                    建议退回 <strong>{preReviewSummary.reject}</strong>
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigate('approvalagent', { approvalTab: 'rules' })}
+                  className="text-[13px] font-medium text-[#21569E] hover:text-[#174A8D] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  管理审批规则
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
             )}
-          </div>
 
-          <div className="xl:col-span-4 space-y-4">
-            <Card className="p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 text-sm font-semibold text-[#0D306F]">
-                  <Bot className="w-4 h-4 text-[#21569E]" />
-                  <span>审批代理预审脉搏</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => navigate('approvalagent')}
-                  className="text-[13px] font-medium text-[#21569E] hover:text-[#174A8D] inline-flex items-center gap-1 cursor-pointer"
-                >
-                  管理规则
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
+            {visibleItems.length === 0 ? (
+              <div className="p-8">
+                <EmptyBox title="当前分组已全部清零" desc="暂无待审批、红灯督办或消息待确认事项，团队运行平稳。" />
               </div>
-              <div className="grid grid-cols-3 divide-x divide-[#DCE5F2] border border-[#DCE5F2] rounded-lg bg-[#F4F7FB] text-center py-2.5 tabular-nums">
-                <div>
-                  <div className="text-lg font-bold text-[#0D9478]">{preReviewSummary.approve}</div>
-                  <div className="text-[13px] text-[#465B78]">建议通过</div>
-                </div>
-                <div>
-                  <div className="text-lg font-bold text-[#21569E]">{preReviewSummary.review}</div>
-                  <div className="text-[13px] text-[#465B78]">必须亲审</div>
-                </div>
-                <div>
-                  <div className="text-lg font-bold text-red-700">{preReviewSummary.reject}</div>
-                  <div className="text-[13px] text-[#465B78]">建议退回</div>
-                </div>
+            ) : (
+              <div className="divide-y divide-[#DCE5F2]">
+                {visibleItems.map((item, idx) => {
+                  const isTopPriority = idx === 0;
+                  const tone =
+                    item.category === 'approval'
+                      ? 'text-[#21569E]'
+                      : item.category === 'alert'
+                        ? 'text-red-700'
+                        : 'text-amber-700';
+                  const pre = item.id.startsWith('approval:') ? preReviewMap[item.id.slice(9)] : undefined;
+                  return (
+                    <div
+                      key={item.id}
+                      onClick={() => openDrawer(item)}
+                      className={`px-4 py-3.5 hover:bg-[#F4F7FB] transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer ${
+                        isTopPriority ? 'bg-[#F5F9FF]/70 border-l-[3px] border-l-[#21569E]' : ''
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {isTopPriority && (
+                            <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[#21569E] text-white whitespace-nowrap">
+                              优先处理
+                            </span>
+                          )}
+                          <span className={`text-[13px] font-semibold whitespace-nowrap ${tone}`}>{item.badgeLabel}</span>
+                          <span aria-hidden="true" className="text-[#B8D0EC]">·</span>
+                          <span className="text-sm font-semibold text-[#0F2544] truncate">{item.title}</span>
+                          {item.priority && <PriorityBadge priority={item.priority} />}
+                          {pre && (
+                            <span
+                              className={`text-[12px] font-medium ${
+                                pre.decision === 'suggest_approve'
+                                  ? 'text-[#0D9478]'
+                                  : pre.decision === 'suggest_reject'
+                                    ? 'text-red-700'
+                                    : 'text-[#21569E]'
+                              }`}
+                            >
+                              · AI：{pre.decision === 'suggest_approve' ? '建议通过' : pre.decision === 'suggest_reject' ? '建议退回' : '必须亲审'}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[13px] text-[#465B78] line-clamp-1">{item.subtitle}</p>
+                        <div className="text-[13px] text-[#697D9B] tabular-nums">
+                          {item.ownerName}
+                          <span aria-hidden="true" className="mx-1.5 text-[#B8D0EC]">·</span>
+                          {item.sourceSystem}
+                          {item.projectName ? (
+                            <>
+                              <span aria-hidden="true" className="mx-1.5 text-[#B8D0EC]">·</span>
+                              {item.projectName}
+                            </>
+                          ) : null}
+                          {item.dateLabel ? (
+                            <>
+                              <span aria-hidden="true" className="mx-1.5 text-[#B8D0EC]">·</span>
+                              {item.dateLabel}
+                            </>
+                          ) : null}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
+                        {renderPrimaryQuickAction(item, !isTopPriority)}
+                        <button type="button" onClick={() => openDrawer(item)} className={btnSecondary}>
+                          处置
+                          <ChevronRight className="w-3.5 h-3.5 text-[#697D9B]" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-            </Card>
+            )}
+          </Card>
+        </div>
 
-            <Card className="p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-[#0D306F]">重点项目进度</h3>
-                <button
-                  type="button"
-                  onClick={() => navigate('projects')}
-                  className="text-[13px] font-medium text-[#21569E] hover:text-[#174A8D] inline-flex items-center gap-1 cursor-pointer"
-                >
-                  全部 ({projects.length})
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
+        {/* 右栏：唯一项目进展总览区 */}
+        <div className="xl:col-span-4 space-y-4">
+          <Card className="p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[#0D306F]">
+                {isSolarPvActive && <Sun className="w-4 h-4 text-[#21569E]" />}
+                <h3>{isSolarPvActive ? '光伏电站项目进展' : '在管项目进展'}</h3>
               </div>
+              <button
+                type="button"
+                onClick={() => navigate('projects')}
+                className="text-[13px] font-medium text-[#21569E] hover:text-[#174A8D] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                全部 ({projects.length})
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 divide-x divide-[#DCE5F2] border border-[#DCE5F2] rounded-lg bg-[#F4F7FB] text-center py-2 tabular-nums">
+              <div>
+                <div className={`text-base font-bold ${completionPct >= 100 ? 'text-[#0D9478]' : 'text-[#0D306F]'}`}>{completionPct}%</div>
+                <div className="text-[12px] text-[#465B78]">整体进度</div>
+              </div>
+              <div>
+                <div className="text-base font-bold text-[#0D306F]">{doneCount}/{validItems.length}</div>
+                <div className="text-[12px] text-[#465B78]">完成任务</div>
+              </div>
+              <div>
+                <div className={`text-base font-bold ${totalBlockedTasks > 0 ? 'text-red-700' : 'text-[#0D9478]'}`}>{totalBlockedTasks}</div>
+                <div className="text-[12px] text-[#465B78]">异常项</div>
+              </div>
+            </div>
+
+            {projectSummaries.length === 0 ? (
+              <EmptyBox title="暂无在管项目" desc="可在「项目集」中新建并管理项目。" />
+            ) : (
               <div className="divide-y divide-[#E8EFF8]">
-                {projectSummaries.slice(0, 5).map(({ project, done, total, blocked, pct }) => (
+                {projectSummaries.slice(0, 6).map(({ project, done, total, blocked, pct }) => (
                   <button
                     key={project.id}
                     type="button"
@@ -764,44 +686,19 @@ export function ExecutiveWorkspaceView({
                     <div className="w-full h-1.5 bg-[#E8EFF8] rounded-full overflow-hidden">
                       <div className={`h-full rounded-full transition-[width] ${progressBarClass(pct)}`} style={{ width: `${Math.max(4, pct)}%` }} />
                     </div>
-                    <div className="text-[13px] text-[#697D9B] tabular-nums flex items-center justify-between">
-                      <span>已完成 {done}/{total}</span>
-                      {blocked > 0 ? <span className="text-red-700 font-medium">{blocked} 项异常</span> : <span>进度正常</span>}
+                    <div className="text-[12px] text-[#697D9B] tabular-nums flex items-center justify-between gap-2">
+                      <span className="truncate">
+                        {project.status} · 计划完工 {project.endDate || '待定'} · {done}/{total}
+                      </span>
+                      {blocked > 0 ? <span className="text-red-700 font-medium shrink-0">{blocked} 异常</span> : <span className="shrink-0">正常</span>}
                     </div>
                   </button>
                 ))}
               </div>
-            </Card>
-
-            <Card className="p-4 space-y-2">
-              <h3 className="text-sm font-semibold text-[#0D306F]">高频指挥通道</h3>
-              <button
-                type="button"
-                onClick={() => navigate('inbox')}
-                className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg bg-[#F4F7FB] hover:bg-[#EEF4FB] border border-[#DCE5F2] text-left transition-colors cursor-pointer"
-              >
-                <span className="flex items-center gap-2 text-[13px] font-medium text-[#0F2544]">
-                  <Inbox className="w-4 h-4 text-[#21569E]" />
-                  会议纪要与消息待办
-                </span>
-                <ChevronRight className="w-4 h-4 text-[#697D9B]" />
-              </button>
-              <button
-                type="button"
-                onClick={() => navigate('goalagent')}
-                className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg bg-[#F4F7FB] hover:bg-[#EEF4FB] border border-[#DCE5F2] text-left transition-colors cursor-pointer"
-              >
-                <span className="flex items-center gap-2 text-[13px] font-medium text-[#0F2544]">
-                  <Sparkles className="w-4 h-4 text-[#21569E]" />
-                  AI 专项排查与对账
-                </span>
-                <ChevronRight className="w-4 h-4 text-[#697D9B]" />
-              </button>
-            </Card>
-          </div>
+            )}
+          </Card>
         </div>
-
-      {isSolarPvActive && solarGanttNode ? <div>{solarGanttNode}</div> : null}
+      </div>
 
       <NativeDialog open={Boolean(activeItem)} onClose={() => setActiveItemId(null)} variant="drawer-right" ariaLabel="事项处置抽屉" className="max-w-lg">
         {activeItem && (

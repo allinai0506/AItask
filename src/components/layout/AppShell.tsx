@@ -15,18 +15,16 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
-  PackagePlus,
   Play,
   Plug,
   Plus,
-  RotateCcw,
   Search,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   X,
 } from 'lucide-react';
-import { FormEvent, ReactNode, startTransition, useEffect, useMemo, useState } from 'react';
+import { FormEvent, ReactNode, startTransition, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../../store/useAppStore';
 import { NavModule } from '../../types/domain';
@@ -132,8 +130,6 @@ export function AppShell({ children }: { children: ReactNode }) {
     changePassword,
     toastMessage,
     clearToast,
-    deployDemoPack,
-    resetDemoData,
     permissions,
   } = useAppStore(
     useShallow((s) => ({
@@ -154,8 +150,6 @@ export function AppShell({ children }: { children: ReactNode }) {
       changePassword: s.changePassword,
       toastMessage: s.toastMessage,
       clearToast: s.clearToast,
-      deployDemoPack: s.deployDemoPack,
-      resetDemoData: s.resetDemoData,
       permissions: s.permissions,
     }))
   );
@@ -174,16 +168,45 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [newPwd, setNewPwd] = useState('');
   const [pwdErr, setPwdErr] = useState<string | null>(null);
 
+  const canOpenDemoConsole = Boolean(authStatus?.allowTestAccounts && authStatus?.demoResetAllowed !== false);
+  const logoClickRef = useRef<{ count: number; lastAt: number }>({ count: 0, lastAt: 0 });
+  const isMacPlatform = useMemo(
+    () => typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent),
+    []
+  );
+
+  const handleBrandLogoClick = () => {
+    const now = Date.now();
+    if (canOpenDemoConsole && now - logoClickRef.current.lastAt < 900) {
+      const next = logoClickRef.current.count + 1;
+      logoClickRef.current = { count: next, lastAt: now };
+      if (next >= 3) {
+        logoClickRef.current = { count: 0, lastAt: 0 };
+        setDemoLauncherOpen(true);
+        return;
+      }
+    } else {
+      logoClickRef.current = { count: 1, lastAt: now };
+    }
+    navigate('dashboard');
+  };
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!e.isComposing && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      if (e.isComposing) return;
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setSearchOpen((v) => !v);
+        return;
+      }
+      if (canOpenDemoConsole && (e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'd') {
+        e.preventDefault();
+        setDemoLauncherOpen((v) => !v);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [canOpenDemoConsole]);
 
   useEffect(() => {
     if (!toastMessage || toastPaused) return;
@@ -271,7 +294,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <div className="h-14 px-5 flex items-center justify-between border-b border-[#DCE5F2] shrink-0">
         <button
           type="button"
-          onClick={() => navigate('dashboard')}
+          onClick={handleBrandLogoClick}
           className="flex items-center gap-2.5 text-[20px] font-bold tracking-tight text-[#0D306F] cursor-pointer whitespace-nowrap"
         >
           <span className="w-2.5 h-2.5 rounded-sm bg-gradient-to-br from-[#21569E] to-[#0D306F] shrink-0" aria-hidden="true" />
@@ -368,45 +391,21 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <KeyRound className="w-3.5 h-3.5 text-[#465B78]" />
                 修改密码
               </button>
-              {permissions.includes('org:manage') && authStatus?.allowTestAccounts && authStatus?.demoResetAllowed !== false && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAccountMenuOpen(false);
-                      void deployDemoPack('solar_pv_ci');
-                    }}
-                    className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg hover:bg-[#F4F7FB] text-[#0F2544] cursor-pointer"
-                  >
-                    <span className="inline-flex items-center gap-2">
-                      <PackagePlus className="w-3.5 h-3.5 text-[#465B78]" />
-                      <span>切换光伏演示包</span>
-                    </span>
-                    <HelpTip
-                      tone="caution"
-                      title="注意 · 切换行业演示数据"
-                      content="将当前演示业务样本切换为工商业光伏投资建设运营场景（不影响只追加审计日志）。"
-                    />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAccountMenuOpen(false);
-                      void resetDemoData();
-                    }}
-                    className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg hover:bg-[#F4F7FB] text-[#0F2544] cursor-pointer"
-                  >
-                    <span className="inline-flex items-center gap-2">
-                      <RotateCcw className="w-3.5 h-3.5 text-[#465B78]" />
-                      <span>重置演示库</span>
-                    </span>
-                    <HelpTip
-                      tone="caution"
-                      title="高危注意 · 重置演示数据"
-                      content="将清空当前非审计业务演示数据并恢复初始样本；只追加审计日志永久保留，生产环境禁止重置。"
-                    />
-                  </button>
-                </>
+              {canOpenDemoConsole && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    setDemoLauncherOpen(true);
+                  }}
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg hover:bg-[#F4F7FB] text-[#0F2544] cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Play className="w-3.5 h-3.5 text-[#21569E]" />
+                    <span>演示控制台</span>
+                  </span>
+                  <span className="text-[11px] text-[#697D9B] font-mono">⇧⌘D</span>
+                </button>
               )}
               <button
                 type="button"
@@ -477,20 +476,19 @@ export function AppShell({ children }: { children: ReactNode }) {
             )}
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            {authStatus?.allowTestAccounts && authStatus?.demoResetAllowed !== false && (
-              <button
-                type="button"
-                onClick={() => setDemoLauncherOpen(true)}
-                className={btnSecondary}
-                title="从零开演：一键加载可操作演示剧本或 AI 按客户行业定制会议纪要"
-              >
-                <Play className="w-3.5 h-3.5 text-[#21569E]" />
-                <span className="hidden md:inline">演示剧本</span>
-              </button>
-            )}
-            <button type="button" onClick={() => setSearchOpen(true)} className={btnSecondary}>
-              <Search className="w-3.5 h-3.5 text-[#465B78]" />
-              <span className="hidden sm:inline">全局检索</span>
+            <button
+              type="button"
+              onClick={() => setSearchOpen(true)}
+              aria-label="全局搜索与快捷命令"
+              className="inline-flex items-center justify-between gap-2 h-9 w-9 sm:w-56 md:w-64 px-2.5 bg-[#F4F7FB] hover:bg-[#EEF4FB] border border-[#DCE5F2] hover:border-[#B8D0EC] rounded-lg text-[13px] text-[#697D9B] transition-colors cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-2 min-w-0">
+                <Search className="w-3.5 h-3.5 text-[#697D9B] shrink-0" />
+                <span className="hidden sm:inline truncate">搜索任务、项目或指令...</span>
+              </span>
+              <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 text-[11px] font-medium font-mono text-[#697D9B] bg-white border border-[#DCE5F2] rounded shrink-0">
+                {isMacPlatform ? '⌘K' : 'Ctrl K'}
+              </kbd>
             </button>
             <button type="button" onClick={() => setNotifOpen(true)} aria-label="通知与审批中心" className={btnSecondary}>
               <Bell className="w-3.5 h-3.5 text-[#465B78]" />
@@ -592,7 +590,13 @@ export function AppShell({ children }: { children: ReactNode }) {
       />
       {createOpen && <CreateWorkItemModal open={createOpen} onClose={() => setCreateOpen(false)} />}
       {demoLauncherOpen && <DemoScriptLauncherModal open={demoLauncherOpen} onClose={() => setDemoLauncherOpen(false)} />}
-      {searchOpen && <GlobalSemanticSearchModal open={searchOpen} onClose={() => setSearchOpen(false)} />}
+      {searchOpen && (
+        <GlobalSemanticSearchModal
+          open={searchOpen}
+          onClose={() => setSearchOpen(false)}
+          onCreateTask={() => setCreateOpen(true)}
+        />
+      )}
       {notifOpen && <NotificationAndApprovalDrawer open={notifOpen} onClose={() => setNotifOpen(false)} />}
       {jitOpen && <JitAccessModal open={jitOpen} onClose={() => setJitOpen(false)} />}
 

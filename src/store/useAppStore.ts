@@ -26,6 +26,7 @@ import {
   MetricDefinition,
   NavModule,
   Organization,
+  PersonalApprovalDecision,
   PersonalSummaryReport,
   Priority,
   Project,
@@ -233,6 +234,9 @@ export interface AppState {
   workItemFilterDeptId: string | null;
   workItemFilterOwnerId: string | null;
   workItemFilterProjectId: string | null;
+  approvalAgentBucket: 'all' | PersonalApprovalDecision;
+  approvalAgentTab: 'triage' | 'rules';
+  approvalAgentJumpSeq: number;
   pendingGoalPrompt: string | null;
   toastMessage: { id: number; text: string; tone: ToastTone } | null;
 
@@ -299,6 +303,8 @@ export interface AppState {
       filterDeptId?: string | null;
       filterOwnerId?: string | null;
       filterProjectId?: string | null;
+      approvalBucket?: 'all' | PersonalApprovalDecision;
+      approvalTab?: 'triage' | 'rules';
     }
   ) => void;
   clearWorkItemFilters: () => void;
@@ -656,6 +662,9 @@ function createClearedSessionState() {
     workItemFilterDeptId: null as string | null,
     workItemFilterOwnerId: null as string | null,
     workItemFilterProjectId: null as string | null,
+    approvalAgentBucket: 'all' as 'all' | PersonalApprovalDecision,
+    approvalAgentTab: 'triage' as 'triage' | 'rules',
+    approvalAgentJumpSeq: 0,
     pendingGoalPrompt: null as string | null,
     toastMessage: null as AppState['toastMessage'],
     organization: EMPTY_ORGANIZATION,
@@ -1046,6 +1055,9 @@ export const useAppStore = create<AppState>()((set, get) => {
         workItemFilterDeptId: opts && 'filterDeptId' in opts ? opts.filterDeptId ?? null : module === 'workitems' ? s.workItemFilterDeptId : null,
         workItemFilterOwnerId: opts && 'filterOwnerId' in opts ? opts.filterOwnerId ?? null : module === 'workitems' ? s.workItemFilterOwnerId : null,
         workItemFilterProjectId: opts && 'filterProjectId' in opts ? opts.filterProjectId ?? null : module === 'workitems' ? s.workItemFilterProjectId : null,
+        approvalAgentBucket: opts && opts.approvalBucket ? opts.approvalBucket : s.approvalAgentBucket,
+        approvalAgentTab: opts && opts.approvalTab ? opts.approvalTab : s.approvalAgentTab,
+        approvalAgentJumpSeq: opts && (opts.approvalBucket || opts.approvalTab) ? s.approvalAgentJumpSeq + 1 : s.approvalAgentJumpSeq,
       })),
 
     setPendingGoalPrompt: (prompt) => set({ pendingGoalPrompt: prompt }),

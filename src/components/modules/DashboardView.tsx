@@ -2,7 +2,7 @@ import { RefreshCw, Sparkles, Sun } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { apiRequest, isSessionUnauthorizedError, peekApiCache } from '../../services/apiClient';
-import { DemoPackId, useAppStore } from '../../store/useAppStore';
+import { useAppStore } from '../../store/useAppStore';
 import { DashboardDataProvenance, Department, MetricFormulaTransparency, WorkItem } from '../../types/domain';
 import {
   CompletionTrendChart,
@@ -235,7 +235,6 @@ export function DashboardView() {
     dashboardIncludeDemo,
     lastDemoPackDeploy,
     setDashboardIncludeDemo,
-    deployDemoPack,
     generatePersonalSummaryWithAI,
     navigate,
   } = useAppStore(
@@ -253,7 +252,6 @@ export function DashboardView() {
       dashboardIncludeDemo: s.dashboardIncludeDemo,
       lastDemoPackDeploy: s.lastDemoPackDeploy,
       setDashboardIncludeDemo: s.setDashboardIncludeDemo,
-      deployDemoPack: s.deployDemoPack,
       generatePersonalSummaryWithAI: s.generatePersonalSummaryWithAI,
       navigate: s.navigate,
     }))
@@ -267,9 +265,6 @@ export function DashboardView() {
 
   const canViewDept = permissions.includes('analytics:department');
   const canViewEnterprise = permissions.includes('analytics:enterprise');
-  const canDeployDemoPack = Boolean(
-    permissions.includes('org:manage') && authStatus?.allowTestAccounts && authStatus?.demoResetAllowed !== false
-  );
 
   const [tab, setTab] = useState<DashboardTab>('personal');
   const [period, setPeriod] = useState<DashboardPeriod>('all');
@@ -367,18 +362,6 @@ export function DashboardView() {
       <ExecutiveWorkspaceView
         serverDate={personalData?.serverDate || strategicData?.serverDate}
         isSolarPvActive={isSolarPvActive}
-        canDeployDemoPack={canDeployDemoPack}
-        deployingDemoPack={Boolean(busyAction?.startsWith('admin:deploy-demo-pack'))}
-        onDeployDemoPack={async (packId) => { await deployDemoPack(packId); }}
-        solarGanttNode={
-          isSolarPvActive ? (
-            <SolarCompactPortfolio
-              projects={projects}
-              workItems={workItems}
-              onSelectProject={(id) => navigate('projects', { projectId: id })}
-            />
-          ) : undefined
-        }
       />
     );
   }
@@ -409,17 +392,6 @@ export function DashboardView() {
               <input type="checkbox" checked={dashboardIncludeDemo} onChange={(e) => setDashboardIncludeDemo(e.target.checked)} />
               <span>含演示数据</span>
             </label>
-          )}
-          {canDeployDemoPack && (
-            <select
-              aria-label="切换演示包"
-              value={isSolarPvActive ? 'solar_pv_ci' : 'enterprise_general'}
-              onChange={(e) => void deployDemoPack(e.target.value as DemoPackId)}
-              className={selectCls}
-            >
-              <option value="solar_pv_ci">光伏电站演示包</option>
-              <option value="enterprise_general">通用企业演示包</option>
-            </select>
           )}
           <button type="button" onClick={() => setShowFormulas((v) => !v)} className={btnSecondary}>
             指标口径
