@@ -2,7 +2,7 @@
 title: Wiki 维护规则
 category: meta
 tags: [wiki, rules, maintenance]
-updated: 2026-11-29
+updated: 2026-12-09
 ---
 
 # HAFlow Wiki 维护规则（wiki/WIKI.md）
@@ -47,14 +47,18 @@ Evidence:
 | --- | --- |
 | 工作事项状态机 / 七要素规则 | [[work-item-lifecycle]]、[[seven-elements-gate]] |
 | DAG 调度 / 工具白名单 / 执行审批 / 恢复 | [[agent-execution]] |
+| 自主智能体 / 技能工厂 / AI 治理 / 连接器动作模板 | [[goal-agent-and-skills]] |
+| 企业知识库（档案/四桶文档/审查规则/模板） | [[knowledge-hub]] |
+| 智能合规审查 / 文书底稿 / 整改转单 | [[doc-studio]] |
+| 个人审批代理 / 预审规则 / 批量签批 | [[personal-approval-agent]] |
 | 风险类型 / 通知三态 / 处置动作 | [[risk-monitoring]] |
 | 发现流水线 / 反编造门禁 | [[ai-work-discovery]] |
 | 表结构 / 迁移 / data_origin | [[data-model]] |
-| 认证 / RBAC / 审计 | [[auth-rbac-audit]] |
-| 连接器 / 工作流引擎 / 事务一致性 | [[connectors-integrations]] |
-| 看板指标 / 演示隔离 | [[analytics-dashboards]] |
-| 路由 / 中间件 / 启动顺序 | [[architecture]]、[[api-surface]] |
-| 前端模块 / 状态管理 | [[frontend]] |
+| 认证 / 企微 OAuth / RBAC / 密级 / OBO / SoD / JIT / 审计 | [[auth-rbac-audit]] |
+| 连接器 / 泛微 RSA / 腾讯会议 / 工作流引擎 / 事务一致性 | [[connectors-integrations]] |
+| 看板指标 / AI 复盘 / 演示隔离 | [[analytics-dashboards]] |
+| 路由 / 中间件 / 热读缓存 / 启动顺序 | [[architecture]]、[[api-surface]] |
+| 前端模块 / 菜单模式 / KeepAlive / 缓存 / 401 | [[frontend]] |
 
 普通 typo、注释、格式化、局部重构**不需要**机械更新 Wiki。
 

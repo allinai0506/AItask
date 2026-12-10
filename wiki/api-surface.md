@@ -1,43 +1,46 @@
 ---
 title: API 边界导览
 category: dev
-tags: [api, routes, permissions]
-updated: 2026-11-29
+tags: [api, routes, permissions, cache]
+updated: 2026-12-09
 ---
 
 # API 边界导览
 
-> 本页刻意**不复制完整 API 清单**（易漂移）。逐条路由以 `server/app.ts` 与 `server/routes/integrationAndAnalyticsRoutes.ts` 为唯一事实源；本页只给出地图与横切语义。
+> 本页刻意**不复制完整 API 清单**（易漂移）。逐条路由以 `server/app.ts` 与 `server/routes/*.ts` 7 个模块化子路由为唯一事实源；本页只给出地图与横切语义。
 
 ## 路由组织（FACT）
 
-- 主路由直接写在 `server/app.ts`（健康、管理端 DB、认证/RBAC、bootstrap/审计、任务/依赖/交付物、项目、信号、执行）。
-- 集成与分析子路由集中在 `server/routes/integrationAndAnalyticsRoutes.ts`（风险、连接器、webhook、工作流、事务、看板、发现、人岗推荐），以 `createIntegrationAndAnalyticsRouter` 挂载到 `/api`。
-- 错误语义统一走 `handleRouteError`（子路由）/ 全局错误中间件（app.ts）：`LLMConfigurationError`→503、消息含 `AUDIT_APPEND_ONLY`→403、`WebhookSignatureError`→401 等。
+服务端 `/api` 路由器由主文件与 **7 个模块化子路由** 组成：
 
-## 功能分组（FACT）
-
-1. **健康**：`/api/health/live`、`/api/health/ready`、`/api/health`（无认证）。
-2. **管理端 DB**：`/api/admin/db/status|backup|verify-backup`、`/api/admin/reset`（`org:manage`；生产重置 403）。
-3. **认证/RBAC**：`/api/auth/*`（status/login/logout/change-password/claim-admin/me/directory/rbac-matrix）、`/api/rbac/roles*`、`/api/users/:id/role`（`org:manage`）。
-4. **全量状态/审计**：`GET /api/bootstrap`（角色+部门过滤后的初始状态投影）、`/api/audit-logs*`（`audit:read`；写方法 405）。
-5. **任务**：`/api/workitems*`（CRUD、recommend-assignees、plan、deliverables、ai-acceptance-review、accept）、`/api/dependencies*`、`/api/documents/parse`。
-6. **项目**：`/api/projects*`（CRUD、members、eligible-members、status）。
-7. **信号**：`/api/signals/ingest|upload-minutes|:id/analyze|convert|link-workitem|link-project|merge|ignore|transfer`。
-8. **执行**：`/api/executions*`（start/advance/approve-step/fail/replan/pause/resume/retry/takeover、tools、invocations）。
-9. **风险**：`/api/risks/scan`（`risk:scan`）、`/api/risks/:id/action`（`risk:manage`）、`/api/risks/notifications`。
-10. **集成**：`/api/connectors/*`（catalog/diagnostics/test-mapping/writeback/send-message）、`POST /api/webhooks/:connectorCode`（**无 requireAuth**，双通道鉴权，见 [[connectors-integrations]]）。
-11. **工作流/事务**：`/api/workflows*`、`/api/workflow-runs/:runId/approve`、`/api/transactions*`（consistency-check、reconcile-compensation）。
-12. **看板/发现**：`/api/dashboards/*`、`/api/analytics/*`、`/api/discoveries/*`（analysis/synthesize/approve-project/approve-task/link-existing/ignore）、`/api/assignees/recommend`。
+| 文件 | 挂载函数 | 覆盖业务域 |
+| --- | --- | --- |
+| `server/app.ts` | 主路由直接定义 | 健康探针、管理端 DB 备份/演示包/重置、认证/会话/企微 OAuth、用户与角色基础管理、`/bootstrap`、全局检索 `/search`、审计日志、任务/依赖/交付物/验收、项目/成员、信号、执行引擎 |
+| `server/routes/integrationAndAnalyticsRoutes.ts` | `createIntegrationAndAnalyticsRouter` | 风险巡检/通知、8 厂商+自定义连接器、**腾讯会议与泛微 OA 原生配置/拉取**、Webhook、低代码工作流、跨系统事务、四大看板与 AI 复盘/光伏周报洞察、AI 主动发现、人岗推荐 |
+| `server/routes/knowledgeRoutes.ts` | `createKnowledgeHubRouter` | 知识库总览、带 OBO 密级封顶的检索、业务档案与 CSV 导入/别名识别、四桶文档、自然语言审查规则与 AI 反推、文书模板与槽位预览 |
+| `server/routes/docStudioRoutes.ts` | `createDocStudioRouter` | 合规审查运行/条款处置/转整改待办（过七要素）、双模式文书底稿生成/编辑/删除 |
+| `server/routes/goalAgentRoutes.ts` | `createGoalAgentRouter` | 自主排查可用技能目录、多轮自主排查发起（含 OBO 交集）、待批动作提案审批/驳回、记录删除 |
+| `server/routes/platformAdminRoutes.ts` | `createPlatformAdminRouter` | 平台总览、自定义技能工厂 CRUD 与沙箱试跑、AI 治理策略/驾驶舱/策略模拟、零代码连接器动作模板 CRUD/预置导入/联调 |
+| `server/routes/personalApprovalRoutes.ts` | `createPersonalApprovalRouter` | 个人审批画像与三层规则 CRUD、流程目录、规则试跑、自然语言编译、预审分流、批量签批、规则沉淀 |
+| `server/routes/rbacGovernanceRoutes.ts` | `createRbacGovernanceRouter` | 子公司分级子管理员、资源级 ACL、ABAC 策略、双人复核治理设置与变更单审批、季度权限复核与一键回收、SoD 互斥规则、业务侧 JIT 临时提权 |
 
 Evidence:
-- `server/app.ts`（2680 行全部 app.get/post/patch/delete）
-- `server/routes/integrationAndAnalyticsRoutes.ts`
+- `server/app.ts#createHAFlowApp`（7 个 `api.use(create*Router(...))` 挂载点与末尾 `API_NOT_FOUND` 404 处理器）
+- `server/routes/*.ts`
 
-## 横切语义（FACT，写新端点必读）
+## 横切中间件与错误语义（FACT，写新端点必读）
 
-- 除健康探针、login/claim-admin/status、webhook 外，所有端点强制 `requireAuth`；多数再叠加 `requirePermission`（权限 29 项清单见 [[auth-rbac-audit]]）+ 对象级 `canRead*/canManage*` 校验。
-- **仅 requireAuth 无权限动作、靠对象级校验的宽松端点**：`/documents/parse`、`/workitems/:id/ai-acceptance-review`、`/auth/directory`、`/bootstrap`、项目成员三端点、`/connectors/catalog`。新增端点应避免模仿这个模式，除非确有对象级校验兜底。
-- 越权（403）本身写审计；请求体上限 12mb；幂等键可经 `Idempotency-Key` 头传入连接器出站端点。
+- **统一鉴权与权限**：除健康探针（`/health*`）、认证入口（`login/claim-admin/status/session/wecom`）与 Webhook（`/webhooks/:connectorCode`、`/webhooks/tencent-meeting`）外，全部端点强制 `requireAuth`，并按业务动作叠加 `requirePermission`（动作枚举以 `server/security/auditAndRbac.ts#ALL_PERMISSION_ACTIONS` 为准，见 [[auth-rbac-audit]]）与对象级 `canRead* / canManage*` / 密级校验。
+- **宽松鉴权端点提醒**：少数端点仅挂 `requireAuth` 并依赖对象级校验或角色作用域过滤（如 `/documents/parse`、`/workitems/:id/ai-acceptance-review`、`/auth/directory`、`/bootstrap`、`/search`、`/connectors/catalog`、`/approval-agent/*`）。新增端点应优先声明显式 `requirePermission`。
+- **代理安全状态码翻译**：当客户端传入 `X-HAFlow-Proxy-Safe-Errors: 1`（`src/services/apiClient.ts` 默认携带）时，`/api` 中间件会把 403/502/503/504 转换为 HTTP 422 并在响应头 `X-HAFlow-Original-Status` 保留原始状态码，避免上游代理吞掉 JSON 错误体。
+- **服务端热读缓存**：白名单 GET 路径由 `server/http/responseCache.ts#HotReadResponseCache` 提供按用户+角色+库版本（`mutationVersion`/`rbacVersion`）隔离的弱 ETag、304 与预压缩 gzip；写操作后版本递增自动整表失效。
+- **统一错误处理**：`handleRouteError` 与全局错误处理把 `LLMConfigurationError` → 503、`AUDIT_APPEND_ONLY` → 403、`WebhookSignatureError` → 401；越权 403 写入只追加审计；请求体上限 12MB；未知 `/api/*` 路径返回 JSON 404（`code: 'API_NOT_FOUND'`）。
 
-**INFERENCE**：改任何路由的权限或新增路由，都会同时影响 `tests/rbac_isolation.test.ts` 与 `tests/e2e_scenarios.test.ts` Scenario 6 的断言面——先读这两个测试。
+Evidence:
+- `server/app.ts`（`api.use` 响应包装、错误处理、`API_NOT_FOUND`）
+- `server/http/responseCache.ts#EXACT_CACHEABLE_PATHS / PREFIX_CACHEABLE_PATHS`
+- `server/routes/integrationAndAnalyticsRoutes.ts#handleRouteError`
+
+**INFERENCE**：新增或修改任何业务路由的权限，需同步关注 `tests/rbac_isolation.test.ts`、`tests/enterprise_rbac_phase*.test.ts` 与 `tests/performance_and_cache_consistency.test.ts` 的断言面。
+
+相关页面：[[architecture]]、[[auth-rbac-audit]]、[[frontend]]

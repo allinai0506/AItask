@@ -2,7 +2,7 @@
 title: Wiki 演进日志
 category: meta
 tags: [log, changelog]
-updated: 2026-11-29
+updated: 2026-12-09
 ---
 
 # Wiki 演进日志（append-only）
@@ -103,3 +103,10 @@ PR #1 审核发现的 2 处失实表述，逐条对照代码验证后修正：
 ## [2026-12-05] update | 完成企业级 IAM 与 AI 原生护栏 Phase 3（P1 + P2）全栈闭环
 
 同步 `auth-rbac-audit.md`：落地迁移 `025_enterprise_rbac_phase3_p1.sql` 与 `026_enterprise_rbac_phase3_p2.sql`、后端 SoD 三员/自定义互斥硬拦截、组织增强（兼职部门/直属上级防环/外包隔离）与 JML 一键清权、按人绑定角色作用域（Scoped Role Binding）、AI 智能体 OBO 权限继承与密级封顶（覆盖 `/api/executions/start`、`EnterpriseSkillRegistry`、`GoalAgentEngine` 与知识库 RAG 检索）及业务侧 JIT 24h/72h/7d 自助提权审批流；前端落地完整管理界面、动态防泄密页水印/导出水印头与管理后台向导式入口，并通过 `tests/enterprise_rbac_phase3_p1.test.ts` 与 `tests/enterprise_rbac_phase3_p2.test.ts` 验证。
+
+## [2026-12-09] update | 全量代码对账、补齐 4 个核心业务域 Wiki 并完成全库 Wiki Lint
+
+对照当前仓库真实代码（迁移 `001`~`026`、7 个模块化路由、`HotReadResponseCache`、15 个前端模块与 43 个服务端测试 + Playwright 套件）完成系统性刷新与反向 Evidence 核验：
+
+- **新建 4 个业务域页面**：`knowledge-hub.md`（企业知识库/密级/OBO 检索）、`doc-studio.md`（合规审查/零幻觉与 AI 双模式起草/整改转单）、`goal-agent-and-skills.md`（自主排查/自定义技能工厂/AI 治理熔断与模拟器/零代码连接器动作模板）、`personal-approval-agent.md`（个人审批代理三层规则与批量签批红线）。
+- **刷新 12 个存量页面并消除口径漂移**：更新 `index.md`、`WIKI.md`、`system-overview.md`、`architecture.md`、`domain-model.md`、`data-model.md`、`api-surface.md`、`connectors-integrations.md`（补泛微 E9 RSA 与腾讯会议原生客户端）、`analytics-dashboards.md`、`frontend.md`（更新至 15 模块/KeepAlive/双模式菜单/apiClient 缓存并核实原 4 个 UNKNOWN 面板真实接通状态）、`testing.md`、`common-change-paths.md`、`gotchas.md`、`seven-elements-gate.md` 与 `auth-rbac-audit.md`（修正 `ALL_PERMISSION_ACTIONS` 实际 38 项及 `/rbac/resource-acls` 复数路径）。

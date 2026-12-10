@@ -2,7 +2,7 @@
 title: 常见变更路径
 category: dev
 tags: [change-paths, checklist, agent-guide]
-updated: 2026-11-29
+updated: 2026-12-09
 ---
 
 # 常见变更路径（Common Change Paths）
@@ -10,91 +10,66 @@ updated: 2026-11-29
 给未来 Coding Agent 的清单：改这些需求时通常要动哪些地方、守哪些门禁。每条完成后按 `AGENTS.md`/`RULES.md` 串行跑 `lint → build → test`。
 
 ## 1. 新增/修改工作事项状态或状态流转
+1. `src/types/domain.ts#WorkItemStatus`
+2. `server/agents/executionRuntime.ts#VALID_TRANSITIONS`（白名单矩阵）
+3. `server/skills/sevenElements.ts#FORMAL_EXECUTION_STATUSES`（决定七要素门禁覆盖范围）
+4. 前端状态标签与视图；测试：`tests/strict_seven_elements.test.ts`、`tests/e2e_scenarios.test.ts`
 
-1. `src/types/domain.ts#WorkItemStatus`（枚举）
-2. `server/agents/executionRuntime.ts#VALID_TRANSITIONS`（白名单矩阵——新状态必须接入）
-3. `server/skills/sevenElements.ts#FORMAL_EXECUTION_STATUSES`（是否算"正式状态"，决定七要素门禁是否覆盖）
-4. 前端展示 `src/components/shared/StatusLabels.tsx` 与相关视图
-5. 测试：`tests/strict_seven_elements.test.ts`、`tests/e2e_scenarios.test.ts`
+## 2. 新增会创建 WorkItem/Project 的入口（API / Skill / 审查整改 / 智能体提案）
+1. **必须**显式调用 `server/skills/sevenElements.ts#validateSevenElements`（项目走 `validateProjectCreationInput`）——仓库红线
+2. 缺项仅可暂存 `待确认`/草稿，严禁静默补默认值
+3. 叠加 `requirePermission` + 对象级范围校验 + 写审计 `security.recordAudit`
+4. 测试：`tests/strict_seven_elements.test.ts`、`tests/rbac_isolation.test.ts`
 
-Evidence: `server/agents/executionRuntime.ts`、`src/types/domain.ts`
+## 3. 新增 DAG 工具或企业内置/自定义技能
+- **DAG 底层工具**：`server/agents/toolExecutor.ts#registerBuiltInAdapters`，设定 `riskLevel` 与 `requiredPermissions`，同步 `server/skills/taskSchedulingSkill.ts#DEFAULT_WHITELIST_TOOLS_PROMPT`，跑 `tests/agent_execution_runtime.test.ts`。
+- **企业技能与治理**：内置技能在 `server/agents/enterpriseSkills.ts#ENTERPRISE_SKILLS_CATALOG`（并通过 `registerOntoToolExecutor` 同步注册进执行引擎）；自定义技能模式在 `server/platform/platformAdminService.ts#VALID_SKILL_EXECUTION_MODES`；务必保持 `evaluateSkillPolicy`（急停/角色白名单）与 OBO 密级封顶生效；跑 `tests/goal_agent.test.ts`、`tests/platform_admin_foundation.test.ts`。
 
-## 2. 新增会创建 WorkItem/Project 的入口（新 API、新 Skill、新导入器）
+## 4. 修改企业知识库或合规审查 / 文书起草
+1. 知识库枚举与切块/检索：`server/knowledge/knowledgeService.ts` + `server/routes/knowledgeRoutes.ts`（同步检查 `confidentialityLevel` 防越级、外协隔离与 OBO 封顶）
+2. 下游联动：`server/docstudio/docStudioService.ts`（规则命中 `hit_count`、制度桶抽取、槽位预填）与 `server/agents/enterpriseSkills.ts`（技能绑定字段）
+3. 前端字段契约：`src/components/modules/KnowledgeHubView.tsx`、`DocStudioView.tsx`
+4. 测试：`tests/knowledge_hub.test.ts`、`tests/doc_studio.test.ts`、`tests/enterprise_rbac_phase3_p2.test.ts`
 
-1. **必须**显式调用 `server/skills/sevenElements.ts#validateSevenElements`（项目走 `validateProjectCreationInput`）——这是仓库红线（AGENTS.md 真坑 6）
-2. 缺项只能落 `待确认`/草稿，禁止补默认值
-3. 路由加 `requirePermission` + 对象级 `canCreateWorkItemInScope` 等校验（见 [[api-surface]] 横切语义）
-4. 写审计 `security.recordAudit`
-5. 测试：`tests/strict_seven_elements.test.ts`、`tests/rbac_isolation.test.ts`
+## 5. 修改个人审批代理规则或批量签批
+1. 规则条件/分层：`server/agents/personalApprovalAgent.ts` + `server/agents/approvalProcessCatalog.ts`
+2. 必须保留个人归属隔离（越权 403 + `denyWithAudit`）、`batchDecide` 逐项重检真实权限与七要素、以及 `discovery/standalone` 禁止盲批红线
+3. 测试：`tests/personal_approval_agent.test.ts`
 
-## 3. 新增 DAG 工具（工具白名单）
+## 6. 修改条件表达式语法（双解析器并存）
+- DAG 执行条件 → `server/agents/dagConditionParser.ts`（手写递归下降 AST）+ `tests/dag_scheduler.test.ts`
+- 低代码工作流条件 → `server/connectors/workflowValidator.ts#evaluateConditionConfig`（10 运算符 switch）+ `tests/workflows.test.ts`
+- 严禁引入 `eval` / `new Function`（红线 RULES.md 3.4）。
 
-1. `server/agents/toolExecutor.ts#registerBuiltInAdapters` 或运行时 `registerAdapter`（注册器自带禁用名拦截）
-2. 设定 `riskLevel`（`high` 会自动触发审批门禁）与 `requiredPermissions`
-3. 如需 LLM 在计划中选用 → 同步 `server/skills/taskSchedulingSkill.ts#DEFAULT_WHITELIST_TOOLS_PROMPT`
-4. 测试：`tests/agent_execution_runtime.test.ts` 用例 1/3/4
+## 7. 新增数据库迁移
+1. 新增 `db/migrations/<下个序号>_<名称>.sql`（当前最新 `026`），依赖 `schema_migrations` 幂等记账
+2. 若新增核心环境变量 → 同步 `.env.example`、`README.md`、`docs/DEPLOYMENT.md`（三文件被测试强锁定）
+3. 若新增写库方法 → 确认是否递增 `db.mutationVersion` / `db.rbacVersion` 以触发 `HotReadResponseCache` 自动失效
+4. 若新增种子演示数据 → 打标 `data_origin='seed_demo'`，防止污染真实看板
+5. 测试：`tests/database_and_deployment.test.ts`、`tests/performance_and_cache_consistency.test.ts`
 
-Evidence: `server/agents/toolExecutor.ts`、`server/skills/taskSchedulingSkill.ts`
+## 8. 新增厂商连接器、原生协议或连接器动作模板
+1. 适配器在 `server/connectors/adapters/vendorAdapters.ts`；原生专用客户端（如 `weaverOaService.ts`、`tencentMeetingService.ts`）须复用 `evaluateOutboundUrlPolicy` 防 SSRF
+2. 零代码动作模板在 `server/platform/connectorActionService.ts`（`write_action` 强制人审，缺凭据 Fail-Closed `external_env_required`）
+3. 同步三文件环境变量清单；测试：`tests/connectors.test.ts`、`tests/weaver_oa_real_integration.test.ts`、`tests/tencent_meeting_real_integration.test.ts`、`tests/platform_admin_foundation.test.ts`
 
-## 4. 修改条件表达式语法
+## 9. 修改风险巡检/通知或跨系统审批流
+- 风险：`server/agents/riskMonitor.ts#scanAndFollowUp / dispatchRiskNotification / executeRiskAction`（保持通知三态与 60 分钟防重），跑 `tests/risk_monitor.test.ts`。
+- 审批：四类 `approvals` 分别在 `executionRuntime.ts#approveHighRiskStep`、`integrationAndAnalyticsRoutes.ts`（发现/工作流）、`server/app.ts`（验收）及 `personalApprovalAgent.ts#batchDecide` 触发，改动需同步核对 4 处。
 
-先确认改的是哪一个解析器（**双解析器并存**）：
-- DAG 执行条件 → `server/agents/dagConditionParser.ts`（递归下降 AST；安全声明在文件头）+ `tests/dag_scheduler.test.ts`
-- 低代码工作流条件 → `server/connectors/workflowValidator.ts#evaluateConditionConfig`（10 运算符）+ `tests/workflows.test.ts`
-两者零 `eval` 红线同源（RULES.md 3.4），任何一侧引入动态执行都是红线违规。
+## 10. 修改认证、企微 OAuth、企业级 RBAC 或 OBO/SoD/JIT
+1. 核心鉴权与判定：`server/security/auditAndRbac.ts`（`ALL_PERMISSION_ACTIONS`、`resolveEffectiveDataAccess`、`evaluateSodConflicts`、`resolveAgentOboBoundaryForAgentId`、各类 `canRead*/canManage*`）
+2. 治理路由：`server/routes/rbacGovernanceRoutes.ts`（子管理员/ACL/ABAC/双人复核/季度复核/SoD/JIT）
+3. 修改任何 RBAC 持久化后确保递增 `db.rbacVersion`（失效热读缓存）
+4. 测试：`tests/auth_security.test.ts`、`tests/rbac_isolation.test.ts`、`tests/enterprise_rbac_phase1.test.ts` ~ `tests/enterprise_rbac_phase3_p2.test.ts`
 
-## 5. 新增数据库迁移
+## 11. 修改前端模块、菜单模式或缓存刷新
+1. 导航枚举与双模式菜单：`src/types/domain.ts#NavModule`、`src/components/layout/AppShell.tsx`、`src/App.tsx`（`KeepAliveModuleSlot`）、`src/utils/modulePreload.ts`
+2. 请求与缓存：`src/services/apiClient.ts`（Token 仅存内存；强制刷新按钮传 `skipCache: true`）
+3. 全局投影：`src/store/useAppStore.ts#refreshBootstrap` + 服务端 `filterBootstrapForAuth`
+4. 测试：`tests/frontend_auth_401.test.ts`、`tests/performance_and_cache_consistency.test.ts`、`npm run test:browser`
 
-1. 新文件 `db/migrations/<序号>_<名称>.sql`（字典序即执行序；幂等靠 `schema_migrations` 记账，**不要**假设 `IF NOT EXISTS` 已足够）
-2. 若新增核心环境变量 → 同步 `.env.example`、`README.md`、`docs/DEPLOYMENT.md`（三文件被测试锁定，见 AGENTS.md 真坑 2）
-3. 若新增种子数据 → 检查迁移 010 的 `seed_demo` 回填 ID 列表是否需要扩展（否则演示数据混入看板，见 [[gotchas]] #7）
-4. 同步更新 `docs/ARCHITECTURE.md` 迁移表（注意现有文案写死"10 迁移"已漂移）
-5. 测试：`tests/database_and_deployment.test.ts`
+Evidence:
+- 上述各路径均指向当前仓库真实模块与测试文件（逐项详见对应业务域 Wiki 页）。
 
-Evidence: `server/db/database.ts#runMigrations`、`db/migrations/010_dashboard_data_provenance.sql`
-
-## 6. 新增厂商连接器或修改出站协议
-
-1. `server/connectors/adapters/vendorAdapters.ts` 新适配器（checkCredentials/verifyWebhookSignature/buildOutboundRequest/parseOutboundResponse 五件套）
-2. `server/connectors/adapters/types.ts` 接口约束
-3. 环境变量三件套同步（`.env.example`/README/DEPLOYMENT）
-4. 出站必须过 `urlPolicy.ts`（禁止绕过 SSRF 校验）；未配置凭据必须 `external_env_required`
-5. 测试：`tests/connectors.test.ts`（"8 required enterprise vendor adapters" 断言会变为 9，需同步）
-
-## 7. 修改风险巡检/通知
-
-1. 检测逻辑 `server/agents/riskMonitor.ts#scanAndFollowUp`；类型 `src/types/domain.ts#RiskType`
-2. 通知三态语义（只有 delivered=true 才"发送成功"）在 `dispatchRiskNotification`——不可放松
-3. 防重键/冷却窗口参数（默认 60min）
-4. 文档口径注意：README 宣称"7 类"与代码 10 类检测并存（见 [[risk-monitoring]]）
-5. 测试：`tests/risk_monitor.test.ts`
-
-## 8. 修改审批流（高风险步骤 / 发现 / 验收 / 工作流）
-
-四类审批共用 `approvals` 表（`targetType` 区分：`agent_plan` / `discovery` / `work_acceptance` / `workflow_approval`）：
-1. `server/agents/executionRuntime.ts#approveHighRiskStep`（高风险步骤）
-2. `server/routes/integrationAndAnalyticsRoutes.ts`（发现审批 approve-project/approve-task、工作流审批 workflow-runs/:runId/approve）
-3. `server/app.ts`（验收 accept）
-4. 权限：`agent:execute_high_risk` / `discovery:approve` / `workitem:accept` / `workflow:approve`（角色矩阵在 `server/security/auditAndRbac.ts#RBAC_POLICY_MATRIX`）
-
-## 9. 修改认证/会话/RBAC
-
-1. `server/security/auditAndRbac.ts`（login/resolveSession/requirePermission/can* 判定）
-2. 跨部门隔离是**应用层过滤**——改过滤位置必须同步全部 14 个 can* 函数（见 [[auth-rbac-audit]]）
-3. 角色相关表迁移 011（role_policies/project_members）
-4. 测试：`tests/auth_security.test.ts`、`tests/rbac_isolation.test.ts`、`tests/frontend_auth_401.test.ts`
-
-## 10. 修改前端数据流
-
-1. `src/store/useAppStore.ts`（mutation 后调 `refreshBootstrap()` 的模式）
-2. Token 只存内存（`src/services/apiClient.ts`）——引入持久化存储违反红线 RULES.md 2.1
-3. 401/sessionEpoch 语义有专门测试（`tests/frontend_auth_401.test.ts`）
-4. 后端对应投影在 `filterBootstrapForAuth`——前端加字段通常要同时改服务端 bootstrap 过滤
-
-## 11. 修改健康探针/运维脚本
-
-1. `server/app.ts`（/health/*）与 `server/runtimeEntry.ts`（探针 draining 状态）
-2. 备份恢复 `scripts/db-backup.ts` / `scripts/db-restore.ts` + `HAFlowDatabase.createBackup/restoreFromBackup`
-3. 测试：`tests/database_and_deployment.test.ts` 用例 3/5
-
-相关页面：[[testing]]、[[gotchas]]、[[architecture]]
+相关页面：[[testing]]、[[gotchas]]、[[architecture]]、[[api-surface]]

@@ -1,61 +1,70 @@
 ---
 title: 系统架构与运行时
 category: overview
-tags: [architecture, startup, middleware, lifecycle]
-updated: 2026-11-29
+tags: [architecture, startup, middleware, cache, lifecycle]
+updated: 2026-12-09
 ---
 
 # 系统架构与运行时
 
 ## 分层与目录语义
 
-**FACT**：单进程全栈单体，服务端分五层（`server/`）：
+**FACT**：单进程全栈单体，服务端按职责组织在 `server/` 下：
 
 | 层 | 目录 | 职责 |
 | --- | --- | --- |
-| 入口 | `server.ts` → `server/runtimeEntry.ts` → `server/app.ts#createHAFlowApp` | 加载方式切换 / 安全校验 / 装配 |
-| 业务 Skill | `server/skills/` | 七要素、调度规划、采集、验收等（调用 LLM 的业务技能，**非** Coding Agent 技能） |
-| Agent 引擎 | `server/agents/` | DAG 调度、执行 Runtime、工具沙箱、风险监控、工作发现 |
-| 集成层 | `server/connectors/` + `server/routes/` | 8 厂商适配、低代码工作流、事务一致性、集成/看板路由 |
-| 安全与数据 | `server/security/` + `server/db/` + `server/llm/` | 认证/RBAC/审计、SQLite 封装/种子/备份、LLM 客户端 |
+| 入口与 HTTP 底座 | `server.ts` → `server/runtimeEntry.ts` → `server/app.ts#createHAFlowApp` + `server/http/responseCache.ts` | 开发/生产加载切换、启动安全校验、依赖装配、热读 ETag/gzip 缓存与代理安全错误码转换 |
+| 业务 Skill | `server/skills/` | 七要素门禁、动态拆解与选人、消息采集、文档解析（`.docx/.pdf`）、AI 验收辅审（业务 Skill，**非** Coding Agent 技能） |
+| Agent 与智能体引擎 | `server/agents/` | DAG 调度、执行 Runtime、沙箱工具执行器、风险监控、AI 工作发现、目标自主智能体（`GoalAgentEngine`）、内置技能注册表（`EnterpriseSkillRegistry`）、个人审批代理（`PersonalApprovalAgentService`） |
+| 知识、文书与平台治理 | `server/knowledge/` + `server/docstudio/` + `server/platform/` | 四桶知识库与别名档案、合规审查与零幻觉起草、自定义技能工厂/AI 治理策略、零代码连接器动作模板 |
+| 集成、分析与检索 | `server/connectors/` + `server/analytics/` + `server/search/` + `server/routes/` | 8 厂商连接器（含泛微 E9 RSA / 腾讯会议原生协议）、低代码工作流、跨系统事务、经营看板、混合语义检索、7 个模块化 Express 子路由 |
+| 安全、数据与 LLM | `server/security/` + `server/db/` + `server/llm/` + `server/demo/` | 认证/企微 OAuth/企业级 RBAC（密级/OBO/ACL/ABAC/SoD/JIT）/哈希链审计、SQLite 封装/迁移/热备/演示包、LLM 客户端 |
 
-Evidence: `docs/ARCHITECTURE.md` §1（四层图）、`server/app.ts#createHAFlowApp`
+Evidence: `server/app.ts#createHAFlowApp`、`docs/ARCHITECTURE.md` §1
 
 ## 启动装配顺序（FACT）
 
 `startHAFlowServer`（`server/runtimeEntry.ts`）：
 
 1. `validateRuntimeSecurityConfig`（生产校验失败**拒绝启动**）；生产另校验 `dist/index.html` 存在。
-2. `createHAFlowApp`（`server/app.ts`）内按序：`new HAFlowDatabase`（构造函数内完成 PRAGMA → 迁移 → 种子）→ `SecurityService` → `TransactionManager` → Skills → `ConnectorManager` → `ExecutionRuntimeAndMasterAgent` → **`recoverPersistedExecutions()`**（在任何路由挂载前）→ `AutomatedRiskMonitor` / `WorkflowEngine` / `AnalyticsService` / `DeliverableAcceptanceReviewer`。
-3. 注册唯一全局前置中间件 `express.json({limit:'12mb', verify→req.rawBody})`（rawBody 供 Webhook HMAC 验签，见 [[connectors-integrations]]）。
-4. 注册 `/api` 路由（app.ts 内直接注册 + `createIntegrationAndAnalyticsRouter` 挂载集成/看板/发现子路由）→ 全局错误处理中间件。
-5. 回到 runtimeEntry：注册 5 分钟风险巡检定时器（`unref()`，异常隔离）→ `http.createServer` → 生产挂 `express.static` + SPA fallback（显式放行 `/api/`），开发挂 Vite middleware → listen 0.0.0.0。
+2. `createHAFlowApp`（`server/app.ts`）内按序实例化：
+   - `new HAFlowDatabase`（构造函数内完成 PRAGMA → 按序迁移 `001`~`026` → 种子）
+   - `SecurityService` → `TransactionManager` → `FieldCollectionSkill` / `TaskSchedulingSkill` / `WorkDiscoveryEngine`
+   - `ConnectorManager` → `ExecutionRuntimeAndMasterAgent` → **`recoverPersistedExecutions()`**（在任何路由挂载前完成中断检查点恢复）
+   - `AutomatedRiskMonitor` / `WorkflowEngine` / `AnalyticsService`
+   - `KnowledgeHubService` → `DocStudioService` → `WeaverOaService` → `ConnectorActionService` → `PlatformAdminService` → `EnterpriseSkillRegistry`（调用 **`registerOntoToolExecutor(runtime.toolExecutor)`** 将 5 个企业内置技能注入执行引擎白名单）
+   - `GoalAgentEngine` / `PersonalApprovalAgentService` / `DeliverableAcceptanceReviewer` / `WeComOAuthService`
+3. 注册唯一全局前置中间件 `express.json({ limit: '12mb', verify → req.rawBody })`（仅 URL 含 `webhook` 时缓存 `rawBody` 供 HMAC 验签）。
+4. 在 `/api` 路由器首层挂载统一响应中间件：**代理安全错误转换**（仅当客户端传 `X-HAFlow-Proxy-Safe-Errors: 1` 时将 403/502/503/504 映射为 422 并在 `X-HAFlow-Original-Status` 保留原状态码）+ **`HotReadResponseCache`**（按 `userId|roleId|originalUrl|mutationVersion|rbacVersion|envSig` 缓存白名单 GET 响应，提供弱 `ETag`、304 与 ≥1KB 预压缩 gzip）。
+5. 挂载 `app.ts` 内建路由及 7 个子路由（详见 [[api-surface]]），末尾挂载 `/api` 专属 JSON 404 兜底（`code: 'API_NOT_FOUND'`）与全局错误处理中间件。
+6. 回到 `runtimeEntry`：注册 5 分钟风险巡检定时器（`unref()`，异常隔离）→ `http.createServer` → 生产挂 `express.static` + SPA fallback（显式放行 `/api/`），开发挂 Vite middleware → listen `0.0.0.0`。
 
 Evidence:
-- `server/runtimeEntry.ts#startHAFlowServer`、`server/app.ts#createHAFlowApp`
-- `server/agents/executionRuntime.ts#recoverPersistedExecutions`
+- `server/runtimeEntry.ts#startHAFlowServer`
+- `server/app.ts#createHAFlowApp`
+- `server/http/responseCache.ts#HotReadResponseCache`
+- `server/agents/enterpriseSkills.ts#registerOntoToolExecutor`
 
-## 中间件链的隐含知识（FACT）
+## 中间件链与缓存的隐含知识（FACT）
 
-- 全局错误处理器注册在静态资源/SPA fallback **之前**：静态阶段抛错不会进入 JSON 错误处理；畸形 JSON 一定被最前置的 `express.json` 接住（`entity.parse.failed` → 400）。
-- `/api` 下未知路径无专门 404 兜底，会落到 Express 默认 404（SPA fallback 对 `/api/` 前缀 `next()` 放行）。
-- **静态托管只存在于 runtimeEntry**：直接调用 `createHAFlowApp` 得到的 app 没有静态托管能力（README 的表述容易让人以为在 server.ts/app.ts 里）。
-- `recoveryReport` 是启动时快照对象，`/health` 与 `/admin/db/status` 引用同一实例，不随运行期变化。
-
-Evidence: `server/app.ts`（中间件与错误处理注册顺序）、`server/runtimeEntry.ts#startHAFlowServer`（静态/SPA 分支）、`tests/database_and_deployment.test.ts` 用例 5
-
-## 生命周期（FACT）
-
-- 停机：SIGTERM/SIGINT → 幂等 `gracefulShutdown`：置 `shuttingDown`（健康探针立即切 draining 503）→ 停巡检定时器 → 10s 强杀兜底 → 关 server/vite → `db.close()`（内部先 `wal_checkpoint(TRUNCATE)`）→ exit。`unhandledRejection` 仅记录；`uncaughtException` 走优雅停机退出码 1。
-- 请求超时调优：`keepAliveTimeout=65s` / `headersTimeout=66s`。
-
-Evidence: `server/runtimeEntry.ts#gracefulShutdown`（126-138 行信号注册）
-
-## 部署形态
-
-**FACT**：CI（`.github/workflows/ci.yml`，Node 22）串行执行 `npm ci → lint(tsc --noEmit) → build(vite + esbuild 双产物) → test`。生产启动 `NODE_ENV=production npm start`（node server.ts 加载 `dist/server-runtime.mjs`）。**必须从仓库根目录启动**——迁移 runner 以 `process.cwd()` 定位 `db/migrations`，否则静默跳过迁移（见 [[gotchas]]）。
+- **版本驱动自动失效**：`HotReadResponseCache` 监听 `db.mutationVersion` 与 `db.rbacVersion`（外加单用户角色/代理到期时间 `getNextExpiryMsForUser` 与 60s TTL 上限），任意业务写库或权限变更后自动整表清空缓存，避免脏读。
+- **全局错误处理器在静态资源之前**：静态阶段抛错不会进入 JSON 错误处理；畸形 JSON 一定被最前置 `express.json` 接住（`entity.parse.failed` → 400）。
+- **`/api` 未知路径返回 JSON 404**：`api.use` 末尾已显式返回 `{ error, code: 'API_NOT_FOUND' }`，不会落入前端 SPA HTML。
+- **静态托管只存在于 `runtimeEntry`**：直接调用 `createHAFlowApp` 得到的 Express 实例无静态资源托管能力。
+- `recoveryReport` 是启动时快照对象，`/health` 与 `/admin/db/status` 引用同一实例。
 
 Evidence:
-- `.github/workflows/ci.yml`
-- `package.json#scripts`
-- `server/db/database.ts#runMigrations`
+- `server/http/responseCache.ts#tryServe / storeAndSend / ensureFreshGeneration`
+- `server/app.ts`（`api.use` 中间件顺序与 `API_NOT_FOUND` 处理器）
+- `tests/performance_and_cache_consistency.test.ts`、`tests/database_and_deployment.test.ts`
+
+## 生命周期与部署形态（FACT）
+
+- **优雅停机**：SIGTERM/SIGINT → 幂等 `gracefulShutdown`：置 `shuttingDown`（健康探针 `/health/live`、`/health/ready`、`/health` 立即返回 503 `draining`）→ 停巡检定时器 → 10s 强杀兜底 → 关 server/vite → `db.close()`（内部先 `wal_checkpoint(TRUNCATE)`）→ exit。请求超时：`keepAliveTimeout=65s` / `headersTimeout=66s`。
+- **部署**：CI（`.github/workflows/ci.yml`，Node 22）串行执行 `npm ci → lint(tsc --noEmit) → build(vite + esbuild 双产物) → test`。生产启动 `NODE_ENV=production npm start`（`node server.ts` 加载 `dist/server-runtime.mjs`）。**必须从仓库根目录启动**——迁移 runner 以 `process.cwd()` 定位 `db/migrations`。
+
+Evidence:
+- `server/runtimeEntry.ts#gracefulShutdown`
+- `.github/workflows/ci.yml`、`package.json#scripts`、`server/db/database.ts`
+
+相关页面：[[api-surface]]、[[data-model]]、[[frontend]]、[[gotchas]]

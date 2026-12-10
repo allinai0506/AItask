@@ -1,51 +1,45 @@
 ---
 title: 测试体系与验证语义
 category: dev
-tags: [testing, ci, invariants]
-updated: 2026-11-29
+tags: [testing, ci, playwright, invariants]
+updated: 2026-12-09
 ---
 
 # 测试体系与验证语义
 
-## 结构（FACT）
+## 双层测试结构（FACT）
 
-- 18 个测试文件（`tests/*.test.ts`），Node.js 内置 runner：`npm test` = `tsx --test tests/*.test.ts`；CI 串行执行 `lint → build → test`（`.github/workflows/ci.yml`）。
-- 测试直接对真实 SQLite（临时目录）与真实 HTTP 栈（`node server.ts` 拉起）断言，大量端到端场景。
+- **服务端与核心逻辑测试**：位于 `tests/*.test.ts`（当前共 43 个测试文件），采用 Node.js 内置测试运行器（`npm test` = `tsx --test tests/*.test.ts`）；CI（`.github/workflows/ci.yml`）串行执行 `lint → build → test`。测试直接运行在真实临时 SQLite 与真实 HTTP 栈之上。
+- **真实浏览器 E2E 测试**：位于 `tests/browser/business.spec.ts`，配置在 `playwright.config.ts`，通过 `npm run test:browser` 运行（默认不包含在 `npm test` 单元测试通配中）。
 
-Evidence: `package.json#scripts.test`、`.github/workflows/ci.yml`
+Evidence: `package.json#scripts`、`.github/workflows/ci.yml`、`playwright.config.ts`
 
-## 文件地图（按被验证的子系统）
+## 按业务域分组的测试地图（FACT）
 
-| 测试文件 | 固化的不变量 |
-| --- | --- |
-| `strict_seven_elements.test.ts` | 七要素全入口阻断（建单/编辑/验收/转单/项目/发现审批） |
-| `agent_execution_runtime.test.ts` | DAG 真执行、等待执行器不伪造、禁 shell 工具、高风险 403、超时、重启恢复 |
-| `dag_scheduler.test.ts` | 拓扑校验（环/自环/未知依赖）、真并发批次、条件注入拦截、级联阻断 |
-| `risk_monitor.test.ts` | 7 组风险检测、三态通知、防重、重派/接管 |
-| `work_discovery.test.ts` | 真实聚类、幻觉 ID 剥离、审批 RBAC、LLM 503 |
-| `workflows.test.ts` | 节点校验、条件分支、审批挂起、delivered=false 不标成功、真实补偿、发布生命周期 |
-| `transaction_consistency.test.ts` | 幂等原子占位、租约接管、指数退避、拒绝文字补偿、一致性巡检 |
-| `connectors.test.ts` | 8 适配器注册、内网白名单、8 家验签、webhook 401 |
-| `auth_security.test.ts` | 盐+scrypt、锁定 5 次、注销吊销、生产禁演示账号、防伪造身份头 |
-| `audit_security.test.ts` | 触发器只追加、重置保留审计、生产禁重置、审计含 actor |
-| `rbac_isolation.test.ts` | 权限矩阵、bootstrap 过滤、跨部门阻断、执行控制 RBAC |
-| `dashboards_and_metrics.test.ts` / `iteration_four_pillars.test.ts` | data_origin 隔离、生产禁演示预览、公式精确性、自定义角色、项目成员 ACL、画布持久化 |
-| `database_and_deployment.test.ts` | WAL pragma、迁移幂等、VACUUM INTO 备份、生产密钥校验、健康探针、生产启动、环境变量三文件一致 |
-| `e2e_scenarios.test.ts` | 7 个端到端场景（纪要→任务、匹配→DAG→验收、失败→风控→重规划、webhook→补偿、看板、RBAC、LLM fail-closed） |
-| `mobile_and_pda.test.ts` | PDA 上报/开工/阻塞/提验/审批闭环 + 七要素与隔离 |
-| `frontend_auth_401.test.ts` | 前端 401/sessionEpoch 语义（store 级测试） |
-| `unit.test.ts` | 映射/幂等等单元 |
+| 子系统 / 域 | 代表测试文件（完整目录见 `tests/`） | 固化的核心不变量 |
+| --- | --- | --- |
+| 任务治理与七要素 | `strict_seven_elements.test.ts`、`workitem_id_regression.test.ts`、`field_collection_dates.test.ts`、`deliverable_acceptance_race.test.ts` | 七要素全入口阻断、UUID 编号删除不复用、日期解析、交付物验收并发竞态 |
+| 执行引擎、DAG 与发现 | `agent_execution_runtime.test.ts`、`dag_scheduler.test.ts`、`work_discovery.test.ts` | DAG 拓扑与真并发、条件注入拦截、禁 shell 工具、等待执行器不伪造、重启恢复、发现幻觉 ID 剥离 |
+| 知识库与合规文书 | `knowledge_hub.test.ts`、`doc_studio.test.ts` | 四桶切分与废止屏蔽、别名识别、CSV 导入、AI 规则反推 503、合规审查转整改过七要素、零幻觉直填 |
+| 自主智能体与平台治理 | `goal_agent.test.ts`、`platform_admin_foundation.test.ts` | 多轮自主排查 503、自定义技能工厂与沙箱试跑、AI 治理熔断/白名单/策略模拟、零代码动作模板防 SSRF 与写入人审 |
+| 个人审批代理 | `personal_approval_agent.test.ts` | 私有规则隔离 403、三层规则优先级、试跑、大白话编译、批量签批重检权限与禁止盲批立项 |
+| 风险、看板与检索 | `risk_monitor.test.ts`、`dashboards_and_metrics.test.ts`、`p2_final_closure.test.ts`、`p2_persistence_and_search.test.ts`、`demo_pack.test.ts` | 风险检测与三态防重通知、`data_origin` 隔离、周期筛选与趋势、混合语义检索、演示包切换 |
+| 连接器、原生协议与事务 | `connectors.test.ts`、`workflows.test.ts`、`transaction_consistency.test.ts`、`p1_gaps_closure.test.ts`、`weaver_oa_real_integration.test.ts`、`tencent_meeting_real_integration.test.ts` | 8 厂商+自定义连接器、泛微 E9 RSA 握手、腾讯会议 HMAC/AES、工作流真补偿、幂等租约与一致性巡检 |
+| 认证、企业级 RBAC 与审计 | `auth_security.test.ts`、`audit_security.test.ts`、`rbac_isolation.test.ts`、`wecom_oauth.test.ts`、`release_rbac_upgrade.test.ts`、`enterprise_rbac_phase1.test.ts` ~ `enterprise_rbac_phase3_p2.test.ts` | scrypt/锁定/hf1 会话水合、企微 OAuth、只追加审计触发器、6 级数据域、密级/ACL/ABAC/SoD/双人复核/JIT/Agent OBO |
+| 性能、缓存、部署与前端 | `database_and_deployment.test.ts`、`performance_and_cache_consistency.test.ts`、`performance_invariants.test.ts`、`frontend_auth_401.test.ts`、`mobile_and_pda.test.ts`、`e2e_scenarios.test.ts`、`bug_regressions_property.test.ts`、`tooltip_glossary.test.ts`、`unit.test.ts`、`tests/browser/business.spec.ts` | WAL/热备/三文件 env 锁定、HotReadResponseCache 与 ETag 一致性、401 `sessionEpoch`、PDA 闭环、属性回归、浏览器端到端 |
 
-**INFERENCE**：本仓库的关键业务语义**大部分先在测试里固化**（许多规则先有测试断言后有文档表述）。修改行为前先读对应测试文件；反之，若你的改动让某个"诚实语义"测试失败，几乎总是代码错了而不是测试错了。
+**INFERENCE**：本仓库的关键业务语义与诚实边界高度固化在测试里。修改行为前先读对应域测试；若改动破坏了诚实语义/权限隔离测试，几乎总是代码越线而非测试过时。
 
 ## 本地验证命令（FACT）
 
 ```bash
 npm run lint    # tsc --noEmit
-npm run build   # 必须先于 test（esbuild 产物与部署测试冲突，见 AGENTS.md 真坑 1）
-npm test
+npm run build   # 必须先于 test（esbuild 重写 dist/server-runtime.mjs 会与部署测试冲突）
+npm test        # 全部服务端/集成测试
 ```
 
-三者必须**串行**执行。测试名称中的计数（如 "all 10 migrations"）可能漂移，断言本身多为动态读取。
+三者必须**串行**执行，严禁并发运行 `build` 与 `test`（见 `AGENTS.md` §4.1）。
 
-Evidence: `AGENTS.md` §4.1、`tests/database_and_deployment.test.ts`
+Evidence: `AGENTS.md` §4.1、`package.json#scripts`、`tests/database_and_deployment.test.ts`
+
+相关页面：[[architecture]]、[[common-change-paths]]、[[gotchas]]

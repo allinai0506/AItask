@@ -2,7 +2,7 @@
 title: 认证、RBAC 与只追加审计
 category: infra
 tags: [auth, rbac, audit, security, session]
-updated: 2026-11-29
+updated: 2026-12-09
 ---
 
 # 认证、RBAC 与只追加审计
@@ -33,7 +33,7 @@ Evidence:
 
 ## RBAC（FACT）
 
-- 4 个系统预置角色：`EXECUTIVE` / `DEPT_LEAD` / `INTEGRATION_ADMIN` / `MEMBER`；权限 **37 项**（`PermissionAction`，涵盖原 29 项 + 三员分立 `role:manage` + 数据导出 `data:export` + 知识库 `knowledge:read/write/delete` + 智能文档 `doc:read/write/delete`）。内置角色与自定义角色在数据库中的权限修改均**实时生效**（`resolvePermissionsForRole` 优先读取库中白名单权限，无有效项时才回退种子矩阵；`EXECUTIVE` 锁定保留 `org:manage` 与 `role:manage`）。
+- 4 个系统预置角色：`EXECUTIVE` / `DEPT_LEAD` / `INTEGRATION_ADMIN` / `MEMBER`；权限动作清单由 `ALL_PERMISSION_ACTIONS` 定义（当前 **38 项**，涵盖原 29 项 + 三员分立 `role:manage` + 敏感字段 `field:sensitive_read` + 数据导出 `data:export` + 知识库 `knowledge:read/write/delete` + 智能文档 `doc:read/write/delete`）。内置角色与自定义角色在数据库中的权限修改均**实时生效**（`resolvePermissionsForRole` 优先读取库中白名单权限，无有效项时才回退种子矩阵；`EXECUTIVE` 锁定保留 `org:manage` 与 `role:manage`）。
 - **一人多角色（迁移 022 `user_roles`）**：单成员可同时绑定多个角色（`PATCH /api/users/:id/roles`），主角色同步冗余在 `users.role_id` 保持向后兼容；鉴权与行级数据范围按所拥全部角色**取并集**计算。
 - **6 档企业级数据可见范围 + 多级部门树（迁移 022）**：`departments.parent_department_id` 支持无限级部门树（写入防自环/祖先环，删除防误删含子部门父节点）；`role_policies.data_scope` 升级为 6 档标准企业范围：`enterprise`（全企业）、`dept_and_sub`（本部门及全部下级子部门）、`department`（仅直属本部门）、`custom_departments`（自定义指定多部门 `custom_department_ids_json`）、`project`（严格仅参与项目 + 本人，不泄露同部门同事任务）、`self`（严格仅本人，彻底隔离同部门数据），并保留兼容档 `self_department` / `integration`。
 - **三员分立（SoD）**：`role:manage`（角色定义与成员角色变更，安全保密员）与 `org:manage`（部门/成员组织属性/平台参数，系统管理员）、`audit:read`（只追加审计，安全审计员）彻底拆分；`PATCH /api/users/:id` 仅在变更角色时强制校验 `role:manage`。
@@ -51,7 +51,7 @@ Evidence:
 
 Evidence:
 - `server/security/auditAndRbac.ts#ALL_PERMISSION_ACTIONS / resolvePermissionsForRole / resolveRolesForUser / resolveEffectiveDataAccess / evaluateSodConflicts / resolveAgentOboBoundaryForAgentId / filterBootstrapForAuth`
-- `server/routes/rbacGovernanceRoutes.ts`（`/rbac/sod-rules`、`/rbac/jit-requests`、`/rbac/change-requests`、`/rbac/delegations`、`/rbac/sub-admins`、`/rbac/resource-acl`）
+- `server/routes/rbacGovernanceRoutes.ts`（`/rbac/sod-rules`、`/rbac/jit-requests`、`/rbac/change-requests`、`/rbac/sub-admins`、`/rbac/resource-acls`、`/rbac/abac-policies`、`/rbac/access-reviews`）
 - `server/knowledge/knowledgeService.ts` & `server/routes/knowledgeRoutes.ts` & `server/agents/enterpriseSkills.ts` & `server/app.ts`（`/agents/:id/obo-boundary`、`/agents/:id/security-policy`、`/executions/start`）
 - `db/migrations/011_rbac_custom_roles_project_members_and_evidence_meta.sql`、`022_enterprise_rbac_phase1.sql`、`023_enterprise_rbac_phase2.sql`、`024_enterprise_rbac_phase2_complete.sql`、`025_enterprise_rbac_phase3_p1.sql`、`026_enterprise_rbac_phase3_p2.sql`
 - `tests/rbac_isolation.test.ts`、`tests/enterprise_rbac_phase1.test.ts`、`tests/enterprise_rbac_phase2.test.ts`、`tests/enterprise_rbac_phase2_complete.test.ts`、`tests/enterprise_rbac_phase3_p1.test.ts`、`tests/enterprise_rbac_phase3_p2.test.ts`

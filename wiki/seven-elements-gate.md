@@ -2,7 +2,7 @@
 title: 七要素门禁
 category: domain
 tags: [seven-elements, validation, gate, core-rule]
-updated: 2026-11-29
+updated: 2026-12-09
 ---
 
 # 七要素门禁（全入口横切规则）
@@ -41,12 +41,16 @@ Evidence:
 | Agent 启动执行/重试/接管 | `executionRuntime.assertStatusTransition`、`retryExecution`、`takeoverExecution` |
 | AI 动态拆解/重规划 | `taskSchedulingSkill.generateDynamicPlan`、`replanAfterFailure` 入口即校验 |
 | 风险处置（人工接管/Agent重试） | `riskMonitor.executeRiskAction` |
+| 合规审查转整改待办（`POST /api/doc-studio/reviews/:id/create-todo`） | `docStudioRoutes` 强制 `validateSevenElements`（缺项落 `待确认`） |
+| 自主智能体动作提案审批落单（`POST /api/goal-agent/missions/:id/actions/:actionId/decide`） | `goalAgentEngine.decideProposedAction` 强制七要素门禁 |
+| 个人审批代理批量验收（`POST /api/approval-agent/batch-decide`） | `personalApprovalAgent.batchDecide` 验收前重验 `validateSevenElements` |
 
 Evidence:
 - `server/agents/executionRuntime.ts#assertStatusTransition`
 - `server/skills/taskSchedulingSkill.ts#generateDynamicPlan`（开头即 validateSevenElements）
 - `server/agents/riskMonitor.ts#executeRiskAction`（人工接管、Agent重试分支）
-- `tests/strict_seven_elements.test.ts`（1~4 用例按入口逐一断言）、`tests/mobile_and_pda.test.ts`（PDA 操作同样校验）
+- `server/routes/docStudioRoutes.ts`、`server/agents/goalAgentEngine.ts#decideProposedAction`、`server/agents/personalApprovalAgent.ts#batchDecide`
+- `tests/strict_seven_elements.test.ts`、`tests/doc_studio.test.ts`、`tests/goal_agent.test.ts`、`tests/personal_approval_agent.test.ts`、`tests/mobile_and_pda.test.ts`
 
 **INFERENCE**：七要素的强制点在**服务端**而非前端；前端只是如实展示失败信息。因此新增任何"会产生 WorkItem/Project"的入口（新 API、新 Skill、新导入器）都必须显式调用本模块，否则违反仓库红线。
 
@@ -58,4 +62,4 @@ Evidence:
 - `server/agents/workDiscoveryEngine.ts#synthesizeDiscoveriesWithLLM`（draft 构造处注释）
 - `server/skills/sevenElements.ts#normalizeSevenElementsDraft`
 
-相关页面：[[work-item-lifecycle]]、[[ai-work-discovery]]、[[gotchas]]
+相关页面：[[work-item-lifecycle]]、[[ai-work-discovery]]、[[doc-studio]]、[[goal-agent-and-skills]]、[[personal-approval-agent]]、[[gotchas]]

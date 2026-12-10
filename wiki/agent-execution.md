@@ -2,7 +2,7 @@
 title: Agent 执行引擎（DAG 调度与受控运行时）
 category: engine
 tags: [dag, execution, tool-executor, approval, recovery]
-updated: 2026-11-29
+updated: 2026-12-09
 ---
 
 # Agent 执行引擎（DAG 调度与受控运行时）
@@ -47,7 +47,7 @@ Evidence:
 
 ## 工具白名单（SandboxedToolExecutor）
 
-**FACT**：内置 7 个适配器（`toolExecutor.ts#registerBuiltInAdapters`）：
+**FACT**：`toolExecutor.ts#registerBuiltInAdapters` 内置 7 个底层适配器，此外 `server/app.ts` 启动装配时通过 `enterpriseSkills.registerOntoToolExecutor(runtime.toolExecutor)` 将 5 个企业内置技能同步注册入白名单（详见 [[goal-agent-and-skills]]），运行期白名单共 12 项基础工具：
 
 | 工具 | 风险级 | 所需权限 | 行为 |
 | --- | --- | --- | --- |
@@ -74,15 +74,15 @@ Evidence:
 
 **FACT**：服务启动时 `recoverPersistedExecutions` 扫描 `执行中/已暂停/待审批/等待执行器` 四种活跃执行；有 in-flight 步骤的实例把步骤重置回 `待执行`、`recovered_count++`、写 `humanInterventions` 与审计。
 
-**FACT（重要运维语义）**：**恢复只把中断步骤重新入队，不会自动推进**。服务端没有任何驱动执行的后台定时器（`server/runtimeEntry.ts` 唯一的定时器是 5 分钟风险巡检）；恢复后的执行会一直停在该状态，直到有人显式调用 `POST /api/executions/:id/advance` 推进，或在前端 WorkItemsView 打开「自动连续推进」开关（`autoRunActive` 默认 `false`，仅当前端可感知时有效）。排障时不要误以为重启后任务会自己走完——长时间无进展的恢复任务属于预期行为，不是故障。
+**FACT（重要运维语义）**：**恢复只把中断步骤重新入队，不会自动推进**。服务端没有任何驱动执行的后台定时器（`server/runtimeEntry.ts` 唯一的定时器是 5 分钟风险巡检）；恢复后的执行会一直停在该状态，直到显式调用 `POST /api/executions/:id/advance`（或在前端 `AgentsView.tsx` 点击「推进下一步」触发 `advanceExecutionStep`）。排障时不要误以为重启后任务会自己走完——长时间无进展的恢复任务属于预期行为，不是故障。
 
 Evidence:
 - `server/agents/executionRuntime.ts#recoverPersistedExecutions`（仅重置与持久化检查点，无 advance 调用）
 - `server/runtimeEntry.ts`（唯一定时器 `riskTimer` = `riskMonitor.scanAndFollowUp`）
-- `src/components/modules/WorkItemsView.tsx#autoRunActive`（`useState(false)`，自动推进为用户显式开启）
+- `src/components/modules/AgentsView.tsx`、`src/store/useAppStore.ts#advanceExecutionStep`
 - `server/app.ts`（`POST /executions/:id/advance` 路由）
 - `db/migrations/008_execution_runtime_persistence.sql`（runtime_state_json / last_heartbeat_at / recovered_count）
 - `tests/agent_execution_runtime.test.ts` 用例 6
 - `server/runtimeEntry.ts`（启动日志打印 recoveredExecutions 计数）
 
-相关页面：[[work-item-lifecycle]]、[[risk-monitoring]]、[[data-model]]
+相关页面：[[work-item-lifecycle]]、[[goal-agent-and-skills]]、[[risk-monitoring]]、[[data-model]]

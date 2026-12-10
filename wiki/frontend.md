@@ -1,41 +1,58 @@
 ---
 title: 前端架构
 category: dev
-tags: [frontend, react, zustand, session]
-updated: 2026-11-29
+tags: [frontend, react, zustand, keep-alive, cache, session]
+updated: 2026-12-09
 ---
 
 # 前端架构
 
-## 结构（FACT）
+## 结构与双模式工作台（FACT）
 
-- 入口 `src/main.tsx` → `src/App.tsx`：会话门禁组件——无会话渲染 `LoginView`，有会话渲染 `AppShell` 包裹 `renderModule()`；模块切换是 `activeModule`（`NavModule` 10 值）驱动的 switch，**无路由库、无 URL 路由**。
-- 10 个业务模块视图在 `src/components/modules/`：Dashboard、Inbox、Discovery、Projects、WorkItems、Agents、Risks、Analytics、Integrations、Organization；另有 `WorkflowCanvas`（可视化流程画布，节点位置持久化到 SQLite）与若干原型面板（`DirectorySyncAndSsoPanel`、`BridgeAndStoragePanel`、`GlobalSemanticSearchModal`、`AgentRulesLearningPanel`——为 UI 原型性质，见下"UNKNOWN"）。
-- 状态集中在 `src/store/useAppStore.ts`（Zustand 单 store）。
-
-Evidence:
-- `src/App.tsx#renderModule`（switch）
-- `src/types/domain.ts#NavModule`
-- `tests/iteration_four_pillars.test.ts` 用例 5（WorkflowCanvas 位置持久化）
-
-## 数据流（FACT）
-
-- 所有业务数据经 `src/services/apiClient.ts#apiRequest` 调用 `/api/*`，Bearer Token **仅存内存**（`memoryAuthToken`，模块级变量），绝不写 localStorage/sessionStorage（安全红线 2.1）。
-- 核心刷新模式是**"变更后全量 bootstrap"**：store 中几乎所有 mutation 动作成功后调用 `refreshBootstrap()` 拉取 `/bootstrap` 全量状态（按角色/部门过滤后的服务端投影），而非增量 patch。
-- 401 处理有防陈旧机制：`sessionEpoch` 单调递增计数器 + token 比对，保证 401 后在途的 `refreshBootstrap` 不会把旧数据写回 store，也不会用旧 token 的 401 登出已重新登录的新会话；非会话类 401（Webhook 签名错误、改密旧密码错误）不会触发登出。
-- 多端：`ViewportMode = 'pc' | 'mobile' | 'pda'`，PDA 工业端走同一 Web 响应式界面（高对比），无原生 SDK（协议边界见 `AGENTS.md` §7）。
+- 入口 `src/main.tsx` → `src/App.tsx`：会话门禁组件——无会话渲染 `LoginView`，有会话渲染 `AppShell` 与 `SecurityWatermarkOverlay`；**无路由库、无 URL 路由**，由 Zustand 中 `activeModule`（`NavModule` 共 **15 个枚举值**）控制视图。
+- **15 个模块与 KeepAlive 渲染**：`App.tsx` 不再用销毁重建式 `switch`，而是通过 `KeepAliveModuleSlot` + `ModuleVisibilityProvider`（`src/utils/moduleVisibility.tsx`）对访问过的模块做 CSS `hidden` 保活，避免切换菜单丢失表单/筛选状态，并支持按菜单悬停预加载（`src/utils/modulePreload.ts`）。
+  - 核心 15 个 `NavModule`：`dashboard`、`approvalAgent`、`inbox`、`goalAgent`、`discovery`、`workItems`、`projects`、`agents`、`risks`、`systemAdmin`、`docStudio`、`knowledgeHub`、`analytics`、`integrations`、`organization`。
+- **双工作台模式**（`AppShell.tsx`）：支持 `workspaceMode = 'executive' | 'full'` 切换。高管精简模式聚焦 5 个核心入口（今日工作台、合规审查与文书、分类知识文档库、AI 专项排查、经营复盘与报表）；完整模式按「工作与消息入口 / 任务执行与风控 / 报表与系统治理」分组展示全部业务模块，并已统一双模式菜单命名、移除与 `systemAdmin` 内部标签页重复的独立后台入口（`integrations`、`organization` 已收口进 `SystemAdminConsoleView` 内嵌页签，但仍保留 `NavModule` 以便深链跳转）。
 
 Evidence:
-- `src/services/apiClient.ts`（token 内存存储、sessionInvalidated 判定、stale token 比对）
-- `src/store/useAppStore.ts#refreshBootstrap`、`#sessionEpoch`（session epoch 注释）
-- `tests/frontend_auth_401.test.ts`（4 个用例逐一固化上述 401 语义）
+- `src/App.tsx`（`KeepAliveModuleSlot`、`SecurityWatermarkOverlay`）
+- `src/components/layout/AppShell.tsx`（`EXECUTIVE_NAV_ITEMS`、`NAV_GROUPS`、`workspaceMode`）
+- `src/types/domain.ts#NavModule`、`src/utils/modulePreload.ts`
 
-## 易误解点
+## 数据流、前端缓存与 401/会话恢复（FACT）
 
-- **FACT**：`src/data/seed*.ts` 虽在 `src/` 下，但**不是前端 mock**——它们是服务端种子数据源，由 `server/db/seedBootstrap.ts` 导入并写入 SQLite；前端不引用。目录位置有误导性。
-  Evidence: `server/db/seedBootstrap.ts` 顶部 import
-- **FACT**：前端对"成功/失败"必须如实展示后端的 fail-closed 语义（`503`/`待配置连接器`/`等待执行器`），不允许前端美化（RULES.md 前端红线 3）。
+- **内存 Token + HttpOnly Cookie 刷新恢复**：Bearer Token 仅存模块级内存变量 `memoryAuthToken`（`src/services/apiClient.ts`），绝不写入 `localStorage`/`sessionStorage`（红线 RULES.md 2.1）；刷新页面时通过 `GET /api/auth/session`（携带服务端下发的 `HttpOnly` Cookie）无感恢复内存 Token。
+- **客户端缓存与服务端 ETag 协同**（`src/services/apiClient.ts`）：
+  - 对白名单 GET（TTL 60s）及只读预审 `POST /approval-agent/pre-review`（`useAi:false, persistHits:false`，TTL 45s）做按 Token 隔离的内存缓存与并发去重（`inFlightRequests`），提供 `peekApiCache` 0ms 首屏直出；
+  - 结合 `If-None-Match` / `304` 复用 `etagCache`；
+  - 任何写操作自动递增 `cacheGeneration` 并清空 `responseCache`；页面强制刷新时须传 `{ skipCache: true }`。
+  - 请求默认携带 `X-Requested-With: HAFlow`（Cookie 写请求 CSRF 校验）与 `X-HAFlow-Proxy-Safe-Errors: 1`。
+- **刷新模式与 401 防陈旧**：核心业务 store（`src/store/useAppStore.ts`）采用变更后 `refreshBootstrap()` 投影刷新；通过 `sessionEpoch` 单调计数 + token 比对防止陈旧响应覆盖或误登出新会话；非会话类 401（Webhook 验签/旧密码错）不触发登出。
+- **多端响应**：`ViewportMode = 'pc' | 'mobile' | 'pda'`，PDA 为 Web 响应式高对比界面，无原生硬件 SDK。
 
-## UNKNOWN
+Evidence:
+- `src/services/apiClient.ts`（`peekApiCache`、`apiRequest`、`invalidateApiCache`、`isSessionUnauthorizedError`）
+- `src/store/useAppStore.ts#refreshBootstrap / sessionEpoch`
+- `tests/frontend_auth_401.test.ts`、`tests/performance_and_cache_consistency.test.ts`
 
-- `DirectorySyncAndSsoPanel`、`GlobalSemanticSearchModal`、`AgentRulesLearningPanel`、`BridgeAndStoragePanel` 等原型面板与后端的接通程度（最近一次 commit 0e621eb 标注为 "frontend prototype UI"），未逐一核对其是否调用真实 API。
+## 已核实的辅助面板真实接通状态（FACT，替换早期 UNKNOWN）
+
+早期 Wiki 曾将 4 个辅助面板标为"原型未核对"，经代码逐一核实如下：
+1. **`GlobalSemanticSearchModal`（`src/components/shared/GlobalSemanticSearchModal.tsx`，`⌘K` 面板）**：**真实接入后端** `GET /api/search`（`server/search/hybridSearch.ts`，基于词元与 7 组概念簇的本地混合检索，含权限过滤），最近访问记录存 `localStorage`。
+2. **`AgentRulesLearningPanel`（`src/components/modules/AgentRulesLearningPanel.tsx`）**：**真实落库**到 `agent_distilled_rules`（迁移 012），支持发布/停用/删除与一键提炼；样本池将实时证据/事件/驳回审批与 2 条内置 `BASELINE_SAMPLES` 合并展示。
+3. **`DirectorySyncAndSsoPanel`（`src/components/modules/DirectorySyncAndSsoPanel.tsx`）**：**配置与增量落库均为真实 SQLite 写入**（`extension_configs` + 真实写入部门/用户并写审计），但差异预览列表在无外部通讯录实时凭据时展示组件内静态 `SAMPLE_DIFFS`。
+4. **`BridgeAndStoragePanel`（`src/components/modules/BridgeAndStoragePanel.tsx`）**：DB 状态（`/admin/db/status`）、在线热备（`/admin/db/backup`）、网桥参数保存（`extension_configs`）与推送采样信号均为真实后端调用；仅「校验索引」按钮当前为纯前端 toast 提示。
+
+Evidence:
+- `src/components/shared/GlobalSemanticSearchModal.tsx`、`server/search/hybridSearch.ts`
+- `src/components/modules/AgentRulesLearningPanel.tsx`、`DirectorySyncAndSsoPanel.tsx`、`BridgeAndStoragePanel.tsx`
+- `db/migrations/012_governance_configs_and_distilled_rules.sql`、`tests/p2_persistence_and_search.test.ts`
+
+## 易误解点（FACT）
+
+- `src/data/seed*.ts` 虽位于 `src/` 下，但**不是前端 mock**——它们是服务端种子数据源，由 `server/db/seedBootstrap.ts` 导入并写入 SQLite；前端不引用。
+- 前端对后端 Fail-Closed 语义（`503` / `待配置连接器` / `等待执行器`）必须如实展示，禁止美化为成功。
+
+Evidence: `server/db/seedBootstrap.ts`、`RULES.md`
+
+相关页面：[[api-surface]]、[[auth-rbac-audit]]、[[analytics-dashboards]]、[[gotchas]]
