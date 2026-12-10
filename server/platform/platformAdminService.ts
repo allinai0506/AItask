@@ -338,7 +338,7 @@ export class PlatformAdminService {
         title: '技能全局急停（Kill-Switch）与角色白名单',
         enforcementMode: 'hard_code',
         active: true,
-        scopeEngines: ['企业技能沙箱', '目标自主智能体', 'DAG 工具执行器'],
+        scopeEngines: ['企业技能沙箱', '目标自主智能体', '步骤工具执行器'],
         currentValue: `已熔断 ${policy.disabledSkillNames.length} 项 · 角色收口 ${restrictedRolesCount} 个`,
         description: '运行前逐次校验技能白名单、熔断名单与角色授权矩阵，越权或已熔断技能直接阻断并写入不可篡改审计日志。',
       },

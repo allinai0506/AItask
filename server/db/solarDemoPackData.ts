@@ -30,7 +30,7 @@ const mkP = (title: string, skills: string[], responsibilities: string[], weekly
 const SOLAR_PV_MEMBER_PROFILES: Record<string, MemberProfilePatch> = {
   'usr-shen': mkP('电站资产运营总裁', ['新能源投资战略', '无追索项目融资', 'PPA大客户高层谈判', 'HSE治理红线', '绿电资产经营', '重大风险决策'], ['工商业分布式光伏年度装机与收益统筹', '重大并网项目与融资终审', '跨区域资产能效与安全治理复盘'], 16, 20),
   'usr-lin': mkP('光伏数字化与工程管理总监', ['EPC工程统筹', 'N型组件集采', '工商业屋顶方案', '企业微信OAuth', '七要素合规门禁', '跨部门协调'], ['N型TOPCon组件采购与EPC对账体系建设', '电站开发运维AI中枢落地', '跨部门工程交付标准制定'], 20, 36),
-  'usr-he': mkP('电站数字化高级产品经理', ['SCADA/PR能效看板', 'EPC对账流程', 'PPA收益测算', '屋顶荷载评估', 'DAG编排', '业主需求调研'], ['电站 PR 能效与资产经营四大看板设计', 'N型组件到货与EPC业财对账低代码流程闭环'], 20, 38),
+  'usr-he': mkP('电站数字化高级产品经理', ['SCADA/PR能效看板', 'EPC对账流程', 'PPA收益测算', '屋顶荷载评估', '流程步骤编排', '业主需求调研'], ['电站 PR 能效与资产经营四大看板设计', 'N型组件到货与EPC业财对账低代码流程闭环'], 20, 38),
   'usr-chen': mkP('并网工程与系统架构负责人', ['集中式并网', '升压站倒送电', 'SCADA涉网联调', 'SAP集成', '用友ERP', '电网安全合规', '技术评审'], ['宁夏 100MW 光伏电站全容量并网与涉网验收', 'SCADA 与 ERP 跨系统数据一致性与安全架构'], 20, 34),
   'usr-zhao': mkP('电力集成与 ERP 架构师', ['SCADA网关', 'SAP集成', '用友ERP', '字段映射', 'EPC对账自动化', 'Webhook', 'N型组件接口', '性能调优'], ['宁夏升压站 SCADA 涉网协议联调', 'SAP 采购订单与用友 EPC 结算字段映射及事务补偿'], 18, 36),
   'usr-sun': mkP('光伏质量与并网测试工程师', ['涉网性能测试', 'EL隐裂抽检', '逆变器联调', 'HSE质量巡检', '工业PDA弱网测试', '自动化回归'], ['N 型 TOPCon 组件到货 EL 隐裂与功率抽检', '宁夏升压站涉网试验验证与屋顶运维 PDA 回归测试'], 18, 40),
@@ -99,11 +99,11 @@ export function buildSolarPvDemoPackBundle(actor: { id: string; name: string }):
       rawContent: '会议结论：由工程数字化总监林致远牵头、高级产品经理何思敏主执行，打通 SAP 组件框架采购单、现场 EL 隐裂抽检入库单与用友 EPC 工程进度款的自动核销规则，杜绝超付和手工台账错漏。',
       summary: '采购工程联席会决议：上线 N 型组件到货单与 EPC 进度款 SAP-用友自动对账闭环。', receivedAt: `${shiftDate(-5)} 14:15`,
       relatedUserIds: ['usr-lin', 'usr-he', 'usr-zhao'], status: '已转化为任务', aiRecognizedIntent: 'N 型组件供应链与 EPC 业财对账流程建设任务',
-      aiConfidence: 0.96, aiReasoning: '明确关联 PRJ-PACK-02 专项，责任人、截止时间与自动化验收指标清晰，适合通过 Agent DAG 编排验证。',
+      aiConfidence: 0.96, aiReasoning: '明确关联 PRJ-PACK-02 专项，责任人、截止时间与自动化验收指标清晰，适合通过智能体分步编排验证。',
       aiSuggestedAction: '创建新任务', suggestedTargetProjectId: 'PRJ-PACK-02', convertedWorkItemId: 'WI-PACK-02',
       processingHistory: [
         { id: 'ph-pv-02a', timestamp: `${shiftDate(-5)} 14:16`, actor: 'FieldSight 采集 Skill', action: '光伏例会七要素提取', detail: '识别跨 SAP/用友业财对账需求，推荐何思敏主执行。' },
-        { id: 'ph-pv-02b', timestamp: `${shiftDate(-5)} 14:20`, actor: actor.name, action: '一键转建正式任务', detail: '已转化任务 WI-PACK-02 并启动 FlowPilot DAG 校验。' },
+        { id: 'ph-pv-02b', timestamp: `${shiftDate(-5)} 14:20`, actor: actor.name, action: '一键转建正式任务', detail: '已转化任务 WI-PACK-02 并启动 FlowPilot 步骤校验。' },
       ],
     },
     {
@@ -191,7 +191,7 @@ export function buildSolarPvDemoPackBundle(actor: { id: string; name: string }):
         { id: 'st-pack-2a', title: '定义 N 型组件批次瓦数与 EPC 节点进度款映射口径', done: true, status: '已完成', assigneeType: 'human', assigneeId: 'usr-he', executionMode: 'serial' },
         { id: 'st-pack-2b', title: '并行校验 6 家 EPC 承包商结算规则与超付审批卡点', done: false, status: '进行中', assigneeType: 'agent', assigneeId: 'agt-skill-schedule', executionMode: 'parallel' },
       ],
-      comments: [{ id: 'cmt-pack-02', authorType: 'human', authorId: 'usr-he', content: '已完成 SAP 组件到货字段映射，正在通过 Agent DAG 并行核验 6 家 EPC 承包商的结算卡点规则。', createdAt: `${shiftDate(-1)} 16:20` }],
+      comments: [{ id: 'cmt-pack-02', authorType: 'human', authorId: 'usr-he', content: '已完成 SAP 组件到货字段映射，正在通过智能体并行核验 6 家 EPC 承包商的结算卡点规则。', createdAt: `${shiftDate(-1)} 16:20` }],
       attachments: [], evidenceIds: [], lastUpdatedAt: `${shiftDate(-1)} 16:20`,
     },
     {
@@ -254,7 +254,7 @@ export function buildSolarPvDemoPackBundle(actor: { id: string; name: string }):
       id: 'EXE-PACK-01', dataOrigin: 'runtime_real', workItemId: 'WI-PACK-01', agentId: 'agt-skill-schedule', status: '已完成',
       planSummary: '自动执行宁夏 100MW 光伏升压站 SCADA 480 点遥测遥信核验、涉网报文一致性巡检与并网证据归档。',
       proposedSubtasks: ['SCADA 480 点位映射核验', '升压站倒送电联调记录归档', '生成并网验收摘要'],
-      startedAt: `${shiftDate(-5)} 10:00`, completedAt: `${shiftDate(-4)} 17:20`, progressPercent: 100, currentStepTitle: '全部 DAG 节点已执行完毕',
+      startedAt: `${shiftDate(-5)} 10:00`, completedAt: `${shiftDate(-4)} 17:20`, progressPercent: 100, currentStepTitle: '全部执行步骤已完成',
       steps: [
         { id: 'step-pack-1-1', executionId: 'EXE-PACK-01', stepOrder: 1, topoLevel: 0, title: '核验宁夏 100MW 升压站 480 点 SCADA 遥测/遥信映射表', executionMode: 'serial', status: '已完成', timestamp: `${shiftDate(-5)} 10:05`, durationMs: 1180, logDetail: '已通过内置白名单校验工具核验 480 个点位定义与国网调度规范一致，零缺失必填字段。', outputSnippet: 'scada_points_verified=480/480' },
         { id: 'step-pack-1-2', executionId: 'EXE-PACK-01', stepOrder: 2, topoLevel: 1, title: '汇总升压站倒送电操作票与涉网联调证据链', executionMode: 'serial', dependsOnStepIds: ['step-pack-1-1'], status: '已完成', timestamp: `${shiftDate(-4)} 17:15`, durationMs: 920, logDetail: '倒送电一次成功，AGC/AVC 遥调指令响应时延 ≤ 180ms，已归档证据 EVD-PACK-01。', outputSnippet: 'grid_sync_ok=true' },
@@ -263,7 +263,7 @@ export function buildSolarPvDemoPackBundle(actor: { id: string; name: string }):
     },
     {
       id: 'EXE-PACK-02', dataOrigin: 'runtime_real', workItemId: 'WI-PACK-02', agentId: 'agt-skill-schedule', status: '执行中',
-      planSummary: '协同推进 N 型 TOPCon 组件到货单与 6 家 EPC 承包商进度款 SAP-用友双向自动对账验证（串行 + 并行 DAG）。',
+      planSummary: '协同推进 N 型 TOPCon 组件到货单与 6 家 EPC 承包商进度款 SAP-用友双向自动对账验证（串行 + 并行分步执行）。',
       proposedSubtasks: ['核验组件批次瓦数映射', '并行校验 6 家 EPC 超付拦截卡点', '汇总财务终审清单'],
       startedAt: `${shiftDate(-2)} 09:30`, progressPercent: 50, currentStepTitle: '并行校验 6 家 EPC 承包商结算规则与超付审批卡点',
       steps: [

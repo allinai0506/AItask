@@ -220,9 +220,9 @@ export function GlobalSemanticSearchModal({ open, onClose, onCreateTask }: Globa
       },
       {
         id: 'cmd-projects',
-        title: '项目管理',
-        subtitle: '查看所有项目进度、里程碑与交付状态',
-        keywords: '项目 管理 总览 进度 里程碑 project',
+        title: '项目与任务',
+        subtitle: '查看项目总览、任务台账、协作看板与里程碑排期',
+        keywords: '项目 任务 管理 总览 看板 进度 里程碑 project task',
         icon: Briefcase,
         action: () => {
           onClose();

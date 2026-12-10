@@ -100,16 +100,16 @@ export function AgentsView({ embedded = false, controlledTab, onTabChange }: Age
       {!embedded && (
         <SectionHeader
           title="任务调度中心与智能体执行引擎"
-          subtitle="AI / 白名单 DAG 编排、高风险步骤审批、暂停接管与规则护栏学习"
+          subtitle="AI / 白名单执行步骤编排、高风险步骤审批、暂停接管与规则护栏学习"
           icon={<Bot className="w-5 h-5 text-blue-700" />}
           actions={
             <TabStrip
               tabs={[
                 {
                   id: 'dispatch' as const,
-                  label: 'DAG 编排与执行',
+                  label: '执行步骤编排',
                   count: executions.length,
-                  tooltip: 'DAG（有向无环图）：将复杂任务拆解为带前后置依赖的步骤图，按拓扑顺序执行并拦截高风险动作。',
+                  tooltip: '将复杂任务拆解为带先后顺序和并行关系的执行步骤，按依赖自动推进并在高风险动作前拦截等待人工审批。',
                 },
                 { id: 'rules' as const, label: '护栏规则学习', count: activeRuleCount },
               ]}
@@ -137,8 +137,11 @@ export function AgentsView({ embedded = false, controlledTab, onTabChange }: Age
         <div className="space-y-5">
           <Card className="p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <div className="text-sm font-semibold text-slate-900">新建智能体 DAG 执行计划</div>
-              <HelpTip term="DAG" />
+              <div className="text-sm font-semibold text-slate-900">新建智能体执行方案</div>
+              <HelpTip
+                title="什么是执行步骤方案？"
+                content="把复杂任务拆成带先后顺序和并行关系的多个执行步骤，按依赖自动推进，高风险步骤默认暂停等待人工审批。"
+              />
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               <select value={selectedWorkItemId} onChange={(e) => { setSelectedWorkItemId(e.target.value); setPlanPreview(null); }} className={selectCls}>
@@ -150,12 +153,11 @@ export function AgentsView({ embedded = false, controlledTab, onTabChange }: Age
               <div className="flex flex-wrap gap-2">
                 <button type="button" disabled={Boolean(busyAction)} onClick={() => void handleGeneratePlan()} className={btnPrimary}>
                   <Sparkles className="w-4 h-4" />
-                  <span>AI 编排 DAG</span>
+                  <span>AI 拆解执行步骤</span>
                   <HelpTip
-                    term="DAG"
                     invert
-                    title="AI 智能编排 DAG 执行计划"
-                    content="按白名单工具与当前护栏规则自动生成带依赖关系的执行步骤图；高风险步骤默认暂停等待人工放行。"
+                    title="AI 自动拆解执行步骤"
+                    content="按白名单工具与当前护栏规则自动生成带先后依赖与并行关系的执行步骤方案；高风险步骤默认暂停等待人工放行。"
                   />
                 </button>
                 <button type="button" onClick={handleBuildManual} className={btnSecondary}>
@@ -188,7 +190,7 @@ export function AgentsView({ embedded = false, controlledTab, onTabChange }: Age
             {planPreview && (
               <div className="border border-blue-200 bg-blue-50/30 rounded-md p-3.5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-sm font-semibold text-slate-900">DAG 草案预览（{planPreview.planNodes.length} 节点）</div>
+                  <div className="text-sm font-semibold text-slate-900">执行步骤草案预览（共 {planPreview.planNodes.length} 步）</div>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
@@ -198,7 +200,7 @@ export function AgentsView({ embedded = false, controlledTab, onTabChange }: Age
                       })}
                       className={btnSecondary}
                     >
-                      <Plus className="w-3.5 h-3.5" /> 加节点
+                      <Plus className="w-3.5 h-3.5" /> 加步骤
                     </button>
                     <button type="button" disabled={Boolean(busyAction)} onClick={() => void handleAuthorizeAndStart()} className={btnPrimary}>
                       <Play className="w-4 h-4" /> 授权启动执行

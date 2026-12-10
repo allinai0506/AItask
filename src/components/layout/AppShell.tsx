@@ -5,7 +5,6 @@ import {
   BookOpen,
   Bot,
   Briefcase,
-  CheckSquare,
   ChevronUp,
   Compass,
   FileCheck2,
@@ -54,8 +53,7 @@ const NAV_GROUPS: Array<{ label: string; items: Array<{ id: NavModule; label: st
   {
     label: '任务执行与风控',
     items: [
-      { id: 'workitems', label: '任务管理', icon: CheckSquare },
-      { id: 'projects', label: '项目管理', icon: Briefcase },
+      { id: 'projects', label: '项目与任务', icon: Briefcase },
       { id: 'agents', label: '智能体执行中心', icon: Bot },
       { id: 'risks', label: '风险监控与催办', icon: Activity },
     ],
@@ -71,14 +69,13 @@ const NAV_GROUPS: Array<{ label: string; items: Array<{ id: NavModule; label: st
   },
 ];
 
-const WORKBENCH_MODULES: NavModule[] = ['dashboard', 'approvalagent', 'inbox', 'workitems', 'projects'];
+const WORKBENCH_MODULES: NavModule[] = ['dashboard', 'approvalagent', 'inbox', 'projects', 'workitems'];
 
 const WORKBENCH_TABS: Array<{ id: NavModule; label: string; icon: typeof LayoutDashboard }> = [
   { id: 'dashboard', label: '今日聚焦', icon: LayoutDashboard },
   { id: 'approvalagent', label: '我的审批代理', icon: Bot },
   { id: 'inbox', label: '会议与消息待办', icon: Inbox },
-  { id: 'workitems', label: '任务管理', icon: CheckSquare },
-  { id: 'projects', label: '项目管理', icon: Briefcase },
+  { id: 'projects', label: '项目与任务', icon: Briefcase },
 ];
 
 const EXECUTIVE_NAV_ITEMS: Array<{ id: NavModule; label: string; icon: typeof LayoutDashboard; matches?: NavModule[] }> = [
@@ -95,8 +92,8 @@ const MODULE_TITLES: Record<NavModule, string> = {
   approvalagent: '我的审批代理',
   inbox: '会议与消息待办',
   discovery: '智能洞察立项',
-  workitems: '任务管理',
-  projects: '项目管理',
+  workitems: '项目与任务',
+  projects: '项目与任务',
   agents: '智能体执行中心',
   risks: '风险监控与催办',
   analytics: '经营复盘与报表',
@@ -228,7 +225,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     if (id === 'approvalagent' && notifSummary.pendingApprovalCount > 0) return notifSummary.pendingApprovalCount;
     if (id === 'inbox' && pendingInbox > 0) return pendingInbox;
     if (id === 'workitems' && activeWorkCount > 0) return activeWorkCount;
-    if (id === 'projects' && projects.length > 0) return projects.length;
+    if (id === 'projects' && activeWorkCount > 0) return activeWorkCount;
     if (id === 'discovery' && pendingDisc > 0) return pendingDisc;
     if (id === 'risks' && activeRisks > 0) return activeRisks;
     return null;
@@ -253,7 +250,11 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const renderNavBtn = (item: { id: NavModule; label: string; icon: typeof LayoutDashboard; matches?: NavModule[] }) => {
     const Icon = item.icon;
-    const active = item.matches ? item.matches.includes(activeModule) : activeModule === item.id;
+    const active = item.matches
+      ? item.matches.includes(activeModule)
+      : item.id === 'projects'
+        ? activeModule === 'projects' || activeModule === 'workitems'
+        : activeModule === item.id;
     const count = getCounter(item.id);
     return (
       <button
@@ -514,7 +515,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               >
                 {WORKBENCH_TABS.map((t) => {
                   const Icon = t.icon;
-                  const active = activeModule === t.id;
+                  const active = t.id === 'projects' ? activeModule === 'projects' || activeModule === 'workitems' : activeModule === t.id;
                   const count = t.id === 'dashboard' ? null : getCounter(t.id);
                   return (
                     <button

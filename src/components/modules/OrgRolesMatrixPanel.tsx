@@ -49,7 +49,7 @@ const PERMISSION_GROUPS: ReadonlyArray<PermissionGroup> = [
   },
   {
     groupName: '智能体执行与风控',
-    description: 'DAG 调度执行、高风险人工审批与风险催办',
+    description: '执行步骤调度、高风险人工审批与风险催办',
     items: [
       { code: 'execution:read', label: '查看执行实例' },
       { code: 'execution:control', label: '暂停/重试/人工接管' },

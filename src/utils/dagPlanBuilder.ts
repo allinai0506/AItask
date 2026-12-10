@@ -35,7 +35,7 @@ export function buildStandardManualDagPlan(workItem: WorkItem, agentId: string):
   ];
 
   return {
-    planSummary: '人工编排标准白名单 DAG 计划（含 1 个起始核查节点 + 2 个并行审计/关联节点 + 1 个汇总交付节点），全部绑定服务端内置 SQLite 安全工具适配器。',
+    planSummary: '标准白名单执行方案（含 1 步起始核查 + 2 步并行审计关联 + 1 步汇总交付），全部绑定服务端内置安全工具。',
     planNodes,
     proposedSubtasks: planNodes.map((n) => n.title),
     modelUsed: 'manual-dag-builder (内置白名单工具)',

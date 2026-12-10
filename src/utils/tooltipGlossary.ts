@@ -126,8 +126,8 @@ export const TERM_GLOSSARY: ReadonlyArray<GlossaryEntry> = [
   },
   {
     term: 'DAG',
-    fullName: 'Directed Acyclic Graph（有向无环图编排）',
-    summary: '将复杂任务拆解为带前后置依赖的步骤图，按拓扑顺序自动调度执行并支持高风险步骤人工审批。',
+    fullName: '执行步骤编排方案（有向无环图）',
+    summary: '把复杂任务拆解为带先后顺序和并行关系的执行步骤，按依赖自动推进并在高风险动作前等待人工审批。',
   },
   {
     term: 'LLM',
@@ -456,9 +456,9 @@ const BUTTON_TOOLTIP_RULES: ReadonlyArray<ButtonTooltipRule> = [
     description: '修改该自定义技能的入参、绑定数据源、执行 SOP 及 RBAC 角色可用范围。',
   },
   {
-    pattern: /AI\s*编排\s*DAG|DAG/i,
-    title: '智能编排 DAG 执行计划',
-    description: '将目标任务自动拆解为带依赖顺序的受控工具步骤图，高风险步骤强制人工审批。',
+    pattern: /AI\s*(?:编排\s*DAG|拆解执行步骤)|DAG/i,
+    title: 'AI 智能拆解执行步骤',
+    description: '将目标任务自动拆解为带先后依赖和并行关系的执行步骤方案，高风险步骤强制人工审批。',
   },
   {
     pattern: /联调测试/,

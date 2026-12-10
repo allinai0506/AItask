@@ -524,7 +524,7 @@ export class HAFlowDatabase {
           confidence: 96, hitCount: 19, status: '已发布生效', version: 'v1.2', sourceRef: 'BASELINE', createdBy: 'system', updatedAt: ts,
         },
         {
-          id: 'RULE-002', title: '高风险写回 ERP 动作双人复核边界', targetAgent: 'Master Agent · DAG 调度器',
+          id: 'RULE-002', title: '高风险写回 ERP 动作双人复核边界', targetAgent: '主控智能体 · 执行步骤调度器',
           condition: '执行步骤调用 SAP / 用友 / 金蝶 状态写回工具且涉及金额字段',
           action: '自动插入「人工审批卡点」节点，严禁 Agent 静默自动执行',
           confidence: 99, hitCount: 34, status: '已发布生效', version: 'v1.1', sourceRef: 'BASELINE', createdBy: 'system', updatedAt: ts,

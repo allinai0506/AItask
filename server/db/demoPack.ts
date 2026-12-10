@@ -51,7 +51,7 @@ const mkProfile = (title: string, skills: string[], responsibilities: string[], 
 const PACK_MEMBER_PROFILES: Record<string, MemberProfilePatch> = {
   'usr-shen': mkProfile('CEO / 总经理', ['企业战略', '经营治理', '大客户高层沟通', '合规审批', '组织价值度量', '风险决策'], ['企业战略目标统筹', '重大跨部门资源协调', '战略立项终审与经营复盘'], 16, 20),
   'usr-lin': mkProfile('产品总监', ['产品规划', 'ERP业务架构', '会议纪要抽取', '企业微信OAuth', '验收标准定义', '跨部门协调'], ['AI任务中枢产品规划', '现场采集与七要素门禁标准制定', '跨部门试点落地统筹'], 20, 36),
-  'usr-he': mkProfile('高级产品经理', ['产品设计', '数据看板', '低代码流程', '企业微信免登', 'DAG编排', '客户需求调研'], ['四大管理看板与低代码画布设计', '企微/腾讯会议闭环需求落地与验收跟进'], 20, 38),
+  'usr-he': mkProfile('高级产品经理', ['产品设计', '数据看板', '低代码流程', '企业微信免登', '流程步骤编排', '客户需求调研'], ['四大管理看板与低代码画布设计', '企微/腾讯会议闭环需求落地与验收跟进'], 20, 38),
   'usr-chen': mkProfile('研发负责人', ['系统架构', 'SAP集成', '用友ERP', '高并发接口', '安全合规', '等保测评', '技术评审'], ['核心平台与连接器技术架构', '跨系统事务一致性与安全治理', '研发交付质量把控'], 20, 34),
   'usr-zhao': mkProfile('后端架构师', ['后端开发', 'API网关', 'SAP集成', '用友ERP', '字段映射', 'Webhook', '金蝶接口', '性能调优'], ['连接器引擎与字段映射规则研发', 'SAP/用友双向回写与事务补偿保障'], 18, 36),
   'usr-sun': mkProfile('测试与质量工程师', ['自动化测试', '接口回归', '质量保障', '性能压测', '等保安全测试', '工业PDA联调'], ['端到端自动化回归与验收核验', '连接器异常与压测缺陷复现'], 18, 40),
@@ -81,7 +81,7 @@ function buildEnterpriseGeneralDemoPackBundle(actor: { id: string; name: string 
       objective: '在产品、研发与交付团队上线企业微信 OAuth2 扫码免登、会议纪要多任务自动抽取及七要素合规门禁闭环。',
       ownerId: 'usr-lin', departmentId: 'dept-prod', memberIds: ['usr-lin', 'usr-he', 'usr-chen', 'usr-zhao', 'usr-xu', 'usr-ma'],
       startDate: shiftDate(-10), endDate: shiftDate(14), status: '进行中', priority: 'P1', strategicGoalId: 'sg-4',
-      riskSummary: '试点运行良好，Agent DAG 编排与智能选人推荐已接入日常周会流程。',
+      riskSummary: '试点运行良好，智能体步骤编排与智能选人推荐已接入日常周会流程。',
       deliverables: [
         { id: 'del-pack-2a', title: '企业微信 OAuth2 扫码免登与通讯录映射清单', status: '已交付', ownerId: 'usr-he' },
         { id: 'del-pack-2b', title: '会议纪要多任务批量转单与七要素校验报告', status: '编写中', ownerId: 'usr-lin' },
@@ -126,7 +126,7 @@ function buildEnterpriseGeneralDemoPackBundle(actor: { id: string; name: string 
     mkSig('SIG-PACK-02', 'src-tm', '腾讯会议', 'TM-PACK-2026-02', '【会议纪要】AI 现场采集与企业微信免登试点启动会',
       '会议结论：产品总监林致远负责、高级产品经理何思敏主执行，推进企业微信 OAuth2 扫码登录与腾讯会议多任务批量转单闭环，确保本周内完成端到端联调验收。',
       '试点启动会决议：上线企业微信 OAuth2 扫码免登与会议多任务批量转单闭环。', `${shiftDate(-5)} 14:15`, ['usr-lin', 'usr-he', 'usr-zhao'],
-      '产品功能闭环与企微认证对接任务', 0.96, '明确指向 PRJ-PACK-02 跨部门试点项目，责任人与验收口径清晰，适合启动 Agent DAG 协同推进。',
+      '产品功能闭环与企微认证对接任务', 0.96, '明确指向 PRJ-PACK-02 跨部门试点项目，责任人与验收口径清晰，适合启动智能体分步协同推进。',
       'PRJ-PACK-02', 'WI-PACK-02',
       ['ph-pack-02a', `${shiftDate(-5)} 14:16`, '识别到多任务协同依赖，推荐匹配何思敏执行。'],
       ['ph-pack-02b', `${shiftDate(-5)} 14:20`, '已转化任务 WI-PACK-02 并挂载 FlowPilot 调度计划。']),
@@ -182,7 +182,7 @@ function buildEnterpriseGeneralDemoPackBundle(actor: { id: string; name: string 
       startDate: shiftDate(-5), dueDate: shiftDate(3), priority: 'P1',
       acceptanceCriteria: '企微 OAuth2 回调验签与单次交换码测试通过；会议多任务逐条标记与一键批量转单无阻塞。',
       projectId: 'PRJ-PACK-02', status: '进行中', complexity: '高', effortPoints: 8, businessValueCategory: '研发效能',
-      requiredSkills: ['企业微信OAuth', '产品设计', 'DAG编排'],
+      requiredSkills: ['企业微信OAuth', '产品设计', '流程步骤编排'],
       subtasks: [
         { id: 'st-pack-2a', title: '核验企业微信 OAuth2 回调与会话安全边界', done: true, status: '已完成', assigneeType: 'human', assigneeId: 'usr-he', executionMode: 'serial' },
         { id: 'st-pack-2b', title: '联动 FlowPilot 执行收件箱多任务派发回归', done: false, status: '进行中', assigneeType: 'agent', assigneeId: 'agt-skill-schedule', executionMode: 'serial' },
@@ -255,7 +255,7 @@ function buildEnterpriseGeneralDemoPackBundle(actor: { id: string; name: string 
       id: 'EXE-PACK-01', dataOrigin: 'runtime_real', workItemId: 'WI-PACK-01', agentId: 'agt-skill-schedule', status: '已完成',
       planSummary: '自动执行 SAP-用友字段映射回归校验、幂等事务对账检查与交付物证据归档。',
       proposedSubtasks: ['字段映射回归校验', '幂等事务一致性核验', '生成验收证据摘要'],
-      startedAt: `${shiftDate(-5)} 10:00`, completedAt: `${shiftDate(-4)} 17:20`, progressPercent: 100, currentStepTitle: '全部 DAG 节点已执行完毕',
+      startedAt: `${shiftDate(-5)} 10:00`, completedAt: `${shiftDate(-4)} 17:20`, progressPercent: 100, currentStepTitle: '全部执行步骤已完成',
       steps: [
         { id: 'step-pack-1-1', executionId: 'EXE-PACK-01', stepOrder: 1, topoLevel: 0, title: '校验 SAP-用友 12 组字段映射规则与类型转换', executionMode: 'serial', status: '已完成', timestamp: `${shiftDate(-5)} 10:05`, durationMs: 1240, logDetail: '已通过内置白名单工具核验全部 12 组映射规则，无缺失必填字段。', outputSnippet: 'mapping_rules_passed=12/12' },
         { id: 'step-pack-1-2', executionId: 'EXE-PACK-01', stepOrder: 2, topoLevel: 1, title: '核验跨系统事务账本幂等键与补偿记录', executionMode: 'serial', dependsOnStepIds: ['step-pack-1-1'], status: '已完成', timestamp: `${shiftDate(-4)} 17:15`, durationMs: 980, logDetail: '已完成事务账本一致性检查，零悬挂事务。', outputSnippet: 'consistency_ok=true' },
@@ -264,7 +264,7 @@ function buildEnterpriseGeneralDemoPackBundle(actor: { id: string; name: string 
     },
     {
       id: 'EXE-PACK-02', dataOrigin: 'runtime_real', workItemId: 'WI-PACK-02', agentId: 'agt-skill-schedule', status: '执行中',
-      planSummary: '协同推进企业微信 OAuth2 扫码认证联调与会议多任务批量转单验证（串行 + 并行 DAG）。',
+      planSummary: '协同推进企业微信 OAuth2 扫码认证联调与会议多任务批量转单验证（串行 + 并行分步执行）。',
       proposedSubtasks: ['核验企微回调与 CSRF 防重放', '并行执行多任务七要素回归', '汇总上线验收清单'],
       startedAt: `${shiftDate(-2)} 09:30`, progressPercent: 50, currentStepTitle: '并行执行多任务七要素门禁回归校验',
       steps: [

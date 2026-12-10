@@ -224,6 +224,7 @@ export interface AppState {
 
   selectedWorkItemId: string | null;
   selectedProjectId: string | null;
+  projectsWorkspaceView: 'overview' | 'tasks' | 'kanban' | 'timeline';
   selectedSignalId: string | null;
   selectedDiscoveryId: string | null;
   selectedRiskId: string | null;
@@ -305,8 +306,12 @@ export interface AppState {
       filterProjectId?: string | null;
       approvalBucket?: 'all' | PersonalApprovalDecision;
       approvalTab?: 'triage' | 'rules';
+      projectsView?: 'overview' | 'tasks' | 'kanban' | 'timeline';
     }
   ) => void;
+  setProjectsWorkspaceView: (view: 'overview' | 'tasks' | 'kanban' | 'timeline') => void;
+  selectProject: (projectId: string | null) => void;
+  selectWorkItem: (workItemId: string | null) => void;
   clearWorkItemFilters: () => void;
   setPendingGoalPrompt: (prompt: string | null) => void;
   showToast: (text: string, tone?: ToastTone) => void;
@@ -567,7 +572,7 @@ const INITIAL_DISTILLED_RULES: AgentDistilledRule[] = [
   {
     id: 'RULE-002',
     title: '高风险写回 ERP 动作双人复核边界',
-    targetAgent: 'Master Agent · DAG 调度器',
+    targetAgent: '主控智能体 · 执行步骤调度器',
     condition: '执行步骤调用 SAP / 用友 / 金蝶 状态写回工具且涉及金额字段',
     action: '自动插入「人工审批卡点」节点，严禁 Agent 静默自动执行',
     confidence: 99,
@@ -652,6 +657,7 @@ function createClearedSessionState() {
     llmStatus: null as LLMStatusInfo | null,
     selectedWorkItemId: null as string | null,
     selectedProjectId: null as string | null,
+    projectsWorkspaceView: 'overview' as 'overview' | 'tasks' | 'kanban' | 'timeline',
     selectedSignalId: null as string | null,
     selectedDiscoveryId: null as string | null,
     selectedRiskId: null as string | null,
@@ -1044,22 +1050,54 @@ export const useAppStore = create<AppState>()((set, get) => {
     setDashboardIncludeDemo: (includeDemo) => set({ dashboardIncludeDemo: includeDemo, dashboardDemoToggledByUser: true }),
 
     navigate: (module, opts) =>
-      set((s) => ({
-        activeModule: module,
-        selectedWorkItemId: opts && 'workItemId' in opts ? opts.workItemId ?? null : module === 'workitems' ? s.selectedWorkItemId : null,
-        selectedProjectId: opts && 'projectId' in opts ? opts.projectId ?? null : module === 'projects' ? s.selectedProjectId : null,
-        selectedSignalId: opts && 'signalId' in opts ? opts.signalId ?? null : s.selectedSignalId,
-        selectedDiscoveryId: opts && 'discoveryId' in opts ? opts.discoveryId ?? null : s.selectedDiscoveryId,
-        selectedRiskId: opts && 'riskId' in opts ? opts.riskId ?? null : s.selectedRiskId,
-        selectedExecutionId: opts && 'executionId' in opts ? opts.executionId ?? null : s.selectedExecutionId,
-        workItemFilterDeptId: opts && 'filterDeptId' in opts ? opts.filterDeptId ?? null : module === 'workitems' ? s.workItemFilterDeptId : null,
-        workItemFilterOwnerId: opts && 'filterOwnerId' in opts ? opts.filterOwnerId ?? null : module === 'workitems' ? s.workItemFilterOwnerId : null,
-        workItemFilterProjectId: opts && 'filterProjectId' in opts ? opts.filterProjectId ?? null : module === 'workitems' ? s.workItemFilterProjectId : null,
-        approvalAgentBucket: opts && opts.approvalBucket ? opts.approvalBucket : s.approvalAgentBucket,
-        approvalAgentTab: opts && opts.approvalTab ? opts.approvalTab : s.approvalAgentTab,
-        approvalAgentJumpSeq: opts && (opts.approvalBucket || opts.approvalTab) ? s.approvalAgentJumpSeq + 1 : s.approvalAgentJumpSeq,
-      })),
+      set((s) => {
+        const isUnifiedPm = module === 'projects' || module === 'workitems';
+        const resolvedModule: NavModule = isUnifiedPm ? 'projects' : module;
+        const nextProjectId =
+          opts && 'projectId' in opts
+            ? opts.projectId ?? null
+            : module === 'projects' && !opts?.workItemId
+              ? null
+              : isUnifiedPm
+                ? s.selectedProjectId
+                : null;
+        const nextWorkItemId =
+          opts && 'workItemId' in opts
+            ? opts.workItemId ?? null
+            : isUnifiedPm && module === 'workitems'
+              ? s.selectedWorkItemId
+              : null;
+        const nextView =
+          opts?.projectsView
+            ? opts.projectsView
+            : module === 'workitems'
+              ? 'tasks'
+              : module === 'projects' && opts && 'projectId' in opts
+                ? s.projectsWorkspaceView
+                : module === 'projects' && !opts
+                  ? s.projectsWorkspaceView
+                  : s.projectsWorkspaceView;
+        return {
+          activeModule: resolvedModule,
+          selectedWorkItemId: nextWorkItemId,
+          selectedProjectId: nextProjectId,
+          projectsWorkspaceView: nextView,
+          selectedSignalId: opts && 'signalId' in opts ? opts.signalId ?? null : s.selectedSignalId,
+          selectedDiscoveryId: opts && 'discoveryId' in opts ? opts.discoveryId ?? null : s.selectedDiscoveryId,
+          selectedRiskId: opts && 'riskId' in opts ? opts.riskId ?? null : s.selectedRiskId,
+          selectedExecutionId: opts && 'executionId' in opts ? opts.executionId ?? null : s.selectedExecutionId,
+          workItemFilterDeptId: opts && 'filterDeptId' in opts ? opts.filterDeptId ?? null : isUnifiedPm ? s.workItemFilterDeptId : null,
+          workItemFilterOwnerId: opts && 'filterOwnerId' in opts ? opts.filterOwnerId ?? null : isUnifiedPm ? s.workItemFilterOwnerId : null,
+          workItemFilterProjectId: opts && 'filterProjectId' in opts ? opts.filterProjectId ?? null : isUnifiedPm ? s.workItemFilterProjectId : null,
+          approvalAgentBucket: opts && opts.approvalBucket ? opts.approvalBucket : s.approvalAgentBucket,
+          approvalAgentTab: opts && opts.approvalTab ? opts.approvalTab : s.approvalAgentTab,
+          approvalAgentJumpSeq: opts && (opts.approvalBucket || opts.approvalTab) ? s.approvalAgentJumpSeq + 1 : s.approvalAgentJumpSeq,
+        };
+      }),
 
+    setProjectsWorkspaceView: (view) => set({ projectsWorkspaceView: view, selectedProjectId: null }),
+    selectProject: (projectId) => set({ selectedProjectId: projectId }),
+    selectWorkItem: (workItemId) => set({ selectedWorkItemId: workItemId }),
     setPendingGoalPrompt: (prompt) => set({ pendingGoalPrompt: prompt }),
     clearWorkItemFilters: () => set({ workItemFilterDeptId: null, workItemFilterOwnerId: null, workItemFilterProjectId: null }),
     showToast: (text, tone = 'info') => set({ toastMessage: { id: Date.now(), text, tone } }),
@@ -1281,7 +1319,7 @@ export const useAppStore = create<AppState>()((set, get) => {
     generateDynamicPlanForWorkItem: (workItemId) =>
       runMut<DynamicPlanDraft, DynamicPlanDraft | null>({
         key: `plan:${workItemId}`, path: `/workitems/${workItemId}/plan`, fallback: null,
-        toast: (p) => `FlowPilot 调度 Skill 已动态拆解 ${p.planNodes.length} 个 DAG 节点`,
+        toast: (p) => `AI 已自动拆解 ${p.planNodes.length} 个执行步骤`,
       }),
 
     // ---- RBAC, Organization & Rules ----
