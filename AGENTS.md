@@ -11,7 +11,7 @@ HAFlow 是基于 **Node.js 22 + Express + 原生 `node:sqlite` + React 19** 的�
 - **项目与运维文档**：`README.md`、`docs/ARCHITECTURE.md`、`docs/DESIGN_SYSTEM.md`、`docs/DEPLOYMENT.md`、`docs/USER_GUIDE.md`、`docs/REQUIREMENTS_MATRIX.md`
 - **后端核心目录**：`server/security/`（认证/企微 OAuth/企业级 RBAC/审计）、`server/db/` + `db/migrations/`（SQLite 与迁移）、`server/skills/`（业务 Skill，**非 Agent 提示词技能**）、`server/agents/`（DAG/执行 Runtime/风控/发现/自主智能体/个人审批代理）、`server/knowledge/` + `server/docstudio/` + `server/platform/`（知识库/合规文书/技能工厂与治理）、`server/connectors/`（8 厂商适配器/泛微 E9 RSA/腾讯会议/工作流/事务）、`server/analytics/` + `server/search/` + `server/http/`（看板/混合检索/热读缓存）
 - **前端与测试**：`src/components/modules/`（15 业务模块与双模式工作台）、`src/store/useAppStore.ts`、`tests/*.test.ts`、`tests/browser/`、`.github/workflows/ci.yml`
-- **运维脚本（支持 `--help`）**：`scripts/db-backup.ts`、`scripts/db-restore.ts`
+- **运维与校验脚本（支持 `--help`）**：`scripts/db-backup.ts`、`scripts/db-restore.ts`、`scripts/wiki-lint.ts`（`npm run wiki:lint`）
 
 ## 3. 按需技能触发索引（`.agents/skills/`，仅匹配任务时读取）
 | 任务场景 | 读取技能 |
@@ -34,4 +34,4 @@ HAFlow 是基于 **Node.js 22 + Express + 原生 `node:sqlite` + React 19** 的�
 ## 5. Wiki 同步规则（`wiki/`，AI 生成维护）
 - 代码变更涉及**领域模型、状态机、业务规则（七要素等）、DAG/自主智能体/技能工厂/个人审批代理、知识库/合规文书、工作流语义、数据库语义、连接器/Webhook、权限/密级/OBO 模型、风险/通知与缓存语义**时，必须判断：该变更是否使 `wiki/` 中的知识失效？会失效则同步修改对应页面（页面映射表见 `wiki/WIKI.md` §5），并在 `wiki/log.md` 追加一行说明。
 - 普通 typo、格式化、局部重构、注释调整**不需要**机械更新 Wiki。
-- Wiki 不是事实源：页面结论必须可经 Evidence 回溯到真实代码；发现 Wiki 与代码不一致时，以代码为准并修正 Wiki（典型口径漂移已收录于 `wiki/gotchas.md`）。
+- Wiki 不是事实源：页面结论必须可经 Evidence 回溯到真实代码；发现 Wiki 与代码不一致时，以代码为准并修正 Wiki（典型口径漂移已收录于 `wiki/gotchas.md`）；CI 与 `npm test` 通过 `scripts/wiki-lint.ts` 自动强校验断链、孤儿页及引用路径/符号有效性，并在核心目录变更未同步 Wiki 时给出提醒。

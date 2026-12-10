@@ -9,7 +9,7 @@ updated: 2026-12-09
 
 ## 双层测试结构（FACT）
 
-- **服务端与核心逻辑测试**：位于 `tests/*.test.ts`（当前共 43 个测试文件），采用 Node.js 内置测试运行器（`npm test` = `tsx --test tests/*.test.ts`）；CI（`.github/workflows/ci.yml`）串行执行 `lint → build → test`。测试直接运行在真实临时 SQLite 与真实 HTTP 栈之上。
+- **服务端与核心逻辑测试**：位于 `tests/*.test.ts`（含 `tests/wiki_lint.test.ts` 自动校验 Wiki 完整性），采用 Node.js 内置测试运行器（`npm test` = `tsx --test tests/*.test.ts`）；CI（`.github/workflows/ci.yml`）串行执行 `lint → wiki:lint --check-diff → build → test → test:browser`。测试直接运行在真实临时 SQLite 与真实 HTTP 栈之上。
 - **真实浏览器 E2E 测试**：位于 `tests/browser/business.spec.ts`，配置在 `playwright.config.ts`，通过 `npm run test:browser` 运行（默认不包含在 `npm test` 单元测试通配中）。
 
 Evidence: `package.json#scripts`、`.github/workflows/ci.yml`、`playwright.config.ts`
@@ -26,16 +26,17 @@ Evidence: `package.json#scripts`、`.github/workflows/ci.yml`、`playwright.conf
 | 风险、看板与检索 | `risk_monitor.test.ts`、`dashboards_and_metrics.test.ts`、`p2_final_closure.test.ts`、`p2_persistence_and_search.test.ts`、`demo_pack.test.ts` | 风险检测与三态防重通知、`data_origin` 隔离、周期筛选与趋势、混合语义检索、演示包切换 |
 | 连接器、原生协议与事务 | `connectors.test.ts`、`workflows.test.ts`、`transaction_consistency.test.ts`、`p1_gaps_closure.test.ts`、`weaver_oa_real_integration.test.ts`、`tencent_meeting_real_integration.test.ts` | 8 厂商+自定义连接器、泛微 E9 RSA 握手、腾讯会议 HMAC/AES、工作流真补偿、幂等租约与一致性巡检 |
 | 认证、企业级 RBAC 与审计 | `auth_security.test.ts`、`audit_security.test.ts`、`rbac_isolation.test.ts`、`wecom_oauth.test.ts`、`release_rbac_upgrade.test.ts`、`enterprise_rbac_phase1.test.ts` ~ `enterprise_rbac_phase3_p2.test.ts` | scrypt/锁定/hf1 会话水合、企微 OAuth、只追加审计触发器、6 级数据域、密级/ACL/ABAC/SoD/双人复核/JIT/Agent OBO |
-| 性能、缓存、部署与前端 | `database_and_deployment.test.ts`、`performance_and_cache_consistency.test.ts`、`performance_invariants.test.ts`、`frontend_auth_401.test.ts`、`mobile_and_pda.test.ts`、`e2e_scenarios.test.ts`、`bug_regressions_property.test.ts`、`tooltip_glossary.test.ts`、`unit.test.ts`、`tests/browser/business.spec.ts` | WAL/热备/三文件 env 锁定、HotReadResponseCache 与 ETag 一致性、401 `sessionEpoch`、PDA 闭环、属性回归、浏览器端到端 |
+| 性能、缓存、部署、Wiki 与前端 | `database_and_deployment.test.ts`、`performance_and_cache_consistency.test.ts`、`performance_invariants.test.ts`、`wiki_lint.test.ts`、`frontend_auth_401.test.ts`、`mobile_and_pda.test.ts`、`e2e_scenarios.test.ts`、`bug_regressions_property.test.ts`、`tooltip_glossary.test.ts`、`unit.test.ts`、`tests/browser/business.spec.ts` | WAL/热备/三文件 env 锁定、HotReadResponseCache 与 ETag 一致性、Wiki 链接/符号反向核验、401 `sessionEpoch`、PDA 闭环、属性回归、浏览器端到端 |
 
 **INFERENCE**：本仓库的关键业务语义与诚实边界高度固化在测试里。修改行为前先读对应域测试；若改动破坏了诚实语义/权限隔离测试，几乎总是代码越线而非测试过时。
 
 ## 本地验证命令（FACT）
 
 ```bash
-npm run lint    # tsc --noEmit
-npm run build   # 必须先于 test（esbuild 重写 dist/server-runtime.mjs 会与部署测试冲突）
-npm test        # 全部服务端/集成测试
+npm run lint                       # tsc --noEmit
+npm run wiki:lint -- --check-diff  # Wiki 完整性、代码符号反向核验与变更同步提醒
+npm run build                      # 必须先于 test（esbuild 重写 dist/server-runtime.mjs 会与部署测试冲突）
+npm test                           # 全部服务端/集成测试（含 wiki_lint.test.ts）
 ```
 
 三者必须**串行**执行，严禁并发运行 `build` 与 `test`（见 `AGENTS.md` §4.1）。

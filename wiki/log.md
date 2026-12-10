@@ -110,3 +110,7 @@ PR #1 审核发现的 2 处失实表述，逐条对照代码验证后修正：
 
 - **新建 4 个业务域页面**：`knowledge-hub.md`（企业知识库/密级/OBO 检索）、`doc-studio.md`（合规审查/零幻觉与 AI 双模式起草/整改转单）、`goal-agent-and-skills.md`（自主排查/自定义技能工厂/AI 治理熔断与模拟器/零代码连接器动作模板）、`personal-approval-agent.md`（个人审批代理三层规则与批量签批红线）。
 - **刷新 12 个存量页面并消除口径漂移**：更新 `index.md`、`WIKI.md`、`system-overview.md`、`architecture.md`、`domain-model.md`、`data-model.md`、`api-surface.md`、`connectors-integrations.md`（补泛微 E9 RSA 与腾讯会议原生客户端）、`analytics-dashboards.md`、`frontend.md`（更新至 15 模块/KeepAlive/双模式菜单/apiClient 缓存并核实原 4 个 UNKNOWN 面板真实接通状态）、`testing.md`、`common-change-paths.md`、`gotchas.md`、`seven-elements-gate.md` 与 `auth-rbac-audit.md`（修正 `ALL_PERMISSION_ACTIONS` 实际 38 项及 `/rbac/resource-acls` 复数路径）。
+
+## [2026-12-09] update | 落地自动化 Wiki Lint 硬门禁与 CI 变更同步提醒
+
+新增 `scripts/wiki-lint.ts`（`npm run wiki:lint`）、`tests/wiki_lint.test.ts` 并接入 `.github/workflows/ci.yml`（`npm run wiki:lint -- --check-diff`），同步更新 `wiki/WIKI.md`、`wiki/testing.md` 与 `AGENTS.md`：在本地测试与 CI 中自动强校验 Wiki frontmatter、`[[slug]]` 断链、孤儿页、Evidence 完整性及引用文件路径/`#Symbol` 存在性，并对核心域代码改动遗漏 Wiki 同步输出告警提醒。

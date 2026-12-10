@@ -72,13 +72,12 @@ Evidence:
 
 每次内容级修改在 [[log]] 追加一段（append-only）：`## [YYYY-MM-DD] update | <主题>` + 一句为什么改。不写详细 diff。
 
-## 8. Wiki Lint（每次批量修改后执行）
+## 8. Wiki Lint（自动化硬门禁）
 
-1. `index.md` 每个链接 ↔ 实际文件一一对应。
-2. 正文 `[[slug]]` 均有目标页面。
-3. 无 Contradictions：跨页面事实一致。
-4. 重要判断均有 Evidence；无 Missing Evidence。
-5. 无 Duplicate Knowledge：同一事实只在一处详述，他处用链接。
-6. 无 Stale Knowledge：未复制易漂移的动态信息。
-7. Orphan 检查：每页均可从 index 到达。
-8. 单页超过约 250 行时考虑拆分。
+已通过 `scripts/wiki-lint.ts`、`tests/wiki_lint.test.ts` 与 `.github/workflows/ci.yml` 实现自动校验（`npm run wiki:lint -- --check-diff` 及 `npm test` 均自动执行）：
+
+1. `index.md` 每个链接 ↔ 实际文件一一对应；Orphan 检查确保每页均可从 `index.md` 到达。
+2. 正文 `[[slug]]` 均有目标页面；YAML frontmatter 完整合法。
+3. 重要判断均有 `Evidence:`，且反向核验全部引用文件路径与 `#Symbol` 真实存在于仓库代码。
+4. 对照 `git diff` 检查核心业务域代码变更是否同步更新对应 Wiki 页与 `wiki/log.md`（CI 输出告警，传入 `--strict-diff` 可转为阻断）。
+5. 无 Contradictions / Duplicate Knowledge / Stale Knowledge；非日志单页超过 250 行时自动告警提醒拆分。

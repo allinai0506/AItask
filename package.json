@@ -16,6 +16,7 @@
     "db:restore": "tsx scripts/db-restore.ts",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
+    "wiki:lint": "tsx scripts/wiki-lint.ts",
     "test:browser": "playwright test"
   },
   "dependencies": {
