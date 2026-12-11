@@ -1,6 +1,7 @@
 import {
   AlignJustify,
   ArrowRight,
+  BarChart3,
   BellRing,
   Bot,
   Check,
@@ -906,6 +907,10 @@ export function ExecutiveWorkspaceView({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={() => navigate('analytics')} className={btnSecondary}>
+            <BarChart3 className="w-4 h-4" />
+            经营复盘与报表
+          </button>
           <button type="button" onClick={() => navigate('inbox')} className={btnPrimary}>
             <FileUp className="w-4 h-4" />
             上传会议纪要

@@ -3,7 +3,10 @@ import { shiftDate } from '../../server/db/seedBootstrap';
 import { test, expect, login, fixtureTask } from './fixture';
 
 const inbox = (page: Page) => page.getByRole('button', { name: /^会议与消息待办/ }).first();
-const workItems = (page: Page) => page.getByRole('button', { name: /^(任务管理|任务追踪)/ }).first();
+const openTaskLedger = async (page: Page) => {
+  await page.getByRole('button', { name: /^(项目与任务|任务管理|任务追踪)/ }).first().click();
+  await page.getByRole('button', { name: /^任务台账/ }).first().click();
+};
 
 test('meeting file stays pending until human confirmation, then appears on the dashboard', async ({ page, testApp }) => {
   const title = '浏览器验收会议';
@@ -35,7 +38,7 @@ test('meeting file stays pending until human confirmation, then appears on the d
   await expect(signalRow).toContainText('已转化为任务');
   const results = testApp.db.getWorkItems().filter((w) => w.sourceSignalId === signal?.id);
   expect(results.map((w) => ({ title: w.title, status: w.status }))).toEqual([{ title: fixtureTask, status: '待开始' }]);
-  await page.getByRole('button', { name: /^经营管理看板/ }).first().click();
+  await openTaskLedger(page);
   await expect(page.getByRole('button', { name: new RegExp(fixtureTask) })).toBeVisible();
 });
 
@@ -57,16 +60,16 @@ test('ordinary user can find own task but not an unrelated department task', asy
   try {
     const executive = await director.newPage();
     await login(executive, testApp.baseURL, 'usr-shen');
-    await workItems(executive).click();
-    await executive.getByPlaceholder('按标题或目标搜索任务...').fill(foreign);
+    await openTaskLedger(executive);
+    await executive.getByPlaceholder('按标题、目标或项目搜索任务...').fill(foreign);
     await expect(executive.getByRole('button', { name: new RegExp(foreign) })).toBeVisible();
   } finally {
     await director.close();
   }
 
   await login(page, testApp.baseURL, 'usr-he');
-  await workItems(page).click();
-  const search = page.getByPlaceholder('按标题或目标搜索任务...');
+  await openTaskLedger(page);
+  const search = page.getByPlaceholder('按标题、目标或项目搜索任务...');
   await search.fill(own);
   await expect(page.getByRole('button', { name: new RegExp(own) })).toBeVisible();
   await search.fill(foreign);

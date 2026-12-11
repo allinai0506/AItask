@@ -486,10 +486,11 @@ export function ProjectsView() {
               ) : (
                 <div className="divide-y divide-slate-100">
                   {prjFilteredItems.map((w) => (
-                    <div
+                    <button
                       key={w.id}
+                      type="button"
                       onClick={() => selectWorkItem(w.id)}
-                      className={`px-4 py-3 flex items-center justify-between gap-3 cursor-pointer transition-colors ${
+                      className={`w-full text-left px-4 py-3 flex items-center justify-between gap-3 cursor-pointer transition-colors ${
                         selectedWorkItemId === w.id ? 'bg-[#EEF4FB]/70' : 'hover:bg-slate-50'
                       }`}
                     >
@@ -518,7 +519,7 @@ export function ProjectsView() {
                         <span>{w.dueDate || '未设截止'}</span>
                         <ChevronRight className="w-4 h-4 text-slate-300" />
                       </div>
-                    </div>
+                    </button>
                   ))}
                 </div>
               )}
@@ -814,10 +815,11 @@ export function ProjectsView() {
             ) : (
               <div className="divide-y divide-slate-100">
                 {filteredTasks.map((w) => (
-                  <div
+                  <button
                     key={w.id}
+                    type="button"
                     onClick={() => selectWorkItem(w.id)}
-                    className={`px-4 py-3 flex items-center justify-between gap-4 cursor-pointer transition-colors ${
+                    className={`w-full text-left px-4 py-3 flex items-center justify-between gap-4 cursor-pointer transition-colors ${
                       selectedWorkItemId === w.id ? 'bg-[#EEF4FB]/70' : 'hover:bg-slate-50'
                     }`}
                   >
@@ -851,7 +853,7 @@ export function ProjectsView() {
                       <span className={isOverdue(w) ? 'text-rose-600 font-medium' : ''}>{w.dueDate || '未设截止'}</span>
                       <ChevronRight className="w-4 h-4 text-slate-300" />
                     </div>
-                  </div>
+                  </button>
                 ))}
               </div>
             )}

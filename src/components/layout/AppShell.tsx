@@ -43,7 +43,7 @@ const NAV_GROUPS: Array<{ label: string; items: Array<{ id: NavModule; label: st
   {
     label: '工作与消息入口',
     items: [
-      { id: 'dashboard', label: '经营管理看板', icon: LayoutDashboard },
+      { id: 'dashboard', label: '今日工作台', icon: LayoutDashboard },
       { id: 'approvalagent', label: '我的审批代理', icon: Bot },
       { id: 'inbox', label: '会议与消息待办', icon: Inbox },
       { id: 'goalagent', label: 'AI 专项排查', icon: Sparkles },
@@ -88,7 +88,7 @@ const EXECUTIVE_NAV_ITEMS: Array<{ id: NavModule; label: string; icon: typeof La
 
 const MODULE_TITLES: Record<NavModule, string> = {
   goalagent: 'AI 专项排查',
-  dashboard: '经营管理看板',
+  dashboard: '今日工作台',
   approvalagent: '我的审批代理',
   inbox: '会议与消息待办',
   discovery: '智能洞察立项',
@@ -221,7 +221,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const workbenchPendingTotal = notifSummary.pendingApprovalCount + pendingInbox;
 
   const getCounter = (id: NavModule): number | null => {
-    if (id === 'dashboard' && workspaceMode === 'executive' && workbenchPendingTotal > 0) return workbenchPendingTotal;
+    if (id === 'dashboard' && workbenchPendingTotal > 0) return workbenchPendingTotal;
     if (id === 'approvalagent' && notifSummary.pendingApprovalCount > 0) return notifSummary.pendingApprovalCount;
     if (id === 'inbox' && pendingInbox > 0) return pendingInbox;
     if (id === 'workitems' && activeWorkCount > 0) return activeWorkCount;
