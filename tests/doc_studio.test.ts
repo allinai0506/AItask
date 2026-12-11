@@ -175,8 +175,9 @@ test('Smart Doc Studio: End-to-end compliance review with alias detection, findi
     const findings = revRes.data.findings as Array<{ id: string; severity: string }>;
     assert.equal(findings.length, 1);
     assert.equal(findings[0].severity, '红线必拦');
-    // Prompt injected active rules from Knowledge Hub
-    assert.ok(stubLlm.lastPrompt.includes('本企业已启用审查规则'));
+    // Keep this independent of prompt headings; verify the actual scoped rule and its criterion.
+    assert.match(stubLlm.lastPrompt, /\[规则:KBR-001\]\[红线必拦\][^\n]*预付款比例不得超过合同含税总价的 30%/);
+    assert.doesNotMatch(stubLlm.lastPrompt, /\[规则:KBR-002\]/);
 
     const reviewId = String(revRes.data.id);
     const findingId = findings[0].id;
