@@ -546,8 +546,15 @@ export function ProjectsView() {
               users={users}
               agents={agents}
               selectedWorkItemId={selectedWorkItemId}
+              canWriteWorkItem={canWriteWorkItem}
               onSelectWorkItem={(wid) => selectWorkItem(wid)}
               onOpenDepsTab={() => setDetailTab('deps')}
+              onRescheduleWorkItem={async (workItemId, startDate, dueDate, auditDetail) => {
+                const patch: Partial<WorkItem> = startDate ? { startDate, dueDate } : { dueDate };
+                await updateWorkItem(workItemId, patch, auditDetail);
+              }}
+              onAddDependency={(fromId, toId, type, note) => addDependency(fromId, toId, type, note)}
+              onRemoveDependency={(depId) => removeDependency(depId)}
             />
           )}
 
@@ -913,11 +920,20 @@ export function ProjectsView() {
             departments={departments}
             organization={organization}
             selectedWorkItemId={selectedWorkItemId}
+            canWriteProject={canWriteProject}
+            canWriteWorkItem={canWriteWorkItem}
             onSelectProjectGantt={(pid) => {
               selectProject(pid);
               setDetailTab('gantt');
             }}
             onSelectWorkItem={(wid) => selectWorkItem(wid)}
+            onRescheduleProject={async (projectId, startDate, endDate) => {
+              await updateProject(projectId, { startDate, endDate });
+            }}
+            onRescheduleWorkItem={async (workItemId, startDate, dueDate, auditDetail) => {
+              const patch: Partial<WorkItem> = startDate ? { startDate, dueDate } : { dueDate };
+              await updateWorkItem(workItemId, patch, auditDetail);
+            }}
           />
         )}
       </div>

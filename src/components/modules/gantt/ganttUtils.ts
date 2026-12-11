@@ -512,3 +512,118 @@ export function collectDependencyNeighborhood(
 
   return { nodeIds, depIds };
 }
+
+/**
+ * Checks whether adding a directed edge `fromId -> toId` would create a cycle
+ * in the existing dependency graph (or duplicate an existing edge).
+ */
+export function validateNewDependencyLink(
+  fromId: string,
+  toId: string,
+  dependencies: TaskDependency[]
+): { ok: true } | { ok: false; reason: string } {
+  if (fromId === toId) {
+    return { ok: false, reason: '不能将任务连接到自身' };
+  }
+  if (dependencies.some((d) => d.fromWorkItemId === fromId && d.toWorkItemId === toId)) {
+    return { ok: false, reason: '这两项任务之间已存在该方向依赖' };
+  }
+  // BFS starting from toId along existing directed edges to see if fromId is reachable
+  const adj = new Map<string, string[]>();
+  for (const d of dependencies) {
+    const arr = adj.get(d.fromWorkItemId) || [];
+    arr.push(d.toWorkItemId);
+    adj.set(d.fromWorkItemId, arr);
+  }
+  const visited = new Set<string>([toId]);
+  const queue = [toId];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    for (const nxt of adj.get(cur) || []) {
+      if (nxt === fromId) {
+        return { ok: false, reason: '该连线会形成循环依赖，已拦截' };
+      }
+      if (!visited.has(nxt)) {
+        visited.add(nxt);
+        queue.push(nxt);
+      }
+    }
+  }
+  return { ok: true };
+}
+
+export interface CascadeShiftItem {
+  workItem: WorkItem;
+  originalStart: string;
+  originalDue: string;
+  nextStart: string;
+  nextDue: string;
+  deltaDays: number;
+  collidesWithUpstream: boolean;
+  depth: number;
+}
+
+/**
+ * Computes downstream active `blocks` tasks that should be offered for cascade shifting
+ * when a predecessor task's dueDate moves later by `deltaDueDays > 0`.
+ */
+export function computeCascadeShiftPlan(
+  rootItem: WorkItem,
+  nextRootDue: string,
+  deltaDueDays: number,
+  allWorkItems: WorkItem[],
+  dependencies: TaskDependency[]
+): CascadeShiftItem[] {
+  if (deltaDueDays <= 0 || !isValidIsoDate(nextRootDue)) return [];
+
+  const itemMap = new Map(allWorkItems.map((w) => [w.id, w]));
+  const outBlocks = new Map<string, string[]>();
+  for (const d of dependencies) {
+    if (d.type !== 'blocks') continue;
+    const arr = outBlocks.get(d.fromWorkItemId) || [];
+    arr.push(d.toWorkItemId);
+    outBlocks.set(d.fromWorkItemId, arr);
+  }
+
+  const results: CascadeShiftItem[] = [];
+  const visited = new Set<string>([rootItem.id]);
+  const queue: Array<{ id: string; parentNewDue: string; depth: number }> = [
+    { id: rootItem.id, parentNewDue: nextRootDue, depth: 0 },
+  ];
+
+  while (queue.length > 0) {
+    const { id, parentNewDue, depth } = queue.shift()!;
+    for (const childId of outBlocks.get(id) || []) {
+      if (visited.has(childId)) continue;
+      visited.add(childId);
+
+      const child = itemMap.get(childId);
+      if (!child || child.status === '已完成' || child.status === '已取消') continue;
+
+      const hasStart = isValidIsoDate(child.startDate);
+      const hasDue = isValidIsoDate(child.dueDate);
+      if (!hasDue) continue;
+
+      const nextStart = hasStart ? addUtcDays(child.startDate, deltaDueDays) : '';
+      const nextDue = addUtcDays(child.dueDate, deltaDueDays);
+      const childAnchorStart = hasStart ? child.startDate : child.dueDate;
+      const collidesWithUpstream = childAnchorStart <= parentNewDue;
+
+      results.push({
+        workItem: child,
+        originalStart: hasStart ? child.startDate : '',
+        originalDue: child.dueDate,
+        nextStart,
+        nextDue,
+        deltaDays: deltaDueDays,
+        collidesWithUpstream,
+        depth: depth + 1,
+      });
+
+      queue.push({ id: childId, parentNewDue: nextDue, depth: depth + 1 });
+    }
+  }
+
+  return results;
+}
+

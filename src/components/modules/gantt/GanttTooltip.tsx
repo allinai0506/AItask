@@ -44,7 +44,7 @@ export function GanttTooltip({ info }: { info: GanttHoverInfo | null }) {
     <div
       role="tooltip"
       style={{ left, top, width: cardWidth }}
-      className="fixed z-50 pointer-events-none bg-white border border-[#B8D0EC] rounded-xl shadow-lg p-3.5 space-y-2 text-left"
+      className="fixed z-[60] pointer-events-none bg-white border border-[#B8D0EC] rounded-xl shadow-lg p-3.5 space-y-2 text-left"
     >
       <div className="space-y-0.5">
         <div className="flex items-center gap-2 text-[11px] text-[#697D9B] tabular-nums">
