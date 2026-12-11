@@ -81,7 +81,7 @@ test('failed submission shows no success, then a double click writes exactly one
   const title = '浏览器验收：提交不得重复';
   const matchingRows = () => testApp.db.getWorkItems().filter((w) => w.title === title);
   await login(page, testApp.baseURL, 'usr-shen');
-  await page.getByRole('button', { name: '新建任务', exact: true }).click();
+  await page.getByRole('button', { name: /^新建任务(?:\s|$)/ }).click();
   const dialog = page.getByRole('dialog', { name: '新建待办任务（七要素校验）' });
   await dialog.getByLabel('任务标题 *', { exact: true }).fill(title);
   await dialog.getByLabel('1. 明确目标', { exact: true }).fill('归档测试报告');
