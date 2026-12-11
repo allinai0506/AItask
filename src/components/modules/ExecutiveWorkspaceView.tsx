@@ -18,7 +18,8 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useShallow } from 'zustand/react/shallow';
 import { apiRequest } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
@@ -162,6 +163,62 @@ export function ExecutiveWorkspaceView({
   const [transferReviewerId, setTransferReviewerId] = useState('');
   const [preReviewMap, setPreReviewMap] = useState<Record<string, PersonalApprovalPreReviewItem>>({});
   const [drawerDistillSeed, setDrawerDistillSeed] = useState<DistillSeedItem | null>(null);
+  const [hoverPreview, setHoverPreview] = useState<{
+    item: ExecutiveActionItem;
+    top: number;
+    left: number;
+    placement: 'bottom' | 'top';
+  } | null>(null);
+  const hoverOpenTimerRef = useRef<number | null>(null);
+  const hoverCloseTimerRef = useRef<number | null>(null);
+
+  const clearHoverTimers = useCallback(() => {
+    if (hoverOpenTimerRef.current !== null) {
+      window.clearTimeout(hoverOpenTimerRef.current);
+      hoverOpenTimerRef.current = null;
+    }
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const hideHoverPreviewImmediate = useCallback(() => {
+    clearHoverTimers();
+    setHoverPreview(null);
+  }, [clearHoverTimers]);
+
+  const scheduleOpenHoverPreview = useCallback(
+    (item: ExecutiveActionItem, targetEl: HTMLElement) => {
+      clearHoverTimers();
+      const rect = targetEl.getBoundingClientRect();
+      hoverOpenTimerRef.current = window.setTimeout(() => {
+        const popoverWidth = Math.min(520, window.innerWidth - 24);
+        const spaceBelow = window.innerHeight - rect.bottom;
+        const placement: 'bottom' | 'top' = spaceBelow < 220 && rect.top > 240 ? 'top' : 'bottom';
+        const left = Math.max(12, Math.min(rect.left, window.innerWidth - popoverWidth - 12));
+        const top = placement === 'bottom' ? rect.bottom + 8 : rect.top - 8;
+        setHoverPreview({ item, top, left, placement });
+      }, 150);
+    },
+    [clearHoverTimers]
+  );
+
+  const scheduleCloseHoverPreview = useCallback(() => {
+    clearHoverTimers();
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      setHoverPreview(null);
+    }, 120);
+  }, [clearHoverTimers]);
+
+  useEffect(() => {
+    if (!hoverPreview) return;
+    const onScroll = () => setHoverPreview(null);
+    window.addEventListener('scroll', onScroll, true);
+    return () => window.removeEventListener('scroll', onScroll, true);
+  }, [hoverPreview]);
+
+  useEffect(() => () => clearHoverTimers(), [clearHoverTimers]);
 
   const syncPreReviewMap = useCallback((resp: PersonalApprovalPreReviewResponse) => {
     const next: Record<string, PersonalApprovalPreReviewItem> = {};
@@ -761,7 +818,10 @@ export function ExecutiveWorkspaceView({
       return (
         <div
           key={item.id}
-          onClick={() => openDrawer(item)}
+          onClick={() => {
+            hideHoverPreviewImmediate();
+            openDrawer(item);
+          }}
           className={`px-4 py-2 hover:bg-[#F4F7FB] transition-colors flex items-center justify-between gap-3 cursor-pointer ${
             isSelected ? 'bg-[#EEF4FB]/80' : isLeadPriority ? 'bg-[#F5F9FF]/60 border-l-[3px] border-l-[#21569E]' : ''
           }`}
@@ -776,7 +836,13 @@ export function ExecutiveWorkspaceView({
               className="w-4 h-4 rounded border-[#B8D0EC] text-[#21569E] focus:ring-[#21569E] shrink-0 cursor-pointer"
             />
             <span className={`text-[12px] font-semibold whitespace-nowrap shrink-0 ${tone}`}>{item.badgeLabel}</span>
-            <span className="text-[13px] font-medium text-[#0F2544] truncate">{item.title}</span>
+            <span
+              className="text-[13px] font-medium text-[#0F2544] truncate"
+              onMouseEnter={(e) => scheduleOpenHoverPreview(item, e.currentTarget)}
+              onMouseLeave={scheduleCloseHoverPreview}
+            >
+              {item.title}
+            </span>
             {item.priority && <PriorityBadge priority={item.priority} />}
             {pre && (
               <span
@@ -814,9 +880,12 @@ export function ExecutiveWorkspaceView({
     }
 
     return (
-      <div
-        key={item.id}
-        onClick={() => openDrawer(item)}
+        <div
+          key={item.id}
+          onClick={() => {
+            hideHoverPreviewImmediate();
+            openDrawer(item);
+          }}
         className={`px-4 py-3 hover:bg-[#F4F7FB] transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer ${
           isSelected ? 'bg-[#EEF4FB]/80' : isLeadPriority ? 'bg-[#F5F9FF]/70 border-l-[3px] border-l-[#21569E]' : ''
         }`}
@@ -839,7 +908,13 @@ export function ExecutiveWorkspaceView({
               )}
               <span className={`text-[13px] font-semibold whitespace-nowrap ${tone}`}>{item.badgeLabel}</span>
               <span aria-hidden="true" className="text-[#B8D0EC]">·</span>
-              <span className="text-sm font-semibold text-[#0F2544] truncate">{item.title}</span>
+              <span
+                className="text-sm font-semibold text-[#0F2544] truncate"
+                onMouseEnter={(e) => scheduleOpenHoverPreview(item, e.currentTarget)}
+                onMouseLeave={scheduleCloseHoverPreview}
+              >
+                {item.title}
+              </span>
               {item.priority && <PriorityBadge priority={item.priority} />}
               {pre && (
                 <span
@@ -855,7 +930,13 @@ export function ExecutiveWorkspaceView({
                 </span>
               )}
             </div>
-            <p className="text-[13px] text-[#465B78] line-clamp-1">{item.subtitle}</p>
+            <p
+              className="text-[13px] text-[#465B78] line-clamp-1"
+              onMouseEnter={(e) => scheduleOpenHoverPreview(item, e.currentTarget)}
+              onMouseLeave={scheduleCloseHoverPreview}
+            >
+              {item.subtitle}
+            </p>
             <div className="text-[12.5px] text-[#697D9B] tabular-nums">
               {item.ownerName}
               <span aria-hidden="true" className="mx-1.5 text-[#B8D0EC]">·</span>
@@ -1560,6 +1641,56 @@ export function ExecutiveWorkspaceView({
           void reloadPreReview();
         }}
       />
+
+      {hoverPreview &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          (() => {
+            const { item, top, left, placement } = hoverPreview;
+            const extraDetail = [
+              item.workItem?.objective && item.workItem.objective !== item.subtitle ? `任务目标：${item.workItem.objective}` : '',
+              item.approvalMeta?.detailText &&
+              item.approvalMeta.detailText !== item.subtitle &&
+              item.approvalMeta.detailText !== item.workItem?.objective
+                ? item.approvalMeta.detailText
+                : '',
+              item.signal?.rawContent && item.signal.rawContent !== item.subtitle ? item.signal.rawContent : '',
+            ].filter(Boolean);
+            return (
+              <div
+                role="tooltip"
+                onMouseEnter={clearHoverTimers}
+                onMouseLeave={scheduleCloseHoverPreview}
+                style={{
+                  position: 'fixed',
+                  top: `${top}px`,
+                  left: `${left}px`,
+                  transform: placement === 'top' ? 'translateY(-100%)' : undefined,
+                  maxWidth: 'min(520px, calc(100vw - 24px))',
+                }}
+                className="z-50 w-max rounded-xl bg-white border border-[#C6DAF3] shadow-lg p-3.5 space-y-2 text-[13px] text-[#0F2544]"
+              >
+                <div className="font-semibold text-[#0D306F] leading-snug break-words">{item.title}</div>
+                <div className="text-[#334B6B] leading-relaxed whitespace-pre-wrap break-words max-h-[260px] overflow-y-auto space-y-2">
+                  <div>{item.subtitle}</div>
+                  {extraDetail.map((block, idx) => (
+                    <div key={idx} className="pt-2 border-t border-[#E8EFF8] text-[12.5px] text-[#465B78]">
+                      {block}
+                    </div>
+                  ))}
+                </div>
+                <div className="pt-1.5 border-t border-[#E8EFF8] flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[#697D9B] tabular-nums">
+                  <span>
+                    {item.badgeLabel} · {item.ownerName} · {item.sourceSystem}
+                    {item.projectName ? ` · ${item.projectName}` : ''}
+                    {item.dateLabel ? ` · ${item.dateLabel}` : ''}
+                  </span>
+                </div>
+              </div>
+            );
+          })(),
+          document.body
+        )}
     </div>
   );
 }

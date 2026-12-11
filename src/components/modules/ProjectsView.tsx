@@ -1,4 +1,4 @@
-import { ArrowLeft, Briefcase, Calendar, CheckSquare, ChevronRight, GitBranch, Kanban, Pencil, Plus, Save, Search, Trash2 } from 'lucide-react';
+import { ArrowLeft, Briefcase, CheckSquare, ChevronRight, GitBranch, Kanban, Pencil, Plus, Save, Search, Trash2 } from 'lucide-react';
 import { FormEvent, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../../store/useAppStore';
@@ -7,8 +7,10 @@ import { getProjectProgress, getTodayStr, isOverdue } from '../../utils/metrics'
 import { AssigneeDisplay, PriorityText, WorkItemStatusText } from '../shared/StatusLabels';
 import { WorkItemDetailDrawer } from '../shared/WorkItemDetailDrawer';
 import { btnDanger, btnPrimary, btnSecondary, Card, EmptyBox, Field, inputCls, KpiStrip, SectionHeader, selectCls, TabStrip } from '../shared/ui';
+import { PortfolioGanttView } from './gantt/PortfolioGanttView';
+import { ProjectGanttView } from './gantt/ProjectGanttView';
 
-type ProjectDetailTab = 'list' | 'kanban' | 'deps';
+type ProjectDetailTab = 'list' | 'kanban' | 'gantt' | 'deps';
 type TaskQuickScope = 'all' | 'mine' | 'accept' | 'risk';
 
 const KANBAN_COLS: WorkItemStatus[] = ['待确认', '待开始', '进行中', '待验收', '阻塞', '已完成'];
@@ -450,6 +452,7 @@ export function ProjectsView() {
               tabs={[
                 { id: 'list' as const, label: '任务列表', count: prjItems.length },
                 { id: 'kanban' as const, label: '项目看板' },
+                { id: 'gantt' as const, label: '项目甘特图' },
                 { id: 'deps' as const, label: '依赖关系', count: prjDeps.length },
               ]}
               active={detailTab}
@@ -533,6 +536,21 @@ export function ProjectsView() {
             </div>
           )}
 
+          {detailTab === 'gantt' && (
+            <ProjectGanttView
+              project={selectedProject}
+              projectItems={prjItems}
+              allWorkItems={workItems}
+              allProjects={projects}
+              dependencies={dependencies}
+              users={users}
+              agents={agents}
+              selectedWorkItemId={selectedWorkItemId}
+              onSelectWorkItem={(wid) => selectWorkItem(wid)}
+              onOpenDepsTab={() => setDetailTab('deps')}
+            />
+          )}
+
           {detailTab === 'deps' && (
             <Card className="p-4 space-y-3">
               <div className="flex items-center justify-between">
@@ -605,7 +623,7 @@ export function ProjectsView() {
       <div className="space-y-5">
         <SectionHeader
           title="项目与任务"
-          subtitle="统一管理项目组合进度、跨项目任务台账、拖拽协作看板与里程碑排期；点击任意任务右侧原地展开详情"
+          subtitle="统一管理项目组合进度、跨项目任务台账、拖拽协作看板与多项目甘特图；点击任意任务右侧原地展开详情"
           icon={<Briefcase className="w-5 h-5 text-[#21569E]" />}
           actions={
             <>
@@ -614,7 +632,7 @@ export function ProjectsView() {
                   { id: 'overview' as const, label: '项目总览', count: projects.length },
                   { id: 'tasks' as const, label: '任务台账', count: activeWorkCount },
                   { id: 'kanban' as const, label: '协作看板' },
-                  { id: 'timeline' as const, label: '里程碑排期' },
+                  { id: 'timeline' as const, label: '多项目甘特图' },
                 ]}
                 active={projectsWorkspaceView}
                 onChange={setProjectsWorkspaceView}
@@ -884,47 +902,23 @@ export function ProjectsView() {
           </div>
         )}
 
-        {/* VIEW 4: Project Timeline & Milestones */}
+        {/* VIEW 4: Multi-Project Portfolio Gantt Roadmap */}
         {projectsWorkspaceView === 'timeline' && (
-          <Card className="divide-y divide-slate-100">
-            <div className="px-4 py-3 flex items-center gap-2 text-sm font-semibold text-slate-900">
-              <Calendar className="w-4 h-4 text-[#21569E]" /> 项目排期与关键里程碑
-            </div>
-            {projects.length === 0 ? (
-              <div className="p-6"><EmptyBox title="暂无项目排期" /></div>
-            ) : (
-              projects.map((p) => {
-                const prog = getProjectProgress(p.id, workItems);
-                return (
-                  <div
-                    key={p.id}
-                    onClick={() => {
-                      selectProject(p.id);
-                      setDetailTab('list');
-                    }}
-                    className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50 cursor-pointer"
-                  >
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="text-sm font-medium text-slate-900">{p.name}</div>
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
-                        <span>{userName(p.ownerId)}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{p.startDate} ~ {p.endDate}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{p.status}</span>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-3 w-60 tabular-nums">
-                      <div className="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden">
-                        <div className="h-full bg-[#21569E] rounded-full" style={{ width: `${prog.percent}%` }} />
-                      </div>
-                      <span className="text-xs font-medium text-slate-700 w-16 text-right">{prog.completed}/{prog.total} ({prog.percent}%)</span>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </Card>
+          <PortfolioGanttView
+            projects={projects}
+            workItems={workItems}
+            dependencies={dependencies}
+            users={users}
+            agents={agents}
+            departments={departments}
+            organization={organization}
+            selectedWorkItemId={selectedWorkItemId}
+            onSelectProjectGantt={(pid) => {
+              selectProject(pid);
+              setDetailTab('gantt');
+            }}
+            onSelectWorkItem={(wid) => selectWorkItem(wid)}
+          />
         )}
       </div>
       {renderDrawer()}
