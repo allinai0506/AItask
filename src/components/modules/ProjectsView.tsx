@@ -291,23 +291,19 @@ export function ProjectsView() {
     return (
       <>
         <div className="space-y-5">
-          {/* Breadcrumb & Project Actions */}
+          {/* Project Back & Actions Bar (breadcrumb is rendered live in top header) */}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <button
-                type="button"
-                onClick={() => {
-                  selectProject(null);
-                  setEditing(null);
-                  setShowSub(false);
-                }}
-                className={btnSecondary}
-              >
-                <ArrowLeft className="w-4 h-4" /> 返回项目与任务
-              </button>
-              <span className="hidden sm:inline text-xs text-slate-400">/</span>
-              <span className="hidden sm:inline text-xs font-medium text-slate-600 truncate max-w-[320px]">{selectedProject.name}</span>
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                selectProject(null);
+                setEditing(null);
+                setShowSub(false);
+              }}
+              className={btnSecondary}
+            >
+              <ArrowLeft className="w-4 h-4" /> 返回项目与任务
+            </button>
             <div className="flex flex-wrap items-center gap-2">
               {canWriteProject && (
                 <>

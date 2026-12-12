@@ -105,23 +105,31 @@ export function TabStrip<T extends string>({
   onChange: (id: T) => void;
 }) {
   return (
-    <div className="inline-flex flex-wrap items-center gap-0.5 bg-[#E8EFF8] border border-[#D4E1F2] p-0.5 rounded-lg text-[13px]">
-      {tabs.map((t) => (
-        <button
-          key={t.id}
-          type="button"
-          onClick={() => onChange(t.id)}
-          className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-md font-medium transition-colors whitespace-nowrap tabular-nums cursor-pointer ${
-            active === t.id ? 'bg-white text-[#0D306F] shadow-xs font-semibold' : 'text-[#465B78] hover:text-[#0F2544]'
-          }`}
-        >
-          <span>
-            {t.label}
-            {t.count !== undefined ? ` (${t.count})` : ''}
-          </span>
-          {t.tooltip && <HelpTip title={t.label} content={t.tooltip} />}
-        </button>
-      ))}
+    <div className="inline-flex flex-wrap items-center gap-0.5 bg-[#EEF3F9] border border-[#DCE5F2] p-0.5 rounded-lg text-[13px]">
+      {tabs.map((t) => {
+        const isActive = active === t.id;
+        return (
+          <button
+            key={t.id}
+            type="button"
+            aria-pressed={isActive}
+            onClick={() => onChange(t.id)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              isActive
+                ? 'bg-white text-[#0D306F] shadow-[0_1px_2px_rgba(13,48,111,0.08)] font-semibold'
+                : 'text-[#465B78] hover:text-[#0F2544] font-medium'
+            }`}
+          >
+            <span>{t.label}</span>
+            {t.count !== undefined && (
+              <span className={`text-[12px] tabular-nums ${isActive ? 'text-[#21569E] font-semibold' : 'text-[#7E92AE]'}`}>
+                {t.count}
+              </span>
+            )}
+            {t.tooltip && <HelpTip title={t.label} content={t.tooltip} />}
+          </button>
+        );
+      })}
     </div>
   );
 }

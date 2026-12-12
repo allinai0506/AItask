@@ -5,6 +5,7 @@ import {
   BookOpen,
   Bot,
   Briefcase,
+  ChevronRight,
   ChevronUp,
   Compass,
   FileCheck2,
@@ -69,22 +70,71 @@ const NAV_GROUPS: Array<{ label: string; items: Array<{ id: NavModule; label: st
   },
 ];
 
-const WORKBENCH_MODULES: NavModule[] = ['dashboard', 'approvalagent', 'inbox', 'projects', 'workitems'];
+interface ExecutiveNavChild {
+  id: NavModule;
+  label: string;
+}
 
-const WORKBENCH_TABS: Array<{ id: NavModule; label: string; icon: typeof LayoutDashboard }> = [
-  { id: 'dashboard', label: '今日聚焦', icon: LayoutDashboard },
-  { id: 'approvalagent', label: '我的审批代理', icon: Bot },
-  { id: 'inbox', label: '会议与消息待办', icon: Inbox },
-  { id: 'projects', label: '项目与任务', icon: Briefcase },
+interface ExecutiveNavItem {
+  id: NavModule;
+  label: string;
+  icon: typeof LayoutDashboard;
+  matches: NavModule[];
+  children?: ExecutiveNavChild[];
+}
+
+const EXECUTIVE_NAV_GROUPS: Array<{ label: string; items: ExecutiveNavItem[] }> = [
+  {
+    label: '日常执行',
+    items: [
+      {
+        id: 'dashboard',
+        label: '今日工作台',
+        icon: LayoutDashboard,
+        matches: ['dashboard', 'approvalagent', 'inbox'],
+        children: [
+          { id: 'approvalagent', label: '我的审批代理' },
+          { id: 'inbox', label: '会议与消息待办' },
+        ],
+      },
+      {
+        id: 'projects',
+        label: '项目与任务',
+        icon: Briefcase,
+        matches: ['projects', 'workitems'],
+      },
+    ],
+  },
+  {
+    label: '智能与专题',
+    items: [
+      {
+        id: 'goalagent',
+        label: 'AI 专项排查',
+        icon: Sparkles,
+        matches: ['goalagent'],
+      },
+      {
+        id: 'docstudio',
+        label: '文书与知识',
+        icon: FileCheck2,
+        matches: ['docstudio', 'knowledge'],
+        children: [
+          { id: 'docstudio', label: '合规审查与起草' },
+          { id: 'knowledge', label: '知识与规则库' },
+        ],
+      },
+      {
+        id: 'analytics',
+        label: '经营复盘与报表',
+        icon: BarChart3,
+        matches: ['analytics'],
+      },
+    ],
+  },
 ];
 
-const EXECUTIVE_NAV_ITEMS: Array<{ id: NavModule; label: string; icon: typeof LayoutDashboard; matches?: NavModule[] }> = [
-  { id: 'dashboard', label: '今日工作台', icon: LayoutDashboard, matches: WORKBENCH_MODULES },
-  { id: 'docstudio', label: '合规审查与文书', icon: FileCheck2, matches: ['docstudio'] },
-  { id: 'knowledge', label: '分类知识文档库', icon: BookOpen, matches: ['knowledge'] },
-  { id: 'goalagent', label: 'AI 专项排查', icon: Sparkles, matches: ['goalagent'] },
-  { id: 'analytics', label: '经营复盘与报表', icon: BarChart3, matches: ['analytics'] },
-];
+const EXECUTIVE_CORE_MODULES: NavModule[] = EXECUTIVE_NAV_GROUPS.flatMap((g) => g.items.flatMap((it) => it.matches));
 
 const MODULE_TITLES: Record<NavModule, string> = {
   goalagent: 'AI 专项排查',
@@ -99,8 +149,8 @@ const MODULE_TITLES: Record<NavModule, string> = {
   analytics: '经营复盘与报表',
   integrations: '系统集成与流程',
   organization: '组织权限与审计',
-  knowledge: '分类知识文档库',
-  docstudio: '合规审查与文书',
+  knowledge: '知识与规则库',
+  docstudio: '合规审查与起草',
   admincenter: '系统管理与配置中心',
 };
 
@@ -115,6 +165,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     riskAlerts,
     workItems,
     projects,
+    selectedProjectId,
+    selectProject,
     users,
     currentUserId,
     currentRole,
@@ -135,6 +187,8 @@ export function AppShell({ children }: { children: ReactNode }) {
       riskAlerts: s.riskAlerts,
       workItems: s.workItems,
       projects: s.projects,
+      selectedProjectId: s.selectedProjectId,
+      selectProject: s.selectProject,
       users: s.users,
       currentUserId: s.currentUserId,
       currentRole: s.currentRole,
@@ -151,6 +205,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [expandedExecMenus, setExpandedExecMenus] = useState<Record<string, boolean>>({});
   const [createOpen, setCreateOpen] = useState(false);
   const [demoLauncherOpen, setDemoLauncherOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -243,9 +298,10 @@ export function AppShell({ children }: { children: ReactNode }) {
     }
   };
 
-  const isInExecutiveWorkbench = workspaceMode === 'executive' && WORKBENCH_MODULES.includes(activeModule);
-  const isExecutiveCore = EXECUTIVE_NAV_ITEMS.some((it) =>
-    it.matches ? it.matches.includes(activeModule) : it.id === activeModule
+  const isExecutiveCore = EXECUTIVE_CORE_MODULES.includes(activeModule);
+  const selectedProject = useMemo(
+    () => (selectedProjectId ? projects.find((p) => p.id === selectedProjectId) || null : null),
+    [projects, selectedProjectId]
   );
 
   const renderNavBtn = (item: { id: NavModule; label: string; icon: typeof LayoutDashboard; matches?: NavModule[] }) => {
@@ -267,7 +323,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           startTransition(() => navigate(item.id));
           setMobileNavOpen(false);
         }}
-        className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-[13px] transition-colors cursor-pointer ${
+        className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-[13px] transition-colors cursor-pointer ${
           active
             ? 'bg-[#EEF4FB] text-[#21569E] font-semibold'
             : 'text-[#0F2544] hover:bg-[#F4F7FB] font-medium'
@@ -278,7 +334,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <span className="truncate">{item.label}</span>
         </span>
         {count !== null && (
-          <span className={`text-[13px] tabular-nums font-semibold ${active ? 'text-[#21569E]' : 'text-[#465B78]'}`}>
+          <span className={`text-[12px] tabular-nums font-semibold ${active ? 'text-[#21569E]' : 'text-[#697D9B]'}`}>
             {count}
           </span>
         )}
@@ -286,13 +342,153 @@ export function AppShell({ children }: { children: ReactNode }) {
     );
   };
 
+  const renderExecutiveNavItem = (item: ExecutiveNavItem) => {
+    const Icon = item.icon;
+    const hasChildren = Boolean(item.children?.length);
+    const isGroupActive = item.matches.includes(activeModule);
+    const isChildActive = Boolean(
+      item.children?.some((c) => c.id === activeModule && (item.id !== 'dashboard' || c.id !== 'dashboard'))
+    );
+    const isParentDirectlyActive = isGroupActive && (!hasChildren || !isChildActive);
+    const isExpanded = hasChildren && (expandedExecMenus[item.id] ?? isGroupActive);
+    const count = getCounter(item.id);
+
+    return (
+      <div key={item.id} className="space-y-0.5">
+        <div
+          className={`group flex items-center rounded-lg transition-colors ${
+            isParentDirectlyActive
+              ? 'bg-[#EEF4FB] text-[#21569E]'
+              : isGroupActive
+                ? 'text-[#0D306F] hover:bg-[#F4F7FB]'
+                : 'text-[#0F2544] hover:bg-[#F4F7FB]'
+          }`}
+        >
+          <button
+            type="button"
+            onPointerDown={() => preloadModule(item.id, { permissions })}
+            onMouseEnter={() => preloadModule(item.id, { permissions })}
+            onFocus={() => preloadModule(item.id, { permissions })}
+            onClick={() => {
+              startTransition(() => navigate(item.id));
+              if (hasChildren) {
+                setExpandedExecMenus((prev) => ({ ...prev, [item.id]: true }));
+              }
+              setMobileNavOpen(false);
+            }}
+            className={`flex-1 min-w-0 flex items-center justify-between pl-3 ${hasChildren ? 'pr-1.5' : 'pr-3'} py-2 text-[13px] cursor-pointer ${
+              isParentDirectlyActive || isGroupActive ? 'font-semibold' : 'font-medium'
+            }`}
+          >
+            <span className="flex items-center gap-2.5 truncate">
+              <Icon
+                className={`w-4 h-4 shrink-0 ${
+                  isParentDirectlyActive || isGroupActive ? 'text-[#21569E]' : 'text-[#697D9B]'
+                }`}
+              />
+              <span className="truncate">{item.label}</span>
+            </span>
+            {count !== null && (!hasChildren || !isExpanded) && (
+              <span
+                className={`text-[12px] tabular-nums font-semibold shrink-0 ml-1 ${
+                  isParentDirectlyActive ? 'text-[#21569E]' : 'text-[#697D9B]'
+                }`}
+              >
+                {count}
+              </span>
+            )}
+          </button>
+          {hasChildren && (
+            <button
+              type="button"
+              aria-label={isExpanded ? `收起${item.label}子菜单` : `展开${item.label}子菜单`}
+              aria-expanded={isExpanded}
+              onClick={() =>
+                setExpandedExecMenus((prev) => ({
+                  ...prev,
+                  [item.id]: !(prev[item.id] ?? isGroupActive),
+                }))
+              }
+              className="p-1.5 mr-1 rounded-md text-[#7E92AE] hover:text-[#21569E] hover:bg-[#E4EEF9]/70 transition-colors cursor-pointer shrink-0"
+            >
+              <ChevronRight className={`w-3.5 h-3.5 transition-transform duration-150 ${isExpanded ? 'rotate-90' : ''}`} />
+            </button>
+          )}
+        </div>
+
+        {hasChildren && isExpanded && (
+          <div className="ml-[21px] pl-3 border-l border-[#DCE5F2] space-y-0.5 py-0.5">
+            {item.children!.map((child) => {
+              const childActive = activeModule === child.id;
+              const childCount = getCounter(child.id);
+              return (
+                <button
+                  key={child.id}
+                  type="button"
+                  onPointerDown={() => preloadModule(child.id, { permissions })}
+                  onMouseEnter={() => preloadModule(child.id, { permissions })}
+                  onFocus={() => preloadModule(child.id, { permissions })}
+                  onClick={() => {
+                    startTransition(() => navigate(child.id));
+                    setMobileNavOpen(false);
+                  }}
+                  className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[12.5px] transition-colors cursor-pointer ${
+                    childActive
+                      ? 'bg-[#EEF4FB] text-[#21569E] font-semibold'
+                      : 'text-[#465B78] hover:text-[#0F2544] hover:bg-[#F4F7FB] font-medium'
+                  }`}
+                >
+                  <span className="truncate">{child.label}</span>
+                  {childCount !== null && (
+                    <span
+                      className={`text-[12px] tabular-nums shrink-0 ml-2 ${
+                        childActive ? 'text-[#21569E] font-semibold' : 'text-[#7E92AE]'
+                      }`}
+                    >
+                      {childCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const headerBreadcrumb = useMemo<Array<{ label: string; onClick?: () => void }>>(() => {
+    if (activeModule === 'approvalagent' || activeModule === 'inbox') {
+      return [
+        { label: '今日工作台', onClick: () => startTransition(() => navigate('dashboard')) },
+        { label: MODULE_TITLES[activeModule] },
+      ];
+    }
+    if ((activeModule === 'projects' || activeModule === 'workitems') && selectedProject) {
+      return [
+        { label: '项目与任务', onClick: () => selectProject(null) },
+        { label: selectedProject.name },
+      ];
+    }
+    if (activeModule === 'docstudio' || activeModule === 'knowledge') {
+      return [
+        {
+          label: '文书与知识',
+          onClick: activeModule === 'knowledge' ? () => startTransition(() => navigate('docstudio')) : undefined,
+        },
+        { label: MODULE_TITLES[activeModule] },
+      ];
+    }
+    return [{ label: MODULE_TITLES[activeModule] }];
+  }, [activeModule, navigate, selectProject, selectedProject]);
+
   const renderNav = () => (
     <div className="flex flex-col h-full bg-white border-r border-[#DCE5F2]">
-      <div className="h-14 px-5 flex items-center justify-between border-b border-[#DCE5F2] shrink-0">
+      <div className="h-[52px] px-5 flex items-center justify-between border-b border-[#DCE5F2] shrink-0">
         <button
           type="button"
           onClick={handleBrandLogoClick}
-          className="flex items-center gap-2.5 text-[20px] font-bold tracking-tight text-[#0D306F] cursor-pointer whitespace-nowrap"
+          className="flex items-center gap-2.5 text-[19px] font-bold tracking-tight text-[#0D306F] cursor-pointer whitespace-nowrap"
         >
           <span className="w-2.5 h-2.5 rounded-sm bg-gradient-to-br from-[#21569E] to-[#0D306F] shrink-0" aria-hidden="true" />
           HAFlow
@@ -305,8 +501,13 @@ export function AppShell({ children }: { children: ReactNode }) {
       <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-4">
         {workspaceMode === 'executive' ? (
           <div className="flex flex-col h-full justify-between">
-            <div className="space-y-1">
-              {EXECUTIVE_NAV_ITEMS.map(renderNavBtn)}
+            <div className="space-y-4">
+              {EXECUTIVE_NAV_GROUPS.map((g) => (
+                <div key={g.label} className="space-y-1">
+                  <div className="px-3 mb-1 text-[11.5px] font-medium text-[#7E92AE]">{g.label}</div>
+                  {g.items.map(renderExecutiveNavItem)}
+                </div>
+              ))}
             </div>
             <div className="pt-3 mt-3 border-t border-[#DCE5F2] space-y-1">
               <button
@@ -327,7 +528,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               <button
                 type="button"
                 onClick={() => setWorkspaceMode('full')}
-                className="w-full text-left px-3 py-1.5 text-[13px] text-[#697D9B] hover:text-[#21569E] transition-colors cursor-pointer"
+                className="w-full text-left px-3 py-1.5 text-[12.5px] text-[#697D9B] hover:text-[#21569E] transition-colors cursor-pointer"
               >
                 展开全部专业菜单 →
               </button>
@@ -344,7 +545,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </button>
             {NAV_GROUPS.map((g) => (
               <div key={g.label} className="space-y-0.5">
-                <div className="px-3 mb-1 text-[13px] font-medium text-[#697D9B]">{g.label}</div>
+                <div className="px-3 mb-1 text-[12px] font-medium text-[#7E92AE]">{g.label}</div>
                 {g.items.map(renderNavBtn)}
               </div>
             ))}
@@ -437,7 +638,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
           <div className="min-w-0 flex-1">
             <div className="text-[13px] font-semibold text-[#0F2544] truncate">{currentUser?.name}</div>
-            <div className="text-[13px] text-[#697D9B] truncate">{currentRole?.name || '成员'}</div>
+            <div className="text-[12px] text-[#697D9B] truncate">{currentRole?.name || '成员'}</div>
           </div>
           <ChevronUp className={`w-4 h-4 text-[#697D9B] transition-transform ${accountMenuOpen ? 'rotate-180' : ''}`} />
         </button>
@@ -453,31 +654,47 @@ export function AppShell({ children }: { children: ReactNode }) {
       </NativeDialog>
 
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="h-14 px-4 lg:px-6 bg-white border-b border-[#DCE5F2] flex items-center justify-between gap-4 sticky top-0 z-20">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <header className="h-[52px] px-4 lg:px-6 bg-white/95 backdrop-blur-xs border-b border-[#DCE5F2] flex items-center justify-between gap-4 sticky top-0 z-20">
+          <div className="flex items-center gap-2 min-w-0">
             <button type="button" onClick={() => setMobileNavOpen(true)} aria-label="打开菜单" className="lg:hidden p-1.5 text-[#465B78]">
               <Menu className="w-5 h-5" />
             </button>
-            {isInExecutiveWorkbench ? (
-              <div className="flex items-center gap-2 text-sm min-w-0">
-                <span className="font-semibold text-[#0D306F] whitespace-nowrap">今日工作台</span>
-                {activeModule !== 'dashboard' && (
-                  <>
-                    <span aria-hidden="true" className="text-[#B8D0EC]">/</span>
-                    <span className="text-[#465B78] font-medium truncate">{MODULE_TITLES[activeModule]}</span>
-                  </>
-                )}
-              </div>
-            ) : (
-              <span className="text-sm font-semibold text-[#0D306F] truncate">{MODULE_TITLES[activeModule]}</span>
-            )}
+            <nav aria-label="当前位置" className="flex items-center gap-1.5 text-[13.5px] min-w-0">
+              {headerBreadcrumb.map((crumb, idx) => {
+                const isLast = idx === headerBreadcrumb.length - 1;
+                return (
+                  <span key={`${crumb.label}-${idx}`} className="inline-flex items-center gap-1.5 min-w-0">
+                    {idx > 0 && <span aria-hidden="true" className="text-[#B8D0EC] shrink-0">/</span>}
+                    {crumb.onClick && !isLast ? (
+                      <button
+                        type="button"
+                        onClick={crumb.onClick}
+                        className="text-[#5C7292] hover:text-[#0D306F] font-medium whitespace-nowrap transition-colors cursor-pointer"
+                      >
+                        {crumb.label}
+                      </button>
+                    ) : (
+                      <span
+                        className={
+                          isLast
+                            ? 'font-semibold text-[#0D306F] truncate'
+                            : 'font-medium text-[#5C7292] whitespace-nowrap'
+                        }
+                      >
+                        {crumb.label}
+                      </span>
+                    )}
+                  </span>
+                );
+              })}
+            </nav>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
               aria-label="全局搜索与快捷命令"
-              className="inline-flex items-center justify-between gap-2 h-9 w-9 sm:w-56 md:w-64 px-2.5 bg-[#F4F7FB] hover:bg-[#EEF4FB] border border-[#DCE5F2] hover:border-[#B8D0EC] rounded-lg text-[13px] text-[#697D9B] transition-colors cursor-pointer"
+              className="inline-flex items-center justify-between gap-2 h-8.5 w-8.5 sm:w-56 md:w-64 px-2.5 bg-[#F4F7FB] hover:bg-[#EEF4FB] border border-[#DCE5F2] hover:border-[#B8D0EC] rounded-lg text-[13px] text-[#697D9B] transition-colors cursor-pointer"
             >
               <span className="inline-flex items-center gap-2 min-w-0">
                 <Search className="w-3.5 h-3.5 text-[#697D9B] shrink-0" />
@@ -487,70 +704,31 @@ export function AppShell({ children }: { children: ReactNode }) {
                 {isMacPlatform ? '⌘K' : 'Ctrl K'}
               </kbd>
             </button>
-            <button type="button" onClick={() => setNotifOpen(true)} aria-label="通知与审批中心" className={btnSecondary}>
+            <button
+              type="button"
+              onClick={() => setNotifOpen(true)}
+              aria-label="通知与审批中心"
+              className="inline-flex items-center justify-center gap-1.5 h-8.5 px-2.5 text-[13px] font-medium text-[#0F2544] bg-white border border-[#DCE5F2] hover:bg-[#EEF4FB] hover:border-[#B8D0EC] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
               <Bell className="w-3.5 h-3.5 text-[#465B78]" />
               {notifSummary.totalBadgeCount > 0 && (
                 <span className="tabular-nums text-[#21569E] font-semibold">{notifSummary.totalBadgeCount}</span>
               )}
             </button>
-            <button type="button" onClick={() => setCreateOpen(true)} className={btnPrimary}>
-              <Plus className="w-4 h-4" />
+            <button
+              type="button"
+              onClick={() => setCreateOpen(true)}
+              className="inline-flex items-center justify-center gap-1.5 h-8.5 px-3 text-[13px] font-medium text-[#174A8D] bg-[#EEF4FB] hover:bg-[#E1ECFA] border border-[#C7D9F1] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
               <span>新建任务</span>
               <HelpTip
-                invert
                 title="新建工作事项（严格七要素校验）"
                 content="正式任务需补齐目标、责任人、起止时间、优先级、验收标准与所属项目，缺项仅可暂存「待确认」。"
               />
             </button>
           </div>
         </header>
-
-        {isInExecutiveWorkbench && (
-          <div className="bg-white border-b border-[#DCE5F2] px-4 lg:px-6 py-2.5">
-            <div className="w-full overflow-x-auto">
-              <div
-                role="tablist"
-                aria-label="今日工作台视图切换"
-                className="inline-flex items-center gap-1 bg-[#E8EFF8] border border-[#D4E1F2] p-1 rounded-lg"
-              >
-                {WORKBENCH_TABS.map((t) => {
-                  const Icon = t.icon;
-                  const active = t.id === 'projects' ? activeModule === 'projects' || activeModule === 'workitems' : activeModule === t.id;
-                  const count = t.id === 'dashboard' ? null : getCounter(t.id);
-                  return (
-                    <button
-                      key={t.id}
-                      role="tab"
-                      type="button"
-                      aria-selected={active}
-                      onPointerDown={() => preloadModule(t.id, { permissions })}
-                      onMouseEnter={() => preloadModule(t.id, { permissions })}
-                      onFocus={() => preloadModule(t.id, { permissions })}
-                      onClick={() => startTransition(() => navigate(t.id))}
-                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-[13px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        active
-                          ? 'bg-white text-[#0D306F] font-semibold shadow-xs'
-                          : 'text-[#465B78] hover:text-[#0F2544] font-medium'
-                      }`}
-                    >
-                      <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#21569E]' : 'text-[#697D9B]'}`} />
-                      <span>{t.label}</span>
-                      {count !== null && (
-                        <span
-                          className={`tabular-nums text-[13px] ${
-                            active ? 'text-[#21569E] font-semibold' : 'text-[#697D9B]'
-                          }`}
-                        >
-                          ({count})
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-        )}
 
         <main className="flex-1 p-4 lg:p-6 w-full">
           {workspaceMode === 'executive' && !isExecutiveCore && (
