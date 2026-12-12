@@ -5,7 +5,7 @@ import {
   BookOpen,
   Bot,
   Briefcase,
-  ChevronRight,
+  ChevronDown,
   ChevronUp,
   Compass,
   FileCheck2,
@@ -323,12 +323,18 @@ export function AppShell({ children }: { children: ReactNode }) {
           startTransition(() => navigate(item.id));
           setMobileNavOpen(false);
         }}
-        className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-[13px] transition-colors cursor-pointer ${
+        className={`relative overflow-hidden w-full flex items-center justify-between px-3 py-2 rounded-xl border text-[13px] transition-colors cursor-pointer ${
           active
-            ? 'bg-[#EEF4FB] text-[#21569E] font-semibold'
-            : 'text-[#0F2544] hover:bg-[#F4F7FB] font-medium'
+            ? 'bg-[#EFF5FE] border-[#D4E4FA] text-[#21569E] font-semibold'
+            : 'border-transparent text-[#0F2544] hover:bg-[#F4F7FB] font-medium'
         }`}
       >
+        {active && (
+          <span
+            aria-hidden="true"
+            className="absolute left-0 top-1/2 -translate-y-1/2 w-[3.5px] h-5 rounded-r-full bg-[#21569E] shadow-[0_0_8px_rgba(33,86,158,0.35)]"
+          />
+        )}
         <span className="flex items-center gap-2.5 truncate">
           <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#21569E]' : 'text-[#697D9B]'}`} />
           <span className="truncate">{item.label}</span>
@@ -344,26 +350,38 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const renderExecutiveNavItem = (item: ExecutiveNavItem) => {
     const Icon = item.icon;
-    const hasChildren = Boolean(item.children?.length);
+    const children = item.children || [];
+    const hasChildren = children.length > 0;
     const isGroupActive = item.matches.includes(activeModule);
-    const isChildActive = Boolean(
-      item.children?.some((c) => c.id === activeModule && (item.id !== 'dashboard' || c.id !== 'dashboard'))
-    );
-    const isParentDirectlyActive = isGroupActive && (!hasChildren || !isChildActive);
+    const activeChildIdx = children.findIndex((c) => c.id === activeModule);
     const isExpanded = hasChildren && (expandedExecMenus[item.id] ?? isGroupActive);
     const count = getCounter(item.id);
 
+    // Pixel-exact geometry for smooth curved L-shaped tree connectors
+    const ROW_H = 34;
+    const ROW_GAP = 4;
+    const TOP_PAD = 6;
+    const TRUNK_X = 12;
+    const TIP_X = 25;
+    const ELBOW_R = 8;
+    const childCenterY = (idx: number) => TOP_PAD + idx * (ROW_H + ROW_GAP) + ROW_H / 2;
+    const treeSvgHeight = hasChildren ? TOP_PAD + children.length * ROW_H + Math.max(0, children.length - 1) * ROW_GAP : 0;
+
     return (
-      <div key={item.id} className="space-y-0.5">
+      <div key={item.id}>
         <div
-          className={`group flex items-center rounded-lg transition-colors ${
-            isParentDirectlyActive
-              ? 'bg-[#EEF4FB] text-[#21569E]'
-              : isGroupActive
-                ? 'text-[#0D306F] hover:bg-[#F4F7FB]'
-                : 'text-[#0F2544] hover:bg-[#F4F7FB]'
+          className={`relative overflow-hidden group flex items-center rounded-xl border transition-colors ${
+            isGroupActive
+              ? 'bg-[#EFF5FE] border-[#D4E4FA] text-[#21569E]'
+              : 'border-transparent text-[#0F2544] hover:bg-[#F4F7FB]'
           }`}
         >
+          {isGroupActive && (
+            <span
+              aria-hidden="true"
+              className="absolute left-0 top-1/2 -translate-y-1/2 w-[3.5px] h-5 rounded-r-full bg-[#21569E] shadow-[0_0_8px_rgba(33,86,158,0.35)]"
+            />
+          )}
           <button
             type="button"
             onPointerDown={() => preloadModule(item.id, { permissions })}
@@ -376,22 +394,18 @@ export function AppShell({ children }: { children: ReactNode }) {
               }
               setMobileNavOpen(false);
             }}
-            className={`flex-1 min-w-0 flex items-center justify-between pl-3 ${hasChildren ? 'pr-1.5' : 'pr-3'} py-2 text-[13px] cursor-pointer ${
-              isParentDirectlyActive || isGroupActive ? 'font-semibold' : 'font-medium'
+            className={`flex-1 min-w-0 flex items-center justify-between pl-3.5 ${hasChildren ? 'pr-1.5' : 'pr-3'} py-2 text-[13px] cursor-pointer ${
+              isGroupActive ? 'font-semibold' : 'font-medium'
             }`}
           >
             <span className="flex items-center gap-2.5 truncate">
-              <Icon
-                className={`w-4 h-4 shrink-0 ${
-                  isParentDirectlyActive || isGroupActive ? 'text-[#21569E]' : 'text-[#697D9B]'
-                }`}
-              />
+              <Icon className={`w-4 h-4 shrink-0 ${isGroupActive ? 'text-[#21569E]' : 'text-[#697D9B]'}`} />
               <span className="truncate">{item.label}</span>
             </span>
             {count !== null && (!hasChildren || !isExpanded) && (
               <span
                 className={`text-[12px] tabular-nums font-semibold shrink-0 ml-1 ${
-                  isParentDirectlyActive ? 'text-[#21569E]' : 'text-[#697D9B]'
+                  isGroupActive ? 'text-[#21569E]' : 'text-[#697D9B]'
                 }`}
               >
                 {count}
@@ -409,16 +423,51 @@ export function AppShell({ children }: { children: ReactNode }) {
                   [item.id]: !(prev[item.id] ?? isGroupActive),
                 }))
               }
-              className="p-1.5 mr-1 rounded-md text-[#7E92AE] hover:text-[#21569E] hover:bg-[#E4EEF9]/70 transition-colors cursor-pointer shrink-0"
+              className={`p-1.5 mr-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
+                isGroupActive
+                  ? 'text-[#5C82BA] hover:text-[#21569E] hover:bg-[#E1ECFC]'
+                  : 'text-[#8EA0B8] hover:text-[#21569E] hover:bg-[#E8EFF8]'
+              }`}
             >
-              <ChevronRight className={`w-3.5 h-3.5 transition-transform duration-150 ${isExpanded ? 'rotate-90' : ''}`} />
+              <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-150 ${isExpanded ? 'rotate-180' : ''}`} />
             </button>
           )}
         </div>
 
         {hasChildren && isExpanded && (
-          <div className="ml-[21px] pl-3 border-l border-[#DCE5F2] space-y-0.5 py-0.5">
-            {item.children!.map((child) => {
+          <div className="relative -mt-px pl-[26px] pt-[6px] flex flex-col gap-[4px]">
+            <svg
+              aria-hidden="true"
+              width={26}
+              height={treeSvgHeight}
+              viewBox={`0 0 26 ${treeSvgHeight}`}
+              className="pointer-events-none absolute left-0 top-0 overflow-visible"
+            >
+              {children.map((child, idx) => {
+                const cy = childCenterY(idx);
+                return (
+                  <path
+                    key={`branch-base-${child.id}`}
+                    d={`M ${TRUNK_X} 0 V ${cy - ELBOW_R} Q ${TRUNK_X} ${cy} ${TRUNK_X + ELBOW_R} ${cy} H ${TIP_X}`}
+                    fill="none"
+                    stroke="#DCE5F2"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                  />
+                );
+              })}
+              {activeChildIdx >= 0 && (
+                <path
+                  d={`M ${TRUNK_X} 0 V ${childCenterY(activeChildIdx) - ELBOW_R} Q ${TRUNK_X} ${childCenterY(activeChildIdx)} ${TRUNK_X + ELBOW_R} ${childCenterY(activeChildIdx)} H ${TIP_X}`}
+                  fill="none"
+                  stroke="#21569E"
+                  strokeWidth="1.75"
+                  strokeLinecap="round"
+                />
+              )}
+            </svg>
+
+            {children.map((child) => {
               const childActive = activeModule === child.id;
               const childCount = getCounter(child.id);
               return (
@@ -432,10 +481,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                     startTransition(() => navigate(child.id));
                     setMobileNavOpen(false);
                   }}
-                  className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[12.5px] transition-colors cursor-pointer ${
+                  className={`w-full h-[34px] flex items-center justify-between px-3 rounded-xl border text-[13px] transition-colors cursor-pointer ${
                     childActive
-                      ? 'bg-[#EEF4FB] text-[#21569E] font-semibold'
-                      : 'text-[#465B78] hover:text-[#0F2544] hover:bg-[#F4F7FB] font-medium'
+                      ? 'bg-[#EFF5FE] border-[#D4E4FA] text-[#21569E] font-semibold'
+                      : 'border-transparent text-[#465B78] hover:text-[#0F2544] hover:bg-[#F4F7FB] font-medium'
                   }`}
                 >
                   <span className="truncate">{child.label}</span>
@@ -516,12 +565,18 @@ export function AppShell({ children }: { children: ReactNode }) {
                   navigate('admincenter');
                   setMobileNavOpen(false);
                 }}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-[13px] transition-colors cursor-pointer ${
+                className={`relative overflow-hidden w-full flex items-center gap-2.5 px-3.5 py-2 rounded-xl border text-[13px] transition-colors cursor-pointer ${
                   activeModule === 'admincenter'
-                    ? 'bg-[#EEF4FB] text-[#21569E] font-semibold'
-                    : 'text-[#465B78] hover:bg-[#F4F7FB] hover:text-[#0F2544] font-medium'
+                    ? 'bg-[#EFF5FE] border-[#D4E4FA] text-[#21569E] font-semibold'
+                    : 'border-transparent text-[#465B78] hover:bg-[#F4F7FB] hover:text-[#0F2544] font-medium'
                 }`}
               >
+                {activeModule === 'admincenter' && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute left-0 top-1/2 -translate-y-1/2 w-[3.5px] h-5 rounded-r-full bg-[#21569E] shadow-[0_0_8px_rgba(33,86,158,0.35)]"
+                  />
+                )}
                 <SlidersHorizontal className="w-4 h-4 shrink-0" />
                 <span>系统管理与配置中心</span>
               </button>
