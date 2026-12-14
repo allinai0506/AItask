@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "HAFlow 企业 B/S 端侧副驾驶 (M1)",
-  "version": "1.0.0",
-  "description": "无侵入式 DOM 脱水、客户端写操作硬拦截 (HITL) 与 HAFlow 智能指挥中枢双向协同侧边栏",
-  "permissions": ["activeTab", "sidePanel", "storage"],
+  "name": "HAFlow 企业 B/S 端侧副驾驶 (M4 多帧老系统版)",
+  "version": "1.4.0",
+  "description": "支持泛微 OA / 金蝶云星空 / 用友 NC / 帆软全层级 iframe 穿透脱水、客户端写操作硬拦截 (HITL) 与 HAFlow 智能指挥中枢双向协同侧边栏",
+  "permissions": ["activeTab", "sidePanel", "storage", "webNavigation"],
   "action": {
     "default_title": "打开 HAFlow 端侧副驾驶"
   },
@@ -17,7 +17,8 @@
     {
       "matches": ["http://*/*", "https://*/*"],
       "js": ["content/pageAgentDehydrator.js"],
-      "run_at": "document_idle"
+      "run_at": "document_idle",
+      "all_frames": true
     }
   ]
 }

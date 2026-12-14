@@ -1,0 +1,19 @@
+{
+  "policyName": "HAFlow 内网老系统受控浏览器策略（示例）",
+  "hubBaseUrl": "http://localhost:3000",
+  "defaultLegacyUrl": "https://oa.internal.example.com/spa/workflow/static4form/index.html",
+  "allowedHosts": [
+    "localhost",
+    "127.0.0.1",
+    "oa.internal.example.com",
+    "erp.internal.example.com",
+    "nc.internal.example.com",
+    "bi.internal.example.com"
+  ],
+  "sidecarWidthPx": 420,
+  "maxIframeDepth": 4,
+  "requireHitlForWrites": true,
+  "blockPasswordFields": true,
+  "disableDevTools": true,
+  "persistSessionPartition": "persist:haflow-legacy-erp"
+}

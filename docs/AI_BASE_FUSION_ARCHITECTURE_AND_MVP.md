@@ -187,3 +187,19 @@
 - [x] **M3.3 W3C WebMCP 预留适配与标准私有化一键包**
   - 已落地服务端 `GET /.well-known/webmcp.json`、`GET /api/ai-base/m3/webmcp/manifest` 及浏览器扩展 `extensions/haflow-bs-copilot/content/pageAgentDehydrator.js` 的 `navigator.modelContext` / `<meta name="webmcp-manifest">` W3C WebMCP 原生发现探测钩子（老页面自动无感降级 PageAgent DOM 脱水）。
   - 已沉淀标准私有化一键部署包（`deploy/README.md`）：区分 **标准轻量版 5 件套**（`deploy/private-mvp-5pack/docker-compose.yml` + `.env.private.example` + `offline-verify.sh`，零 KVM、无网只读沙箱）与 **大型集团集群扩展版 Helm Chart**（`deploy/helm/haflow-ai-base/`，含 `values.yaml` 与 `values-enterprise.yaml` 按需开关）。
+
+---
+
+### 阶段 4（M4）：国产老系统 B/S DOM 适配器库 + 多层 iframe 穿透 + Electron 受控桌面浏览器壳
+> **阶段目标**：解决内网禁止装插件、老系统带 `X-Frame-Options: DENY` / 复杂 SSO Cookie 及多层嵌套 `iframe` 难以精准提取与安全回填的工程顽疾。
+
+- [x] **M4.1 国产老系统可热调优 DOM 适配器库与多帧穿透引擎**
+  - 已落地 `db/migrations/030_ai_base_m4.sql`、`server/aibase/vendorDomAdapterService.ts` 与 `server/routes/aiBaseM4Routes.ts`：内置 **泛微 OA (Ecology E9/E10)**、**金蝶云星空 / K3 Cloud**、**用友 NC / U8C / YonBIP**、**帆软 FineReport** 四套语义适配器及通用兜底器；自动按 URL + DOM 指纹匹配厂商、递归穿透多层 `iframe`（记录 `framePath` 与明细表行）、优先锚定 `data-fieldid` / `data-kdfield` / `attrcode` / `widgetname` 语义键、硬屏蔽密码/UKey 框、执行出站 PII 脱敏，并将写控件 100% 路由至 `controlled_browser` HITL 人工确认卡。
+- [x] **M4.2 Chrome/Edge MV3 浏览器扩展全层级 iframe 穿透升级**
+  - 已升级 `extensions/haflow-bs-copilot/manifest.json`（开启 `"all_frames": true` 与 `webNavigation`）、`content/pageAgentDehydrator.js`（确定性 `framePath` 计算、国产厂商指纹识别与定向帧草稿回填）及 `background/serviceWorker.js`（多帧聚合与定向派发）。
+- [x] **M4.3 免插件 Electron 受控桌面浏览器壳（双原生 WebContentsView）**
+  - 已落地完整 MIT 源码工程 `desktop/haflow-controlled-browser/`（`package.json`、`src/main.js`、`src/preload-legacy.js`、`src/preload-sidecar.js`、`src/sidecar.html`、`src/sidecar.js`、`enterprise-policy.example.json`、`README.md`）：左侧独立视图原生承载老系统（保留企业 SSO Cookie、零 `X-Frame-Options` / CSP 限制），右侧视图承载 HAFlow 副驾驶；代码级锁死 `contextIsolation: true / nodeIntegration: false / sandbox: true / webSecurity: true`、仅放行 `http:`/`https:` 白名单域名、全帧密码屏蔽与写操作 HITL 截停。
+  - **诚实边界声明**：Windows `.exe`/`.msi` 二进制编译、代码签名与真实客户域控现场 DOM 微调标记为 **「外部环境待验证」**。
+- [x] **M4.4 管理台老系统仿真演练台与 M4 自动化质量门禁**
+  - 已落地 `src/components/modules/AiBaseM4Panel.tsx`（挂载于系统管理台 → AI 能力与治理 → `老系统适配器与受控壳 (M4)`），内置泛微 E9 报销、金蝶 K3 采购单、用友 NCC 付款单三套多层 iframe 仿真演练、适配器热调优编辑器与 `enterprise-policy.json` 导出；已新增 `tests/ai_base_m4.test.ts` 并接入 `.github/workflows/ci.yml`。
+

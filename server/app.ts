@@ -57,8 +57,10 @@ import { MultiTenantRebacService } from './aibase/multiTenantRebacService';
 import { PythonSandboxService } from './aibase/pythonSandboxService';
 import { SemanticLayerService } from './aibase/semanticLayerService';
 import { TelemetryAndGateService } from './aibase/telemetryAndGateService';
+import { VendorDomAdapterService } from './aibase/vendorDomAdapterService';
 import { createAiBaseM2Router } from './routes/aiBaseM2Routes';
 import { buildWebMcpManifest, createAiBaseM3Router } from './routes/aiBaseM3Routes';
+import { createAiBaseM4Router } from './routes/aiBaseM4Routes';
 import { createAiBaseRouter } from './routes/aiBaseRoutes';
 import { createDocStudioRouter } from './routes/docStudioRoutes';
 import { createGoalAgentRouter } from './routes/goalAgentRoutes';
@@ -230,6 +232,7 @@ export function createHAFlowApp(options?: {
     hybridRag,
     pythonSandbox,
   });
+  const vendorDomAdapters = new VendorDomAdapterService(db, security, aiGateway, bsCopilot);
   if (typeof llm.setGatewayInterceptor === 'function') {
     llm.setGatewayInterceptor({
       beforePrompt: (prompt) => aiGateway.applyPiiPolicy(prompt).redactedText,
@@ -2710,6 +2713,7 @@ export function createHAFlowApp(options?: {
   api.use(createAiBaseRouter({ security, aiGateway, mcpBridge, bsCopilot }));
   api.use(createAiBaseM2Router({ security, aiGateway, pythonSandbox, semanticLayer, hybridRag, csDesktopAgent }));
   api.use(createAiBaseM3Router({ security, multiTenantRebac, telemetryAndGate, mcpBridge }));
+  api.use(createAiBaseM4Router({ security, vendorDomAdapters }));
 
   api.use((_req, res) => { res.status(404).json({ error: 'API 接口不存在，请检查路径或刷新页面后重试', code: 'API_NOT_FOUND' }); });
   app.use('/api', api);

@@ -1,0 +1,38 @@
+{
+  "name": "haflow-controlled-browser",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "description": "HAFlow 受控桌面浏览器壳（双 WebContentsView 原生分屏：左侧无 X-Frame-Options 限制运行泛微/金蝶/用友老系统，右侧挂载 HAFlow 智能副驾驶）",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:win": "electron-builder --win nsis msi --x64",
+    "build:mac": "electron-builder --mac dmg"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.haflow.controlled-browser",
+    "productName": "HAFlow Enterprise Shell",
+    "asar": true,
+    "files": [
+      "src/**/*",
+      "enterprise-policy.example.json",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        { "target": "nsis", "arch": ["x64"] },
+        { "target": "msi", "arch": ["x64"] }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": true,
+      "allowToChangeInstallationDirectory": true
+    }
+  }
+}
