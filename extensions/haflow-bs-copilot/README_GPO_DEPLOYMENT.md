@@ -16,4 +16,4 @@
   * 配置策略 `ExtensionInstallForcelist` = `<EXTENSION_ID>;https://intranet.corp/extensions/haflow-bs-copilot/updates.xml`；
   * 通过 `ExtensionSettings` 仅允许插件在企业指定业务域名（如 `*.erp.corp`、`*.oa.corp`）生效。
 * **受控桌面浏览器壳备选方案**：
-  * 若客户内网完全禁用第三方浏览器扩展或老系统强制依赖特定内核，可将本目录直接作为预加载插件打入企业自签名的 **Chromium / Electron 受控工作台浏览器壳** 中统一分发。
+  * 若客户内网完全禁用第三方浏览器扩展或老系统强制依赖特定内核，可直接使用本仓库 M4 交付的独立受控桌面浏览器壳工程 `desktop/haflow-controlled-browser/`（Electron 双原生 `WebContentsView` 分屏，零 `X-Frame-Options` 冲突）统一分发。

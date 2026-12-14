@@ -92,10 +92,18 @@ interface SimulationResult {
     status: string;
     actionType: string;
     targetSystem: string;
-    targetLabel: string;
+    targetSelector: string;
     summary: string;
   };
 }
+
+const HITL_STATUS_LABELS: Record<string, string> = {
+  pending_confirmation: '待人工确认',
+  approved: '已人工放行',
+  rejected: '已驳回',
+  executed: '已执行',
+  blocked: '安全阻断',
+};
 
 function StatusTag({
   tone,
@@ -175,13 +183,16 @@ export function AiBaseM4Panel({
     });
   }, []);
 
-  const loadOverview = useCallback(async () => {
+  const loadOverview = useCallback(async (preferredVendorCode?: string) => {
     setLoading(true);
     try {
       const data = await apiRequest<M4OverviewResponse>('/ai-base/m4/overview');
       setOverview(data);
       if (data.adapters.length > 0) {
-        fillAdapterForm(data.adapters[0]);
+        const picked =
+          (preferredVendorCode && data.adapters.find((a) => a.vendorCode === preferredVendorCode)) ||
+          data.adapters[0];
+        fillAdapterForm(picked);
       }
       setPolicyForm({
         hubOrigin: data.policy.hubOrigin,
@@ -212,7 +223,7 @@ export function AiBaseM4Panel({
       setSimResult(res);
       onSuccess(
         triggerWriteHitl && res.hitlProposal
-          ? `已完成多帧穿透，并将写控件「${res.hitlProposal.targetLabel}」截停进入 HITL 人工确认卡 (${res.hitlProposal.id})`
+          ? `已完成多帧穿透，并将写控件 (${res.hitlProposal.targetSelector || res.hitlProposal.actionType}) 截停进入 HITL 人工确认卡 (${res.hitlProposal.id})`
           : `已完成「${res.dehydration.matchedAdapter.vendorName}」多层级 iframe 脱水演练`
       );
     } catch (err) {
@@ -226,6 +237,7 @@ export function AiBaseM4Panel({
     e.preventDefault();
     setBusy('save_adapter');
     try {
+      const savedCode = adapterForm.vendorCode.trim().toLowerCase();
       await apiRequest('/ai-base/m4/adapters', {
         method: 'POST',
         body: JSON.stringify({
@@ -243,7 +255,7 @@ export function AiBaseM4Panel({
         }),
       });
       onSuccess(`已热更新 B/S 厂商适配器「${adapterForm.vendorName}」(${adapterForm.vendorCode})`);
-      await loadOverview();
+      await loadOverview(savedCode);
     } catch (err) {
       onError(err);
     } finally {
@@ -398,10 +410,12 @@ export function AiBaseM4Panel({
                   <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-[#B45309]" />
                   <div>
                     <div className="font-semibold">
-                      已生成受控浏览器壳 HITL 人工确认卡 ({simResult.hitlProposal.id} · {simResult.hitlProposal.status})
+                      已生成受控浏览器壳 HITL 人工确认卡 ({simResult.hitlProposal.id} ·{' '}
+                      {HITL_STATUS_LABELS[simResult.hitlProposal.status] || simResult.hitlProposal.status})
                     </div>
                     <div>
-                      动作类型：{simResult.hitlProposal.actionType} · 目标控件：{simResult.hitlProposal.targetLabel} · 摘要：
+                      动作类型：{simResult.hitlProposal.actionType} · 目标控件定位：
+                      <span className="font-mono">{simResult.hitlProposal.targetSelector || '—'}</span> · 摘要：
                       {simResult.hitlProposal.summary}（可前往 M1 控制台审阅与人工放行/驳回）
                     </div>
                   </div>
@@ -452,10 +466,35 @@ export function AiBaseM4Panel({
       {subTab === 'adapters' && (
         <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
           <Card className="p-4 lg:col-span-2 space-y-3">
-            <h3 className="text-[14px] font-semibold text-[#0F2544] flex items-center gap-1.5">
-              <Wrench className="w-4 h-4 text-[#21569E]" />
-              <span>已注册厂商适配器 ({adapters.length})</span>
-            </h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-[14px] font-semibold text-[#0F2544] flex items-center gap-1.5">
+                <Wrench className="w-4 h-4 text-[#21569E]" />
+                <span>已注册厂商适配器 ({adapters.length})</span>
+              </h3>
+              {canManage && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAdapterForm({
+                      vendorCode: '',
+                      vendorName: '',
+                      productVersions: '',
+                      urlPatterns: '',
+                      domFingerprints: '',
+                      iframeSelectors: 'iframe',
+                      fieldAnchorAttrs: 'name, aria-label, id',
+                      tableRowSelectors: 'table tr',
+                      writeButtonKeywords: '提交, 审批, 过账, 付款, 删除',
+                      notes: '',
+                      enabled: true,
+                    })
+                  }
+                  className={btnSecondary}
+                >
+                  <span>+ 新增厂商</span>
+                </button>
+              )}
+            </div>
             <div className="space-y-2">
               {adapters.map((a) => (
                 <button
@@ -692,9 +731,30 @@ export function AiBaseM4Panel({
             </div>
 
             {exportedPolicyJson && (
-              <div className="space-y-1.5">
-                <div className="text-[12px] font-semibold text-[#0F2544]">
-                  已生成 enterprise-policy.json（可随内网软件分发下发）
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[12px] font-semibold text-[#0F2544]">
+                    已生成 enterprise-policy.json（可随内网软件分发下发）
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const blob = new Blob([exportedPolicyJson], { type: 'application/json;charset=utf-8' });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = 'enterprise-policy.json';
+                        a.click();
+                        URL.revokeObjectURL(url);
+                        onSuccess('已触发下载 enterprise-policy.json');
+                      }}
+                      className={btnSecondary}
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>下载文件</span>
+                    </button>
+                  </div>
                 </div>
                 <pre className="p-3 rounded-lg bg-[#0F172A] text-[#E2E8F0] text-[11px] overflow-x-auto max-h-56">
                   {exportedPolicyJson}

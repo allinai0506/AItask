@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src http://localhost:* http://127.0.0.1:* https://*;" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src http://* https://*;" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>HAFlow 受控桌面副驾驶</title>
   <style>
@@ -17,10 +17,12 @@
     input { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid #c6d8ee; border-radius: 6px; font-size: 12px; margin-bottom: 8px; }
     button { background: #21569e; color: #fff; border: none; border-radius: 6px; padding: 7px 10px; font-size: 12px; cursor: pointer; }
     button.secondary { background: #eef3fb; color: #0d306f; border: 1px solid #c6d8ee; }
+    button.danger { background: #fff5f5; color: #b91c1c; border: 1px solid #f5b8b8; }
     .row { display: flex; gap: 6px; flex-wrap: wrap; }
     .status { font-size: 11px; padding: 6px 8px; border-radius: 6px; background: #eef4fc; color: #163a70; white-space: pre-wrap; word-break: break-all; }
-    .list { display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow-y: auto; }
+    .list { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; }
     .item { border: 1px solid #e2eaf6; border-radius: 6px; padding: 6px 8px; background: #fafcff; font-size: 11px; }
+    .hitl-item { border: 1px solid #f59e0b; border-radius: 6px; padding: 7px 8px; background: #fffbeb; font-size: 11px; display: flex; flex-direction: column; gap: 5px; }
   </style>
 </head>
 <body>
@@ -36,14 +38,15 @@
       <div class="row">
         <button id="btnNavigate" type="button">跳转左侧页面</button>
         <button id="btnDehydrate" type="button" class="secondary">全层级 iframe 穿透脱水</button>
+        <button id="btnCaptureSignal" type="button" class="secondary">采集异常至收件箱</button>
       </div>
     </div>
 
     <div class="card">
-      <h2>2. HAFlow 中枢认证（运行期会话，不落盘密钥）</h2>
-      <label for="hubBaseUrl">HAFlow 中枢地址</label>
-      <input id="hubBaseUrl" type="url" placeholder="http://localhost:3000" />
-      <label for="bearerToken">员工登录 Bearer Token</label>
+      <h2>2. HAFlow 中枢认证（仅策略锁定中枢地址，不落盘密钥）</h2>
+      <label for="hubBaseUrl">HAFlow 中枢地址（由企业策略锁定）</label>
+      <input id="hubBaseUrl" type="url" readonly />
+      <label for="bearerToken">员工登录 Bearer Token（仅内存驻留）</label>
       <input id="bearerToken" type="password" placeholder="登录后由 HAFlow 颁发的会话令牌" />
       <div class="status" id="statusBox">就绪：所有写操作强制经 HITL 人工确认卡放行，密码与 UKey 框恒定脱敏。</div>
     </div>
@@ -51,6 +54,14 @@
     <div class="card">
       <h2>3. 多帧脱水与厂商语义识别结果</h2>
       <div class="list" id="resultList"></div>
+    </div>
+
+    <div class="card">
+      <h2>4. HITL 写操作人工确认卡</h2>
+      <div class="row" style="margin-bottom: 6px;">
+        <button id="btnRefreshHitl" type="button" class="secondary">刷新待确认提案</button>
+      </div>
+      <div class="list" id="hitlList"></div>
     </div>
   </div>
   <script src="./sidecar.js"></script>

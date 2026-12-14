@@ -254,6 +254,7 @@ test('M4: Domestic B/S Vendor DOM Adapters, Multi-iframe Penetration & Electron 
     assert.ok(electronMain.includes('nodeIntegration: false'));
     assert.ok(electronMain.includes('sandbox: true'));
     assert.ok(electronMain.includes('webSecurity: true'));
+    assert.ok(electronMain.includes('data-haflow-masked'), 'Electron main.js must scrub password attributes client-side');
     assert.equal(/nodeIntegration\s*:\s*true/.test(electronMain), false);
     assert.equal(/contextIsolation\s*:\s*false/.test(electronMain), false);
 
@@ -262,5 +263,81 @@ test('M4: Domestic B/S Vendor DOM Adapters, Multi-iframe Penetration & Electron 
       'utf8'
     );
     assert.equal(/\.innerHTML\s*=/.test(sidecarJs), false, 'Sidecar UI must not assign innerHTML');
+    assert.ok(sidecarJs.includes('lockedHubBase'), 'Sidecar must pin outbound requests to policy hubBaseUrl');
+
+    const extPanelJs = fs.readFileSync(
+      path.resolve('extensions/haflow-bs-copilot/sidepanel/panel.js'),
+      'utf8'
+    );
+    assert.ok(extPanelJs.includes('HAFLOW_AGGREGATE_TAB_FRAMES'), 'Extension sidepanel must aggregate all frames');
+    assert.ok(extPanelJs.includes('/ai-base/m4/dehydrate-multiframe'), 'Extension sidepanel must call M4 multi-frame API');
+    assert.equal(/storage\.local\.set\([^)]*haflowBearerToken/.test(extPanelJs), false, 'Bearer token must not be written to chrome.storage.local');
+  });
+
+  await t.test('M4.6 Regression: rawHtml+nodes deduplication, semanticKey, maxIframeDepth, and credential-in-URL guard', async () => {
+    // 1. Credential-in-URL must be rejected
+    const credUrlRes = await fetch(`${ctx.baseUrl}/api/ai-base/m4/browser-policy`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        hubOrigin: 'https://admin:pass123@haflow.corp.local',
+        allowedLegacyHosts: ['oa.corp.local'],
+      }),
+    });
+    assert.equal(credUrlRes.status, 400);
+
+    // 2. Sending both rawHtml and structured nodes must NOT duplicate controls, and deep frames beyond maxIframeDepth must be skipped
+    const multiRes = await fetch(`${ctx.baseUrl}/api/ai-base/m4/dehydrate-multiframe`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        frames: [
+          {
+            framePath: 'top > iframe#bodyiframe',
+            frameUrl: 'https://oa.corp.local/spa/workflow/index.html',
+            rawHtml:
+              '<div class="wea-req-workflow"><table class="excelDetailTable"><tr name="detail_row"><td><input data-fieldid="field1001" value="测试" /></td></tr></table></div>',
+            nodes: [
+              {
+                tag: 'input',
+                semanticKey: 'field1001',
+                label: '采购金额',
+                value: '52000',
+                selector: '[data-fieldid="field1001"]',
+              },
+              {
+                tag: 'button',
+                semanticKey: 'btn_approve',
+                label: '批准并提交',
+                selector: '#btn_approve',
+              },
+            ],
+          },
+          {
+            // Depth 7 exceeds policy maxIframeDepth (5 from M4.4)
+            framePath: 'top > f1 > f2 > f3 > f4 > f5 > f6 > f7',
+            frameUrl: 'https://oa.corp.local/deep',
+            nodes: [{ tag: 'input', label: '过深帧控件', value: 'should_be_skipped', selector: '#deep' }],
+          },
+        ],
+      }),
+    });
+    assert.equal(multiRes.status, 200);
+    const multiData = (await multiRes.json()) as {
+      frameCount: number;
+      totalControls: number;
+      extractedDetailRows: number;
+      controls: Array<{ vendorFieldId?: string; label: string }>;
+    };
+    assert.equal(multiData.frameCount, 1, 'Deep frame exceeding maxIframeDepth must not be counted');
+    assert.equal(multiData.totalControls, 2, 'Controls must not be duplicated when both rawHtml and nodes are provided');
+    assert.equal(multiData.extractedDetailRows, 1, 'Detail rows from rawHtml must still be counted');
+    assert.equal(multiData.controls[0]?.vendorFieldId, 'field1001', 'semanticKey must be preserved as vendorFieldId');
   });
 });

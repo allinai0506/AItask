@@ -43,15 +43,23 @@ function loadEnterprisePolicy() {
     try {
       if (fs.existsSync(filePath)) {
         const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+        const rawAllowed = Array.isArray(parsed.allowedHosts)
+          ? parsed.allowedHosts
+          : Array.isArray(parsed.allowedLegacyHosts)
+            ? parsed.allowedLegacyHosts
+            : DEFAULT_POLICY.allowedHosts;
         return {
           ...DEFAULT_POLICY,
           ...parsed,
+          hubBaseUrl: String(parsed.hubBaseUrl || parsed.hubOrigin || DEFAULT_POLICY.hubBaseUrl).trim(),
+          defaultLegacyUrl: String(parsed.defaultLegacyUrl || parsed.defaultStartUrl || DEFAULT_POLICY.defaultLegacyUrl).trim(),
           // Security locks cannot be turned off by policy files
           requireHitlForWrites: true,
           blockPasswordFields: true,
-          allowedHosts: Array.isArray(parsed.allowedHosts) && parsed.allowedHosts.length > 0
-            ? parsed.allowedHosts.map((h) => String(h).trim().toLowerCase()).filter(Boolean)
-            : DEFAULT_POLICY.allowedHosts,
+          allowedHosts:
+            rawAllowed.length > 0
+              ? rawAllowed.map((h) => String(h).trim().toLowerCase()).filter(Boolean)
+              : DEFAULT_POLICY.allowedHosts,
         };
       }
     } catch {
@@ -67,13 +75,20 @@ function isUrlAllowed(rawUrl, policy) {
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return false;
     }
-    const host = parsed.hostname.toLowerCase();
+    if (parsed.username || parsed.password) {
+      return false;
+    }
+    const hostname = parsed.hostname.toLowerCase();
+    const hostWithPort = parsed.host.toLowerCase();
     return policy.allowedHosts.some((allowed) => {
       if (allowed.startsWith('*.')) {
         const suffix = allowed.slice(1);
-        return host.endsWith(suffix) && host.length > suffix.length;
+        return hostname.endsWith(suffix) && hostname.length > suffix.length;
       }
-      return host === allowed;
+      if (allowed.includes(':')) {
+        return hostWithPort === allowed;
+      }
+      return hostname === allowed;
     });
   } catch {
     return false;
@@ -118,12 +133,26 @@ function buildFrameDehydrationScript(framePath, frameDepth) {
       const requiresHitl = tag === 'button' || type === 'submit' || el.getAttribute('role') === 'button' || WRITE_RE.test(label);
       nodes.push({ tag, type: type || undefined, semanticKey: semanticKey || undefined, label, value, selector, framePath: ${safePath}, requiresHitl: requiresHitl || undefined });
     }
+    // Build a sanitized structural HTML fingerprint snippet with ZERO script/style or password attribute values
+    let safeHtmlSnippet = '';
+    if (document.body) {
+      const clone = document.body.cloneNode(true);
+      clone.querySelectorAll('script, style, noscript').forEach((n) => n.remove());
+      clone.querySelectorAll('input, textarea').forEach((n) => {
+        if (isPwd(n)) {
+          n.removeAttribute('value');
+          n.textContent = '';
+          n.setAttribute('data-haflow-masked', 'true');
+        }
+      });
+      safeHtmlSnippet = String(clone.innerHTML || '').slice(0, 6000);
+    }
     return {
       framePath: ${safePath},
       frameDepth: ${safeDepth},
       url: location.href,
       title: document.title || location.hostname,
-      htmlSnippet: (document.body ? document.body.innerHTML : '').slice(0, 6000),
+      htmlSnippet: safeHtmlSnippet,
       nodes
     };
   })();`;

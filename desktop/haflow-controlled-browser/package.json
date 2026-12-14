@@ -8,6 +8,7 @@
   "scripts": {
     "start": "electron .",
     "build:win": "electron-builder --win nsis msi --x64",
+    "dist:win": "electron-builder --win nsis msi --x64",
     "build:mac": "electron-builder --mac dmg"
   },
   "devDependencies": {

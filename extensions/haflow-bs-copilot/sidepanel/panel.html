@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>HAFlow 端侧副驾驶 (AG-UI)</title>
+    <title>HAFlow 端侧副驾驶 (M4 多帧老系统版)</title>
     <style>
       body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; padding: 12px; background: #f4f7fb; color: #0f2544; font-size: 13px; }
       .card { background: #fff; border: 1px solid #dce5f2; border-radius: 10px; padding: 12px; margin-bottom: 10px; }
@@ -14,26 +14,26 @@
       button { padding: 7px 11px; border-radius: 6px; border: 1px solid #123e82; background: #123e82; color: #fff; font-size: 12px; cursor: pointer; margin-right: 6px; margin-top: 6px; }
       button.secondary { background: #fff; color: #123e82; }
       button.danger { background: #fff; color: #b91c1c; border-color: #fca5a5; }
-      pre { background: #0f172a; color: #e2e8f0; padding: 8px; border-radius: 6px; font-size: 11px; overflow: auto; max-height: 180px; white-space: pre-wrap; }
+      pre { background: #0f172a; color: #e2e8f0; padding: 8px; border-radius: 6px; font-size: 11px; overflow: auto; max-height: 200px; white-space: pre-wrap; }
       .status { font-size: 12px; color: #0d9478; margin-top: 6px; }
       .warn { font-size: 12px; color: #b45309; background: #fffbeb; border: 1px solid #fde68a; border-radius: 6px; padding: 7px; margin-top: 6px; }
     </style>
   </head>
   <body>
     <div class="card">
-      <h1>HAFlow B/S 端侧副驾驶 (M1)</h1>
-      <div class="warn">安全底线：端侧不保存模型密钥；密码框强制屏蔽；提交/审批/过账/付款 100% 截停弹出人工确认卡。</div>
+      <h1>HAFlow B/S 端侧副驾驶 (M4 多帧老系统版)</h1>
+      <div class="warn">安全底线：端侧不保存模型密钥；令牌仅驻留内存会话区；密码/UKey 框强制屏蔽；提交/审批/过账/付款 100% 截停弹出人工确认卡。</div>
       <label for="serverUrl">HAFlow 服务端地址</label>
       <input id="serverUrl" type="url" placeholder="https://your-haflow-host" />
-      <label for="bearerToken">当前员工会话 Token（仅存浏览器内存会话区）</label>
+      <label for="bearerToken">当前员工会话 Token（仅存内存会话区，关闭浏览器自动清除）</label>
       <input id="bearerToken" type="password" placeholder="粘贴服务端签发的 Bearer Token" />
       <button id="saveConn">保存连接</button>
       <div id="connStatus" class="status"></div>
     </div>
 
     <div class="card">
-      <h2>1. 当前页面 DOM 脱水 (PageAgent)</h2>
-      <button id="btnDehydrate">提取当前页语义树</button>
+      <h2>1. 全层级 iframe 穿透与国产厂商识别 (M4)</h2>
+      <button id="btnDehydrate">全帧穿透脱水（泛微/金蝶/用友）</button>
       <button id="btnCaptureSignal" class="secondary">采集异常至 HAFlow 收件箱</button>
       <div id="domMeta" class="status"></div>
       <pre id="domTree">尚未提取页面 DOM...</pre>

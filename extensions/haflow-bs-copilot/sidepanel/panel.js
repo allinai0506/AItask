@@ -10,11 +10,15 @@
   let lastDehydrated = null;
 
   async function loadConfig() {
-    const store = chrome.storage?.session || chrome.storage?.local;
-    if (!store) return;
-    const saved = await store.get(['haflowServerUrl', 'haflowBearerToken']);
-    if (saved.haflowServerUrl) serverUrlEl.value = saved.haflowServerUrl;
-    if (saved.haflowBearerToken) tokenEl.value = saved.haflowBearerToken;
+    if (chrome.storage?.local) {
+      const savedLocal = await chrome.storage.local.get(['haflowServerUrl']);
+      if (savedLocal.haflowServerUrl) serverUrlEl.value = savedLocal.haflowServerUrl;
+    }
+    // Security invariant: Bearer session token is stored ONLY in chrome.storage.session (memory-only), never on disk.
+    if (chrome.storage?.session) {
+      const savedSession = await chrome.storage.session.get(['haflowBearerToken']);
+      if (savedSession.haflowBearerToken) tokenEl.value = savedSession.haflowBearerToken;
+    }
   }
 
   async function getConfig() {
@@ -44,8 +48,8 @@
   document.getElementById('saveConn').addEventListener('click', async () => {
     try {
       const cfg = await getConfig();
-      const store = chrome.storage?.session || chrome.storage?.local;
-      if (store) await store.set({ haflowServerUrl: cfg.base, haflowBearerToken: cfg.token });
+      if (chrome.storage?.local) await chrome.storage.local.set({ haflowServerUrl: cfg.base });
+      if (chrome.storage?.session) await chrome.storage.session.set({ haflowBearerToken: cfg.token });
       const gw = await apiCall('/ai-base/gateway/overview');
       connStatusEl.textContent = `连接成功 · 网关模式: ${gw.policy.gatewayMode} · PII脱敏: ${gw.policy.piiRedactionEnabled ? '开启' : '关闭'}`;
       await refreshHitl();
@@ -56,6 +60,33 @@
 
   document.getElementById('btnDehydrate').addEventListener('click', async () => {
     try {
+      const aggregated = await chrome.runtime.sendMessage({ type: 'HAFLOW_AGGREGATE_TAB_FRAMES' });
+      if (aggregated && aggregated.ok && Array.isArray(aggregated.frames) && aggregated.frames.length > 0) {
+        const result = await apiCall('/ai-base/m4/dehydrate-multiframe', {
+          method: 'POST',
+          body: {
+            frames: aggregated.frames.map((f) => ({
+              framePath: f.framePath || 'top',
+              frameUrl: f.pageUrl || '',
+              pageTitle: f.pageTitle || '',
+              nodes: Array.isArray(f.nodes) ? f.nodes : [],
+            })),
+          },
+        });
+        lastDehydrated = {
+          pageTitle: aggregated.pageTitle || result.matchedAdapter?.vendorName || '存量 B/S 页面',
+          pageUrl: aggregated.pageUrl || '',
+          dehydratedTree: result.dehydratedSummary || '',
+          vendorName: result.matchedAdapter?.vendorName || '',
+        };
+        domMetaEl.textContent =
+          `命中 ${result.matchedAdapter?.vendorName || '通用'} · 穿透 ${result.frameCount} 帧（深度 ${result.maxDepthObserved}）` +
+          ` · 控件 ${result.totalControls} · 密码屏蔽 ${result.maskedPasswordCount} · 写控件 ${result.writeControlCount}`;
+        domTreeEl.textContent = result.dehydratedSummary || '(空页面)';
+        return;
+      }
+
+      // Graceful fallback to active top-frame dehydration if background aggregator had no frames
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (!tab?.id) throw new Error('未找到活动标签页');
       const snapResp = await chrome.tabs.sendMessage(tab.id, { type: 'HAFLOW_DEHYDRATE_DOM' });
@@ -65,7 +96,7 @@
         body: snapResp.snapshot,
       });
       lastDehydrated = result;
-      domMetaEl.textContent = `已脱水：节省 ${result.tokenSavingPercent}% 字符 · 屏蔽密码框 ${result.maskedPasswordFields} 个 · 标注写控件 ${result.writeControlCount} 个`;
+      domMetaEl.textContent = `已脱水（顶层帧）：节省 ${result.tokenSavingPercent}% 字符 · 屏蔽密码框 ${result.maskedPasswordFields} 个 · 标注写控件 ${result.writeControlCount} 个`;
       domTreeEl.textContent = result.dehydratedTree || '(空页面)';
     } catch (err) {
       domMetaEl.textContent = `提取失败：${err.message}`;
@@ -74,11 +105,18 @@
 
   document.getElementById('btnCaptureSignal').addEventListener('click', async () => {
     try {
-      if (!lastDehydrated) throw new Error('请先点击「提取当前页语义树」');
+      if (!lastDehydrated) throw new Error('请先点击「全帧穿透脱水」');
+      const targetHost = (() => {
+        try {
+          return new URL(lastDehydrated.pageUrl || 'https://legacy.local').hostname;
+        } catch {
+          return lastDehydrated.vendorName || 'legacy.local';
+        }
+      })();
       const res = await apiCall('/ai-base/bs/capture-signal', {
         method: 'POST',
         body: {
-          targetSystem: new URL(lastDehydrated.pageUrl || 'https://legacy.local').hostname,
+          targetSystem: lastDehydrated.vendorName || targetHost,
           pageTitle: lastDehydrated.pageTitle,
           pageUrl: lastDehydrated.pageUrl,
           anomalySummary: `员工从老系统页面「${lastDehydrated.pageTitle}」手动采集业务异常，待 HAFlow 指挥中枢流转处理。`,
@@ -113,7 +151,7 @@
 
         const title = document.createElement('div');
         title.style.fontWeight = '600';
-        title.textContent = `[${p.riskLevel.toUpperCase()}] ${p.summary}`;
+        title.textContent = `[${String(p.riskLevel || 'high').toUpperCase()}] ${p.summary}`;
         box.appendChild(title);
 
         const meta = document.createElement('div');

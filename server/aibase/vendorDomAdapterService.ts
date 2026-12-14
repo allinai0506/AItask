@@ -41,7 +41,7 @@ export interface FrameSnapshotInput {
   frameUrl?: string;
   pageTitle?: string;
   rawHtml?: string;
-  nodes?: Array<RawDomElementNode & { attrs?: Record<string, string> }>;
+  nodes?: Array<RawDomElementNode & { attrs?: Record<string, string>; semanticKey?: string }>;
 }
 
 export interface UnifiedFrameControl {
@@ -459,13 +459,25 @@ export class VendorDomAdapterService {
   ): ControlledBrowserPolicy {
     const cur = this.getControlledBrowserPolicy();
     const hubOrigin = patch.hubOrigin !== undefined ? String(patch.hubOrigin).trim().replace(/\/$/, '') : cur.hubOrigin;
-    if (!/^https?:\/\/[a-zA-Z0-9._:-]+$/i.test(hubOrigin)) {
-      throw new Error('HAFlow 指挥中枢地址仅允许合法的 http:// 或 https:// 协议');
+    try {
+      const parsedHub = new URL(hubOrigin);
+      if ((parsedHub.protocol !== 'http:' && parsedHub.protocol !== 'https:') || parsedHub.username || parsedHub.password) {
+        throw new Error('invalid');
+      }
+    } catch {
+      throw new Error('HAFlow 指挥中枢地址仅允许合法的 http:// 或 https:// 协议（禁止内嵌凭据）');
     }
     const defaultStartUrl =
       patch.defaultStartUrl !== undefined ? String(patch.defaultStartUrl).trim() : cur.defaultStartUrl;
-    if (defaultStartUrl && !/^https?:\/\//i.test(defaultStartUrl)) {
-      throw new Error('默认老系统首页地址仅允许 http:// 或 https://（禁止 file:/javascript:/data:）');
+    if (defaultStartUrl) {
+      try {
+        const parsedStart = new URL(defaultStartUrl);
+        if ((parsedStart.protocol !== 'http:' && parsedStart.protocol !== 'https:') || parsedStart.username || parsedStart.password) {
+          throw new Error('invalid');
+        }
+      } catch {
+        throw new Error('默认老系统首页地址仅允许 http:// 或 https://（禁止 file:/javascript:/data: 或内嵌凭据）');
+      }
     }
 
     const allowedLegacyHosts =
@@ -542,7 +554,7 @@ export class VendorDomAdapterService {
           '全层级子 iframe 穿透脱水 + 密码/UKey 框硬屏蔽',
           '写操作 100% 截停走 HAFlow HITL 人工确认卡',
         ],
-        windowsPackagingBoundary: '源码工程与打包脚本已就绪；最终 Windows .exe 签章安装包需在 Windows/CI 构建机执行 npm run dist:win（外部环境待验证）',
+        windowsPackagingBoundary: '源码工程与打包脚本已就绪；最终 Windows .exe/.msi 签章安装包需在 Windows/CI 构建机执行 npm run build:win（外部环境待验证）',
       },
     };
   }
@@ -608,6 +620,7 @@ export class VendorDomAdapterService {
       : ['data-fieldid', 'name', 'aria-label', 'id'];
 
     const controls: UnifiedFrameControl[] = [];
+    let processedFrameCount = 0;
     let maxDepthObserved = 0;
     let maskedPasswordCount = 0;
     let writeControlCount = 0;
@@ -618,9 +631,12 @@ export class VendorDomAdapterService {
       const framePath = String(frame.framePath || 'top').trim().slice(0, 200);
       const frameDepth = Math.max(0, framePath.split('>').length - 1);
       if (frameDepth > policy.maxIframeDepth) continue;
+      processedFrameCount += 1;
       if (frameDepth > maxDepthObserved) maxDepthObserved = frameDepth;
 
-      // Count detail table rows if HTML present
+      const hasStructuredNodes = Array.isArray(frame.nodes) && frame.nodes.length > 0;
+
+      // Count detail table rows if HTML present; only regex-parse controls from HTML when structured nodes are not supplied
       const rawHtml = String(frame.rawHtml || '').slice(0, 120_000);
       if (rawHtml) {
         const cleanedHtml = rawHtml
@@ -630,6 +646,7 @@ export class VendorDomAdapterService {
         const rowMatches = cleanedHtml.match(/<tr\b[^>]*(?:detail_row|data-entry-row|kd-grid-row|nc-table-row|data-row-key)[^>]*>/gi);
         if (rowMatches) extractedDetailRows += rowMatches.length;
 
+        if (!hasStructuredNodes) {
         const elemRe = /<(input|textarea|select|button)\b([^>]*)(?:\/>|>([\s\S]*?)<\/\1>)/gi;
         let em: RegExpExecArray | null;
         let localIdx = 0;
@@ -715,21 +732,24 @@ export class VendorDomAdapterService {
             isPasswordMasked: false,
           });
         }
+        }
       }
 
-      // Also support structured nodes directly from browser extension / Electron preload
-      if (Array.isArray(frame.nodes)) {
+      // Structured nodes directly from browser extension / Electron shell (preferred over HTML regex parsing)
+      if (hasStructuredNodes && frame.nodes) {
         for (let i = 0; i < frame.nodes.length && controls.length < 500; i += 1) {
           const n = frame.nodes[i];
           const tag = String(n.tag || 'input').toLowerCase();
           const type = String(n.type || '').toLowerCase();
-          const rawMeta = `${n.name || ''} ${n.id || ''} ${n.label || ''} ${n.text || ''} ${n.placeholder || ''}`;
+          const semanticKey = typeof n.semanticKey === 'string' && n.semanticKey.trim() ? n.semanticKey.trim() : undefined;
+          const rawMeta = `${n.name || ''} ${n.id || ''} ${semanticKey || ''} ${n.label || ''} ${n.text || ''} ${n.placeholder || ''}`;
           const isPassword = type === 'password' || PASSWORD_FIELD_RE.test(rawMeta);
           if (isPassword) {
             maskedPasswordCount += 1;
             controls.push({
               framePath,
               frameDepth,
+              vendorFieldId: semanticKey,
               tag,
               selector: String(n.selector || `${tag}[data-idx="${i}"]`),
               label: '[MASKED_PASSWORD_FIELD]',
@@ -740,21 +760,28 @@ export class VendorDomAdapterService {
             });
             continue;
           }
-          const labelRedacted = this.aiGateway.applyPiiPolicy(String(n.label || n.text || n.name || n.id || tag));
+          const labelRedacted = this.aiGateway.applyPiiPolicy(String(n.label || n.text || n.name || n.id || semanticKey || tag));
           const valRedacted = n.value ? this.aiGateway.applyPiiPolicy(String(n.value)) : { redactedText: '', redactedCount: 0 };
           piiRedactionCount += labelRedacted.redactedCount + valRedacted.redactedCount;
           const isVendorWrite = writeKeywords.some((kw) => labelRedacted.redactedText.includes(kw));
-          const isWriteControl = tag === 'button' || DEFAULT_WRITE_RE.test(labelRedacted.redactedText) || isVendorWrite;
+          const isWriteControl = tag === 'button' || type === 'submit' || DEFAULT_WRITE_RE.test(labelRedacted.redactedText) || isVendorWrite;
           if (isWriteControl) writeControlCount += 1;
+          const controlRole: UnifiedFrameControl['controlRole'] = isWriteControl
+            ? 'button'
+            : tag === 'select'
+              ? 'select'
+              : frameDepth >= 2
+                ? 'table_cell'
+                : 'input';
           controls.push({
             framePath,
             frameDepth,
-            vendorFieldId: n.attrs ? Object.entries(n.attrs).map(([k, v]) => `${k}=${v}`)[0] : undefined,
+            vendorFieldId: semanticKey || (n.attrs ? Object.entries(n.attrs).map(([k, v]) => `${k}=${v}`)[0] : undefined),
             tag,
             selector: String(n.selector || `${tag}[data-idx="${i}"]`),
             label: labelRedacted.redactedText.slice(0, 120),
             valuePreview: valRedacted.redactedText ? valRedacted.redactedText.slice(0, 140) : undefined,
-            controlRole: isWriteControl ? 'button' : 'input',
+            controlRole,
             isWriteControl,
             isPasswordMasked: false,
           });
@@ -780,7 +807,7 @@ export class VendorDomAdapterService {
 
     const summaryLines = [
       `[适配引擎] ${matchedInfo.vendorName} (命中分=${matchedInfo.matchScore})`,
-      `[穿透统计] Frame=${frames.length}, 最大嵌套深度=${maxDepthObserved}, 控件=${controls.length}, 明细行=${extractedDetailRows}, 密码屏蔽=${maskedPasswordCount}, PII脱敏=${piiRedactionCount}, 写按钮=${writeControlCount}`,
+      `[穿透统计] Frame=${processedFrameCount}, 最大嵌套深度=${maxDepthObserved}, 控件=${controls.length}, 明细行=${extractedDetailRows}, 密码屏蔽=${maskedPasswordCount}, PII脱敏=${piiRedactionCount}, 写按钮=${writeControlCount}`,
       ...controls.slice(0, 20).map((c) => {
         const flags = [
           c.isPasswordMasked ? 'PASSWORD_MASKED' : '',
@@ -795,7 +822,7 @@ export class VendorDomAdapterService {
 
     return {
       matchedAdapter: matchedInfo,
-      frameCount: frames.length,
+      frameCount: processedFrameCount,
       maxDepthObserved,
       totalControls: controls.length,
       maskedPasswordCount,
@@ -832,12 +859,13 @@ export class VendorDomAdapterService {
           : writeCtrl.label.includes('批') || writeCtrl.label.includes('审')
           ? 'approve'
           : 'submit';
+        const matchedFrame = preset.frames.find((f) => f.framePath === writeCtrl.framePath);
         const res = this.bsCopilot.proposeHitlAction(
           {
             channel: 'controlled_browser',
             actionType,
             targetSystem: dehydration.matchedAdapter.vendorName,
-            pageUrl: preset.frames[0]?.frameUrl || '',
+            pageUrl: matchedFrame?.frameUrl || preset.frames[0]?.frameUrl || '',
             targetSelector: `${writeCtrl.framePath} :: ${writeCtrl.selector}`,
             targetLabel: writeCtrl.label,
             summary: `[受控浏览器壳] ${preset.title} -> 截停写控件「${writeCtrl.label}」`,
