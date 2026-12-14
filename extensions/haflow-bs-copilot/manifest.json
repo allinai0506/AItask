@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "HAFlow 企业 B/S 端侧副驾驶 (M1)",
+  "version": "1.0.0",
+  "description": "无侵入式 DOM 脱水、客户端写操作硬拦截 (HITL) 与 HAFlow 智能指挥中枢双向协同侧边栏",
+  "permissions": ["activeTab", "sidePanel", "storage"],
+  "action": {
+    "default_title": "打开 HAFlow 端侧副驾驶"
+  },
+  "side_panel": {
+    "default_path": "sidepanel/panel.html"
+  },
+  "background": {
+    "service_worker": "background/serviceWorker.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content/pageAgentDehydrator.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

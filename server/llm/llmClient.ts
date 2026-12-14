@@ -39,7 +39,19 @@ export interface LLMProviderStatus {
   message: string;
 }
 
+export interface LLMGatewayInterceptor {
+  beforePrompt?: (prompt: string) => string;
+  resolveGatewayOverride?: () => { mode: 'direct' | 'bifrost' | 'higress'; baseUrl: string } | null;
+  onFailClosed?: () => void;
+}
+
 export class EnterpriseLLMClient {
+  private gatewayInterceptor: LLMGatewayInterceptor | null = null;
+
+  public setGatewayInterceptor(interceptor: LLMGatewayInterceptor | null) {
+    this.gatewayInterceptor = interceptor;
+  }
+
   private resolveOpenAICompatibleConfig(): {
     active: boolean;
     isOpenRouter: boolean;
@@ -113,15 +125,22 @@ export class EnterpriseLLMClient {
 
   public async generateJson<T>(options: LLMCallOptions): Promise<LLMCallResult<T>> {
     const status = this.getStatus();
-    if (!status.configured) throw new LLMConfigurationError(status.message);
+    if (!status.configured) {
+      this.gatewayInterceptor?.onFailClosed?.();
+      throw new LLMConfigurationError(status.message);
+    }
+
+    const sanitizedOptions: LLMCallOptions = this.gatewayInterceptor?.beforePrompt
+      ? { ...options, userPrompt: this.gatewayInterceptor.beforePrompt(options.userPrompt) }
+      : options;
 
     const started = Date.now();
     let lastError: unknown;
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
         const data = status.provider === 'openai_compatible'
-          ? await this.callOpenAICompatible<T>(options, status.model)
-          : await this.callGemini<T>(options, status.model);
+          ? await this.callOpenAICompatible<T>(sanitizedOptions, status.model)
+          : await this.callGemini<T>(sanitizedOptions, status.model);
         return { data, model: status.model, provider: status.provider, latencyMs: Date.now() - started };
       } catch (err) {
         lastError = err;
@@ -154,11 +173,13 @@ export class EnterpriseLLMClient {
 
   private async callOpenAICompatible<T>(options: LLMCallOptions, model: string): Promise<T> {
     const compat = this.resolveOpenAICompatibleConfig();
-    const baseUrl = compat.baseUrl;
+    const gwOverride = this.gatewayInterceptor?.resolveGatewayOverride?.();
+    const baseUrl = gwOverride && gwOverride.mode !== 'direct' && gwOverride.baseUrl ? gwOverride.baseUrl : compat.baseUrl;
     const apiKey = compat.apiKey;
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+      ...(gwOverride && gwOverride.mode !== 'direct' ? { 'X-HAFlow-AI-Gateway': gwOverride.mode } : {}),
       ...(compat.isOpenRouter
         ? {
             'HTTP-Referer': (process.env.APP_URL || '').trim() || 'https://haflow.local',

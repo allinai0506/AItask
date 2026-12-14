@@ -48,6 +48,10 @@ import { HotReadResponseCache } from './http/responseCache';
 import { defaultLLMClient, EnterpriseLLMClient } from './llm/llmClient';
 import { ConnectorActionService } from './platform/connectorActionService';
 import { PlatformAdminService } from './platform/platformAdminService';
+import { AiGatewayService } from './aibase/aiGatewayService';
+import { BsCopilotService } from './aibase/bsCopilotService';
+import { McpBridgeService } from './aibase/mcpBridgeService';
+import { createAiBaseRouter } from './routes/aiBaseRoutes';
 import { createDocStudioRouter } from './routes/docStudioRoutes';
 import { createGoalAgentRouter } from './routes/goalAgentRoutes';
 import {
@@ -203,6 +207,19 @@ export function createHAFlowApp(options?: {
   const approvalAgent = new PersonalApprovalAgentService(db, llm, security, runtime, workflowEngine, platformAdmin);
   const acceptanceReviewer = new DeliverableAcceptanceReviewer(db, llm, security);
   const wecomOAuth = new WeComOAuthService(db, security, { fetchImpl: options?.fetchImpl });
+  const aiGateway = new AiGatewayService(db, security, llm);
+  const bsCopilot = new BsCopilotService(db, security, aiGateway);
+  const mcpBridge = new McpBridgeService(db, security, aiGateway, bsCopilot);
+  if (typeof llm.setGatewayInterceptor === 'function') {
+    llm.setGatewayInterceptor({
+      beforePrompt: (prompt) => aiGateway.applyPiiPolicy(prompt).redactedText,
+      resolveGatewayOverride: () => {
+        const p = aiGateway.getPolicy();
+        return p.gatewayMode !== 'direct' && p.gatewayBaseUrl ? { mode: p.gatewayMode, baseUrl: p.gatewayBaseUrl } : null;
+      },
+      onFailClosed: () => aiGateway.recordFailClosedBlock(),
+    });
+  }
 
   const auth = security.requireAuth;
   const orgAdmin = security.requirePermission('org:manage');
@@ -2665,6 +2682,7 @@ export function createHAFlowApp(options?: {
   api.use(createPlatformAdminRouter({ security, platformAdmin, skills: enterpriseSkills, connectorActions }));
   api.use(createPersonalApprovalRouter({ security, approvalAgent }));
   api.use(createRbacGovernanceRouter({ db, security, countPermanentActiveExecUsers }));
+  api.use(createAiBaseRouter({ security, aiGateway, mcpBridge, bsCopilot }));
 
   api.use((_req, res) => { res.status(404).json({ error: 'API 接口不存在，请检查路径或刷新页面后重试', code: 'API_NOT_FOUND' }); });
   app.use('/api', api);
@@ -2681,6 +2699,6 @@ export function createHAFlowApp(options?: {
   return {
     app, db, llm, security, fieldCollection, schedulingSkill, discoveryEngine, runtime, riskMonitor,
     connectorManager, workflowEngine, txManager, analytics, knowledge, docStudio, weaverOaService, connectorActions,
-    platformAdmin, enterpriseSkills, goalAgent, approvalAgent, recoveryReport,
+    platformAdmin, enterpriseSkills, goalAgent, approvalAgent, aiGateway, bsCopilot, mcpBridge, recoveryReport,
   };
 }
