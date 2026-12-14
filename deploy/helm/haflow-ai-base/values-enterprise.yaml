@@ -1,0 +1,21 @@
+# Large Enterprise Cluster Profile (Group multi-subsidiary, >10M rows BI, heavy OCR/RAG, full OTel)
+replicaCount: 3
+
+gateway:
+  mode: "higress"
+  piiRedactionEnabled: true
+  rpmLimitPerUser: 120
+
+extensions:
+  openfga:
+    enabled: true
+  clickhouse:
+    enabled: true
+  qdrant:
+    enabled: true
+  otelCollector:
+    enabled: true
+  e2bFirecracker:
+    # Enable ONLY if Kubernetes worker nodes expose /dev/kvm (bare-metal or nested KVM)
+    enabled: false
+    requiresKvmNodes: true

@@ -99,10 +99,32 @@
     return { ok: true, selector };
   }
 
+  /**
+   * M3.3 W3C WebMCP reserved native discovery hook:
+   * Checks navigator.modelContext or <link rel="webmcp-manifest"> / <meta name="webmcp-manifest">
+   * before falling back to PageAgent DOM dehydration.
+   */
+  function detectWebMcpCapabilities() {
+    const hasNativeApi = typeof navigator !== 'undefined' && typeof navigator.modelContext === 'object' && navigator.modelContext !== null;
+    const linkEl = document.querySelector('link[rel="webmcp-manifest"]');
+    const metaEl = document.querySelector('meta[name="webmcp-manifest"]');
+    const manifestUrl = (linkEl && linkEl.getAttribute('href')) || (metaEl && metaEl.getAttribute('content')) || null;
+    return {
+      protocol: 'w3c-webmcp-draft-0.1',
+      nativeModelContextSupported: hasNativeApi,
+      manifestUrl,
+      activeMode: hasNativeApi || manifestUrl ? 'webmcp_native' : 'page_agent_dom_fallback',
+    };
+  }
+
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || typeof msg !== 'object') return false;
+    if (msg.type === 'HAFLOW_PROBE_WEBMCP') {
+      sendResponse({ ok: true, webmcp: detectWebMcpCapabilities() });
+      return true;
+    }
     if (msg.type === 'HAFLOW_DEHYDRATE_DOM') {
-      sendResponse({ ok: true, snapshot: collectDehydratedNodes() });
+      sendResponse({ ok: true, snapshot: collectDehydratedNodes(), webmcp: detectWebMcpCapabilities() });
       return true;
     }
     if (msg.type === 'HAFLOW_APPLY_APPROVED_DRAFT') {

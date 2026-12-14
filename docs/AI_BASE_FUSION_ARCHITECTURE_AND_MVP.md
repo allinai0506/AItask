@@ -163,31 +163,27 @@
 ### 阶段 2（M2 · 第 3–4 月）：可信问数计算沙箱 + 轻语义层 + 首个 C/S 试点
 > **阶段目标**：解决“跨系统算准数、不心算”与“无 API 老桌面端”两块硬骨头。
 
-- [ ] **M2.1 轻量隔离 Python 沙箱（L3 计算层）**
-  - 定义统一沙箱执行接口（先落无网受限 Docker/nsjail 容器或 Pyodide；保留 E2B Firecracker 驱动实现供 KVM 集群无缝切换）。
-  - 将归因拆解、异常检测、趋势预测、图表数据计算全部从 LLM 文本推理迁移至沙箱代码执行。
-- [ ] **M2.2 只读分析同步 + 轻语义层锁口径（L2 + L3）**
-  - 落地只读同步管道至进程内 DuckDB（大表可扩展 ClickHouse），绝不直连生产交易库。
-  - 接入 Cube Core + Git 纯文本业务规则仓，锁定核心管理口径并暴露极薄 MCP 查数接口。
-- [ ] **M2.3 按需强化版文档混合检索（按客户需求触发）**
-  - 对接 Docling + PaddleOCR-VL 保留 BBox 溯源，入库校验 SHA-256 防版本冲突与旧切片 `superseded` 标记，跨文档统计走离线抽取结构化宽表。
-- [ ] **M2.4 C/S 桌面混合代理试点（L2 路径 C）**
-  - 选取 1 款标准 Win32/WinForms/本地 SAP GUI 客户端试点 UFO²（UIA/Win32 控件树优先 + 路径录制固化为确定性脚本 + OmniParser MIT 权重/UI-TARS-1.5 视觉自愈）。
-  - 按目标软件特性落实分级交付模式（PiP 后台桌面 / 前台辅助填草稿 / 专用数字员工 VM）。
-- [ ] **M2.5 M2 退出验收门禁**
-  - 归因与预测类指标 100% 由沙箱代码计算并可复现；
-  - 试点 C/S 客户端脚本固化模式填单准确率 ≥ 96%，且全链路写操作不绕过 HITL 确认。
+- [x] **M2.1 轻量隔离 Python 沙箱（L3 计算层）**
+  - 已落地 `server/aibase/pythonSandboxService.ts` + `db/migrations/028_ai_base_m2.sql` + `POST /api/ai-base/m2/sandbox/run` 与 MCP 工具 `haflow.sandbox.analyze`：统一 `SandboxDriver` 接口，默认跑本地 `python3 -I` 无网/禁写文件/AST 白名单/RLIMIT 隔离沙箱（零 KVM 依赖），内置可复现归因拆解、Z-Score+IQR 异常检测、OLS 趋势预测与分组聚合；保留 `docker_restricted` / `e2b_firecracker` 驱动接口（未配置外部凭据时严格 Fail-Closed 返回 `external_env_required`）。
+- [x] **M2.2 只读分析同步 + 轻语义层锁口径（L2 + L3）**
+  - 已落地 `server/aibase/semanticLayerService.ts` + `POST /api/ai-base/m2/semantic/sync` / `query` 与 MCP 工具 `haflow.semantic.query`：只读分析镜像表 `analytics_ro_workitems_snapshot` 彻底解耦 OLTP 交易表（DuckDB 进程内 schema 兼容；ClickHouse 大表扩展标为「外部环境待验证」），内置 6 项 Cube Core + Git 规则仓锁定口径指标并强制执行服务端 RBAC/密级预过滤。
+- [x] **M2.3 按需强化版文档混合检索（按客户需求触发）**
+  - 已落地 `server/aibase/hybridRagService.ts` + `POST /api/ai-base/m2/hybrid-rag/ingest` / `search` / `wide-query`：兼容 IBM Docling / PaddleOCR-VL 页码与 BBox 坐标溯源（远端 GPU OCR 标为「外部环境待验证」），入库计算 SHA-256 防重并自动将旧版本切片标记 `superseded`（0 废止召回），BM25 + 向量 + RRF 混合召回叠加密级/部门前置过滤，离线抽取结构化宽表支持跨文档精确 SQL 聚合。
+- [x] **M2.4 C/S 桌面混合代理试点（L2 路径 C）**
+  - 已落地 `server/aibase/csDesktopAgentService.ts` + `GET/POST /api/ai-base/m2/cs-agent/*` 与管理台演练台 `src/components/modules/AiBaseM2Panel.tsx`（位于系统管理台 → AI 能力与治理 → `计算沙箱与语义/C-S 试点 (M2)`）：内置 SAP GUI (ME51N) 与金税/财务 UKey 客户端固化脚本，落实三档交付契约（PiP 后台 / 前台半自动填草稿 / 专用 VM），UIA 优先 + OmniParser(MIT `icon_detect_v3`)/UI-TARS-1.5 视觉自愈，强阻断密码/UKey 控件，写操作 100% 截停走 HITL 人工确认卡（真实 Windows 宿主机 UIA 执行器标为「外部环境待验证」）。
+- [x] **M2.5 M2 退出验收门禁（代码与自动化测试已通过；真实 Windows 宿主机、KVM E2B、ClickHouse 与远端 GPU OCR 标为「外部环境待验证」）**
+  - 已落地 `tests/ai_base_m2.test.ts`：覆盖沙箱计算 100% 可复现与高危代码 403 硬拦截、轻语义层只读镜像与 RBAC 隔离、SHA-256 去重与 `superseded` 0 召回及 BBox 宽表聚合、C/S 固化脚本 ≥ 96% 准确率、UKey 密码 403 硬阻断与写操作 100% 触发 HITL。
 
 ---
 
 ### 阶段 3（M3 · 第 5–6 月）：多租户治理、CI 质量门禁与私有化一键交付包
 > **阶段目标**：具备跨子公司、多客户快速复制交付能力。
 
-- [ ] **M3.1 集团多租户与细粒度权限演进（L1）**
-  - 面向复杂矩阵组织与多子公司接入 OpenFGA 可选模块，建立 HR/组织/离职变更实时同步失效管道。
-- [ ] **M3.2 可观测与自动化质量门禁（L1 + CI/CD）**
-  - 全链路接入 OpenTelemetry（分阶段耗时追踪：检索 P95 < 200ms、问答首字 P95 ≤ 2.0s）。
-  - 将 RAGAS 评测集 + 越权金丝雀测试 + 废止文档测试 + 口径回归集接入 `.github/workflows/ci.yml`。
-- [ ] **M3.3 W3C WebMCP 预留适配与标准私有化一键包**
-  - 为 B/S 接入层预留 W3C WebMCP 原生工具发现协议；
-  - 沉淀标准 Docker Compose / Helm 私有化一键部署包（区分“标准轻量版 5 件套”与“大型集群扩展版”），单机 30 分钟内可完成离线交付验证。
+- [x] **M3.1 集团多租户与细粒度权限演进（L1）**
+  - 已落地 `server/aibase/multiTenantRebacService.ts` + `db/migrations/029_ai_base_m3.sql` + `/api/ai-base/m3/multitenant/*`：支持多子公司边界管理、OpenFGA 兼容 ReBAC 关系元组授权与默认跨租户拒绝（显式 `deny` 优先；外部独立 OpenFGA 集群标为「外部环境待验证」），并建立 HR 离职/调岗/冻结秒级实时失效管道（原子吊销活跃会话 Session、ReBAC 元组、权限委派并递增 `rbacVersion` 令全站缓存即时失效）。
+- [x] **M3.2 可观测与自动化质量门禁（L1 + CI/CD）**
+  - 已落地 `server/aibase/telemetryAndGateService.ts` + OpenTelemetry W3C `traceparent` 全链路分阶段耗时追踪中间件 + Prometheus 指标导出（`/api/ai-base/m3/observability/prometheus`，远端 OTLP Collector 标为「外部环境待验证」），实时对标检索 P95 < 200ms、首响应 P95 ≤ 2.0s 红线。
+  - 已将 RAGAS 评测 + MCP 越权金丝雀 + 废止文档 0 召回 + 语义层/沙箱口径回归门禁（`tests/ai_base_m1.test.ts`、`tests/ai_base_m2.test.ts`、`tests/ai_base_m3.test.ts`）正式接入 `.github/workflows/ci.yml`，并在管理台提供「多租户与可观测/交付 (M3)」一键评测看板（`src/components/modules/AiBaseM3Panel.tsx`）。
+- [x] **M3.3 W3C WebMCP 预留适配与标准私有化一键包**
+  - 已落地服务端 `GET /.well-known/webmcp.json`、`GET /api/ai-base/m3/webmcp/manifest` 及浏览器扩展 `extensions/haflow-bs-copilot/content/pageAgentDehydrator.js` 的 `navigator.modelContext` / `<meta name="webmcp-manifest">` W3C WebMCP 原生发现探测钩子（老页面自动无感降级 PageAgent DOM 脱水）。
+  - 已沉淀标准私有化一键部署包（`deploy/README.md`）：区分 **标准轻量版 5 件套**（`deploy/private-mvp-5pack/docker-compose.yml` + `.env.private.example` + `offline-verify.sh`，零 KVM、无网只读沙箱）与 **大型集团集群扩展版 Helm Chart**（`deploy/helm/haflow-ai-base/`，含 `values.yaml` 与 `values-enterprise.yaml` 按需开关）。

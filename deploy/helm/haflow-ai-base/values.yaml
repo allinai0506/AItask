@@ -1,0 +1,49 @@
+# Default profile: Standard Lightweight MVP (5-Pack equivalent; all heavy extensions OFF by default)
+replicaCount: 2
+
+image:
+  repository: haflow-hub
+  tag: "latest"
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 3000
+
+# Secrets MUST be injected from a pre-created Kubernetes Secret (never committed to values.yaml)
+secrets:
+  existingSecret: "haflow-runtime-secrets"
+
+gateway:
+  # Single choice: bifrost | higress (never stack two gateways)
+  mode: "higress"
+  piiRedactionEnabled: true
+  rpmLimitPerUser: 60
+
+sandbox:
+  driver: "local_isolated_python"
+  readOnlyRootFilesystem: true
+  networkDisabled: true
+  resources:
+    limits:
+      cpu: "1000m"
+      memory: "384Mi"
+
+# Optional Enterprise Extensions (ONLY enable when real business trigger conditions are met!)
+extensions:
+  openfga:
+    enabled: false
+    image: openfga/openfga:latest
+    port: 8080
+  clickhouse:
+    enabled: false
+    image: clickhouse/clickhouse-server:24-alpine
+  qdrant:
+    enabled: false
+    image: qdrant/qdrant:latest
+  otelCollector:
+    enabled: false
+    image: otel/opentelemetry-collector-contrib:latest
+  e2bFirecracker:
+    enabled: false
+    requiresKvmNodes: true

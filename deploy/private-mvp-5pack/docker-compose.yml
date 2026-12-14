@@ -1,0 +1,118 @@
+# HAFlow + Enterprise AI Base — Standard Lightweight MVP 5-Pack
+# Hardware baseline: Single 8C 16G-32G Linux VM (ZERO KVM requirement; 100% Apache 2.0 / MIT / PostgreSQL)
+# Usage:
+#   cp .env.private.example .env.private && vim .env.private
+#   docker compose --env-file .env.private -f docker-compose.yml up -d
+#   bash offline-verify.sh
+
+services:
+  # Unit 1: Unified AI/MCP Gateway (Single-choice: Higress or Bifrost; Apache 2.0)
+  ai-gateway:
+    image: ${AI_GATEWAY_IMAGE:-higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/all-in-one:latest}
+    container_name: haflow-ai-gateway
+    restart: unless-stopped
+    environment:
+      - GATEWAY_MODE=${AI_GATEWAY_MODE:-higress}
+    ports:
+      - "127.0.0.1:8080:8080"
+    networks:
+      - haflow-net
+
+  # Unit 2: HAFlow Command Center + MCP Bridge + Light Semantic Layer + Hybrid RAG (Node.js 22)
+  haflow-hub:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: ${HAFLOW_IMAGE:-haflow-hub:latest}
+    container_name: haflow-hub
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - SESSION_SECRET=${SESSION_SECRET:?SESSION_SECRET must be configured in .env.private}
+      - ADMIN_BOOTSTRAP_PASSWORD=${ADMIN_BOOTSTRAP_PASSWORD:?ADMIN_BOOTSTRAP_PASSWORD must be configured}
+      - LLM_API_KEY=${LLM_API_KEY:-}
+      - LLM_BASE_URL=${LLM_BASE_URL:-}
+      - LLM_MODEL=${LLM_MODEL:-}
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
+      - POSTGRES_DB=${POSTGRES_DB:-haflow}
+      - POSTGRES_USER=${POSTGRES_USER:-haflow}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be configured}
+      - SANDBOX_DOCKER_ENDPOINT=http://python-sandbox:8090
+    ports:
+      - "3000:3000"
+    volumes:
+      - haflow_data:/app/data
+      - ../../extensions/haflow-bs-copilot:/app/extensions/haflow-bs-copilot:ro
+    networks:
+      - haflow-net
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # Unit 3: Unified Data Base (PostgreSQL 16 + in-process analytical mirror)
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine}
+    container_name: haflow-postgres
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=${POSTGRES_DB:-haflow}
+      - POSTGRES_USER=${POSTGRES_USER:-haflow}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be configured}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    networks:
+      - haflow-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-haflow} -d ${POSTGRES_DB:-haflow}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Unit 4: Hardened No-Network Read-Only Python Computation Sandbox (Zero KVM needed!)
+  python-sandbox:
+    image: ${PYTHON_SANDBOX_IMAGE:-python:3.11-slim}
+    container_name: haflow-python-sandbox
+    restart: unless-stopped
+    read_only: true
+    network_mode: "none"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 32
+    mem_limit: 256m
+    cpus: "1.0"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    command: ["python3", "-I", "-c", "import time; print('HAFlow hardened no-net Python sandbox ready'); time.sleep(31536000)"]
+
+  # Unit 5: B/S Extension & GPO Package Static Distributor (Nginx internal mirror)
+  extension-distributor:
+    image: ${NGINX_IMAGE:-nginx:1.27-alpine}
+    container_name: haflow-extension-distributor
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx:rw,noexec,nosuid,size=16m
+      - /var/run:rw,noexec,nosuid,size=8m
+    volumes:
+      - ../../extensions/haflow-bs-copilot:/usr/share/nginx/html/haflow-bs-copilot:ro
+    ports:
+      - "127.0.0.1:8088:80"
+    networks:
+      - haflow-net
+
+networks:
+  haflow-net:
+    driver: bridge
+
+volumes:
+  haflow_data:
+  pg_data:

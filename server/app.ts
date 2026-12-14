@@ -50,7 +50,15 @@ import { ConnectorActionService } from './platform/connectorActionService';
 import { PlatformAdminService } from './platform/platformAdminService';
 import { AiGatewayService } from './aibase/aiGatewayService';
 import { BsCopilotService } from './aibase/bsCopilotService';
+import { CsDesktopAgentService } from './aibase/csDesktopAgentService';
+import { HybridRagService } from './aibase/hybridRagService';
 import { McpBridgeService } from './aibase/mcpBridgeService';
+import { MultiTenantRebacService } from './aibase/multiTenantRebacService';
+import { PythonSandboxService } from './aibase/pythonSandboxService';
+import { SemanticLayerService } from './aibase/semanticLayerService';
+import { TelemetryAndGateService } from './aibase/telemetryAndGateService';
+import { createAiBaseM2Router } from './routes/aiBaseM2Routes';
+import { buildWebMcpManifest, createAiBaseM3Router } from './routes/aiBaseM3Routes';
 import { createAiBaseRouter } from './routes/aiBaseRoutes';
 import { createDocStudioRouter } from './routes/docStudioRoutes';
 import { createGoalAgentRouter } from './routes/goalAgentRoutes';
@@ -209,7 +217,19 @@ export function createHAFlowApp(options?: {
   const wecomOAuth = new WeComOAuthService(db, security, { fetchImpl: options?.fetchImpl });
   const aiGateway = new AiGatewayService(db, security, llm);
   const bsCopilot = new BsCopilotService(db, security, aiGateway);
+  const pythonSandbox = new PythonSandboxService(db, security);
+  const semanticLayer = new SemanticLayerService(db, security);
+  const hybridRag = new HybridRagService(db, security);
+  const csDesktopAgent = new CsDesktopAgentService(db, security, bsCopilot);
   const mcpBridge = new McpBridgeService(db, security, aiGateway, bsCopilot);
+  mcpBridge.attachM2Services({ semanticLayer, pythonSandbox });
+  const multiTenantRebac = new MultiTenantRebacService(db, security);
+  const telemetryAndGate = new TelemetryAndGateService(db, security, {
+    mcpBridge,
+    semanticLayer,
+    hybridRag,
+    pythonSandbox,
+  });
   if (typeof llm.setGatewayInterceptor === 'function') {
     llm.setGatewayInterceptor({
       beforePrompt: (prompt) => aiGateway.applyPiiPolicy(prompt).redactedText,
@@ -243,7 +263,12 @@ export function createHAFlowApp(options?: {
   }));
 
   const responseCache = new HotReadResponseCache(db, security, llm);
+  // W3C WebMCP standard public tool discovery descriptor (zero secrets / zero private data)
+  app.get('/.well-known/webmcp.json', (req, res) => {
+    res.json(buildWebMcpManifest(mcpBridge, resolveOrigin(req)));
+  });
   const api = express.Router();
+  api.use(telemetryAndGate.createTracingMiddleware());
 
   // Proxy-safe error translation (opt-in via X-HAFlow-Proxy-Safe-Errors: 1) + Hot-GET ETag/pre-compressed cache + RFC 9110 gzip negotiation
   api.use((req, res, next) => {
@@ -2683,6 +2708,8 @@ export function createHAFlowApp(options?: {
   api.use(createPersonalApprovalRouter({ security, approvalAgent }));
   api.use(createRbacGovernanceRouter({ db, security, countPermanentActiveExecUsers }));
   api.use(createAiBaseRouter({ security, aiGateway, mcpBridge, bsCopilot }));
+  api.use(createAiBaseM2Router({ security, aiGateway, pythonSandbox, semanticLayer, hybridRag, csDesktopAgent }));
+  api.use(createAiBaseM3Router({ security, multiTenantRebac, telemetryAndGate, mcpBridge }));
 
   api.use((_req, res) => { res.status(404).json({ error: 'API 接口不存在，请检查路径或刷新页面后重试', code: 'API_NOT_FOUND' }); });
   app.use('/api', api);
@@ -2699,6 +2726,7 @@ export function createHAFlowApp(options?: {
   return {
     app, db, llm, security, fieldCollection, schedulingSkill, discoveryEngine, runtime, riskMonitor,
     connectorManager, workflowEngine, txManager, analytics, knowledge, docStudio, weaverOaService, connectorActions,
-    platformAdmin, enterpriseSkills, goalAgent, approvalAgent, aiGateway, bsCopilot, mcpBridge, recoveryReport,
+    platformAdmin, enterpriseSkills, goalAgent, approvalAgent, aiGateway, bsCopilot, mcpBridge,
+    pythonSandbox, semanticLayer, hybridRag, csDesktopAgent, multiTenantRebac, telemetryAndGate, recoveryReport,
   };
 }

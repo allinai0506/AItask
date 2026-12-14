@@ -7,7 +7,7 @@ import { AuthContext, SecurityService } from '../security/auditAndRbac';
 import { validateSevenElements } from '../skills/sevenElements';
 import { AiGatewayService } from './aiGatewayService';
 
-export type HitlChannel = 'bs_extension' | 'mcp_tool' | 'web_simulator';
+export type HitlChannel = 'bs_extension' | 'mcp_tool' | 'web_simulator' | 'cs_desktop_agent';
 export type HitlActionType = 'fill_draft' | 'submit' | 'approve' | 'post' | 'pay' | 'delete' | 'mcp_write';
 export type HitlRiskLevel = 'low' | 'medium' | 'high' | 'critical';
 export type HitlProposalStatus = 'pending_confirmation' | 'approved' | 'rejected' | 'executed' | 'blocked';

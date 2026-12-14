@@ -1,0 +1,6 @@
+apiVersion: v2
+name: haflow-ai-base
+description: HAFlow Enterprise AI Command Center & Universal AI Base (Apache 2.0 / MIT compliant; supports MVP 5-Pack & Enterprise Cluster profiles)
+type: application
+version: 1.0.0
+appVersion: "3.0.0"

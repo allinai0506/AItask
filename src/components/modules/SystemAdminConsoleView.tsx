@@ -38,9 +38,11 @@ const LazyIntegrationsView = lazy(() => import('./IntegrationsView').then((m) =>
 const LazyOrganizationView = lazy(() => import('./OrganizationView').then((m) => ({ default: m.OrganizationView })));
 const LazyAgentsView = lazy(() => import('./AgentsView').then((m) => ({ default: m.AgentsView })));
 const LazyAiBaseM1Panel = lazy(() => import('./AiBaseM1Panel').then((m) => ({ default: m.AiBaseM1Panel })));
+const LazyAiBaseM2Panel = lazy(() => import('./AiBaseM2Panel').then((m) => ({ default: m.AiBaseM2Panel })));
+const LazyAiBaseM3Panel = lazy(() => import('./AiBaseM3Panel').then((m) => ({ default: m.AiBaseM3Panel })));
 
 type PrimaryDomain = 'overview' | 'ai' | 'integrations' | 'organization';
-type AiSubTab = 'skills' | 'governance' | 'ai_base_m1' | 'agent_dispatch' | 'agent_rules';
+type AiSubTab = 'skills' | 'governance' | 'ai_base_m1' | 'ai_base_m2' | 'ai_base_m3' | 'agent_dispatch' | 'agent_rules';
 
 interface LiveDbStatus {
   dbPath?: string;
@@ -353,6 +355,8 @@ export function SystemAdminConsoleView() {
             <SubTabButton active={aiTab === 'skills'} label="企业技能工厂" count={catalog.length} onClick={() => setAiTab('skills')} />
             <SubTabButton active={aiTab === 'governance'} label="AI 治理底线" onClick={() => setAiTab('governance')} />
             <SubTabButton active={aiTab === 'ai_base_m1'} label="AI 底座与端侧赋能 (M1)" onClick={() => setAiTab('ai_base_m1')} />
+            <SubTabButton active={aiTab === 'ai_base_m2'} label="计算沙箱与语义/C-S 试点 (M2)" onClick={() => setAiTab('ai_base_m2')} />
+            <SubTabButton active={aiTab === 'ai_base_m3'} label="多租户与可观测/交付 (M3)" onClick={() => setAiTab('ai_base_m3')} />
             <span aria-hidden="true" className="h-4 w-px bg-[#CBD8EA] mx-1 hidden sm:inline-block" />
             <SubTabButton active={aiTab === 'agent_dispatch'} label="智能体调度与执行" count={executions.length} onClick={() => setAiTab('agent_dispatch')} />
             <SubTabButton active={aiTab === 'agent_rules'} label="护栏规则学习" count={activeRuleCount} onClick={() => setAiTab('agent_rules')} />
@@ -796,6 +800,26 @@ export function SystemAdminConsoleView() {
       {domain === 'ai' && aiTab === 'ai_base_m1' && (
         <Suspense fallback={<div className="p-6 text-sm text-[#465B78]">加载 AI 底座控制台...</div>}>
           <LazyAiBaseM1Panel
+            canManage={canManage}
+            onSuccess={(text) => setNotice({ type: 'success', text })}
+            onError={(err) => setNotice({ type: 'error', text: err instanceof Error ? err.message : '操作失败' })}
+          />
+        </Suspense>
+      )}
+
+      {domain === 'ai' && aiTab === 'ai_base_m2' && (
+        <Suspense fallback={<div className="p-6 text-sm text-[#465B78]">加载 M2 计算沙箱与语义/C-S 控制台...</div>}>
+          <LazyAiBaseM2Panel
+            canManage={canManage}
+            onSuccess={(text) => setNotice({ type: 'success', text })}
+            onError={(err) => setNotice({ type: 'error', text: err instanceof Error ? err.message : '操作失败' })}
+          />
+        </Suspense>
+      )}
+
+      {domain === 'ai' && aiTab === 'ai_base_m3' && (
+        <Suspense fallback={<div className="p-6 text-sm text-[#465B78]">加载 M3 多租户治理与可观测/交付控制台...</div>}>
+          <LazyAiBaseM3Panel
             canManage={canManage}
             onSuccess={(text) => setNotice({ type: 'success', text })}
             onError={(err) => setNotice({ type: 'error', text: err instanceof Error ? err.message : '操作失败' })}

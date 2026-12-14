@@ -6,6 +6,8 @@ import { AuthContext, PermissionAction, SecurityService } from '../security/audi
 import { validateSevenElements } from '../skills/sevenElements';
 import { AiGatewayService } from './aiGatewayService';
 import { BsCopilotService, HitlActionProposal } from './bsCopilotService';
+import { PythonSandboxService, SandboxTaskType } from './pythonSandboxService';
+import { SemanticLayerService } from './semanticLayerService';
 
 export type McpToolSourceType = 'haflow_hub' | 'builtin_connector' | 'openapi_import';
 export type McpToolAccessMode = 'read' | 'write';
@@ -58,14 +60,18 @@ const FORBIDDEN_CALLER_IDENTITY_KEYS = new Set([
   'tenant_id',
   'actorid',
   'actor_id',
+  'role',
   'roleid',
   'role_id',
   'rolecode',
   'role_code',
   'departmentid',
   'department_id',
+  'acl',
   'aclgroups',
   'acl_groups',
+  'bypassrbac',
+  'bypass_rbac',
   'confidentialitylevel',
   'confidentiality_level',
 ]);
@@ -112,12 +118,24 @@ function mapToolRow(r: Record<string, unknown>): McpToolDefinition {
 }
 
 export class McpBridgeService {
+  private semanticLayer?: SemanticLayerService;
+  private pythonSandbox?: PythonSandboxService;
+
   constructor(
     private readonly db: HAFlowDatabase,
     private readonly security: SecurityService,
     private readonly aiGateway: AiGatewayService,
     private readonly bsCopilot: BsCopilotService
   ) {
+    this.seedBuiltinTools();
+  }
+
+  public attachM2Services(services: {
+    semanticLayer: SemanticLayerService;
+    pythonSandbox: PythonSandboxService;
+  }) {
+    this.semanticLayer = services.semanticLayer;
+    this.pythonSandbox = services.pythonSandbox;
     this.seedBuiltinTools();
   }
 
@@ -154,6 +172,44 @@ export class McpBridgeService {
         accessMode: 'read',
         requiredPermission: 'workitem:read',
         inputSchema: { type: 'object', properties: {} },
+      },
+      {
+        id: 'mcp-haflow-semantic-query',
+        name: 'haflow.semantic.query',
+        title: '轻语义层锁定口径问数 (M2.2)',
+        description: '从只读分析镜像库按 Cube Core + Git 锁定口径指标查询数据（支持部门/状态/优先级切分，绝不直连生产交易表）。',
+        sourceType: 'haflow_hub',
+        httpMethod: 'GET',
+        endpointUrl: 'internal://haflow/m2/semantic/query',
+        accessMode: 'read',
+        requiredPermission: 'workitem:read',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            metricKey: { type: 'string', description: '锁定口径指标键名，如 workitem_completion_rate / overdue_workitem_count' },
+            groupBy: { type: 'string', description: '可选分组维度，如 department_name / priority / project_name' },
+          },
+          required: ['metricKey'],
+        },
+      },
+      {
+        id: 'mcp-haflow-sandbox-analyze',
+        name: 'haflow.sandbox.analyze',
+        title: '隔离 Python 沙箱可信计算 (M2.1)',
+        description: '在无网受限 Python 3 沙箱中执行归因拆解、异常检测或趋势预测，杜绝大模型心算，返回可复现 SHA-256 哈希。',
+        sourceType: 'haflow_hub',
+        httpMethod: 'GET',
+        endpointUrl: 'internal://haflow/m2/sandbox/run',
+        accessMode: 'read',
+        requiredPermission: 'workitem:read',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            taskType: { type: 'string', description: 'attribution | anomaly_detection | trend_forecast | chart_aggregation' },
+            payload: { type: 'object', description: '输入数据对象' },
+          },
+          required: ['taskType', 'payload'],
+        },
       },
       {
         id: 'mcp-haflow-knowledge-search',
@@ -659,6 +715,42 @@ export class McpBridgeService {
         injectedContext,
         data: { count: sources.length, connectors: sources },
         message: `已返回 ${sources.length} 个企业连接器状态`,
+      };
+    }
+
+    if (tool.name === 'haflow.semantic.query' && this.semanticLayer) {
+      const metricKey = String(sanitizedArgs.metricKey || 'workitem_completion_rate');
+      const groupBy = typeof sanitizedArgs.groupBy === 'string' ? sanitizedArgs.groupBy : undefined;
+      const semRes = this.semanticLayer.queryMetric({ metricKey, groupBy }, auth);
+      return {
+        toolName: tool.name,
+        accessMode: 'read',
+        executed: true,
+        strippedIdentityKeys,
+        injectedContext,
+        data: semRes,
+        message: `已通过轻语义层从只读分析库按锁定口径「${semRes.metric.name}」返回精确结果`,
+      };
+    }
+
+    if (tool.name === 'haflow.sandbox.analyze' && this.pythonSandbox) {
+      const taskType = String(sanitizedArgs.taskType || 'attribution') as SandboxTaskType;
+      const payload =
+        sanitizedArgs.payload && typeof sanitizedArgs.payload === 'object'
+          ? (sanitizedArgs.payload as Record<string, unknown>)
+          : {};
+      const runRes = await this.pythonSandbox.execute({ taskType, payload }, auth);
+      return {
+        toolName: tool.name,
+        accessMode: 'read',
+        executed: runRes.run.status === 'succeeded',
+        strippedIdentityKeys,
+        injectedContext,
+        data: runRes,
+        message:
+          runRes.run.status === 'succeeded'
+            ? `隔离 Python 沙箱计算完成（可复现哈希：${runRes.run.inputHash}）`
+            : `沙箱执行未通过：${runRes.run.errorMessage || runRes.run.status}`,
       };
     }
 

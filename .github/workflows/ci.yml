@@ -42,6 +42,9 @@ jobs:
       - name: Production full-stack build (Vite + Server runtime)
         run: npm run build
 
+      - name: Run AI Base Quality Gate (RAGAS, Canary, Obsolete Guard & Metric Regression)
+        run: npx tsx --test tests/ai_base_m1.test.ts tests/ai_base_m2.test.ts tests/ai_base_m3.test.ts
+
       - name: Run all automated unit, integration & E2E tests
         run: npm test
 
