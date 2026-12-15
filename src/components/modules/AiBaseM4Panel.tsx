@@ -1,5 +1,5 @@
 import { CheckCircle2, Download, Layers, Monitor, Play, RefreshCw, ShieldAlert, ShieldCheck, Wrench } from 'lucide-react';
-import { FormEvent, useCallback, useEffect, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { apiRequest } from '../../services/apiClient';
 import { btnPrimary, btnSecondary, Card, KpiStrip, SectionHeader, TabStrip } from '../shared/ui';
 
@@ -183,10 +183,15 @@ export function AiBaseM4Panel({
     });
   }, []);
 
+  const onErrorRef = useRef(onError);
+  useEffect(() => {
+    onErrorRef.current = onError;
+  }, [onError]);
+
   const loadOverview = useCallback(async (preferredVendorCode?: string) => {
     setLoading(true);
     try {
-      const data = await apiRequest<M4OverviewResponse>('/ai-base/m4/overview');
+      const data = await apiRequest<M4OverviewResponse>('/ai-base/m4/overview', { skipCache: true });
       setOverview(data);
       if (data.adapters.length > 0) {
         const picked =
@@ -203,11 +208,11 @@ export function AiBaseM4Panel({
         enableWebMcpProbe: data.policy.enableWebMcpProbe,
       });
     } catch (err) {
-      onError(err);
+      onErrorRef.current(err);
     } finally {
       setLoading(false);
     }
-  }, [fillAdapterForm, onError]);
+  }, [fillAdapterForm]);
 
   useEffect(() => {
     void loadOverview();
@@ -218,7 +223,7 @@ export function AiBaseM4Panel({
     try {
       const res = await apiRequest<SimulationResult>('/ai-base/m4/simulate-preset', {
         method: 'POST',
-        body: JSON.stringify({ presetId, triggerWriteHitl }),
+        body: { presetId, triggerWriteHitl },
       });
       setSimResult(res);
       onSuccess(
@@ -240,7 +245,7 @@ export function AiBaseM4Panel({
       const savedCode = adapterForm.vendorCode.trim().toLowerCase();
       await apiRequest('/ai-base/m4/adapters', {
         method: 'POST',
-        body: JSON.stringify({
+        body: {
           vendorCode: adapterForm.vendorCode,
           vendorName: adapterForm.vendorName,
           productVersions: adapterForm.productVersions,
@@ -252,7 +257,7 @@ export function AiBaseM4Panel({
           writeButtonKeywords: adapterForm.writeButtonKeywords,
           notes: adapterForm.notes,
           enabled: adapterForm.enabled,
-        }),
+        },
       });
       onSuccess(`已热更新 B/S 厂商适配器「${adapterForm.vendorName}」(${adapterForm.vendorCode})`);
       await loadOverview(savedCode);
@@ -269,14 +274,14 @@ export function AiBaseM4Panel({
     try {
       await apiRequest('/ai-base/m4/browser-policy', {
         method: 'PUT',
-        body: JSON.stringify({
+        body: {
           hubOrigin: policyForm.hubOrigin,
           allowedLegacyHosts: policyForm.allowedLegacyHosts,
           defaultStartUrl: policyForm.defaultStartUrl,
           sidecarWidthPx: Number(policyForm.sidecarWidthPx),
           maxIframeDepth: Number(policyForm.maxIframeDepth),
           enableWebMcpProbe: policyForm.enableWebMcpProbe,
-        }),
+        },
       });
       onSuccess('已保存受控桌面浏览器壳企业策略（HITL 与密码框拦截保持硬锁定）');
       await loadOverview();
@@ -291,7 +296,8 @@ export function AiBaseM4Panel({
     setBusy('export_policy');
     try {
       const data = await apiRequest<{ fileName: string; policyConfig: Record<string, unknown> }>(
-        '/ai-base/m4/browser-policy/export'
+        '/ai-base/m4/browser-policy/export',
+        { skipCache: true }
       );
       setExportedPolicyJson(JSON.stringify(data.policyConfig, null, 2));
       onSuccess(`已生成 ${data.fileName} 策略配置，可通过内网 GPO/终端软件分发下发`);
