@@ -4,9 +4,15 @@ import { AppShell } from './components/layout/AppShell';
 import { GlobalTooltipProvider } from './components/shared/GlobalTooltipProvider';
 import { getMemoryAuthToken, setOnUnauthorizedHandler } from './services/apiClient';
 import { useAppStore } from './store/useAppStore';
-import { NavModule, Role } from './types/domain';
+import { NavModule, Role, ViewportMode } from './types/domain';
 import { LAZY_MODULE_COMPONENTS, preloadAllModuleChunks, preloadCoreWorkspaceModules } from './utils/modulePreload';
 import { ModuleVisibilityProvider } from './utils/moduleVisibility';
+
+const VALID_NAV_MODULES: ReadonlySet<NavModule> = new Set(
+  Object.keys(LAZY_MODULE_COMPONENTS) as NavModule[]
+);
+
+const VALID_VIEWPORTS: ReadonlySet<ViewportMode> = new Set(['pc', 'mobile', 'pda']);
 
 export function hasValidSessionState(params: {
   isAuthenticated: boolean;
@@ -70,6 +76,8 @@ export default function App() {
   const busyAction = useAppStore((state) => state.busyAction);
   const checkAuthStatus = useAppStore((state) => state.checkAuthStatus);
   const handleUnauthorized = useAppStore((state) => state.handleUnauthorized);
+  const navigate = useAppStore((state) => state.navigate);
+  const setViewportMode = useAppStore((state) => state.setViewportMode);
 
   // Keep visited modules mounted (CSS hidden when inactive) so tab & sidebar switches are instant (< 2ms),
   // zero Suspense flashes, and scroll/filter state stays intact. Visibility context keeps data fresh & pauses timers.
@@ -81,6 +89,18 @@ export default function App() {
     currentRole,
     authToken: getMemoryAuthToken(),
   });
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const modParam = params.get('module') as NavModule | null;
+    if (modParam && VALID_NAV_MODULES.has(modParam)) {
+      navigate(modParam);
+    }
+    const vpParam = params.get('viewport') as ViewportMode | null;
+    if (vpParam && VALID_VIEWPORTS.has(vpParam)) {
+      setViewportMode(vpParam);
+    }
+  }, [navigate, setViewportMode]);
 
   useEffect(() => {
     setOnUnauthorizedHandler((msg) => {

@@ -1,0 +1,1414 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HAFlow AI 驱动企业级任务中枢 — 需求响应与实景演示方案</title>
+  <style>
+    :root {
+      --bg: #f4f6f9;
+      --surface: #ffffff;
+      --surface-alt: #f8fafc;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --text-secondary: #334155;
+      --text-muted: #64748b;
+      --primary: #1d4ed8;
+      --primary-hover: #1e40af;
+      --primary-soft: #eff6ff;
+      --success: #059669;
+      --success-soft: #ecfdf5;
+      --danger: #dc2626;
+      --radius: 10px;
+      --shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+      font-size: 14px;
+    }
+
+    a { color: inherit; text-decoration: none; }
+
+    /* 顶部控制栏 */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(255, 255, 255, 0.96);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-badge {
+      background: linear-gradient(135deg, #1d4ed8, #0f766e);
+      color: #fff;
+      font-weight: 700;
+      font-size: 13px;
+      padding: 6px 11px;
+      border-radius: 8px;
+      letter-spacing: 0.4px;
+    }
+
+    .brand-title {
+      font-size: 16px;
+      font-weight: 700;
+    }
+
+    .brand-sub {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text-secondary);
+      cursor: pointer;
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #94a3b8;
+    }
+
+    .status-dot.online {
+      background: var(--success);
+      box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.18);
+    }
+
+    .status-dot.offline { background: var(--danger); }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 7px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      white-space: nowrap;
+    }
+
+    .btn-primary {
+      background: var(--primary);
+      color: #fff;
+    }
+
+    .btn-primary:hover { background: var(--primary-hover); }
+
+    .btn-outline {
+      background: var(--surface);
+      color: var(--text);
+      border-color: var(--border);
+    }
+
+    .btn-outline:hover {
+      background: var(--surface-alt);
+      border-color: #cbd5e1;
+    }
+
+    .btn-sm {
+      padding: 5px 10px;
+      font-size: 12px;
+      border-radius: 6px;
+    }
+
+    /* 主体布局 */
+    .layout {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 20px 24px 56px;
+      display: grid;
+      grid-template-columns: 260px 1fr;
+      gap: 24px;
+      align-items: start;
+    }
+
+    @media (max-width: 1024px) {
+      .layout { grid-template-columns: 1fr; }
+      .sidebar { position: static !important; }
+    }
+
+    /* 左侧目录 */
+    .sidebar {
+      position: sticky;
+      top: 76px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+      box-shadow: var(--shadow);
+    }
+
+    .sidebar-section-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      color: var(--text-muted);
+      margin: 0 0 10px;
+    }
+
+    .nav-list {
+      list-style: none;
+      padding: 0;
+      margin: 0 0 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .nav-link {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 10px;
+      border-radius: 7px;
+      font-size: 13px;
+      color: var(--text-secondary);
+      font-weight: 500;
+    }
+
+    .nav-link:hover {
+      background: var(--primary-soft);
+      color: var(--primary);
+    }
+
+    .progress-box {
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+
+    .progress-bar-bg {
+      height: 7px;
+      background: #e2e8f0;
+      border-radius: 999px;
+      overflow: hidden;
+      margin: 8px 0 6px;
+    }
+
+    .progress-bar-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--success);
+      transition: width 0.2s ease;
+    }
+
+    /* 主内容区 */
+    .main {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    /* 体验环境卡片 */
+    .prep-card {
+      background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%);
+      color: #fff;
+      border-radius: var(--radius);
+      padding: 20px 24px;
+      box-shadow: var(--shadow);
+    }
+
+    .prep-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .prep-card h2 {
+      margin: 0;
+      font-size: 17px;
+    }
+
+    .pwd-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: rgba(255, 255, 255, 0.14);
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      padding: 4px 12px;
+      border-radius: 8px;
+      font-size: 12.5px;
+    }
+
+    .pwd-code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-weight: 700;
+      color: #fde68a;
+      font-size: 13.5px;
+    }
+
+    .prep-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 10px;
+      margin-top: 14px;
+    }
+
+    .prep-item {
+      background: rgba(255, 255, 255, 0.1);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 12px;
+    }
+
+    .prep-item strong {
+      display: block;
+      font-size: 13px;
+      margin-bottom: 3px;
+      color: #bfdbfe;
+    }
+
+    /* 章节容器 */
+    .section-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px 24px;
+      box-shadow: var(--shadow);
+    }
+
+    .section-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 16px;
+      flex-wrap: wrap;
+    }
+
+    .section-header h2 {
+      margin: 0 0 4px;
+      font-size: 18px;
+      color: var(--text);
+    }
+
+    .section-header p {
+      margin: 0;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+
+    /* 需求条目行 */
+    .req-list {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .req-item {
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      background: var(--surface-alt);
+      padding: 16px;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .req-item.checked {
+      background: #f0fdf4;
+      border-color: #bbf7d0;
+    }
+
+    .req-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+
+    .req-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .req-check {
+      width: 17px;
+      height: 17px;
+      accent-color: var(--success);
+      cursor: pointer;
+    }
+
+    .req-title {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .badge-ready {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--success-soft);
+      color: var(--success);
+      border: 1px solid #a7f3d0;
+    }
+
+    .req-body {
+      display: grid;
+      grid-template-columns: 0.9fr 1.25fr;
+      gap: 16px;
+    }
+
+    @media (max-width: 860px) {
+      .req-body { grid-template-columns: 1fr; }
+    }
+
+    .req-col {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 13px 15px;
+    }
+
+    .req-col.solution {
+      border-color: #bfdbfe;
+      background: linear-gradient(180deg, #ffffff 0%, #f8fbff 100%);
+    }
+
+    .col-label {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text-muted);
+      letter-spacing: 0.4px;
+      margin-bottom: 7px;
+    }
+
+    .req-col.solution .col-label {
+      color: var(--primary);
+    }
+
+    .col-text {
+      font-size: 13.5px;
+      color: var(--text-secondary);
+      margin: 0;
+    }
+
+    .highlight-lead {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: #1e3a8a;
+      margin: 0 0 8px;
+      padding: 7px 10px;
+      background: var(--primary-soft);
+      border-left: 3px solid var(--primary);
+      border-radius: 0 6px 6px 0;
+    }
+
+    .demo-steps {
+      margin: 6px 0 10px;
+      padding-left: 18px;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    .demo-steps li {
+      margin-bottom: 5px;
+    }
+
+    .ui-tag {
+      display: inline-block;
+      background: #e0e7ff;
+      color: #1e40af;
+      font-weight: 600;
+      font-size: 11.5px;
+      padding: 1px 6px;
+      border-radius: 4px;
+    }
+
+    .demo-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 8px;
+    }
+  </style>
+</head>
+<body>
+  <!-- 顶部控制栏 -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge">HAFlow</div>
+      <div>
+        <div class="brand-title">AI 驱动企业级任务中枢 — 需求响应与实景演示方案</div>
+        <div class="brand-sub">左侧对应方案原始需求，右侧呈现 HAFlow 核心亮点与本地系统实景验证入口</div>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <span class="status-pill" id="server-status-pill" title="点击重新检测本地服务状态" onclick="checkServerHealth()">
+        <span class="status-dot" id="server-status-dot"></span>
+        <span id="server-status-text">检测本地系统...</span>
+      </span>
+      <a class="btn btn-primary btn-sm" href="http://localhost:3000" target="_blank" rel="noopener">进入系统首页</a>
+      <button class="btn btn-outline btn-sm" onclick="resetChecklist()">重置进度</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <!-- 左侧目录 -->
+    <aside class="sidebar">
+      <div class="sidebar-section-title">方案章节导航</div>
+      <ul class="nav-list">
+        <li><a class="nav-link" href="#sec-prep">0. 体验环境与角色视角 <span>→</span></a></li>
+        <li><a class="nav-link" href="#sec-positioning">1. 核心定位与价值 <span>2 项</span></a></li>
+        <li><a class="nav-link" href="#sec-arch">2. 四层技术架构 <span>4 层</span></a></li>
+        <li><a class="nav-link" href="#sec-skills">3. 两大核心 Agent Skill <span>6 项</span></a></li>
+        <li><a class="nav-link" href="#sec-flow">4. 全链路业务流程 <span>5 步</span></a></li>
+        <li><a class="nav-link" href="#sec-dashboards">5. 多维度看板体系 <span>4 类</span></a></li>
+        <li><a class="nav-link" href="#sec-integration">6. 企业系统集成兼容 <span>4 项</span></a></li>
+        <li><a class="nav-link" href="#sec-security">7. 企业级安全与合规 <span>4 项</span></a></li>
+      </ul>
+
+      <div class="progress-box">
+        <div class="sidebar-section-title">实景验证进度</div>
+        <div style="font-size: 13px; font-weight: 600;">
+          已完成 <span id="checked-count">0</span> / <span id="total-count">0</span> 项
+        </div>
+        <div class="progress-bar-bg">
+          <div class="progress-bar-fill" id="progress-bar-fill"></div>
+        </div>
+        <div style="font-size: 11px; color: var(--text-muted);">
+          点击左侧复选框记录当前讲解与验证进度。
+        </div>
+      </div>
+    </aside>
+
+    <!-- 主内容区 -->
+    <main class="main">
+      <!-- 0. 体验环境与角色账号 -->
+      <section class="prep-card" id="sec-prep">
+        <div class="prep-header">
+          <h2>0. 实景系统体验环境与多角色视角</h2>
+          <div class="pwd-pill">
+            <span>统一登录密码：</span>
+            <span class="pwd-code" id="demo-pwd">Haflow@2026</span>
+            <button class="btn btn-outline btn-sm" style="padding:2px 8px;font-size:11px;" onclick="copyPassword()">复制</button>
+          </div>
+        </div>
+        <div style="font-size: 12.5px; color: #dbeafe; margin-top: 8px;">
+          系统支持 <strong>企业微信官方 OAuth2 扫码秒登</strong> 与企业账号登录；登录后可在右上角打开通知审批铃铛，并支持看板样本数据预览与多角色视角无缝切换。
+        </div>
+        <div class="prep-grid">
+          <div class="prep-item">
+            <strong>企业高管视角（沈明哲）</strong>
+            <code>shen.mz@xinghai.cn</code><br/>
+            查看企业战略对齐度、偏离预警、组织价值诊断与全局审计。
+          </div>
+          <div class="prep-item">
+            <strong>部门负责人视角（林致远）</strong>
+            <code>lin.zy@xinghai.cn</code><br/>
+            体验跨部门数据隔离、部门负载分布、智能派单与风控催办。
+          </div>
+          <div class="prep-item">
+            <strong>系统架构与集成视角（陈墨）</strong>
+            <code>chen.mo@xinghai.cn</code><br/>
+            体验 8 大连接器双向同步、字段映射、低代码画布与事务回滚。
+          </div>
+          <div class="prep-item">
+            <strong>核心执行成员视角（何思敏）</strong>
+            <code>he.sm@xinghai.cn</code><br/>
+            体验个人待办台账、自动周报汇总与移动端/工业 PDA 现场填报。
+          </div>
+        </div>
+      </section>
+
+      <!-- 1. 产品核心定位与价值 -->
+      <section class="section-card" id="sec-positioning">
+        <div class="section-header">
+          <div>
+            <h2>1. 产品核心定位与价值</h2>
+            <p>不替代原有业务系统，而是为企业现有协同生态装上一个“AI 调度大脑”。</p>
+          </div>
+          <a class="btn btn-primary btn-sm" href="http://localhost:3000/?module=dashboard" target="_blank" rel="noopener">跳转系统总览 →</a>
+        </div>
+
+        <div class="req-list">
+          <div class="req-item">
+            <div class="req-top">
+              <div class="req-title-wrap">
+                <input type="checkbox" class="req-check" data-id="pos-1" />
+                <span class="req-title">1.1 跨系统统一任务调度中枢（不替代原有业务系统）</span>
+                <span class="badge-ready">可实景演示</span>
+              </div>
+              <a class="btn btn-primary btn-sm" href="http://localhost:3000/?module=inbox" target="_blank" rel="noopener">演示：统一采集枢纽 →</a>
+            </div>
+            <div class="req-body">
+              <div class="req-col">
+                <div class="col-label">客户原始需求</div>
+                <p class="col-text">以 Agent 为核心引擎的企业级统一任务调度中枢，深度适配企业现有协同生态，不替代原有业务系统，而是做跨系统的任务流转枢纽。</p>
+              </div>
+              <div class="req-col solution">
+                <div class="col-label">HAFlow 解决方案与核心亮点</div>
+                <p class="highlight-lead">不是“再买一套软件”，而是给现有企微/ERP/OA 装一个统一“AI 调度大脑”。</p>
+                <ol class="demo-steps">
+                  <li><strong>多源聚合不推翻旧系统：</strong>在「统一收件箱与采集」中，自动把分散在会议纪要、群聊、ERP/OA 工单里的事项统一归集，并保留原系统单号，实现双向流转。</li>
+                  <li><strong>枢纽级连接协同：</strong>在「连接器与低代码引擎」中预置 8 大主流应用适配，原有系统继续各司其职，HAFlow 专注跨系统调度闭环。</li>
+                </ol>
+                <div class="demo-links">
+                  <a class="btn btn-outline btn-sm" href="http://localhost:3000/?module=inbox" target="_blank" rel="noopener">统一收件箱</a>
+                  <a class="btn btn-outline btn-sm" href="http://localhost:3000/?module=integrations" target="_blank" rel="noopener">连接器枢纽</a>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="req-item">
+            <div class="req-top">
+              <div class="req-title-wrap">
+                <input type="checkbox" class="req-check" data-id="pos-2" />
+                <span class="req-title">1.2 战略可追踪、人效可量化、风险可提前识别</span>
+                <span class="badge-ready">可实景演示</span>
+              </div>
+              <a class="btn btn-primary btn-sm" href="http://localhost:3000/?module=projects" target="_blank" rel="noopener">演示：战略与风险闭环 →</a>
+            </div>
+            <div class="req-body">
+              <div class="req-col">
+                <div class="col-label">客户原始需求</div>
+                <p class="col-text">消除多源任务数据孤岛，实现任务从“分散记录”到“自动拆解-智能派发-全程跟踪-价值沉淀”的全闭环，让战略落地可追踪、人效可量化、风险可提前识别。</p>
+              </div>
+              <div class="req-col solution">
+                <div class="col-label">HAFlow 解决方案与核心亮点</div>
+                <p class="highlight-lead">老板看战略、主管防失控、员工免写周报，彻底解决传统任务软件推不动的死穴。</p>
+                <ol class="demo-steps">
+                  <li><strong>战略到执行穿透：</strong>在「项目管理」中每项任务均绑定企业战略目标，看板实时计算战略对齐度与偏离预警。</li>
+                  <li><strong>水下隐患提前捞出：</strong>在「风控预警中心」与「AI 工作发现」中，24 小时跨系统巡检识别延期、阻塞与跨系统连锁隐患，不再等交付前才爆雷。</li>
+                </ol>
+                <div class="demo-links">
+                  <a class="btn btn-outline btn-sm" href="http://localhost:3000/?module=projects" target="_blank" rel="noopener">项目管理</a>
+                  <a class="btn btn-outline btn-sm" href="http://localhost:3000/?module=dashboard" target="_blank" rel="noopener">四大看板</a>
+                  <a class="btn btn-outline btn-sm" href="http://localhost:3000/?module=risks" target="_blank" rel="noopener">风控预警中心</a>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. 整体技术架构设计 -->
+      <section class="section-card" id="sec-arch">
+        <div class="section-header">
+          <div>
+            <h2>2. 整体技术架构设计（四层分离云原生架构）</h2>
+            <p>接入适配层 → Agent 引擎层 → 数据中台层 → 应用展示层，兼顾高扩展性与企业级安全合规。</p>
+          </div>
+        </div>
+
+        <div class="req-list">
+          <div class="req-item">
+            <div class="req-top">
+              <div class="req-title-wrap">
+                <input type="checkbox" class="req-check" data-id="arch-1" />
+                <span class="req-title">2.1 接入适配层（多协议异构系统接入）</span>
+                <span class="badge-ready">可实景演示</span>
+              </div>
+              <a class="btn btn-primary btn-sm" href="http://localhost:3000/?module=integrations" target="_blank" rel="noopener">演示：接入适配层 →</a>
+            </div>
+            <div class="req-body">
+              <div class="req-col">
+                <div class="col-label">客户原始需求</div>
+                <p class="col-text">预置主流企业系统连接器，支持 REST API、Web Service、JDBC 等异构协议，同时提供非侵入式 UI 适配能力，覆盖无 API 的老旧系统场景。</p>
+              </div>
+              <div class="req-col solution">
+                <div class="col-label">HAFlow 解决方案与核心亮点</div>
+                <p class="highlight-lead">异构协议统一标准化接入，兼顾安全网关防护与低改造成本。</p>
+                <ol class="demo-steps">
+                  <li><strong>多协议开箱适配：</strong>在「连接器与低代码引擎」展示 REST API、SAP SOAP Web Service 及标准 HTTP 网关适配器，统一抹平 ERP/OA/IM 接口差异。</li>
+                  <li><strong>安全入站与出站管控：</strong>支持 Webhook 加密验签与内网出站白名单策略，保障接入链路安全可控。</li>
+                </ol>
+              </div>
+            </div>
+          </div>
+
+          <div class="req-item">
+            <div class="req-top">
+              <div class="req-title-wrap">
+                <input type="checkbox" class="req-check" data-id="arch-2" />
+                <span class="req-title">2.2 Agent 引擎层（主从 + 混合调度多智能体）</span>
+                <span class="badge-ready">可实景演示</span>
+              </div>
+              <a class="btn btn-primary btn-sm" href="http://localhost:3000/?module=agents" target="_blank" rel="noopener">演示：Agent 引擎层 →</a>
+            </div>
+            <div class="req-body">
+              <div class="req-col">
+                <div class="col-label">客户原始需求</div>
+                <p class="col-text">采用“主从 + 混合调度”多智能体架构，设置两大核心 Skill Agent，搭配全局调度主 Agent，实现任务拆解、分发、推进全流程自动化。</p>
+              </div>
+              <div class="req-col solution">
+                <div class="col-label">HAFlow 解决方案与核心亮点</div>
+                <p class="highlight-lead">“懂规矩、敢说不、可追责”的混合调度多智能体引擎。</p>
+                <ol class="demo-steps">
+                  <li><strong>主从协同：</strong>全局 Master Agent 统筹「现场信息采集 Skill」与「任务调度推进 Skill」，兼顾规则确定性与大模型泛化能力（无外网密钥时亦可套用离线合规模板丝滑运行）。</li>
+                  <li><strong>可控边界：</strong>所有 Agent 动作均在受控工具白名单内执行，高风险节点自动挂起等待人工审批，过程全留痕。</li>
+                </ol>
+              </div>
+            </div>
+          </div>
+
+          <div class="req-item">
+            <div class="req-top">
+              <div class="req-title-wrap">
+                <input type="checkbox" class="req-check" data-id="arch-3" />
+                <span class="req-title">2.3 数据中台层（全链路元数据与实时检索分析）</span>
+                <span class="badge-ready">可实景演示</span>
+              </div>
+              <a class="btn btn-primary btn-sm" href="http://localhost:3000/?module=analytics" target="_blank" rel="noopener">演示：指标溯源与检索 →</a>
+            </div>
+            <div class="req-body">
+              <div class="req-col">
+                <div class="col-label">客户原始需求</div>
+                <p class="col-text">基于流批一体框架构建任务数据仓库，存储全链路任务元数据、执行日志与组织价值标签，支持实时指标计算与语义检索。</p>
+              </div>
+              <div class="req-col solution">
+                <div class="col-label">HAFlow 解决方案与核心亮点</div>
+                <p class="highlight-lead">每一项管理指标都从真实执行记录实时算出，支持公式公开与一键下钻溯源。</p>
+                <ol class="demo-steps">
+                  <li><strong>实时计算与溯源：</strong>在「结果分析与报表导出」中，所有效能、延期、战略匹配指标均实时计算并可点击查看计算口径与原始明细。</li>
+                  <li><strong>全局混合检索：</strong>顶部搜索框支持跨项目、任务、信号、发现的语义与关键词检索，并自动按当前登录角色进行权限隔离。</li>
+                </ol>
+              </div>
+            </div>
+          </div>
+
+          <div class="req-item">
+            <div class="req-top">
+              <div class="req-title-wrap">
+                <input type="checkbox" class="req-check" data-id="arch-4" />
+                <span class="req-title">2.4 应用展示层（PC / 移动端 / 工业 PDA 多终端适配）</span>
+                <span class="badge-ready">可实景演示</span>
+              </div>
+              <div class="demo-links" style="margin-top:0;">
+                <a class="btn btn-primary btn-sm" href="http://localhost:3000/?module=dashboard&viewport=pc" target="_blank" rel="noopener">PC 桌面</a>
+                <a class="btn btn-primary btn-sm" href="http://localhost:3000/?module=dashboard&viewport=mobile" target="_blank" rel="noopener">移动端</a>
+                <a class="btn btn-primary btn-sm" href="http://localhost:3000/?module=dashboard&viewport=pda" target="_blank" rel="noopener">工业 PDA</a>
+              </div>
+            </div>
+            <div class="req-body">
+              <div class="req-col">
+                <div class="col-label">客户原始需求</div>
+                <p class="col-text">采用响应式前端框架，面向不同角色提供分层看板与操作入口，适配 PC、移动端、工业 PDA 等多终端场景。</p>
+              </div>
+              <div class="req-col solution">
+                <div class="col-label">HAFlow 解决方案与核心亮点</div>
+                <p class="highlight-lead">同一套底座无缝覆盖管理层 PC、外勤手机端和车间一线工业 PDA。</p>
+                <ol class="demo-steps">
+                  <li><strong>移动端：</strong>支持底部导航与一键语音/拍照快报，外勤人员随时随地口述派单或反馈进度。</li>
+                  <li><strong>工业 PDA：</strong>专为车间/现场打造高对比度大按钮界面，支持现场拍照上传交付物、一键开工/提验/报阻塞，现场数据秒级同步回管理看板。</li>
+                </ol>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. 两大核心 Agent Skill 能力 -->
+      <section class="section-card" id="sec-skills">
+        <div class="section-header">
+          <div>
+            <h2>3. 两大核心 Agent Skill 能力</h2>
+            <p>现场信息采集 Skill（多源接入 + 语义提炼 + 七要素校验）与 任务调度推进 Skill（DAG 拆解 + 智能匹配 + 自动跟进）。</p>
+          </div>
+        </div>
+
+        <div class="req-list">
+          <div class="req-item">
+            <div class="req-top">
+              <div class="req-title-wrap">
+                <input type="checkbox" class="req-check" data-id="skill-1" />
+                <span class="req-title">3.1 [采集 Skill] 多源信息自动接入</span>
+                <span class="badge-ready">可实景演示</span>
+              </div>
+              <a class="btn btn-primary btn-sm" href="http://localhost:3000/?module=inbox" target="_blank" rel="noopener">演示：多源接入 →</a>
+            </div>
+            <div class="req-body">
+              <div class="req-col">
+                <div class="col-label">客户原始需求</div>
+                <p class="col-text">支持腾讯会议语音转写、线下会议纪要上传、各业务系统工单自动同步、手工录入等全渠道信息输入。</p>
+              </div>
+              <div class="req-col solution">
+                <div class="col-label">HAFlow 解决方案与核心亮点</div>
+                <p class="highlight-lead">全渠道信息统一汇聚，不改变员工原有开会与沟通习惯。</p>
+                <ol class="demo-steps">
+                  <li>在「统一收件箱与采集」支持直接上传 Word/PDF/TXT 会议纪要、粘贴腾讯会议转写文本或同步业务工单。</li>
+                  <li>自动保留原始外部单据 ID 并进行语义查重关联，避免同一事项跨渠道重复建单。</li>
+                </ol>
+              </div>
+            </div>
+          </div>
+
+          <div class="req-item">
+            <div class="req-top">
+              <div class="req-title-wrap">
+                <input type="checkbox" class="req-check" data-id="skill-2" />
+                <span class="req-title">3.2 [采集 Skill] 智能要素提炼</span>
+                <span class="badge-ready">可实景演示</span>
+              </div>
+              <a class="btn btn-primary btn-sm" href="http://localhost:3000/?module=inbox" target="_blank" rel="noopener">演示：30 秒提取任务草案 →</a>
+            </div>
+            <div class="req-body">
+              <div class="req-col">
+                <div class="col-label">客户原始需求</div>
+                <p class="col-text">通过大模型语义理解，从非结构化文本中自动提取任务核心信息，输出标准化待办条目。</p>
+              </div>
+              <div class="req-col solution">
+                <div class="col-label">HAFlow 解决方案与核心亮点</div>
+                <p class="highlight-lead">一段混乱的会议口述或纪要，30 秒内自动结构化为多条可执行任务草案。</p>
+                <ol class="demo-steps">
+                  <li>现场输入或粘贴一段包含多个待办事项的会议讨论，点击解析（支持云端大模型、企业私有大模型及本地离线拆解）。</li>
+                  <li>系统自动识别拆出多条独立任务草案，并支持 <span class="ui-tag">一键批量转化全部草案</span> 进入统一任务池。</li>
+                </ol>
+              </div>
+            </div>
+          </div>
+
+          <div class="req-item">
+            <div class="req-top">
+              <div class="req-title-wrap">
+                <input type="checkbox" class="req-check" data-id="skill-3" />
+                <span class="req-title">3.3 [采集 Skill] 任务七要素严格校验</span>
+                <span class="badge-ready">可实景演示</span>
+              </div>
+              <a class="btn btn-primary btn-sm" href="http://localhost:3000/?module=inbox" target="_blank" rel="noopener">演示：七要素强门禁 →</a>
+            </div>
+            <div class="req-body">
+              <div class="req-col">
+                <div class="col-label">客户原始需求</div>
+                <p class="col-text">自动校验每条任务的“目标、责任人、开始时间、截止时间、优先级、交付标准、关联项目”七大要素，缺失项自动提示补全，确保任务 100% 可执行、可验收。</p>
+              </div>
+              <div class="req-col solution">
+                <div class="col-label">HAFlow 解决方案与核心亮点</div>
+                <p class="highlight-lead">普通 AI 什么都敢乱填，最后没人认账；HAFlow 宁可先拦住，也不让含糊任务流进团队。</p>
+                <ol class="demo-steps">
+                  <li><strong>七要素硬拦截：</strong>对缺少「截止时间」或「交付标准」的草案，系统绝不编造默认值，而是将其标红拦在 <span class="ui-tag">暂存待确认</span> 并提示精准补全。</li>
+                  <li>彻底终结“口头交办、职责不清、无法验收”的管理顽疾，确保进入执行池的任务 100% 可验收。</li>
+                </ol>
+              </div>
+            </div>
+          </div>
+
+          <div class="req-item">
+            <div class="req-top">
+              <div class="req-title-wrap">
+                <input type="checkbox" class="req-check" data-id="skill-4" />
+                <span class="req-title">3.4 [调度 Skill] 复杂任务模块化 DAG 拆解</span>
+                <span class="badge-ready">可实景演示</span>
+              </div>
+              <a class="btn btn-primary btn-sm" href="http://localhost:3000/?module=agents" target="_blank" rel="noopener">演示：可视化 DAG 编排 →</a>
+            </div>
+            <div class="req-body">
+              <div class="req-col">
+                <div class="col-label">客户原始需求</div>
+                <p class="col-text">将高层级复杂任务自动拆解为有明确依赖关系的可执行子任务，支持串行、并行、条件分支等多种逻辑编排。</p>
+              </div>
+              <div class="req-col solution">
+                <div class="col-label">HAFlow 解决方案与核心亮点</div>
+                <p class="highlight-lead">可视化 DAG 流程图清晰呈现串行、并行、条件分支与人机审批边界。</p>
+                <ol class="demo-steps">
+                  <li>在「Agent 与 Skill 调度」生成执行计划（支持 AI 拆解及 <span class="ui-tag">套用离线合规 DAG 模板</span>），直观展示节点依赖连线。</li>
+                  <li>清晰区分哪些步骤由 Agent 自动执行、哪些高风险步骤必须由人类审批放行，支持局部重规划并保留已完成节点成果。</li>
+                </ol>
+              </div>
+            </div>
+          </div>
+
+          <div class="req-item">
+            <div class="req-top">
+              <div class="req-title-wrap">
+                <input type="checkbox" class="req-check" data-id="skill-5" />
+                <span class="req-title">3.5 [调度 Skill] 智能责任人匹配</span>
+                <span class="badge-ready">可实景演示</span>
+              </div>
+              <a class="btn btn-primary btn-sm" href="http://localhost:3000/?module=inbox" target="_blank" rel="noopener">演示：Top 3 智能派单 →</a>
+            </div>
+            <div class="req-body">
+              <div class="req-col">
+                <div class="col-label">客户原始需求</div>
+                <p class="col-text">结合员工岗位权责、当前负载、技能标签，自动将子任务精准派发至最合适的执行人，避免任务分配不均。</p>
+              </div>
+              <div class="req-col solution">
+                <div class="col-label">HAFlow 解决方案与核心亮点</div>
+                <p class="highlight-lead">结合技能标签 + 当前周工时负载 + 历史履约，算出 Top 3 候选人，避免“能者过劳、闲人摸鱼”。</p>
+                <ol class="demo-steps">
+                  <li>在转单或派发面板点击 <span class="ui-btn-tag ui-tag">智能匹配责任人</span>，系统按 5 维度量化模型给出推荐分数与理由并支持一键采纳。</li>
+                  <li>若全员过载或无匹配技能，系统明确提示无合适人员，拒绝盲目随机派单。</li>
+                </ol>
+              </div>
+            </div>
+          </div>
+
+          <div class="req-item">
+            <div class="req-top">
+              <div class="req-title-wrap">
+                <input type="checkbox" class="req-check" data-id="skill-6" />
+                <span class="req-title">3.6 [调度 Skill] 全流程自动跟进与风险催办</span>
+                <span class="badge-ready">可实景演示</span>
+              </div>
+              <a class="btn btn-primary btn-sm" href="http://localhost:3000/?module=risks" target="_blank" rel="noopener">演示：7 类风控与催办 →</a>
+            </div>
+            <div class="req-body">
+              <div class="req-col">
+                <div class="col-label">客户原始需求</div>
+                <p class="col-text">实时跟踪任务进度，识别延期、阻塞等风险点，通过企业现有 IM、OA 渠道主动发起催办提醒，验收阶段辅助校验交付成果合规性。</p>
+              </div>
+              <div class="req-col solution">
+                <div class="col-label">HAFlow 解决方案与核心亮点</div>
+                <p class="highlight-lead">主管不用天天在群里催进度，7 类风险自动扫描预警并支持一键重派或接管。</p>
+                <ol class="demo-steps">
+                  <li>在「自动风控与催办」点击 <span class="ui-tag">立即执行全库 7 类风控扫描</span>，自动抓出延期、阻塞、前置依赖、交付物缺失、成员过载等风险。</li>
+                  <li>支持一键触发 IM/OA 催办通知、重新指派责任人或转人工接管，验收阶段自动核验交付物合规性。</li>
+                </ol>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. 全链路核心业务流程 -->
+      <section class="section-card" id="sec-flow">
+        <div class="section-header">
+          <div>
+            <h2>4. 全链路核心业务流程（端到端 5 步闭环）</h2>
+            <p>多源任务聚合 → 智能任务派发 → 全流程跟踪推进 → 结果反馈与智能总结 → 分层看板输出。</p>
+          </div>
+        </div>
+
+        <div class="req-list">
+          <div class="req-item">
+            <div class="req-top">
+              <div class="req-title-wrap">
+                <input type="checkbox" class="req-check" data-id="flow-1" />
+                <span class="req-title">4.1 步骤 1：多源任务聚合</span>
+                <span class="badge-ready">可实景演示</span>
+              </div>
+              <a class="btn btn-primary btn-sm" href="http://localhost:3000/?module=inbox" target="_blank" rel="noopener">进入：统一收件箱 →</a>
+            </div>
+            <div class="req-body">
+              <div class="req-col">
+                <div class="col-label">客户原始需求</div>
+                <p class="col-text">从会议、工单、手工录入等渠道自动采集信息，汇入统一任务池完成标准化校验。</p>
+              </div>
+              <div class="req-col solution">
+                <div class="col-label">HAFlow 解决方案与核心亮点</div>
+                <p class="col-text">所有渠道输入先入统一信号池查重、再经七要素门禁校验后批量转化为标准任务，从源头杜绝信息丢失与口径混乱。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="req-item">
+            <div class="req-top">
+              <div class="req-title-wrap">
+                <input type="checkbox" class="req-check" data-id="flow-2" />
+                <span class="req-title">4.2 步骤 2：智能任务派发</span>
+                <span class="badge-ready">可实景演示</span>
+              </div>
+              <a class="btn btn-primary btn-sm" href="http://localhost:3000/?module=workitems" target="_blank" rel="noopener">进入：统一任务池 →</a>
+            </div>
+            <div class="req-body">
+              <div class="req-col">
+                <div class="col-label">客户原始需求</div>
+                <p class="col-text">按项目阶段、负责人、紧急程度、起止日期自动完成任务分级分类与精准分发。</p>
+              </div>
+              <div class="req-col solution">
+                <div class="col-label">HAFlow 解决方案与核心亮点</div>
+                <p class="col-text">在「工作事项」与「项目管理」中按项目阶段、优先级（P0–P3）、起止时间与责任人自动分层分级，结合智能推荐实现精准派单。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="req-item">
+            <div class="req-top">
+              <div class="req-title-wrap">
+                <input type="checkbox" class="req-check" data-id="flow-3" />
+                <span class="req-title">4.3 步骤 3：全流程跟踪推进与人工干预</span>
+                <span class="badge-ready">可实景演示</span>
+              </div>
+              <a class="btn btn-primary btn-sm" href="http://localhost:3000/?module=agents" target="_blank" rel="noopener">进入：Agent 调度台 →</a>
+            </div>
+            <div class="req-body">
+              <div class="req-col">
+                <div class="col-label">客户原始需求</div>
+                <p class="col-text">Agent 全程值守，自动同步进度、识别风险、触发提醒，异常场景支持一键转人工干预。</p>
+              </div>
+              <div class="req-col solution">
+                <div class="col-label">HAFlow 解决方案与核心亮点</div>
+                <p class="highlight-lead">关键一脚永远留给负责人，高风险必审批、过程有证据、异常不失控。</p>
+                <p class="col-text">Agent 调度台支持实时查看各节点执行证据，高风险节点自动触发审批门禁，异常场景支持暂停、恢复、重规划及一键转人工接管。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="req-item">
+            <div class="req-top">
+              <div class="req-title-wrap">
+                <input type="checkbox" class="req-check" data-id="flow-4" />
+                <span class="req-title">4.4 步骤 4：结果反馈、AI 主动发现与智能总结</span>
+                <span class="badge-ready">可实景演示</span>
+              </div>
+              <div class="demo-links" style="margin-top:0;">
+                <a class="btn btn-primary btn-sm" href="http://localhost:3000/?module=discovery" target="_blank" rel="noopener">AI 主动发现 →</a>
+                <a class="btn btn-outline btn-sm" href="http://localhost:3000/?module=analytics" target="_blank" rel="noopener">结果分析 →</a>
+              </div>
+            </div>
+            <div class="req-body">
+              <div class="req-col">
+                <div class="col-label">客户原始需求</div>
+                <p class="col-text">任务交付后自动归集执行数据，生成多维度分析报告，覆盖战略匹配度、人效分布、问题根因等核心维度。</p>
+              </div>
+              <div class="req-col solution">
+                <div class="col-label">HAFlow 解决方案与核心亮点</div>
+                <p class="highlight-lead">把跨系统“水下冰山”提前捞出来，且每条 AI 发现必带“证据链 + 反证说明”。</p>
+                <p class="col-text">「AI 工作发现」跨系统聚合潜在隐患并主动排除误判，「结果分析」自动归集执行数据生成战略匹配、人效与根因报告。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="req-item">
+            <div class="req-top">
+              <div class="req-title-wrap">
+                <input type="checkbox" class="req-check" data-id="flow-5" />
+                <span class="req-title">4.5 步骤 5：分层看板输出与下钻追溯</span>
+                <span class="badge-ready">可实景演示</span>
+              </div>
+              <a class="btn btn-primary btn-sm" href="http://localhost:3000/?module=dashboard" target="_blank" rel="noopener">进入：分层看板 →</a>
+            </div>
+            <div class="req-body">
+              <div class="req-col">
+                <div class="col-label">客户原始需求</div>
+                <p class="col-text">自动生成个人、部门、企业三级可视化看板，数据实时更新，支持下钻追溯明细。</p>
+              </div>
+              <div class="req-col solution">
+                <div class="col-label">HAFlow 解决方案与核心亮点</div>
+                <p class="col-text">所有指标实时更新，在看板中点击任意统计数字或预警任务即可一键下钻至原始任务详情与执行证据。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. 多维度看板体系设计 -->
+      <section class="section-card" id="sec-dashboards">
+        <div class="section-header">
+          <div>
+            <h2>5. 多维度看板体系设计</h2>
+            <p>覆盖个人、部门、企业战略与组织价值诊断四大视图，10 秒切换不同角色视角。</p>
+          </div>
+          <a class="btn btn-primary btn-sm" href="http://localhost:3000/?module=dashboard" target="_blank" rel="noopener">演示：四大管理看板 →</a>
+        </div>
+
+        <div class="req-list">
+          <div class="req-item">
+            <div class="req-top">
+              <div class="req-title-wrap">
+                <input type="checkbox" class="req-check" data-id="dash-1" />
+                <span class="req-title">5.1 员工个人看板（免手动写汇报）</span>
+                <span class="badge-ready">可实景演示</span>
+              </div>
+              <a class="btn btn-outline btn-sm" href="http://localhost:3000/?module=dashboard" target="_blank" rel="noopener">查看个人看板 →</a>
+            </div>
+            <div class="req-body">
+              <div class="req-col">
+                <div class="col-label">客户原始需求</div>
+                <p class="col-text">展示当前待办、今日待完成任务、已完成任务统计，自动生成个人工作价值台账，无需手动写汇报。</p>
+              </div>
+              <div class="req-col solution">
+                <div class="col-label">HAFlow 解决方案与核心亮点</div>
+                <p class="col-text">员工干完活自动留证、自动汇总生成个人工作价值台账与 AI 周期总结，让一线人员真正觉得省事，彻底摆脱每日填表与手工写周报负担。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="req-item">
+            <div class="req-top">
+              <div class="req-title-wrap">
+                <input type="checkbox" class="req-check" data-id="dash-2" />
+                <span class="req-title">5.2 部门管理看板（负载分布与瓶颈定位）</span>
+                <span class="badge-ready">可实景演示</span>
+              </div>
+              <a class="btn btn-outline btn-sm" href="http://localhost:3000/?module=dashboard" target="_blank" rel="noopener">查看部门看板 →</a>
+            </div>
+            <div class="req-body">
+              <div class="req-col">
+                <div class="col-label">客户原始需求</div>
+                <p class="col-text">展示部门任务完成率、延期率、成员负载分布、项目整体进度，快速定位团队协作瓶颈。</p>
+              </div>
+              <div class="req-col solution">
+                <div class="col-label">HAFlow 解决方案与核心亮点</div>
+                <p class="col-text">主管一眼看清本部门谁超负荷、哪个项目卡住了，同时部门间数据隔离实时生效，既透明协作又严防跨部门信息泄露。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="req-item">
+            <div class="req-top">
+              <div class="req-title-wrap">
+                <input type="checkbox" class="req-check" data-id="dash-3" />
+                <span class="req-title">5.3 企业战略看板（战略匹配度与偏离预警）</span>
+                <span class="badge-ready">可实景演示</span>
+              </div>
+              <a class="btn btn-outline btn-sm" href="http://localhost:3000/?module=dashboard" target="_blank" rel="noopener">查看战略看板 →</a>
+            </div>
+            <div class="req-body">
+              <div class="req-col">
+                <div class="col-label">客户原始需求</div>
+                <p class="col-text">实时呈现全员任务与企业战略目标的匹配度，自动识别战略偏离项并预警，辅助管理层全局运营决策。</p>
+              </div>
+              <div class="req-col solution">
+                <div class="col-label">HAFlow 解决方案与核心亮点</div>
+                <p class="col-text">老板打开即可看到全公司任务与季度战略目标的对齐比例，系统自动识别并预警未对齐战略的偏离事项，并可下钻到具体原始任务。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="req-item">
+            <div class="req-top">
+              <div class="req-title-wrap">
+                <input type="checkbox" class="req-check" data-id="dash-4" />
+                <span class="req-title">5.4 组织价值诊断看板 &amp; 一键报表导出</span>
+                <span class="badge-ready">可实景演示</span>
+              </div>
+              <div class="demo-links" style="margin-top:0;">
+                <a class="btn btn-outline btn-sm" href="http://localhost:3000/?module=dashboard" target="_blank" rel="noopener">价值诊断看板 →</a>
+                <a class="btn btn-outline btn-sm" href="http://localhost:3000/?module=analytics" target="_blank" rel="noopener">导出报表 →</a>
+              </div>
+            </div>
+            <div class="req-body">
+              <div class="req-col">
+                <div class="col-label">客户原始需求</div>
+                <p class="col-text">基于全链条任务数据，输出个人价值贡献度、部门效能排名、高频问题分布分析，成为客观的组织价值度量衡。</p>
+              </div>
+              <div class="req-col solution">
+                <div class="col-label">HAFlow 解决方案与核心亮点</div>
+                <p class="col-text">基于真实履约数据客观呈现个人贡献度、部门效能排名与高频问题根因分布，支持切换本周/本月/本季周期及一键导出可溯源报表。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6. 企业系统集成兼容方案 -->
+      <section class="section-card" id="sec-integration">
+        <div class="section-header">
+          <div>
+            <h2>6. 企业系统集成兼容方案</h2>
+            <p>打通钉钉、飞书、企微、SAP、用友、金蝶、泛微 OA、腾讯会议，实现跨系统无感协同。</p>
+          </div>
+          <a class="btn btn-primary btn-sm" href="http://localhost:3000/?module=integrations" target="_blank" rel="noopener">演示：连接器与低代码画布 →</a>
+        </div>
+
+        <div class="req-list">
+          <div class="req-item">
+            <div class="req-top">
+              <div class="req-title-wrap">
+                <input type="checkbox" class="req-check" data-id="int-1" />
+                <span class="req-title">6.1 预置主流连接器（8 大企业级应用）</span>
+                <span class="badge-ready">可实景演示</span>
+              </div>
+              <a class="btn btn-outline btn-sm" href="http://localhost:3000/?module=integrations" target="_blank" rel="noopener">查看 8 大连接器 →</a>
+            </div>
+            <div class="req-body">
+              <div class="req-col">
+                <div class="col-label">客户原始需求</div>
+                <p class="col-text">开箱即支持对接钉钉、飞书、企业微信、SAP、用友、金蝶、泛微 OA 等主流应用，实现组织架构、消息待办、审批流程双向同步。</p>
+              </div>
+              <div class="req-col solution">
+                <div class="col-label">HAFlow 解决方案与核心亮点</div>
+                <p class="col-text">开箱预置钉钉、飞书、企微、SAP、用友、金蝶、泛微 OA、腾讯会议 8 大连接器，支持 <span class="ui-tag">分域双向同步开关</span>，按需开启组织、待办与审批同步。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="req-item">
+            <div class="req-top">
+              <div class="req-title-wrap">
+                <input type="checkbox" class="req-check" data-id="int-2" />
+                <span class="req-title">6.2 低代码可视化编排画布</span>
+                <span class="badge-ready">可实景演示</span>
+              </div>
+              <a class="btn btn-outline btn-sm" href="http://localhost:3000/?module=integrations" target="_blank" rel="noopener">打开编排画布 →</a>
+            </div>
+            <div class="req-body">
+              <div class="req-col">
+                <div class="col-label">客户原始需求</div>
+                <p class="col-text">提供图形化流程设计器，IT 人员通过拖拽即可定义跨系统任务流转规则，无需大量硬编码开发。</p>
+              </div>
+              <div class="req-col solution">
+                <div class="col-label">HAFlow 解决方案与核心亮点</div>
+                <p class="col-text">提供 8 类标准节点图形化编排画布，支持条件分支与审批挂起；内置 <span class="ui-tag">沙箱试运行</span> 模式，运行流程时画布节点实时高亮执行轨迹与耗时。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="req-item">
+            <div class="req-top">
+              <div class="req-title-wrap">
+                <input type="checkbox" class="req-check" data-id="int-3" />
+                <span class="req-title">6.3 数据映射转换引擎</span>
+                <span class="badge-ready">可实景演示</span>
+              </div>
+              <a class="btn btn-outline btn-sm" href="http://localhost:3000/?module=integrations" target="_blank" rel="noopener">打开映射测试台 →</a>
+            </div>
+            <div class="req-body">
+              <div class="req-col">
+                <div class="col-label">客户原始需求</div>
+                <p class="col-text">内置可视化字段映射工具，自动完成不同系统间的数据格式转换，保障任务数据跨系统流转一致性。</p>
+              </div>
+              <div class="req-col solution">
+                <div class="col-label">HAFlow 解决方案与核心亮点</div>
+                <p class="col-text">支持可视化配置嵌套字段提取、日期/数值/枚举转换规则，并配备在线 JSON 实时测试台，配置完成即可一键验证转换结果。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="req-item">
+            <div class="req-top">
+              <div class="req-title-wrap">
+                <input type="checkbox" class="req-check" data-id="int-4" />
+                <span class="req-title">6.4 全链路可观测性</span>
+                <span class="badge-ready">可实景演示</span>
+              </div>
+              <a class="btn btn-outline btn-sm" href="http://localhost:3000/?module=integrations" target="_blank" rel="noopener">查看可观测日志 →</a>
+            </div>
+            <div class="req-body">
+              <div class="req-col">
+                <div class="col-label">客户原始需求</div>
+                <p class="col-text">所有集成任务的执行日志、耗时、成功率集中展示，失败场景自动重试并触发告警，问题快速追溯定位。</p>
+              </div>
+              <div class="req-col solution">
+                <div class="col-label">HAFlow 解决方案与核心亮点</div>
+                <p class="col-text">集中监控每次集成调用的耗时、成功率与节点轨迹，异常场景自动指数退避重试并触发告警，帮助 IT 团队秒级定位问题。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 7. 企业级安全与合规保障 -->
+      <section class="section-card" id="sec-security">
+        <div class="section-header">
+          <div>
+            <h2>7. 企业级安全与合规保障</h2>
+            <p>满足金融、制造等中大型企业对私有化、权限隔离、审计防篡改与数据一致性的严苛要求。</p>
+          </div>
+          <a class="btn btn-primary btn-sm" href="http://localhost:3000/?module=organization" target="_blank" rel="noopener">演示：组织、RBAC 与审计 →</a>
+        </div>
+
+        <div class="req-list">
+          <div class="req-item">
+            <div class="req-top">
+              <div class="req-title-wrap">
+                <input type="checkbox" class="req-check" data-id="sec-1" />
+                <span class="req-title">7.1 私有化部署与企业微信免登</span>
+                <span class="badge-ready">可实景演示</span>
+              </div>
+              <a class="btn btn-outline btn-sm" href="http://localhost:3000" target="_blank" rel="noopener">查看登录与部署 →</a>
+            </div>
+            <div class="req-body">
+              <div class="req-col">
+                <div class="col-label">客户原始需求</div>
+                <p class="col-text">核心业务数据全程内网流转，敏感信息不出企业域，适配金融、制造等强合规行业要求。</p>
+              </div>
+              <div class="req-col solution">
+                <div class="col-label">HAFlow 解决方案与核心亮点</div>
+                <p class="col-text">支持全容器化内网私有化部署与接入企业私有大模型，数据不出域；同时支持企业微信官方 OAuth2 扫码秒登，零账号迁移成本。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="req-item">
+            <div class="req-top">
+              <div class="req-title-wrap">
+                <input type="checkbox" class="req-check" data-id="sec-2" />
+                <span class="req-title">7.2 细粒度 RBAC 权限管控与跨部门隔离</span>
+                <span class="badge-ready">可实景演示</span>
+              </div>
+              <a class="btn btn-outline btn-sm" href="http://localhost:3000/?module=organization" target="_blank" rel="noopener">查看 RBAC 矩阵 →</a>
+            </div>
+            <div class="req-body">
+              <div class="req-col">
+                <div class="col-label">客户原始需求</div>
+                <p class="col-text">基于 RBAC 模型配置角色权限，支持任务数据按部门、项目、岗位分级授权访问。</p>
+              </div>
+              <div class="req-col solution">
+                <div class="col-label">HAFlow 解决方案与核心亮点</div>
+                <p class="col-text">在服务端强制执行 RBAC 角色与部门隔离策略，切换普通成员（<code>he.sm@xinghai.cn</code>）即可直观验证跨部门机密任务严格不可见。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="req-item">
+            <div class="req-top">
+              <div class="req-title-wrap">
+                <input type="checkbox" class="req-check" data-id="sec-3" />
+                <span class="req-title">7.3 全操作不可变审计留痕</span>
+                <span class="badge-ready">可实景演示</span>
+              </div>
+              <a class="btn btn-outline btn-sm" href="http://localhost:3000/?module=organization" target="_blank" rel="noopener">核验审计哈希链 →</a>
+            </div>
+            <div class="req-body">
+              <div class="req-col">
+                <div class="col-label">客户原始需求</div>
+                <p class="col-text">所有任务创建、修改、流转、访问操作全程记录日志，满足等保合规审计要求。</p>
+              </div>
+              <div class="req-col solution">
+                <div class="col-label">HAFlow 解决方案与核心亮点</div>
+                <p class="col-text">AI 和人的每一步操作均写入数据库级只追加审计日志，支持一键在线核验防篡改哈希链与合规导出，满足等保审计要求。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="req-item">
+            <div class="req-top">
+              <div class="req-title-wrap">
+                <input type="checkbox" class="req-check" data-id="sec-4" />
+                <span class="req-title">7.4 跨系统异常事务补偿回滚</span>
+                <span class="badge-ready">可实景演示</span>
+              </div>
+              <a class="btn btn-outline btn-sm" href="http://localhost:3000/?module=integrations" target="_blank" rel="noopener">演示事务自动回滚 →</a>
+            </div>
+            <div class="req-body">
+              <div class="req-col">
+                <div class="col-label">客户原始需求</div>
+                <p class="col-text">跨系统数据流转支持事务回滚机制，网络中断或接口异常时自动兜底，避免数据不一致。</p>
+              </div>
+              <div class="req-col solution">
+                <div class="col-label">HAFlow 解决方案与核心亮点</div>
+                <p class="col-text">在低代码画布中勾选 <span class="ui-tag">模拟目标系统失败</span> 即可现场演示跨系统事务自动补偿回滚机制，确保不丢单、不产生脏数据。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    const STORAGE_KEY = 'haflow_client_solution_progress_v3';
+
+    function loadChecklist() {
+      let saved = {};
+      try {
+        saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+      } catch {
+        saved = {};
+      }
+      const checkboxes = document.querySelectorAll('.req-check');
+      checkboxes.forEach((cb) => {
+        const id = cb.getAttribute('data-id');
+        cb.checked = Boolean(saved[id]);
+        updateItemStyle(cb);
+        cb.addEventListener('change', () => {
+          saved[id] = cb.checked;
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
+          updateItemStyle(cb);
+          updateProgress();
+        });
+      });
+      updateProgress();
+    }
+
+    function updateItemStyle(cb) {
+      const card = cb.closest('.req-item');
+      if (!card) return;
+      card.classList.toggle('checked', cb.checked);
+    }
+
+    function updateProgress() {
+      const checkboxes = document.querySelectorAll('.req-check');
+      const checked = Array.from(checkboxes).filter((cb) => cb.checked).length;
+      const total = checkboxes.length;
+      document.getElementById('checked-count').textContent = String(checked);
+      document.getElementById('total-count').textContent = String(total);
+      const pct = total > 0 ? Math.round((checked / total) * 100) : 0;
+      document.getElementById('progress-bar-fill').style.width = pct + '%';
+    }
+
+    function resetChecklist() {
+      localStorage.removeItem(STORAGE_KEY);
+      document.querySelectorAll('.req-check').forEach((cb) => {
+        cb.checked = false;
+        updateItemStyle(cb);
+      });
+      updateProgress();
+    }
+
+    function copyPassword() {
+      const pwd = document.getElementById('demo-pwd').textContent;
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(pwd).catch(() => {});
+      }
+    }
+
+    async function checkServerHealth() {
+      const dot = document.getElementById('server-status-dot');
+      const text = document.getElementById('server-status-text');
+      dot.className = 'status-dot';
+      text.textContent = '检测本地系统...';
+      try {
+        const res = await fetch('http://localhost:3000/api/health', { mode: 'cors' });
+        if (res.ok) {
+          dot.className = 'status-dot online';
+          text.textContent = '演示系统在线 (3000)';
+          return;
+        }
+      } catch {
+        // ignore
+      }
+      dot.className = 'status-dot offline';
+      text.textContent = '演示系统未启动 (3000)';
+    }
+
+    loadChecklist();
+    checkServerHealth();
+  </script>
+</body>
+</html>
