@@ -62,8 +62,20 @@ flowchart LR
 - **只读预审缓存例外**：`src/services/apiClient.ts#isReadOnlyPreReviewPost` 仅对 `POST /approval-agent/pre-review` 且 `{ useAi: false, persistHits: false }` 的纯只读预审启用 45 秒前端短期缓存，避免切换页签重复计算。
 
 Evidence:
-- `server/agents/personalApprovalAgent.ts#runPreReview / batchDecide`
+- `server/agents/personalApprovalAgent.ts#runPreReview / batchDecide / evaluateExternalItem`
+- `server/routes/personalApprovalRoutes.ts#createPersonalApprovalRouter`
+- `server/security/embedPolicy.ts#resolveEmbedSecurityPolicy / isEmbedOriginAllowed`
 - `src/services/apiClient.ts#isReadOnlyPreReviewPost`
 - `tests/personal_approval_agent.test.ts`
+- `tests/embed_approval_card.test.ts`
+
+## 嵌入式原位审批副驾（泛微 E9 阶段 2，FACT）
+
+除站内批量队列外，个人审批代理支持为外部老 OA（如泛微 Ecology 9）提供单据级原位预审副驾：
+- **单据预审接口**：`POST /api/approval-agent/embed-pre-review`（强制 `requireAuth`，受 `pack-approval` 能力包门禁控制）调用 `evaluateExternalItem`，复用三层规则匹配、企业 AI 治理硬护栏与小额上限；启用 `pack-knowledge` 且具备 `knowledge:read` 时只读检索最多 4 条启用中的制度审查规则作为 `matchedKnowledgeRefs` 溯源依据；传入 `useAi: true` 且未配置大模型时严格 Fail-Closed 返回 `aiStatus: 'not_configured'`。
+- **嵌入来源安全策略**：`server/security/embedPolicy.ts#resolveEmbedSecurityPolicy` 解析 `HAFLOW_EMBED_ALLOWED_ORIGINS`（拒绝 `*` 通配符与非法协议，默认仅 `'self'`），并在 `/embed` 与 `/embed/*` 路由上限定下发 `Content-Security-Policy: frame-ancestors ...`，不影响主站 `/` 嵌入兼容性。
+- **去壳轻路由与 E9 挂载模板**：`src/components/embed/EmbedApprovalCardView.tsx` 挂载于 `/embed/approval-card`（不加载 `AppShell` 与主工作台），配合 `deploy/e9-lite/e9-ecode-snippet.js` 与 `deploy/e9-lite/e9-mock-host.html` 通过严格校验 `event.origin` 的 `postMessage` 协议完成握手（`haflow:embed-ready`）、单据推送（`haflow:approval-context`）与意见一键回填（`haflow:fill-opinion`）。
+- **一次性免登票据与伴生插件 v1.5.0（阶段 3）**：`server/security/embedTicketService.ts#EmbedTicketService` 提供 60 秒单次原子核销票据（`POST /api/auth/embed-ticket` 与 `POST /api/auth/embed-exchange`，SHA-256 索引、绑定 `purpose` 与可选 `targetOrigin`）；`/embed/approval-card` 支持 `?ticket=`（立即剥离地址栏）与 `haflow:auth-ticket` 免登换票；`extensions/haflow-bs-copilot/` 升级至 `v1.5.0` 新增「智能审批副驾」页签并保留全部 M4 多帧脱水与 HITL 能力。详细集成规范见 `docs/E9_EMBED_INTEGRATION_GUIDE.md`。
 
 相关页面：[[work-item-lifecycle]]、[[agent-execution]]、[[connectors-integrations]]、[[auth-rbac-audit]]
+

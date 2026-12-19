@@ -36,7 +36,7 @@ export async function startHAFlowServer() {
   }
 
   let shuttingDown = false;
-  const { app, db, riskMonitor, recoveryReport } = createHAFlowApp({
+  const { app, db, riskMonitor, recoveryReport, embedPolicy } = createHAFlowApp({
     dbPath,
     isShuttingDown: () => shuttingDown,
     checkStaticAssets: isProd,
@@ -69,6 +69,9 @@ export async function startHAFlowServer() {
       if (req.path.startsWith('/api/')) {
         next();
         return;
+      }
+      if (req.path === '/embed' || req.path.startsWith('/embed/')) {
+        res.setHeader('Content-Security-Policy', `frame-ancestors ${embedPolicy.frameAncestorsDirective}`);
       }
       res.sendFile(distIndexPath);
     });

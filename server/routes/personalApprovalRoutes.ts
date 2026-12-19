@@ -5,15 +5,18 @@ import {
   PersonalApprovalRuleConditions,
 } from '../../src/types/domain';
 import { PersonalApprovalAgentService } from '../agents/personalApprovalAgent';
+import { KnowledgeHubService } from '../knowledge/knowledgeService';
 import { SecurityService } from '../security/auditAndRbac';
 import { handleRouteError } from './integrationAndAnalyticsRoutes';
 
 export function createPersonalApprovalRouter(deps: {
   security: SecurityService;
   approvalAgent: PersonalApprovalAgentService;
+  knowledge?: KnowledgeHubService;
+  knowledgeEnabled?: boolean;
 }): Router {
   const router = Router();
-  const { security, approvalAgent } = deps;
+  const { security, approvalAgent, knowledge, knowledgeEnabled } = deps;
 
   const handleRuleOwnershipError = (err: unknown, req: express.Request, res: express.Response, verb: string) => {
     if (err instanceof Error && /权限不足/.test(err.message)) {
@@ -111,6 +114,95 @@ export function createPersonalApprovalRouter(deps: {
   router.post('/approval-agent/pre-review', security.requireAuth, async (req, res) => {
     try { res.json(await approvalAgent.runPreReview(req.auth!, { useAi: Boolean(req.body?.useAi), persistHits: req.body?.persistHits !== false })); }
     catch (err) { handleRouteError(err, res); }
+  });
+
+  router.post('/approval-agent/embed-pre-review', security.requireAuth, async (req, res) => {
+    try {
+      const b = req.body || {};
+      const title = String(b.title || '').trim();
+      if (!title) {
+        res.status(400).json({ error: '请提供审批单标题（title）' });
+        return;
+      }
+      const detailText = String(b.detailText ?? b.content ?? '').trim();
+      let knowledgeRefs: Array<{
+        id: string;
+        title: string;
+        scenario: string;
+        severity: string;
+        policyRef: string;
+        suggestedClause: string;
+      }> = [];
+
+      if (knowledgeEnabled && knowledge && security.hasPermission(req.auth!, 'knowledge:read')) {
+        const access = security.resolveEffectiveDataAccess(req.auth!);
+        const deptIds = Array.from(
+          new Set([...Array.from(access.readDeptIds), req.auth!.user.departmentId, ...(req.auth!.user.secondaryDepartmentIds || [])])
+        );
+        const rules = knowledge.listRules(
+          { isEnterpriseScope: access.isEnterprise, userDepartmentId: req.auth!.user.departmentId, readableDepartmentIds: deptIds },
+          { includeInactive: false }
+        );
+        const text = `${title}\n${String(b.processName || '')}\n${detailText}`.toLowerCase();
+        const terms = Array.from(
+          new Set(
+            text
+              .split(/[\s,，。；;、/()（）【】[\]:：]+/)
+              .map((t) => t.trim())
+              .filter((t) => t.length >= 2)
+          )
+        );
+        knowledgeRefs = rules
+          .filter((r) => r.status === '已启用')
+          .map((r) => {
+            const ruleText = `${r.title} ${r.scenario} ${r.checkCriteria} ${r.policyRef}`.toLowerCase();
+            let score = 0;
+            for (const kw of terms) {
+              if (ruleText.includes(kw)) score += kw.length >= 3 ? 2 : 1;
+            }
+            for (const anchor of ['合同', '采购', '付款', '报价', '预算', '印章', '授权', '赔付', '违约', '招投标', '用印', '报销']) {
+              if (text.includes(anchor) && ruleText.includes(anchor)) score += 3;
+            }
+            return { rule: r, score };
+          })
+          .filter((entry) => entry.score >= 2)
+          .sort((a, b2) => b2.score - a.score)
+          .slice(0, 4)
+          .map(({ rule }) => ({
+            id: rule.id,
+            title: rule.title,
+            scenario: rule.scenario,
+            severity: rule.severity,
+            policyRef: rule.policyRef,
+            suggestedClause: rule.suggestedClause,
+          }));
+      }
+
+      const result = await approvalAgent.evaluateExternalItem(
+        req.auth!,
+        {
+          externalId: typeof b.externalId === 'string' ? b.externalId : undefined,
+          title,
+          detailText,
+          sourceSystem: typeof b.sourceSystem === 'string' ? b.sourceSystem : '泛微OA',
+          processId: typeof b.processId === 'string' ? b.processId : undefined,
+          processName: typeof b.processName === 'string' ? b.processName : undefined,
+          formName: typeof b.formName === 'string' ? b.formName : undefined,
+          applicant: typeof b.applicant === 'string' ? b.applicant : undefined,
+          ownerName: typeof b.ownerName === 'string' ? b.ownerName : undefined,
+          amountWan: b.amountWan !== undefined && b.amountWan !== null && b.amountWan !== '' ? Number(b.amountWan) : null,
+          priority: b.priority,
+          evidenceCount: b.evidenceCount !== undefined ? Number(b.evidenceCount) : 0,
+          isOverdue: Boolean(b.isOverdue),
+          formFields: b.formFields && typeof b.formFields === 'object' ? (b.formFields as Record<string, unknown>) : undefined,
+          useAi: Boolean(b.useAi),
+        },
+        knowledgeRefs
+      );
+      res.json(result);
+    } catch (err) {
+      handleRouteError(err, res);
+    }
   });
 
   router.post('/approval-agent/batch-decide', security.requireAuth, async (req, res) => {

@@ -195,4 +195,6 @@
 - **阶段 1（已完成）**：落地 `HAFLOW_ENABLED_PACKS`、`GET /api/system/capabilities`、服务端/前端双端裁剪与单容器部署包 `deploy/e9-lite/`（验证测试见 `tests/capability_packs.test.ts`）。
   - 开发启动：`HAFLOW_ENABLED_PACKS=e9-lite npm run dev`
   - 生产容器：`cd deploy/e9-lite && docker compose up -d --build`
-- **阶段 2（后续规划，尚未实施）**：新增去壳轻路由（如 `/embed/approval-card`），对接泛微 OA E9 `Ecode` / 流程自定义 Tab / 伴生浏览器插件，形成「原位审批副驾 + 独立轻量中枢」双拓扑。
+- **阶段 2（已完成）**：落地去壳轻路由 `/embed/approval-card`（`src/components/embed/EmbedApprovalCardView.tsx`）、外部单据预审接口 `POST /api/approval-agent/embed-pre-review`、嵌入来源白名单策略 `server/security/embedPolicy.ts`（仅对 `/embed` 与 `/embed/*` 下发 `Content-Security-Policy: frame-ancestors ...`）、泛微 E9 `Ecode` 挂载模板 `deploy/e9-lite/e9-ecode-snippet.js` 与联调宿主页 `deploy/e9-lite/e9-mock-host.html`（验证测试见 `tests/embed_approval_card.test.ts`）。
+- **阶段 3（已完成）**：落地一次性短期嵌入免登票据服务 `server/security/embedTicketService.ts`（`POST /api/auth/embed-ticket` 与 `POST /api/auth/embed-exchange`，SHA-256 摘要索引、60 秒有效、单次原子核销、`targetOrigin` 与 `purpose` 绑定、`Cache-Control: no-store`、审计日志不泄露明文），升级 `/embed/approval-card` 支持 `?ticket=`（立即从地址栏剥离）与 `haflow:auth-ticket` 免登换票，并将浏览器伴生插件 `extensions/haflow-bs-copilot/` 升级至 `v1.5.0`（默认「智能审批副驾」Tab、一键提取当前页、原位预审与跨帧安全意见回填，保留全部 M4 脱水与 HITL 能力）。
+

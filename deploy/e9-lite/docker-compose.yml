@@ -26,6 +26,9 @@ services:
       # 核心能力包开关：E9 智能审批 Lite 版
       HAFLOW_ENABLED_PACKS: "${HAFLOW_ENABLED_PACKS:-e9-lite}"
 
+      # 允许 iframe 嵌入 /embed/approval-card 的泛微 E9 来源白名单（逗号分隔精确 origin，禁通配符 *）
+      HAFLOW_EMBED_ALLOWED_ORIGINS: "${HAFLOW_EMBED_ALLOWED_ORIGINS:-}"
+
       # SQLite WAL 持久化（挂本地 POSIX 卷）
       DB_PATH: /app/data/haflow.sqlite
       DB_BACKUP_DIR: /app/data/backups

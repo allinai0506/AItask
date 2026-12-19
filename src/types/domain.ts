@@ -1366,6 +1366,12 @@ export interface SystemCapabilitiesPayload {
   defaultModule: NavModule;
   unknownTokens: string[];
   packs: Array<CapabilityPackMeta & { enabled: boolean }>;
+  embed?: {
+    configured: boolean;
+    allowedOrigins: string[];
+    rejectedTokens: string[];
+    frameAncestorsDirective: string;
+  };
 }
 
 export type KnowledgeProfileKind = '客户' | '供应商' | '项目' | '合同' | '公司家底';

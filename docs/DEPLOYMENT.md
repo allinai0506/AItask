@@ -54,7 +54,7 @@ cd deploy/e9-lite && docker compose up -d --build
 curl -fsS http://127.0.0.1:3000/api/health/ready
 curl -fsS http://127.0.0.1:3000/api/system/capabilities
 ```
-完整预设（`full` / `e9-lite` / `approval-only` / `knowledge-only` / 自定义逗号组合）与容器环境变量说明见 [`deploy/e9-lite/README.md`](../deploy/e9-lite/README.md)。
+完整预设（`full` / `e9-lite` / `approval-only` / `knowledge-only` / 自定义逗号组合）与容器环境变量说明见 [`deploy/e9-lite/README.md`](../deploy/e9-lite/README.md)。若需将审批副驾卡片原位嵌入泛微 E9，可访问去壳轻路由 `/embed/approval-card` 并使用 `deploy/e9-lite/e9-ecode-snippet.js` 模板（服务端仅对 `/embed` 与 `/embed/*` 路由按 `HAFLOW_EMBED_ALLOWED_ORIGINS` 下发 `Content-Security-Policy: frame-ancestors ...`）；完整 API 契约、`postMessage` 协议与排查指南见 [`docs/E9_EMBED_INTEGRATION_GUIDE.md`](./E9_EMBED_INTEGRATION_GUIDE.md)。
 
 ### GitHub Actions CI 流水线
 仓库已配置 `.github/workflows/ci.yml`，在 `push`（`main` / `master`）、`pull_request` 及手动触发时自动使用 **Node.js 22** 依次执行：

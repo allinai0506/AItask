@@ -34,11 +34,14 @@ Evidence:
 - **宽松鉴权端点提醒**：少数端点仅挂 `requireAuth` 并依赖对象级校验或角色作用域过滤（如 `/documents/parse`、`/workitems/:id/ai-acceptance-review`、`/auth/directory`、`/bootstrap`、`/search`、`/connectors/catalog`、`/approval-agent/*`）。新增端点应优先声明显式 `requirePermission`。
 - **代理安全状态码翻译**：当客户端传入 `X-HAFlow-Proxy-Safe-Errors: 1`（`src/services/apiClient.ts` 默认携带）时，`/api` 中间件会把 403/502/503/504 转换为 HTTP 422 并在响应头 `X-HAFlow-Original-Status` 保留原始状态码，避免上游代理吞掉 JSON 错误体。
 - **服务端热读缓存**：白名单 GET 路径由 `server/http/responseCache.ts#HotReadResponseCache` 提供按用户+角色+库版本（`mutationVersion`/`rbacVersion`）隔离的弱 ETag、304 与预压缩 gzip；写操作后版本递增自动整表失效。
-- **能力包开关与裁剪门禁**：`GET /api/system/capabilities`（公开只读元数据）与 `GET /api/health` 暴露当前 `HAFLOW_ENABLED_PACKS` 解析结果（`profileId`/`enabledPacks`/`disabledPacks`/`defaultModule`/`unknownTokens`）。未启用能力包对应的路由在 `/api` 入口门禁拦截并返回 HTTP `404`（`code: 'CAPABILITY_PACK_DISABLED'`），且 `/.well-known/webmcp.json` 随 `pack-aibase` 开关受控。
+- **能力包开关与裁剪门禁**：`GET /api/system/capabilities`（公开只读元数据，含 `embed` 白名单摘要）与 `GET /api/health` 暴露当前 `HAFLOW_ENABLED_PACKS` 解析结果（`profileId`/`enabledPacks`/`disabledPacks`/`defaultModule`/`unknownTokens`）。未启用能力包对应的路由在 `/api` 入口门禁拦截并返回 HTTP `404`（`code: 'CAPABILITY_PACK_DISABLED'`），且 `/.well-known/webmcp.json` 随 `pack-aibase` 开关受控。
+- **嵌入路由 CSP 隔离与免登票据**：`server/security/embedPolicy.ts#resolveEmbedSecurityPolicy` 解析 `HAFLOW_EMBED_ALLOWED_ORIGINS`（禁通配符 `*`，默认 `'self'`）；仅 `/embed` 与 `/embed/*` 响应下发 `Content-Security-Policy: frame-ancestors ...`，主应用 `/` 不受影响；外部单据预审走 `POST /api/approval-agent/embed-pre-review`（强制 `requireAuth`）；一次性短期免登票据走 `POST /api/auth/embed-ticket` 与 `POST /api/auth/embed-exchange`（`server/security/embedTicketService.ts#EmbedTicketService`，60 秒单次核销）。
 - **统一错误处理**：`handleRouteError` 与全局错误处理把 `LLMConfigurationError` → 503、`AUDIT_APPEND_ONLY` → 403、`WebhookSignatureError` → 401；越权 403 写入只追加审计；请求体上限 12MB；未知 `/api/*` 路径返回 JSON 404（`code: 'API_NOT_FOUND'`）。
 
 Evidence:
 - `server/app.ts`（`api.use` 响应包装、错误处理、`CAPABILITY_PACK_DISABLED`、`API_NOT_FOUND`）
+- `server/security/embedPolicy.ts#resolveEmbedSecurityPolicy`
+- `server/security/embedTicketService.ts#EmbedTicketService`
 - `src/utils/capabilities.ts#resolveEnabledCapabilityPacks`
 - `server/http/responseCache.ts#EXACT_CACHEABLE_PATHS / PREFIX_CACHEABLE_PATHS`
 - `server/routes/integrationAndAnalyticsRoutes.ts#handleRouteError`

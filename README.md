@@ -85,6 +85,7 @@ npm test
 | --- | --- | --- | --- |
 | 运行环境 | `NODE_ENV` / `APP_ENV` | `development` | 设为 `production` 时强制禁用演示账号、禁止演示数据重置与看板演示预览、强制 Webhook 严格验签 |
 | 能力包裁剪 | `HAFLOW_ENABLED_PACKS` | `full`（留空即全量） | 支持 `full`、`e9-lite`（泛微 E9 智能审批 Lite 版：`core,pack-approval,pack-knowledge`）、`approval-only`、`knowledge-only` 或逗号分隔的能力包 ID（详见 `deploy/e9-lite/README.md` 与 `GET /api/system/capabilities`） |
+| 嵌入式副驾白名单 | `HAFLOW_EMBED_ALLOWED_ORIGINS` | 空（默认仅 `'self'`） | 允许 iframe 嵌入 `/embed/approval-card` 的精确 origin 白名单（逗号分隔，禁止 `*` 通配符）；配合 `deploy/e9-lite/e9-ecode-snippet.js` 挂入泛微 E9 |
 | 网络端口 | `PORT` / `APP_URL` | `3000` / 空 | 监听端口（默认 3000）与外部访问地址 |
 | 数据库持久化 | `DB_PATH` | `./data/haflow.sqlite` | SQLite 持久化文件路径（生产环境严禁 `:memory:`） |
 | 数据库备份 | `DB_BACKUP_DIR` / `DB_BACKUP_RETENTION_COUNT` | `./data/backups` / `14` | 在线热备份目录与保留快照份数 |
@@ -130,5 +131,6 @@ npm test
 - [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md)：全栈四层架构、数据表、DAG 调度、执行引擎与安全治理说明
 - [`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md)：私有化部署、统一环境变量、密钥管理、热备恢复与 CI 运维手册
 - [`deploy/e9-lite/README.md`](./deploy/e9-lite/README.md)：泛微 E9 智能审批 Lite 版单容器精简部署说明与平滑升级指南
+- [`docs/E9_EMBED_INTEGRATION_GUIDE.md`](./docs/E9_EMBED_INTEGRATION_GUIDE.md)：泛微 OA E9 原位嵌入审批副驾详细集成、API 契约、CSP 白名单与 `postMessage` 协议说明书
 - [`docs/USER_GUIDE.md`](./docs/USER_GUIDE.md)：登录认证、角色权限、三端切换与核心业务闭环操作指南
 - [`docs/REQUIREMENTS_MATRIX.md`](./docs/REQUIREMENTS_MATRIX.md)：全量需求追踪矩阵（状态分类、代码与测试证据、外部环境待验证清单）

@@ -60,3 +60,18 @@ HAFLOW_ENABLED_PACKS=e9-lite npm run dev
 - `knowledge-only`：`core,pack-knowledge`（纯知识库与合规审查）
 - `full`（或留空）：全量企业版（启用全部 6 个能力包）
 - 逗号组合：例如 `core,pack-approval,pack-knowledge,pack-aibase`
+
+## 四、原位嵌入泛微 OA E9（阶段 2：去壳审批副驾卡片）
+
+除独立打开 Lite 工作台外，也可将去壳轻路由 **`/embed/approval-card`** 直接挂进泛微 E9 流程审批页：
+
+1. **配置嵌入来源白名单**：在环境变量中配置精确 origin（逗号分隔，禁止 `*` 通配符），服务端仅对 `/embed` 与 `/embed/*` 下发 `Content-Security-Policy: frame-ancestors 'self' <origins>`：
+   ```bash
+   export HAFLOW_EMBED_ALLOWED_ORIGINS=https://oa.corp.internal
+   ```
+2. **挂载 E9 Ecode 模板**：打开 [`./e9-ecode-snippet.js`](./e9-ecode-snippet.js)，修改顶部的 `HAFLOW_BASE_URL` 并按需微调表单字段 DOM 选择器，粘贴至泛微 E9 `Ecode` 或流程自定义代码块。
+3. **本地联调仿真**：使用 [`./e9-mock-host.html`](./e9-mock-host.html) 模拟泛微 E9 流程审批页与 `/embed/approval-card` 之间的 `postMessage` 握手、单据推送及意见一键回填。
+4. **外部单据预审接口**：`POST /api/approval-agent/embed-pre-review`（需登录认证；复用个人三层审批规则、企业 AI 治理硬护栏、启用 `pack-knowledge` 时的只读制度引用，以及可选 Fail-Closed AI 语义研判）。
+
+> 完整协议字典、API 字段说明、CSP 白名单排查与 E9 字段适配指南见 [`../../docs/E9_EMBED_INTEGRATION_GUIDE.md`](../../docs/E9_EMBED_INTEGRATION_GUIDE.md)。
+

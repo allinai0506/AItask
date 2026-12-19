@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>泛微 OA E9 流程审批仿真宿主页 — HAFlow 原位副驾联调</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+        background: #eef2f6;
+        color: #1e293b;
+      }
+      .oa-topbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 12px 20px;
+        background: #0d4a84;
+        color: #ffffff;
+        font-size: 14px;
+      }
+      .oa-topbar strong {
+        font-size: 15px;
+      }
+      .oa-topbar-sub {
+        font-size: 12px;
+        opacity: 0.85;
+      }
+      .workspace {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 440px;
+        gap: 16px;
+        padding: 16px;
+        min-height: calc(100vh - 50px);
+      }
+      @media (max-width: 960px) {
+        .workspace {
+          grid-template-columns: 1fr;
+        }
+      }
+      .oa-card {
+        background: #ffffff;
+        border: 1px solid #cbd5e1;
+        border-radius: 10px;
+        padding: 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+      .oa-card h1 {
+        margin: 0;
+        font-size: 18px;
+        color: #0f172a;
+      }
+      .oa-badge {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 4px;
+        font-size: 11px;
+        background: #e0f2fe;
+        color: #0369a1;
+        margin-right: 8px;
+        vertical-align: middle;
+      }
+      .form-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+      }
+      .field {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .field.full {
+        grid-column: 1 / -1;
+      }
+      label {
+        font-size: 12px;
+        font-weight: 600;
+        color: #475569;
+      }
+      input,
+      textarea {
+        width: 100%;
+        padding: 8px 10px;
+        border: 1px solid #cbd5e1;
+        border-radius: 6px;
+        font-size: 13px;
+        font-family: inherit;
+        color: #0f172a;
+        background: #f8fafc;
+      }
+      input:focus,
+      textarea:focus {
+        outline: none;
+        border-color: #0d4a84;
+        background: #ffffff;
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      button {
+        padding: 8px 14px;
+        border-radius: 6px;
+        border: 1px solid #cbd5e1;
+        background: #ffffff;
+        color: #0f172a;
+        font-size: 13px;
+        cursor: pointer;
+      }
+      button.primary {
+        background: #0d4a84;
+        border-color: #0d4a84;
+        color: #ffffff;
+        font-weight: 600;
+      }
+      button.ghost {
+        background: #f8fafc;
+        color: #334155;
+      }
+      .log-box {
+        border: 1px solid #e2e8f0;
+        background: #f8fafc;
+        border-radius: 6px;
+        padding: 10px 12px;
+        font-size: 12px;
+        color: #334155;
+      }
+      .log-list {
+        margin: 6px 0 0;
+        padding-left: 18px;
+        max-height: 140px;
+        overflow-y: auto;
+      }
+      .copilot-pane {
+        background: #f4f6f9;
+        border: 1px solid #cbd5e1;
+        border-radius: 10px;
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+        min-height: 620px;
+      }
+      .copilot-header {
+        padding: 10px 14px;
+        background: #0f172a;
+        color: #f8fafc;
+        font-size: 12px;
+        font-weight: 600;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .copilot-frame {
+        flex: 1;
+        width: 100%;
+        border: 0;
+        background: #f4f6f9;
+      }
+    </style>
+  </head>
+  <body>
+    <header class="oa-topbar">
+      <div>
+        <strong>泛微 Ecology 9 · 流程审批仿真宿主页</strong>
+        <span class="oa-topbar-sub">（仅用于本地联调 HAFlow /embed/approval-card 与 postMessage 双向通信）</span>
+      </div>
+      <div class="oa-topbar-sub" id="target-origin-label"></div>
+    </header>
+
+    <main class="workspace">
+      <section class="oa-card">
+        <h1><span class="oa-badge">E9 模拟</span>待办流程审批单</h1>
+
+        <div class="form-grid">
+          <div class="field">
+            <label for="f-requestid">流程请求 ID (requestid)</label>
+            <input id="f-requestid" value="E9-REQ-20261219-0088" />
+          </div>
+          <div class="field">
+            <label for="f-process">流程名称</label>
+            <input id="f-process" value="合同用印与大额付款审批" />
+          </div>
+          <div class="field">
+            <label for="f-applicant">申请人</label>
+            <input id="f-applicant" value="林志远" />
+          </div>
+          <div class="field">
+            <label for="f-department">申请部门</label>
+            <input id="f-department" value="供应链中心" />
+          </div>
+          <div class="field">
+            <label for="f-amount">涉及金额（万元）</label>
+            <input id="f-amount" type="number" step="0.01" value="18.5" />
+          </div>
+          <div class="field">
+            <label for="f-title">单据标题</label>
+            <input id="f-title" value="华东数据中心 UPS 维保合同付款审批" />
+          </div>
+          <div class="field full">
+            <label for="f-content">正文与条款摘要</label>
+            <textarea id="f-content" rows="4">本次合同金额 18.5 万元，首付款比例 60%。供应商要求签署补充免责协议，未附原采购比价单与历史履约验收纪要，请加急办理付款审批。</textarea>
+          </div>
+          <div class="field full">
+            <label for="f-remark">泛微原生签批意见框（textarea[name="remark"]）</label>
+            <textarea
+              id="f-remark"
+              name="remark"
+              rows="4"
+              placeholder="点击右侧副驾卡片中的「一键回填到泛微 OA」，意见将自动写入此处..."
+            ></textarea>
+          </div>
+        </div>
+
+        <div class="actions">
+          <button type="button" class="primary" id="btn-push">推送当前单据到副驾</button>
+          <button type="button" class="ghost" id="btn-sample-risk">切换高额合同样例</button>
+          <button type="button" class="ghost" id="btn-sample-normal">切换常规采购样例</button>
+        </div>
+
+        <div class="log-box">
+          <strong>postMessage 通信日志</strong>
+          <ul class="log-list" id="log-list"></ul>
+        </div>
+      </section>
+
+      <aside class="copilot-pane">
+        <div class="copilot-header">
+          <span>HAFlow 原位审批副驾 (/embed/approval-card)</span>
+          <span id="frame-status">等待握手…</span>
+        </div>
+        <iframe id="haflow-copilot-frame" class="copilot-frame" title="HAFlow 审批副驾"></iframe>
+      </aside>
+    </main>
+
+    <script>
+      (function () {
+        'use strict';
+
+        var params = new URLSearchParams(window.location.search);
+        var defaultBase =
+          window.location.protocol === 'http:' || window.location.protocol === 'https:'
+            ? window.location.origin
+            : 'http://127.0.0.1:3000';
+        var haflowBase = params.get('haflow') || defaultBase;
+        var haflowOrigin;
+        try {
+          haflowOrigin = new URL(haflowBase).origin;
+        } catch (_err) {
+          haflowOrigin = 'http://127.0.0.1:3000';
+        }
+
+        var parentOrigin =
+          window.location.protocol === 'http:' || window.location.protocol === 'https:'
+            ? window.location.origin
+            : '';
+
+        var targetLabel = document.getElementById('target-origin-label');
+        targetLabel.textContent = '目标副驾 Origin: ' + haflowOrigin;
+
+        var frame = document.getElementById('haflow-copilot-frame');
+        var frameStatus = document.getElementById('frame-status');
+        var logList = document.getElementById('log-list');
+
+        function appendLog(text) {
+          var item = document.createElement('li');
+          var now = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+          item.textContent = '[' + now + '] ' + text;
+          logList.insertBefore(item, logList.firstChild);
+        }
+
+        var embedSrc = haflowOrigin + '/embed/approval-card';
+        if (parentOrigin) {
+          embedSrc += '?parentOrigin=' + encodeURIComponent(parentOrigin);
+        }
+        frame.src = embedSrc;
+        appendLog('已加载副驾 iframe：' + embedSrc);
+
+        function readContext() {
+          var amountRaw = Number(document.getElementById('f-amount').value);
+          var payload = {
+            sourceSystem: 'weaver_oa_e9',
+            externalId: document.getElementById('f-requestid').value.trim(),
+            processName: document.getElementById('f-process').value.trim(),
+            applicant: document.getElementById('f-applicant').value.trim(),
+            department: document.getElementById('f-department').value.trim(),
+            title: document.getElementById('f-title').value.trim(),
+            content: document.getElementById('f-content').value.trim(),
+          };
+          if (Number.isFinite(amountRaw) && amountRaw >= 0) {
+            payload.amountWan = amountRaw;
+          }
+          return payload;
+        }
+
+        function pushContext() {
+          if (!frame.contentWindow) return;
+          var ctx = readContext();
+          frame.contentWindow.postMessage(
+            { type: 'haflow:approval-context', payload: ctx },
+            haflowOrigin
+          );
+          appendLog('已推送 haflow:approval-context：' + ctx.externalId + '（' + (ctx.amountWan || 0) + ' 万元）');
+        }
+
+        document.getElementById('btn-push').addEventListener('click', pushContext);
+
+        document.getElementById('btn-sample-risk').addEventListener('click', function () {
+          document.getElementById('f-requestid').value = 'E9-REQ-20261219-0088';
+          document.getElementById('f-process').value = '合同用印与大额付款审批';
+          document.getElementById('f-applicant').value = '林志远';
+          document.getElementById('f-department').value = '供应链中心';
+          document.getElementById('f-amount').value = '18.5';
+          document.getElementById('f-title').value = '华东数据中心 UPS 维保合同付款审批';
+          document.getElementById('f-content').value =
+            '本次合同金额 18.5 万元，首付款比例 60%。供应商要求签署补充免责协议，未附原采购比价单与历史履约验收纪要，请加急办理付款审批。';
+          pushContext();
+        });
+
+        document.getElementById('btn-sample-normal').addEventListener('click', function () {
+          document.getElementById('f-requestid').value = 'E9-REQ-20261219-0092';
+          document.getElementById('f-process').value = '常规办公采购申请';
+          document.getElementById('f-applicant').value = '陈晓敏';
+          document.getElementById('f-department').value = '行政综合部';
+          document.getElementById('f-amount').value = '0.6';
+          document.getElementById('f-title').value = '上海办公室日常办公耗材例行采购';
+          document.getElementById('f-content').value =
+            '常规打印纸、硒鼓与会议室白板笔补货，已附三方比价截图及库存盘点记录，金额 0.6 万元，符合年度行政预算。';
+          pushContext();
+        });
+
+        window.addEventListener('message', function (event) {
+          if (event.origin !== haflowOrigin) return;
+          if (event.source !== frame.contentWindow) return;
+          var data = event.data;
+          if (!data || typeof data !== 'object') return;
+
+          if (data.type === 'haflow:embed-ready') {
+            frameStatus.textContent = '已握手';
+            appendLog('收到 haflow:embed-ready，自动推送当前单据');
+            pushContext();
+          } else if (data.type === 'haflow:request-refresh') {
+            appendLog('收到 haflow:request-refresh，重新推送单据');
+            pushContext();
+          } else if (data.type === 'haflow:fill-opinion') {
+            var opinion = data.payload && typeof data.payload.opinion === 'string'
+              ? data.payload.opinion
+              : '';
+            var remarkEl = document.getElementById('f-remark');
+            remarkEl.value = opinion;
+            remarkEl.focus();
+            appendLog('收到 haflow:fill-opinion，已回填至原生签批框（' + opinion.length + ' 字）');
+          }
+        });
+      })();
+    </script>
+  </body>
+</html>

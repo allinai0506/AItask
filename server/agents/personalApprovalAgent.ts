@@ -1075,6 +1075,335 @@ export class PersonalApprovalAgentService {
     return response;
   }
 
+  public async evaluateExternalItem(
+    auth: AuthContext,
+    input: {
+      externalId?: string;
+      title: string;
+      detailText?: string;
+      content?: string;
+      sourceSystem?: string;
+      processId?: string;
+      processName?: string;
+      formName?: string;
+      applicant?: string;
+      ownerName?: string;
+      amountWan?: number | null;
+      priority?: Priority;
+      evidenceCount?: number;
+      isOverdue?: boolean;
+      formFields?: Record<string, unknown>;
+      useAi?: boolean;
+    },
+    knowledgeRefs?: Array<{
+      id: string;
+      title: string;
+      scenario: string;
+      severity: string;
+      policyRef: string;
+      suggestedClause: string;
+    }>
+  ): Promise<{
+    item: PersonalApprovalPreReviewItem;
+    profile: Pick<PersonalApprovalProfile, 'agentName' | 'enabled' | 'autoApproveMaxAmountWan' | 'requireEvidenceForAcceptance'>;
+    matchedKnowledgeRefs: Array<{
+      id: string;
+      title: string;
+      scenario: string;
+      severity: string;
+      policyRef: string;
+      suggestedClause: string;
+    }>;
+    aiStatus: 'completed' | 'skipped' | 'not_configured' | 'failed';
+    aiMessage: string;
+    llmConfigured: boolean;
+  }> {
+    const title = String(input.title || '').trim();
+    if (!title) {
+      throw new Error('缺少审批单标题（title）');
+    }
+    const rawDetail = String(input.detailText ?? input.content ?? '').trim();
+    const detailText = [title, rawDetail].filter(Boolean).join('\n');
+    const sourceSystem = String(input.sourceSystem || '泛微OA').trim().slice(0, 40) || '泛微OA';
+    const externalId = String(input.externalId || `EXT-${crypto.randomUUID().slice(0, 8).toUpperCase()}`).trim().slice(0, 80);
+    const ownerName = String(input.applicant || input.ownerName || '外部流程发起人').trim().slice(0, 48);
+    const priority: Priority | undefined = input.priority && VALID_PRIORITIES.has(input.priority) ? input.priority : undefined;
+    const evidenceCount = Number.isFinite(Number(input.evidenceCount)) ? Math.max(0, Math.floor(Number(input.evidenceCount))) : 0;
+    const isOverdue = Boolean(input.isOverdue);
+    const explicitAmount =
+      input.amountWan !== null && input.amountWan !== undefined && Number.isFinite(Number(input.amountWan)) && Number(input.amountWan) >= 0
+        ? Number(input.amountWan)
+        : null;
+    const extractedAmountWan = explicitAmount ?? extractAmountInWan(detailText);
+
+    const payloadFields = input.formFields && typeof input.formFields === 'object' ? input.formFields : undefined;
+    const catalog = buildApprovalProcessCatalog(this.db);
+    const canonicalSystem = canonicalizeSystemKey(sourceSystem);
+    const proc = inferCandidateProcess({
+      catalog,
+      sourceSystem,
+      targetKind: 'workflow_approval',
+      title,
+      detailText,
+      workflowId: input.processId,
+      workflowName: input.processName,
+    });
+    const formFields = extractStructuredFormFields({
+      detailText,
+      sourceSystem,
+      targetKind: 'workflow_approval',
+      priority,
+      ownerName,
+      evidenceCount,
+      isOverdue,
+      extractedAmountWan,
+      payloadFields,
+      processSchema: proc,
+    });
+
+    const cand: PendingApprovalCandidate = {
+      targetKey: `external:${canonicalSystem}:${externalId}`,
+      targetKind: 'workflow_approval',
+      targetId: externalId,
+      title,
+      subtitle: rawDetail.slice(0, 180) || `${sourceSystem} 审批单据（点击核验风险与建议意见）`,
+      detailText,
+      sourceSystem,
+      canonicalSystem,
+      processId: input.processId || proc?.id,
+      processName: input.processName || proc?.processName,
+      formName: input.formName || proc?.formName,
+      formFields,
+      ownerName,
+      projectName: '',
+      dateLabel: nowTimestamp().slice(5, 16),
+      priority,
+      evidenceCount,
+      isOverdue,
+      canDirectDecide: true,
+      extractedAmountWan,
+    };
+
+    const { profile, rules } = this.getOrInitProfileAndRules(auth);
+    const governancePolicy = this.platformAdmin?.getGovernancePolicy();
+    const compiledActiveRules = profile.enabled
+      ? rules
+          .filter((r) => r.enabled)
+          .toSorted((a, b) => tierRank(resolveRuleTier(a)) - tierRank(resolveRuleTier(b)) || a.priority - b.priority)
+          .map((r) => this.compileRule(r))
+      : [];
+    const now = nowTimestamp();
+    const riskFlags: string[] = [];
+    if (cand.priority === 'P0') riskFlags.push('P0紧急');
+    if (cand.isOverdue) riskFlags.push('已超期');
+    if (cand.evidenceCount === 0) riskFlags.push('未见附件佐证');
+    if (cand.extractedAmountWan !== null) riskFlags.push(`识别金额 ${cand.extractedAmountWan} 万元`);
+
+    const noteFor = (d: PersonalApprovalDecision, custom?: string) =>
+      custom || (d === 'suggest_approve' ? profile.defaultApproveNote : d === 'suggest_reject' ? profile.defaultRejectNote : '');
+
+    const applyGovernanceGuard = (
+      decision: PersonalApprovalDecision,
+      reason: string
+    ): { decision: PersonalApprovalDecision; reason: string } => {
+      if (!governancePolicy || decision !== 'suggest_approve') return { decision, reason };
+      if (
+        cand.extractedAmountWan !== null &&
+        (governancePolicy.approvalAmountThresholdWan === 0 || cand.extractedAmountWan >= governancePolicy.approvalAmountThresholdWan)
+      ) {
+        if (!riskFlags.includes('超企业治理金额红线')) riskFlags.push('超企业治理金额红线');
+        return {
+          decision: 'must_review',
+          reason: `触发企业 AI 治理硬红线：金额 ${cand.extractedAmountWan} 万元达到企业人审门槛（${governancePolicy.approvalAmountThresholdWan} 万元），已强制升级为「必须亲审」。`,
+        };
+      }
+      if (governancePolicy.requireHumanApprovalForHighRisk && cand.priority === 'P0') {
+        if (!riskFlags.includes('企业治理高风险拦截')) riskFlags.push('企业治理高风险拦截');
+        return {
+          decision: 'must_review',
+          reason: '触发企业 AI 治理硬红线：P0 紧急单据必须由人工亲自审阅。',
+        };
+      }
+      return { decision, reason };
+    };
+
+    const haystackLower = `${cand.title}\n${cand.subtitle}\n${cand.detailText}`.toLowerCase();
+    const sourceSystemLower = cand.sourceSystem.toLowerCase();
+    let matchedRule: PersonalApprovalRule | null = null;
+    let matchedReasons: string[] = [];
+    for (const cr of compiledActiveRules) {
+      const res = this.matchesCompiledRule(cand, haystackLower, sourceSystemLower, cr);
+      if (res.matched) {
+        matchedRule = cr.rule;
+        matchedReasons = res.matchedReasons;
+        break;
+      }
+    }
+
+    let item: PersonalApprovalPreReviewItem;
+    if (matchedRule) {
+      let finalDecision = matchedRule.decision;
+      let reasonText = `命中个人规则「${matchedRule.name}」（${matchedReasons.join('，')}）。`;
+      const govGuarded = applyGovernanceGuard(finalDecision, reasonText);
+      finalDecision = govGuarded.decision;
+      reasonText = govGuarded.reason;
+      if (finalDecision === 'suggest_approve' && cand.extractedAmountWan !== null && cand.extractedAmountWan > profile.autoApproveMaxAmountWan) {
+        finalDecision = 'must_review';
+        reasonText = `虽命中「${matchedRule.name}」，但识别金额 ${cand.extractedAmountWan} 万元超过您的个人免亲审上限（${profile.autoApproveMaxAmountWan} 万元），已自动升级为「必须亲审」。`;
+        if (!riskFlags.includes('超个人金额上限')) riskFlags.push('超个人金额上限');
+      }
+      item = {
+        targetKey: cand.targetKey,
+        targetKind: cand.targetKind,
+        targetId: cand.targetId,
+        title: cand.title,
+        subtitle: cand.subtitle,
+        sourceSystem: cand.sourceSystem,
+        processId: cand.processId,
+        processName: cand.processName,
+        formName: cand.formName,
+        formFields: cand.formFields,
+        ownerName: cand.ownerName,
+        projectName: cand.projectName,
+        dateLabel: cand.dateLabel,
+        priority: cand.priority,
+        evidenceCount: cand.evidenceCount,
+        canDirectDecide: true,
+        riskFlags,
+        extractedAmountWan: cand.extractedAmountWan,
+        reviewedAt: now,
+        decision: finalDecision,
+        engineSource: 'rule',
+        matchedRuleId: matchedRule.id,
+        matchedRuleName: matchedRule.name,
+        reason: reasonText,
+        suggestedNote: noteFor(finalDecision, matchedRule.suggestedNote),
+        confidence: 0.96,
+      };
+    } else {
+      let fallbackDecision: PersonalApprovalDecision = profile.fallbackDecision;
+      let fallbackReason = profile.enabled
+        ? '未命中已启用的个人结构化规则，按兜底策略处理（可在原系统中人工复核或点击深度 AI 研判）。'
+        : '个人审批代理当前处于暂停状态，保留为您亲自审阅。';
+      const govGuarded = applyGovernanceGuard(fallbackDecision, fallbackReason);
+      fallbackDecision = govGuarded.decision;
+      fallbackReason = govGuarded.reason;
+      item = {
+        targetKey: cand.targetKey,
+        targetKind: cand.targetKind,
+        targetId: cand.targetId,
+        title: cand.title,
+        subtitle: cand.subtitle,
+        sourceSystem: cand.sourceSystem,
+        processId: cand.processId,
+        processName: cand.processName,
+        formName: cand.formName,
+        formFields: cand.formFields,
+        ownerName: cand.ownerName,
+        projectName: cand.projectName,
+        dateLabel: cand.dateLabel,
+        priority: cand.priority,
+        evidenceCount: cand.evidenceCount,
+        canDirectDecide: true,
+        riskFlags,
+        extractedAmountWan: cand.extractedAmountWan,
+        reviewedAt: now,
+        decision: fallbackDecision,
+        engineSource: 'fallback',
+        matchedRuleId: null,
+        matchedRuleName: null,
+        reason: fallbackReason,
+        suggestedNote: noteFor(fallbackDecision),
+        confidence: 0.7,
+      };
+    }
+
+    const llmConfigured = this.llm.getStatus().configured;
+    let aiStatus: 'completed' | 'skipped' | 'not_configured' | 'failed' = 'skipped';
+    let aiMessage = '已完成确定性规则引擎预审';
+
+    if (input.useAi) {
+      if (!llmConfigured) {
+        aiStatus = 'not_configured';
+        aiMessage = '服务端未配置大模型密钥，已严格保持 Fail-Closed，仅展示确定性规则与制度依据结果。';
+      } else {
+        try {
+          const llmRes = await this.llm.generateJson<{
+            evaluations: Array<{ targetKey: string; decision: string; reason: string; suggestedNote: string; confidence: number }>;
+          }>({
+            systemInstruction:
+              '你是嵌在泛微 OA E9 审批单旁的智能审批副驾。请结合领导偏好、风险标识与命中的企业制度规则，给出审慎预审分类（suggest_approve / suggest_reject / must_review）、简洁中文依据与可直接回填进 OA 意见框的专业审批意见。原则：宁可保守归入 must_review，绝不放行高风险或要素不全单据。',
+            userPrompt: JSON.stringify(
+              {
+                leaderPreferences: profile.plainLanguagePreferences || '未填写额外偏好，请遵循风控保守原则。',
+                autoApproveMaxAmountWan: profile.autoApproveMaxAmountWan,
+                enterpriseRuleRefs: (knowledgeRefs || []).slice(0, 5),
+                item: {
+                  targetKey: item.targetKey,
+                  sourceSystem: item.sourceSystem,
+                  processName: item.processName,
+                  title: item.title,
+                  detailText: detailText.slice(0, 3000),
+                  applicant: item.ownerName,
+                  extractedAmountWan: item.extractedAmountWan,
+                  evidenceCount: item.evidenceCount,
+                  isOverdue: cand.isOverdue,
+                  priority: item.priority || '未标注',
+                  formFields: item.formFields,
+                  currentRuleDecision: item.decision,
+                  currentRuleReason: item.reason,
+                },
+              },
+              null,
+              2
+            ),
+            responseSchema: LLM_PRE_REVIEW_SCHEMA,
+          });
+          const ev = (llmRes.data.evaluations || []).find((x) => x.targetKey === item.targetKey) || llmRes.data.evaluations?.[0];
+          if (ev) {
+            let dec: PersonalApprovalDecision = VALID_DECISIONS.has(ev.decision as PersonalApprovalDecision)
+              ? (ev.decision as PersonalApprovalDecision)
+              : 'must_review';
+            let llmReason = `[AI 深度预审 · ${llmRes.model}] ${String(ev.reason || '').trim()}`;
+            if (dec === 'suggest_approve' && item.extractedAmountWan !== null && item.extractedAmountWan > profile.autoApproveMaxAmountWan) {
+              dec = 'must_review';
+            }
+            const govGuarded = applyGovernanceGuard(dec, llmReason);
+            dec = govGuarded.decision;
+            llmReason = govGuarded.reason;
+            item = {
+              ...item,
+              decision: dec,
+              engineSource: 'llm_preference',
+              reason: llmReason,
+              suggestedNote: noteFor(dec, String(ev.suggestedNote || '').trim()),
+              confidence: Math.min(0.99, Math.max(0.5, Number(ev.confidence) || 0.84)),
+            };
+          }
+          aiStatus = 'completed';
+          aiMessage = `已联合模型 ${llmRes.model} 完成该审批单深度语义预审。`;
+        } catch (err) {
+          aiStatus = 'failed';
+          aiMessage = `AI 深度预审调用失败（${err instanceof Error ? err.message : String(err)}），已保留确定性规则预审结果。`;
+        }
+      }
+    }
+
+    return {
+      item,
+      profile: {
+        agentName: profile.agentName,
+        enabled: profile.enabled,
+        autoApproveMaxAmountWan: profile.autoApproveMaxAmountWan,
+        requireEvidenceForAcceptance: profile.requireEvidenceForAcceptance,
+      },
+      matchedKnowledgeRefs: knowledgeRefs || [],
+      aiStatus,
+      aiMessage,
+      llmConfigured,
+    };
+  }
+
   public async batchDecide(auth: AuthContext, params: {
     action: 'approve' | 'reject'; items: PersonalApprovalBatchDecideItemInput[]; noteOverride?: string;
   }): Promise<PersonalApprovalBatchDecideResult> {

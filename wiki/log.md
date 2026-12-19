@@ -119,3 +119,13 @@ PR #1 审核发现的 2 处失实表述，逐条对照代码验证后修正：
 
 新增 `src/utils/capabilities.ts`、公开元数据接口 `GET /api/system/capabilities`、服务端能力包路由门禁（禁用包统一返回 `404 CAPABILITY_PACK_DISABLED` 并跳过挂载禁用路由器）、前端动态导航/预加载/系统管理页签裁剪及单容器部署包 `deploy/e9-lite/`；同步更新 `.env.example`、`README.md`、`docs/DEPLOYMENT.md`、`docs/ARCHITECTURE.md`（§6 能力包矩阵、双端裁剪与阶段 2 规划）、`wiki/architecture.md`、`wiki/api-surface.md` 与 `wiki/frontend.md`，并新增 `tests/capability_packs.test.ts` 验证全量、`e9-lite` 与 `approval-only` 模式。
 
+## [2026-12-19] update | 落地阶段 2 去壳嵌入审批副驾 `/embed/approval-card` 与泛微 E9 挂载模板
+
+新增 `server/security/embedPolicy.ts`（`HAFLOW_EMBED_ALLOWED_ORIGINS` 白名单与 `/embed*` 限定 `frame-ancestors` CSP）、`PersonalApprovalAgentService.evaluateExternalItem` 与 `POST /api/approval-agent/embed-pre-review`（复用三层规则、企业 AI 治理硬护栏、启用 `pack-knowledge` 时的只读制度引用与可选 Fail-Closed AI 研判）、去壳轻路由组件 `src/components/embed/EmbedApprovalCardView.tsx`（严格 `postMessage` 来源校验）及 `deploy/e9-lite/e9-ecode-snippet.js`、`deploy/e9-lite/e9-mock-host.html`；同步更新 `.env.example`、`README.md`、`docs/DEPLOYMENT.md`、`docs/ARCHITECTURE.md`（§6.4）、`deploy/e9-lite/docker-compose.yml`、`deploy/e9-lite/README.md`、`wiki/personal-approval-agent.md`、`wiki/api-surface.md` 与 `wiki/frontend.md`，并新增 `tests/embed_approval_card.test.ts` 验证安全策略、CSP 隔离、预审与能力包门禁。
+
+## [2026-12-19] update | 补齐阶段 2 详版集成手册并完成阶段 3（一次性免登票据 + 伴生插件 v1.5.0）
+
+新增详版集成与协议说明书 `docs/E9_EMBED_INTEGRATION_GUIDE.md`（并在 `README.md`、`docs/DEPLOYMENT.md`、`deploy/e9-lite/README.md` 建立索引）；落地 `server/security/embedTicketService.ts` 与 `POST /api/auth/embed-ticket` / `POST /api/auth/embed-exchange`（SHA-256 索引、60 秒有效、单次原子核销、`purpose` 与 `targetOrigin` 绑定、`Cache-Control: no-store`、审计日志不泄露明文票据）；升级 `EmbedApprovalCardView.tsx` 支持 `?ticket=`（立即从地址栏剥离）与受信任 `haflow:auth-ticket` 免登换票，`deploy/e9-lite/e9-ecode-snippet.js` 新增可选 `EMBED_TICKET_PROVIDER` 钩子；升级 `extensions/haflow-bs-copilot/` 至 `v1.5.0` 新增「智能审批副驾」页签并保留全部 M4 多帧脱水与 HITL 能力；扩展 `tests/embed_approval_card.test.ts` 覆盖阶段 3 票据安全不变量并同步 `docs/ARCHITECTURE.md`、`wiki/api-surface.md` 与 `wiki/personal-approval-agent.md`。
+
+
+

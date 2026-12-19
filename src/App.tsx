@@ -1,4 +1,4 @@
-import { memo, Suspense, useDeferredValue, useEffect, useState } from 'react';
+import { lazy, memo, Suspense, useDeferredValue, useEffect, useState } from 'react';
 import { LoginView } from './components/auth/LoginView';
 import { AppShell } from './components/layout/AppShell';
 import { GlobalTooltipProvider } from './components/shared/GlobalTooltipProvider';
@@ -8,6 +8,16 @@ import { NavModule, Role, ViewportMode } from './types/domain';
 import { isNavModuleEnabled } from './utils/capabilities';
 import { LAZY_MODULE_COMPONENTS, preloadAllModuleChunks, preloadCoreWorkspaceModules } from './utils/modulePreload';
 import { ModuleVisibilityProvider } from './utils/moduleVisibility';
+
+const LazyEmbedApprovalCardView = lazy(() =>
+  import('./components/embed/EmbedApprovalCardView').then((m) => ({ default: m.EmbedApprovalCardView }))
+);
+
+function isEmbedApprovalCardRoute(): boolean {
+  if (typeof window === 'undefined') return false;
+  const p = window.location.pathname.replace(/\/+$/, '');
+  return p === '/embed/approval-card';
+}
 
 const VALID_NAV_MODULES: ReadonlySet<NavModule> = new Set(
   Object.keys(LAZY_MODULE_COMPONENTS) as NavModule[]
@@ -67,6 +77,23 @@ const KeepAliveModuleSlot = memo(function KeepAliveModuleSlot({
 });
 
 export default function App() {
+  if (isEmbedApprovalCardRoute()) {
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-dvh bg-[#F4F7FB] flex items-center justify-center p-4 text-[13px] text-[#697D9B]">
+            正在加载审批副驾卡片...
+          </div>
+        }
+      >
+        <LazyEmbedApprovalCardView />
+      </Suspense>
+    );
+  }
+  return <MainWorkspaceApp />;
+}
+
+function MainWorkspaceApp() {
   const activeModule = useAppStore((state) => state.activeModule);
   const deferredModule = useDeferredValue(activeModule);
   const isAuthenticated = useAppStore((state) => state.isAuthenticated);

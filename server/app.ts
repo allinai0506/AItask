@@ -88,6 +88,8 @@ import {
   setSessionCookie,
   VALID_PERMISSION_SET,
 } from './security/auditAndRbac';
+import { resolveEmbedSecurityPolicy } from './security/embedPolicy';
+import { EmbedTicketService } from './security/embedTicketService';
 import { validateRuntimeSecurityConfig } from './security/runtimeConfig';
 import { WeComOAuthService } from './security/wecomOAuth';
 import { DeliverableAcceptanceReviewer } from './skills/acceptanceReviewer';
@@ -193,10 +195,14 @@ export function createHAFlowApp(options?: {
   isShuttingDown?: () => boolean;
   checkStaticAssets?: boolean;
   enabledPacks?: string;
+  embedAllowedOrigins?: string;
 }) {
   const startedAtMs = Date.now();
   const capabilities = resolveEnabledCapabilityPacks(
     options?.enabledPacks !== undefined ? options.enabledPacks : process.env.HAFLOW_ENABLED_PACKS
+  );
+  const embedPolicy = resolveEmbedSecurityPolicy(
+    options?.embedAllowedOrigins !== undefined ? options.embedAllowedOrigins : process.env.HAFLOW_EMBED_ALLOWED_ORIGINS
   );
   const enabledPackSet = new Set<CapabilityPackId>(capabilities.enabledPacks);
   const hasPack = (pack: CapabilityPackId) => enabledPackSet.has(pack);
@@ -225,6 +231,7 @@ export function createHAFlowApp(options?: {
   const approvalAgent = new PersonalApprovalAgentService(db, llm, security, runtime, workflowEngine, platformAdmin);
   const acceptanceReviewer = new DeliverableAcceptanceReviewer(db, llm, security);
   const wecomOAuth = new WeComOAuthService(db, security, { fetchImpl: options?.fetchImpl });
+  const embedTickets = new EmbedTicketService(db, security, embedPolicy);
   const aiGateway = new AiGatewayService(db, security, llm);
   const bsCopilot = new BsCopilotService(db, security, aiGateway);
   const pythonSandbox = new PythonSandboxService(db, security);
@@ -272,6 +279,14 @@ export function createHAFlowApp(options?: {
       }
     },
   }));
+
+  // Strictly scope CSP frame-ancestors to /embed/* routes so the main workspace remains unaffected
+  app.use((req, res, next) => {
+    if (req.path === '/embed' || req.path.startsWith('/embed/')) {
+      res.setHeader('Content-Security-Policy', `frame-ancestors ${embedPolicy.frameAncestorsDirective}`);
+    }
+    next();
+  });
 
   const responseCache = new HotReadResponseCache(db, security, llm);
   // W3C WebMCP standard public tool discovery descriptor (only active when pack-aibase is enabled)
@@ -473,7 +488,10 @@ export function createHAFlowApp(options?: {
 
   // Public non-sensitive capability manifest (drives dynamic frontend pruning & Lite deployment verification)
   api.get('/system/capabilities', (_req, res) => {
-    res.json(capabilities);
+    res.json({
+      ...capabilities,
+      embed: embedPolicy,
+    });
   });
 
   // ---- DB Backup & Verification ----
@@ -557,6 +575,58 @@ export function createHAFlowApp(options?: {
     if (!result.ok) { res.status(result.status).json({ error: result.error, code: result.code }); return; }
     setSessionCookie(req, res, result.token, security.getSessionTtlMinutes());
     res.json({ token: result.token, user: result.user, role: result.role, roles: result.roles, permissions: result.permissions, expiresAt: result.expiresAt, authMethod: 'wecom_oauth2' });
+  });
+
+  // ---- One-Time Embed SSO Ticket (Phase 3: E9 iframe & Browser Copilot Sidepanel) ----
+  api.post('/auth/embed-ticket', auth, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const b = req.body || {};
+    const result = embedTickets.issueTicket(req.auth!, {
+      purpose: b.purpose,
+      targetOrigin: b.targetOrigin,
+      externalId: b.externalId,
+      selfOrigin: resolveOrigin(req),
+      clientIp: clientIpOf(req),
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error, code: result.code });
+      return;
+    }
+    res.status(201).json({
+      ticket: result.ticket,
+      expiresAt: result.expiresAt,
+      expiresInSeconds: result.expiresInSeconds,
+      purpose: result.purpose,
+      targetOrigin: result.targetOrigin,
+      embedUrlPath: result.embedUrlPath,
+    });
+  });
+
+  api.post('/auth/embed-exchange', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const b = req.body || {};
+    const requestOrigin = typeof req.headers.origin === 'string' ? req.headers.origin : null;
+    const result = embedTickets.exchangeTicket({
+      ticket: b.ticket,
+      purpose: b.purpose,
+      requestOrigin,
+      clientIp: clientIpOf(req),
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error, code: result.code });
+      return;
+    }
+    setSessionCookie(req, res, result.token, security.getSessionTtlMinutes());
+    res.json({
+      token: result.token,
+      user: result.user,
+      role: result.role,
+      roles: result.roles,
+      permissions: result.permissions,
+      expiresAt: result.expiresAt,
+      authMethod: 'embed_ticket',
+      purpose: result.purpose,
+    });
   });
 
   api.get('/auth/rbac-matrix', auth, (req, res) => {
@@ -2854,7 +2924,14 @@ export function createHAFlowApp(options?: {
   }
   api.use(createPlatformAdminRouter({ security, platformAdmin, skills: enterpriseSkills, connectorActions }));
   if (hasPack('pack-approval')) {
-    api.use(createPersonalApprovalRouter({ security, approvalAgent }));
+    api.use(
+      createPersonalApprovalRouter({
+        security,
+        approvalAgent,
+        knowledge,
+        knowledgeEnabled: hasPack('pack-knowledge'),
+      })
+    );
   }
   api.use(createRbacGovernanceRouter({ db, security, countPermanentActiveExecUsers }));
   if (hasPack('pack-aibase')) {
@@ -2880,6 +2957,6 @@ export function createHAFlowApp(options?: {
     app, db, llm, security, fieldCollection, schedulingSkill, discoveryEngine, runtime, riskMonitor,
     connectorManager, workflowEngine, txManager, analytics, knowledge, docStudio, weaverOaService, connectorActions,
     platformAdmin, enterpriseSkills, goalAgent, approvalAgent, aiGateway, bsCopilot, mcpBridge,
-    pythonSandbox, semanticLayer, hybridRag, csDesktopAgent, multiTenantRebac, telemetryAndGate, recoveryReport,
+    pythonSandbox, semanticLayer, hybridRag, csDesktopAgent, multiTenantRebac, telemetryAndGate, recoveryReport, embedPolicy, embedTickets,
   };
 }

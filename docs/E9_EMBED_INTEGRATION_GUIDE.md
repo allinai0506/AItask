@@ -1,0 +1,281 @@
+# HAFlow × 泛微 OA E9 原位嵌入审批副驾 — 阶段 2 详细集成与协议说明书
+
+> **适用对象**：企业 IT / 泛微 Ecology 9（E9）实施顾问 / 私有化部署运维 / HAFlow 二次开发工程师。  
+> **状态**：阶段 2 已落地并通过类型检查、生产构建、服务端集成测试（`tests/embed_approval_card.test.ts`）与浏览器端到端实测。本文档所有路径、字段名、协议与安全策略均与仓库真实代码严格对齐。
+
+---
+
+## 一、背景与架构选型（为什么是“HAFlow 嵌入泛微 E9”）
+
+面对**泛微 OA E9** 这类缺乏原生 AI 能力的存量系统（不同于自带 AI 能力的 E10），客户核心诉求是：
+1. **不改变员工审批入口**：审批人依然停留在泛微 E9 流程页阅读表单、查看附件、点击提交，天然沿用泛微原有的会签、电子签章、组织流转与审计记录。
+2. **零侵入、可灰度、可卸载**：无需修改泛微后台 Java 源码或数据库表结构，通过前端 `Ecode` / 自定义代码块挂载右侧抽屉 iframe，随时可按流程或按部门灰度启停。
+3. **极简旁挂部署**：搭配阶段 1 的 `HAFLOW_ENABLED_PACKS=e9-lite`，单容器仅启用 `core` + `pack-approval` + `pack-knowledge`，不强迫客户部署全量任务中枢与 8 大连接器。
+
+### 整体拓扑与三档嵌入梯度
+
+| 嵌入层级 | 形态 | 适用客户 | 最终签批动作归属 | 当前状态 |
+| --- | --- | --- | --- | --- |
+| **L1 伴生插件端** | 浏览器 MV3 侧边栏插件（`extensions/haflow-bs-copilot/`） | IT 不愿修改泛微表单、老旧多帧系统 | 审批人在泛微原生页面点提交 | 阶段 3 升级直连 `/embed/approval-card` |
+| **L2 原位微前端 / iframe** | 去壳轻路由 **`/embed/approval-card`** + `Ecode` 抽屉脚本 | 允许在流程表单挂载 `Ecode` 或自定义 Tab | 副驾生成风险与意见 → 一键回填泛微签批栏 → 人工点提交 | **阶段 2 已完成** |
+| **L3 无头协议 API** | 服务端直调 `POST /api/approval-agent/embed-pre-review` | 有自研门户或强管控 IT | 100% 停留在原系统原生界面 | **阶段 2 已完成** |
+
+### 核心文件清单
+
+| 路径 | 职责 |
+| --- | --- |
+| `server/security/embedPolicy.ts` | 解析 `HAFLOW_EMBED_ALLOWED_ORIGINS`，拒绝通配符 `*` 与非法 URL，生成 `frame-ancestors` CSP 指令 |
+| `server/agents/personalApprovalAgent.ts` | `PersonalApprovalAgentService.evaluateExternalItem()`：复用三层审批规则、企业 AI 治理硬护栏与小额上限，支持可选 Fail-Closed AI 语义研判 |
+| `server/routes/personalApprovalRoutes.ts` | `POST /api/approval-agent/embed-pre-review`：鉴权、参数校验、只读检索启用中的知识库审查规则（`pack-knowledge` 开启且有 `knowledge:read` 时） |
+| `server/app.ts` | 仅对 `/embed` 与 `/embed/*` 路由挂载 `Content-Security-Policy: frame-ancestors ...` 中间件；在 `GET /api/system/capabilities` 暴露 `embed` 策略摘要 |
+| `server/runtimeEntry.ts` | 生产模式托管 SPA HTML 时对 `/embed` 与 `/embed/*` 同步附加 `frame-ancestors` 响应头 |
+| `src/components/embed/EmbedApprovalCardView.tsx` | 去壳轻路由视图（无 `AppShell` 顶栏/侧边栏，适配 `380–480px` 抽屉宽），实现严格 `postMessage` 校验、内联登录、预审展示、制度依据溯源与一键回填 |
+| `src/App.tsx` | `isEmbedApprovalCardRoute()` 命中 `/embed/approval-card` 时直接懒加载 `EmbedApprovalCardView`，不预加载主工作台 chunk 或业务 API |
+| `deploy/e9-lite/e9-ecode-snippet.js` | 零依赖、无 `innerHTML` 的泛微 E9 `Ecode` / 流程自定义代码块挂载模板 |
+| `deploy/e9-lite/e9-mock-host.html` | 独立泛微 E9 审批表单仿真宿主页，用于本地联调 `postMessage` 握手、推送与意见回填 |
+| `tests/embed_approval_card.test.ts` | 覆盖嵌入白名单解析、CSP 路由隔离、单据预审、制度引用、Fail-Closed AI 与 `pack-approval` 门禁的自动化测试 |
+
+---
+
+## 二、安全与隔离设计
+
+### 2.1 `HAFLOW_EMBED_ALLOWED_ORIGINS` 白名单策略（`server/security/embedPolicy.ts`）
+
+- **配置格式**：逗号分隔的精确 `http://` 或 `https://` Origin（不含路径、查询串、哈希、用户名/密码）。
+  ```env
+  HAFLOW_EMBED_ALLOWED_ORIGINS=https://oa.corp.internal,http://e9.corp.local:8080
+  ```
+- **严格 Fail-Closed 校验规则**：
+  - 留空时：`configured: false`，`allowedOrigins: []`，`frameAncestorsDirective: "'self'"`（默认仅允许同源嵌入）。
+  - 拒绝通配符 `*`、非 `http:`/`https:` 协议（如 `javascript:`）、带路径（`/subpath`）、带查询串（`?a=1`）、带片段（`#x`）或含凭据（`user:pass@host`）的非法项。
+  - 被拒绝的 token 不会静默放行，而是如实收集在 `rejectedTokens` 数组中返回于 `GET /api/system/capabilities` 的 `embed.rejectedTokens`，便于部署排查。
+  - 合法项自动去重后拼装为：`Content-Security-Policy: frame-ancestors 'self' <origin1> <origin2> ...`。
+
+### 2.2 响应头作用域严格隔离
+
+`Content-Security-Policy: frame-ancestors ...` **仅**在请求路径满足 `req.path === '/embed' || req.path.startsWith('/embed/')` 时下发（覆盖开发模式 Vite 中间件与生产模式 `runtimeEntry.ts` SPA 回退）：
+- `GET /embed/approval-card` → 携带 `Content-Security-Policy: frame-ancestors 'self' <allowedOrigins>`
+- `GET /`（主工作台） → **不附加** `frame-ancestors`，保持主应用与管理台原有部署兼容性。
+
+### 2.3 `postMessage` 双向来源校验与 DOM 安全
+
+- **嵌入卡片侧（`EmbedApprovalCardView.tsx`）**：
+  - 仅信任同源（`window.location.origin`）、`capabilities.embed.allowedOrigins` 白名单内 Origin，或当白名单为空时 URL 显式传入的合法 `parentOrigin` 参数。
+  - 监听 `window.addEventListener('message')` 时先校验 `isTrustedHostOrigin(event.origin)`，不符合直接丢弃。
+  - 所有回传 `postMessage`（`haflow:embed-ready`、`haflow:fill-opinion`）均传入精确目标 Origin，严禁使用 `'*'`。
+  - 所有单据标题、正文、风险标签、制度条款全部走 React 安全文本绑定，零 `dangerouslySetInnerHTML`。
+- **泛微 E9 宿主页侧（`deploy/e9-lite/e9-ecode-snippet.js`）**：
+  - 仅校验并接受同时满足 `event.origin === new URL(HAFLOW_BASE_URL).origin` **且** `event.source === iframe.contentWindow` 的消息。
+  - 所有悬浮按钮、抽屉头部、提示 Toast 均使用 `document.createElement` + `textContent` 创建，零 `innerHTML` 拼接。
+  - 写入泛微原生签批意见框时，调用 `HTMLTextAreaElement.prototype.value` 原生 setter 并派发 `input` + `change` 冒泡事件，确保 React 受控输入框也能正确同步状态。
+
+### 2.4 会话与令牌边界
+
+- 前端 Bearer Token 仅存放于模块级内存变量（`memoryAuthToken`），绝不写入 `localStorage` / `sessionStorage`。
+- 配合服务端下发的 `HttpOnly` Cookie，在刷新页面或重新打开抽屉时经 `GET /api/auth/session` 无感恢复会话。
+- 阶段 3 新增一次性免登票据（`POST /api/auth/embed-ticket` + `POST /api/auth/embed-exchange`）后，企业门户/E9 服务端或伴生插件可免输密码建立受控短期会话。
+
+---
+
+## 三、后端 API 契约
+
+### 3.1 `GET /api/system/capabilities`（公开只读）
+
+返回当前启用能力包与嵌入策略摘要（不泄露任何密钥）：
+
+```json
+{
+  "profileId": "e9-lite",
+  "isLite": true,
+  "enabledPacks": ["core", "pack-approval", "pack-knowledge"],
+  "disabledPacks": ["pack-tasks", "pack-agents", "pack-aibase"],
+  "defaultModule": "approvalagent",
+  "unknownTokens": [],
+  "embed": {
+    "configured": true,
+    "allowedOrigins": ["https://oa.corp.internal"],
+    "rejectedTokens": [],
+    "frameAncestorsDirective": "'self' https://oa.corp.internal"
+  }
+}
+```
+
+### 3.2 `POST /api/approval-agent/embed-pre-review`
+
+- **鉴权**：强制 `requireAuth`（未登录返回 `401`）。
+- **能力包门禁**：依赖 `pack-approval`；若当前实例未启用该能力包，返回 `404 { "code": "CAPABILITY_PACK_DISABLED", "pack": "pack-approval" }`。
+- **请求体**：
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `title` | `string` | 是 | 审批单标题；为空返回 `400` |
+| `externalId` | `string` | 否 | 外部单据号（如泛微 `requestid`），默认生成 `EXT-<随机8位>` |
+| `detailText` / `content` | `string` | 否 | 审批正文摘要、关键条款文本 |
+| `sourceSystem` | `string` | 否 | 来源系统标识，默认 `'泛微OA'`（传入 `'weaver_oa_e9'` 可自动归一化映射） |
+| `processId` | `string` | 否 | 流程 ID（用于定向匹配 `process_scoped` 规则） |
+| `processName` | `string` | 否 | 流程名称 |
+| `formName` | `string` | 否 | 表单表名（如 `formtable_main_12`） |
+| `applicant` / `ownerName` | `string` | 否 | 发起人姓名 |
+| `amountWan` | `number \| null` | 否 | 涉资总额（万元）；未显式传入时服务端自动从标题+正文正则抽取 `extractAmountInWan` |
+| `priority` | `'P0' \| 'P1' \| 'P2' \| 'P3'` | 否 | 紧急程度 |
+| `evidenceCount` | `number` | 否 | 附件数量（`0` 会触发「未见附件佐证」风险标签） |
+| `isOverdue` | `boolean` | 否 | 是否已超期 |
+| `formFields` | `object` | 否 | 结构化自定义表单字段（用于 L1 表单谓词匹配） |
+| `useAi` | `boolean` | 否 | 是否请求大模型深度研判（默认 `false`，仅走确定性规则引擎；设为 `true` 且未配模型密钥时严格 Fail-Closed 返回 `aiStatus: 'not_configured'`） |
+
+- **响应体**：
+
+```json
+{
+  "item": {
+    "targetKey": "external:weaver_oa:E9-REQ-20261219-0088",
+    "targetKind": "workflow_approval",
+    "targetId": "E9-REQ-20261219-0088",
+    "title": "华东数据中心 UPS 维保合同付款审批",
+    "decision": "must_review",
+    "engineSource": "rule",
+    "matchedRuleId": "...",
+    "matchedRuleName": "涉及大额资金/合同/采购/报价条款必须亲审",
+    "reason": "命中个人规则「涉及大额资金/合同/采购/报价条款必须亲审」（命中关键词「合同」）。",
+    "suggestedNote": "",
+    "riskFlags": ["未见附件佐证", "识别金额 18.5 万元"],
+    "confidence": 0.92
+  },
+  "profile": {
+    "agentName": "我的审批代理",
+    "enabled": true,
+    "autoApproveMaxAmountWan": 1,
+    "requireEvidenceForAcceptance": true
+  },
+  "matchedKnowledgeRefs": [
+    {
+      "id": "...",
+      "title": "预付款上限与银行保函硬约束",
+      "scenario": "采购合同",
+      "severity": "红线必拦",
+      "policyRef": "《企业合同法务审查红线与付款底线管理办法（2026版）》第一条",
+      "suggestedClause": "..."
+    }
+  ],
+  "aiStatus": "skipped",
+  "aiMessage": "",
+  "llmConfigured": false
+}
+```
+
+- **评估优先级链（与站内批量预审完全一致）**：
+  1. 个人三层规则引擎（`hard_guardrail` → `process_scoped` → `global_fallback`，同层按 `priority` 升序）。
+  2. 企业级 AI 治理硬护栏（`approvalAmountThresholdWan`、`requireHumanApprovalForHighRisk`）：即便个人规则建议放行，触及企业红线仍强制升级为 `must_review`。
+  3. 个人小额放行上限（`autoApproveMaxAmountWan`）。
+  4. 当 `pack-knowledge` 已启用且当前用户拥有 `knowledge:read` 权限时，只读按关键词与锚点词（合同/采购/付款/报价/预算/印章/授权/赔付/违约/招投标/用印/报销）为启用中的审查规则打分，返回得分 `>= 2` 的前 4 条制度溯源引用。
+  5. 当 `useAi: true` 时：未配置 LLM 密钥诚实返回 `aiStatus: 'not_configured'`（不伪造 AI 结论）；已配置则调用 `llm.generateJson` 并按严格 Schema 输出语义研判结果。
+
+---
+
+## 四、`postMessage` 双向通信协议与 URL 参数
+
+### 4.1 时序图
+
+```mermaid
+sequenceDiagram
+    participant E9 as 泛微 E9 表单页 (e9-ecode-snippet.js)
+    participant Card as HAFlow 副驾卡片 (/embed/approval-card)
+    participant API as HAFlow 服务端 (/api)
+
+    E9->>Card: 加载 iframe ?parentOrigin=https://oa.corp.internal
+    Card->>API: GET /api/system/capabilities + GET /api/auth/session
+    Card->>E9: postMessage { type: "haflow:embed-ready", version: "1.0", packEnabled }
+    E9->>E9: 校验 event.origin 与 event.source
+    E9->>Card: postMessage { type: "haflow:approval-context", payload: {...} }
+    Card->>Card: 校验 event.origin 在允许列表内
+    Card->>API: POST /api/approval-agent/embed-pre-review (Bearer / Cookie)
+    API-->>Card: 返回 decision / riskFlags / matchedKnowledgeRefs / suggestedNote
+    Note over Card: 审批人可微调意见或触发「深度 AI 研判」
+    Card->>E9: postMessage { type: "haflow:fill-opinion", version: "1.0", payload: { opinion, decision, riskFlags } }
+    E9->>E9: 写入 textarea[name="remark"] 并派发 input + change 事件
+    Note over E9: 审批人在泛微原生表单核对并人工点击提交
+```
+
+### 4.2 消息类型字典
+
+| `type` | 方向 | 关键 `payload` 字段 | 触发时机与行为 |
+| --- | --- | --- | --- |
+| `haflow:embed-ready` | Card → Host | `{ version: "1.0", packEnabled: boolean }` | 卡片完成启动探测后发出，通知宿主可推送当前单据 |
+| `haflow:approval-context` | Host → Card | `{ sourceSystem, externalId, title, processName, processId, formName, applicant, amountWan, priority, evidenceCount, isOverdue, content, formFields }` | 宿主响应握手或用户切换/重读单据时发出；卡片收到后自动触发规则预审 |
+| `haflow:fill-opinion` | Card → Host | `{ externalId, decision, opinion, riskFlags, matchedRuleName }` | 用户点击「一键回填到泛微 OA」时发出；宿主写入原生签批意见框，若未定位到输入框则降级复制到剪贴板 |
+| `haflow:request-refresh` | Card → Host | 无 | 预留：卡片请求宿主重新采集 DOM 并推送最新单据 |
+| `haflow:embed-close` | Card → Host | 无 | 预留：卡片请求宿主收起右侧抽屉 |
+
+### 4.3 `/embed/approval-card` 支持的 URL 查询参数
+
+在不便使用 `postMessage` 的静态链接/自定义 Tab 场景，也支持通过 URL 参数直接预填初始单据：
+
+- `parentOrigin`：宿主页面 Origin（仅在 `HAFLOW_EMBED_ALLOWED_ORIGINS` 未配置时作为显式兜底信任来源）
+- `externalId` 或 `requestid`：外部流程请求 ID
+- `title`：审批单标题（传入时自动收起手动编辑区，登录后立即执行预审）
+- `content` 或 `detailText`：正文摘要
+- `sourceSystem`：来源系统名称（默认 `泛微OA`）
+- `processId` 或 `workflowid`：流程 ID
+- `processName`：流程名称
+- `formName`：表单表名
+- `applicant` 或 `ownerName`：发起人姓名
+- `amountWan`：涉及金额（万元）
+- `priority`：`P0` / `P1` / `P2` / `P3`
+- `evidenceCount`：附件数（非负整数）
+- `isOverdue`：`1` 或 `true`
+
+---
+
+## 五、泛微 OA E9 `Ecode` 部署与字段适配步骤
+
+1. **配置 HAFlow 服务端白名单并启动**
+   ```bash
+   # docker-compose（deploy/e9-lite/docker-compose.yml）或环境变量注入
+   export HAFLOW_ENABLED_PACKS=e9-lite
+   export HAFLOW_EMBED_ALLOWED_ORIGINS=https://oa.corp.internal
+   cd deploy/e9-lite && docker compose up -d --build
+   ```
+2. **核对响应头与能力清单**
+   ```bash
+   # 确认 /embed/approval-card 返回 frame-ancestors
+   curl -sI http://127.0.0.1:3000/embed/approval-card | grep -i content-security-policy
+
+   # 确认 /api/system/capabilities 中 embed.configured === true 且 rejectedTokens 为空
+   curl -fsS http://127.0.0.1:3000/api/system/capabilities
+   ```
+3. **定制并粘贴 `deploy/e9-lite/e9-ecode-snippet.js`**
+   - 修改顶部 `CONFIG.HAFLOW_BASE_URL` 为 HAFlow 实际 HTTPS 访问地址（无尾部斜杠）。
+   - 若泛微 E9 表单采用自定义 `fieldXXXX` ID，按实际情况更新 `CONFIG.SELECTORS`：
+     - `requestIdInput`：默认 `'input[name="requestid"], #requestid'`
+     - `title`：默认 `'#requestname, input[name="requestname"], .wea-req-workflow-title'`
+     - `processName`：默认 `'.wea-req-workflow-name, .workflow-name, #workflowname'`
+     - `applicant`：默认 `'[data-field="applicant"], .req-creator, #creatername'`
+     - `amount`：默认 `'[data-field="amount"], input[name*="amount"], input[name*="je"], input[data-role="amount"]'`（脚本内自动将含“万”或 `>= 1000` 的元金额折算为万元）
+     - `content`：默认 `'[data-field="content"], .req-form-body, #maindata, .wea-req-form-content'`（自动截断至 6000 字符）
+     - `remarkTextarea`：默认 `'textarea[name="remark"], #remark, textarea.wea-req-remark-textarea'`
+   - 粘贴到泛微 E9「Ecode 开发平台」或指定流程表单的自定义代码块，保存发布即可在右下角看到「AI 审批预审」悬浮按钮。
+4. **本地联调仿真**：直接用浏览器打开 `deploy/e9-lite/e9-mock-host.html`（可通过 `?haflow=http://127.0.0.1:3000` 指定 HAFlow 地址），即可测试完整握手、高额合同与常规采购切换、以及意见回填至原生 `textarea[name="remark"]`。
+
+---
+
+## 六、常见排查清单
+
+| 现象 | 常见原因 | 处理方式 |
+| --- | --- | --- |
+| iframe 显示空白或浏览器报 `Refused to frame` | `HAFLOW_EMBED_ALLOWED_ORIGINS` 未包含泛微 E9 的精确 Origin（含端口/协议） | 检查 `GET /api/system/capabilities` 中 `embed.allowedOrigins` 与 `embed.rejectedTokens`，修正后重启 |
+| 卡片停留在「等待泛微 OA 推送当前审批单据上下文」 | 宿主 `HAFLOW_BASE_URL` 端口或协议与 iframe 不一致，导致 `event.origin` 校验拦截 | 核对 `CONFIG.HAFLOW_BASE_URL` 的 `origin` 与 `iframe.src` 完全一致；可在控制台查看是否被跨域策略阻止 |
+| 点击「一键回填到泛微 OA」提示未找到意见框 | 泛微定制表单修改了签批 `textarea` 的 `name`/`id` | 在 DevTools 确认签批文本框选择器，更新 `CONFIG.SELECTORS.remarkTextarea` |
+| 点击「深度 AI 研判」提示未配置模型 | 服务端未配置 `GEMINI_API_KEY` 或 `LLM_BASE_URL`/`LLM_API_KEY` | 这是如实 Fail-Closed 行为；注入真实模型密钥并重启后即可启用 AI 语义辅审 |
+| 提示「能力包未启用（pack-approval）」 | `HAFLOW_ENABLED_PACKS` 未包含 `pack-approval`（如误设为 `knowledge-only`） | 将 `HAFLOW_ENABLED_PACKS` 设为 `e9-lite` 或 `approval-only` 后重启 |
+
+---
+
+## 七、能力边界与后续阶段
+
+- **诚实边界**：阶段 2 **不会**自动替审批人在泛微 OA 内点击“同意/退回”提交，也**不会**直接写入泛微底层数据库；未配置大模型密钥时严禁伪造 AI 结论。
+- **阶段 3（已完成）：一次性嵌入免登票据与浏览器伴生插件 v1.5.0**
+  - **`POST /api/auth/embed-ticket`**（强制 `requireAuth`，`Cache-Control: no-store`）：基于当前登录会话签发 60 秒单次有效票据（仅允许 `purpose: 'embed_approval_card' | 'copilot_sidepanel'`；若传 `targetOrigin` 须通过 `HAFLOW_EMBED_ALLOWED_ORIGINS` 或同源校验；服务端仅保存 SHA-256 摘要且忽略任何客户端伪造的 `userId`）。
+  - **`POST /api/auth/embed-exchange`**（公开接口，`Cache-Control: no-store`）：原子核销票据（校验前即删除，严防重放），校验有效期、`purpose`、绑定来源 `Origin` 及账号活跃状态后签发正式内存 Bearer Token 与 `HttpOnly` 会话 Cookie，返回 `authMethod: 'embed_ticket'`。
+  - **去壳卡片免登接入**：`/embed/approval-card` 支持 URL `?ticket=<ticket>`（启动时立刻用 `history.replaceState` 剥离地址栏票据再发起换票）与受信任宿主 `postMessage` `{ type: 'haflow:auth-ticket', payload: { ticket } }`。`deploy/e9-lite/e9-ecode-snippet.js` 已预留 `CONFIG.EMBED_TICKET_PROVIDER` 异步回调钩子。
+  - **浏览器伴生插件升级（`extensions/haflow-bs-copilot/` v1.5.0）**：新增默认 **「智能审批副驾」** 页签（一键跨帧提取当前老 OA 单据 → 调 `/api/approval-agent/embed-pre-review` 展示结论、风险标签与制度引用 → 可选「深度 AI 研判」 → 安全回填至当前页面原生意见框，沿用密码/UKey 硬屏蔽与 HITL 拦截），同时保留原 **「跨帧脱水与 HITL」** 页签，并支持一次性票据「换票登录」与「免登打开副驾卡片」。
+

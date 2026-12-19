@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "HAFlow 企业 B/S 端侧副驾驶 (M4 多帧老系统版)",
-  "version": "1.4.0",
-  "description": "支持泛微 OA / 金蝶云星空 / 用友 NC / 帆软全层级 iframe 穿透脱水、客户端写操作硬拦截 (HITL) 与 HAFlow 智能指挥中枢双向协同侧边栏",
+  "name": "HAFlow 企业 B/S 端侧副驾驶 (审批预审 + 多帧老系统版)",
+  "version": "1.5.0",
+  "description": "面向泛微 OA E9/E10、金蝶云星空、用友 NC 与帆软：支持智能审批副驾原位预审、一次性免登票据换发、全层级 iframe 穿透脱水、意见安全回填与 HITL 写操作硬拦截",
   "permissions": ["activeTab", "sidePanel", "storage", "webNavigation"],
   "action": {
     "default_title": "打开 HAFlow 端侧副驾驶"
