@@ -114,3 +114,8 @@ PR #1 审核发现的 2 处失实表述，逐条对照代码验证后修正：
 ## [2026-12-09] update | 落地自动化 Wiki Lint 硬门禁与 CI 变更同步提醒
 
 新增 `scripts/wiki-lint.ts`（`npm run wiki:lint`）、`tests/wiki_lint.test.ts` 并接入 `.github/workflows/ci.yml`（`npm run wiki:lint -- --check-diff`），同步更新 `wiki/WIKI.md`、`wiki/testing.md` 与 `AGENTS.md`：在本地测试与 CI 中自动强校验 Wiki frontmatter、`[[slug]]` 断链、孤儿页、Evidence 完整性及引用文件路径/`#Symbol` 存在性，并对核心域代码改动遗漏 Wiki 同步输出告警提醒。
+
+## [2026-12-19] update | 落地能力包开关 `HAFLOW_ENABLED_PACKS` 与 E9 智能审批 Lite 版裁剪模式
+
+新增 `src/utils/capabilities.ts`、公开元数据接口 `GET /api/system/capabilities`、服务端能力包路由门禁（禁用包统一返回 `404 CAPABILITY_PACK_DISABLED` 并跳过挂载禁用路由器）、前端动态导航/预加载/系统管理页签裁剪及单容器部署包 `deploy/e9-lite/`；同步更新 `.env.example`、`README.md`、`docs/DEPLOYMENT.md`、`docs/ARCHITECTURE.md`（§6 能力包矩阵、双端裁剪与阶段 2 规划）、`wiki/architecture.md`、`wiki/api-surface.md` 与 `wiki/frontend.md`，并新增 `tests/capability_packs.test.ts` 验证全量、`e9-lite` 与 `approval-only` 模式。
+

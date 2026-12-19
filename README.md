@@ -57,6 +57,17 @@ NODE_ENV=production npm start
 - `npm run build` 同时构建前端静态资源（`dist/`）与生产服务端运行包（`dist/server-runtime.mjs`）。
 - `npm start` 执行 `node server.ts`，生产模式下直接加载 `dist/server-runtime.mjs` 并托管 `dist/`，强制执行密钥/路径安全校验，并支持 `SIGTERM` / `SIGINT` 优雅停机与 SQLite WAL Checkpoint 落盘。
 
+### E9 智能审批 Lite 版极简启动（按需裁剪模式）
+面向**泛微 OA E9** 等无原生 AI 的老系统客户，通过 `HAFLOW_ENABLED_PACKS=e9-lite` 仅启用 `core` + `pack-approval` + `pack-knowledge`（默认落地页切换为「我的审批代理」，其余模块服务端 `404 CAPABILITY_PACK_DISABLED` 拦截、前端自动裁剪）：
+```bash
+# 开发模式
+HAFLOW_ENABLED_PACKS=e9-lite npm run dev
+
+# 生产单容器部署
+cd deploy/e9-lite && docker compose up -d --build
+```
+查看当前启用能力包：`GET /api/system/capabilities`；更多预设与升级方式详见 [`deploy/e9-lite/README.md`](./deploy/e9-lite/README.md)。
+
 ### 自动化验证与 GitHub Actions CI
 本地与 GitHub Actions（`.github/workflows/ci.yml`，Node.js 22）统一执行：
 ```bash
@@ -73,6 +84,7 @@ npm test
 | 分类 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | 运行环境 | `NODE_ENV` / `APP_ENV` | `development` | 设为 `production` 时强制禁用演示账号、禁止演示数据重置与看板演示预览、强制 Webhook 严格验签 |
+| 能力包裁剪 | `HAFLOW_ENABLED_PACKS` | `full`（留空即全量） | 支持 `full`、`e9-lite`（泛微 E9 智能审批 Lite 版：`core,pack-approval,pack-knowledge`）、`approval-only`、`knowledge-only` 或逗号分隔的能力包 ID（详见 `deploy/e9-lite/README.md` 与 `GET /api/system/capabilities`） |
 | 网络端口 | `PORT` / `APP_URL` | `3000` / 空 | 监听端口（默认 3000）与外部访问地址 |
 | 数据库持久化 | `DB_PATH` | `./data/haflow.sqlite` | SQLite 持久化文件路径（生产环境严禁 `:memory:`） |
 | 数据库备份 | `DB_BACKUP_DIR` / `DB_BACKUP_RETENTION_COUNT` | `./data/backups` / `14` | 在线热备份目录与保留快照份数 |
@@ -117,5 +129,6 @@ npm test
 - [`RULES.md`](./RULES.md) & `.agents/skills/`：仓库强制红线与按需加载的模块化技能树（含 Everything Claude Code 四阶段 SOP）
 - [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md)：全栈四层架构、数据表、DAG 调度、执行引擎与安全治理说明
 - [`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md)：私有化部署、统一环境变量、密钥管理、热备恢复与 CI 运维手册
+- [`deploy/e9-lite/README.md`](./deploy/e9-lite/README.md)：泛微 E9 智能审批 Lite 版单容器精简部署说明与平滑升级指南
 - [`docs/USER_GUIDE.md`](./docs/USER_GUIDE.md)：登录认证、角色权限、三端切换与核心业务闭环操作指南
 - [`docs/REQUIREMENTS_MATRIX.md`](./docs/REQUIREMENTS_MATRIX.md)：全量需求追踪矩阵（状态分类、代码与测试证据、外部环境待验证清单）

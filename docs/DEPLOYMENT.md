@@ -37,6 +37,25 @@ NODE_ENV=production npm start
 npm run dev
 ```
 
+### 2.1 泛微 E9 智能审批 Lite 版极简部署（`HAFLOW_ENABLED_PACKS=e9-lite`）
+面向只需**智能审批副驾 + 知识/合规依据**的泛微 Ecology 9（E9）等老系统客户，通过单个环境变量即可极简启动（启用 `core,pack-approval,pack-knowledge`，默认落地页为 `approvalagent`，禁用接口返回 `404 CAPABILITY_PACK_DISABLED`，SQLite 数据与全量版完全兼容可随时平滑扩容）：
+
+```bash
+# 开发模式
+HAFLOW_ENABLED_PACKS=e9-lite npm run dev
+
+# 裸机生产启动（需先 npm run build）
+NODE_ENV=production HAFLOW_ENABLED_PACKS=e9-lite npm start
+
+# 生产单容器部署（配置文件位于 deploy/e9-lite/docker-compose.yml）
+cd deploy/e9-lite && docker compose up -d --build
+
+# 验证就绪与当前能力包配置
+curl -fsS http://127.0.0.1:3000/api/health/ready
+curl -fsS http://127.0.0.1:3000/api/system/capabilities
+```
+完整预设（`full` / `e9-lite` / `approval-only` / `knowledge-only` / 自定义逗号组合）与容器环境变量说明见 [`deploy/e9-lite/README.md`](../deploy/e9-lite/README.md)。
+
 ### GitHub Actions CI 流水线
 仓库已配置 `.github/workflows/ci.yml`，在 `push`（`main` / `master`）、`pull_request` 及手动触发时自动使用 **Node.js 22** 依次执行：
 1. `npm ci`
@@ -63,6 +82,10 @@ NODE_ENV="production"
 APP_ENV=""
 PORT="3000"
 APP_URL="https://haflow.corp.internal"
+
+# 能力包裁剪开关：留空或 full 为全量企业版；e9-lite 为泛微 E9 智能审批 Lite 版（core,pack-approval,pack-knowledge）
+# 也支持 approval-only、knowledge-only 或逗号分隔的自定义能力包 ID（单容器部署包见 deploy/e9-lite/）
+HAFLOW_ENABLED_PACKS=""
 
 # SQLite 持久化文件与在线热备份配置
 DB_PATH="./data/haflow.sqlite"

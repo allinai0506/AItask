@@ -6,6 +6,7 @@ import zlib from 'node:zlib';
 import { newWorkItemId } from './db/workItemIdentity';
 import {
   AgentDistilledRule,
+  CapabilityPackId,
   ConfidentialityLevel,
   DelegationScopeType,
   Department,
@@ -102,6 +103,7 @@ import {
 } from './skills/sevenElements';
 import { TaskSchedulingSkill } from './skills/taskSchedulingSkill';
 import { runScopedHybridSearch, SearchEntityFilter, SearchMode } from './search/hybridSearch';
+import { CAPABILITY_PACK_CATALOG, resolveEnabledCapabilityPacks } from '../src/utils/capabilities';
 
 const VALID_DATA_SCOPES = new Set<RoleDataScope>([
   'enterprise',
@@ -190,8 +192,14 @@ export function createHAFlowApp(options?: {
   documentParser?: typeof parseUploadedDocument;
   isShuttingDown?: () => boolean;
   checkStaticAssets?: boolean;
+  enabledPacks?: string;
 }) {
   const startedAtMs = Date.now();
+  const capabilities = resolveEnabledCapabilityPacks(
+    options?.enabledPacks !== undefined ? options.enabledPacks : process.env.HAFLOW_ENABLED_PACKS
+  );
+  const enabledPackSet = new Set<CapabilityPackId>(capabilities.enabledPacks);
+  const hasPack = (pack: CapabilityPackId) => enabledPackSet.has(pack);
   const db = new HAFlowDatabase(options?.dbPath);
   const llm = options?.llmClient || defaultLLMClient;
   const parseDoc = options?.documentParser || parseUploadedDocument;
@@ -266,12 +274,109 @@ export function createHAFlowApp(options?: {
   }));
 
   const responseCache = new HotReadResponseCache(db, security, llm);
-  // W3C WebMCP standard public tool discovery descriptor (zero secrets / zero private data)
+  // W3C WebMCP standard public tool discovery descriptor (only active when pack-aibase is enabled)
   app.get('/.well-known/webmcp.json', (req, res) => {
+    if (!hasPack('pack-aibase')) {
+      res.status(404).json({
+        error: `当前部署模式（${capabilities.profileLabel}）未启用能力包 pack-aibase`,
+        code: 'CAPABILITY_PACK_DISABLED',
+        pack: 'pack-aibase',
+      });
+      return;
+    }
     res.json(buildWebMcpManifest(mcpBridge, resolveOrigin(req)));
   });
   const api = express.Router();
   api.use(telemetryAndGate.createTracingMiddleware());
+
+  // Server-side capability pack enforcement (Fail-Closed: disabled packs return 404 CAPABILITY_PACK_DISABLED)
+  const denyDisabledPack = (res: express.Response, pack: CapabilityPackId) => {
+    const meta = CAPABILITY_PACK_CATALOG[pack];
+    res.status(404).json({
+      error: `当前部署模式（${capabilities.profileLabel}）未启用能力包「${meta?.name || pack}」（${pack}）`,
+      code: 'CAPABILITY_PACK_DISABLED',
+      pack,
+      enabledPacks: capabilities.enabledPacks,
+    });
+  };
+  api.use((req, res, next) => {
+    const p = req.path;
+    if (
+      p === '/system/capabilities' ||
+      p.startsWith('/health') ||
+      p.startsWith('/auth') ||
+      p === '/bootstrap' ||
+      p === '/search' ||
+      p.startsWith('/rbac') ||
+      p.startsWith('/organization') ||
+      p.startsWith('/departments') ||
+      p.startsWith('/users') ||
+      p.startsWith('/directory-sync') ||
+      p.startsWith('/extension-configs') ||
+      p.startsWith('/audit-logs') ||
+      p.startsWith('/admin/db') ||
+      p === '/admin/reset'
+    ) {
+      return next();
+    }
+    if (p.startsWith('/approval-agent')) {
+      if (!hasPack('pack-approval')) { denyDisabledPack(res, 'pack-approval'); return; }
+      return next();
+    }
+    if (
+      p.startsWith('/connectors/weaver-oa') ||
+      p === '/connectors/catalog' ||
+      p === '/connectors/diagnostics' ||
+      p === '/webhooks/weaver-oa'
+    ) {
+      if (!hasPack('pack-approval') && !hasPack('pack-agents')) { denyDisabledPack(res, 'pack-approval'); return; }
+      return next();
+    }
+    if (p === '/documents/parse') {
+      if (!hasPack('pack-tasks') && !hasPack('pack-knowledge') && !hasPack('pack-approval')) {
+        denyDisabledPack(res, 'pack-knowledge');
+        return;
+      }
+      return next();
+    }
+    if (
+      p.startsWith('/workitems') ||
+      p.startsWith('/projects') ||
+      p.startsWith('/signals') ||
+      p.startsWith('/dependencies') ||
+      p.startsWith('/risks') ||
+      p.startsWith('/dashboards') ||
+      p.startsWith('/analytics') ||
+      p.startsWith('/discoveries') ||
+      p.startsWith('/assignees')
+    ) {
+      if (!hasPack('pack-tasks')) { denyDisabledPack(res, 'pack-tasks'); return; }
+      return next();
+    }
+    if (p.startsWith('/knowledge') || p.startsWith('/doc-studio')) {
+      if (!hasPack('pack-knowledge')) { denyDisabledPack(res, 'pack-knowledge'); return; }
+      return next();
+    }
+    if (
+      p.startsWith('/goal-agent') ||
+      p.startsWith('/executions') ||
+      p.startsWith('/agents/') ||
+      p.startsWith('/agent-rules') ||
+      p.startsWith('/workflows') ||
+      p.startsWith('/workflow-runs') ||
+      p.startsWith('/transactions') ||
+      p.startsWith('/connectors') ||
+      p.startsWith('/webhooks')
+    ) {
+      if (!hasPack('pack-agents')) { denyDisabledPack(res, 'pack-agents'); return; }
+      return next();
+    }
+    if (p.startsWith('/ai-base')) {
+      if (!hasPack('pack-aibase')) { denyDisabledPack(res, 'pack-aibase'); return; }
+      return next();
+    }
+    next();
+  });
 
   // Proxy-safe error translation (opt-in via X-HAFlow-Proxy-Safe-Errors: 1) + Hot-GET ETag/pre-compressed cache + RFC 9110 gzip negotiation
   api.use((req, res, next) => {
@@ -357,7 +462,18 @@ export function createHAFlowApp(options?: {
         ok: sec.ok, demoAccountsDisabled: sec.summary.demoAccountsDisabled, strictWebhookSignature: sec.summary.strictWebhookSignature,
         adminInitialPasswordConfigured: sec.summary.adminInitialPasswordConfigured, warningCount: sec.warnings.length, errorCount: sec.errors.length,
       },
+      capabilities: {
+        profileId: capabilities.profileId,
+        profileLabel: capabilities.profileLabel,
+        isLite: capabilities.isLite,
+        enabledPacks: capabilities.enabledPacks,
+      },
     });
+  });
+
+  // Public non-sensitive capability manifest (drives dynamic frontend pruning & Lite deployment verification)
+  api.get('/system/capabilities', (_req, res) => {
+    res.json(capabilities);
   });
 
   // ---- DB Backup & Verification ----
@@ -1645,26 +1761,49 @@ export function createHAFlowApp(options?: {
 
   api.get('/bootstrap', auth, (req, res) => {
     const canViewAudit = security.hasPermission(req.auth!, 'audit:read');
+    const tasksOn = hasPack('pack-tasks');
+    const agentsOn = hasPack('pack-agents');
+    const approvalOn = hasPack('pack-approval');
     const filtered = buildScopedData(req.auth!, true);
     const rawOrg = db.getOrganization();
-    const scopedOrg = security.isEnterpriseScope(req.auth!) ? rawOrg
-      : security.isDepartmentManagerScope(req.auth!)
-        ? { ...rawOrg, strategicGoals: rawOrg.strategicGoals.filter((g) => security.canAccessDepartmentScope(req.auth!, g.ownerDeptId) || filtered.projects.some((p) => p.strategicGoalId === g.id)) }
-        : { ...rawOrg, strategicGoals: [] };
+    const scopedOrg = !tasksOn
+      ? { ...rawOrg, strategicGoals: [] }
+      : security.isEnterpriseScope(req.auth!) ? rawOrg
+        : security.isDepartmentManagerScope(req.auth!)
+          ? { ...rawOrg, strategicGoals: rawOrg.strategicGoals.filter((g) => security.canAccessDepartmentScope(req.auth!, g.ownerDeptId) || filtered.projects.some((p) => p.strategicGoalId === g.id)) }
+          : { ...rawOrg, strategicGoals: [] };
     const canReadBridge = security.hasPermission(req.auth!, 'connector:read') || security.hasPermission(req.auth!, 'org:manage');
     const resolvedRoles = db.getRoles().map((r) => ({ ...r, permissions: security.resolvePermissionsForRole(r) }));
+    const scopedSources = agentsOn
+      ? filtered.sources
+      : approvalOn
+        ? filtered.sources.filter((s) => s.id === 'src-weaver-oa' || s.code === 'weaver-oa')
+        : [];
     res.json({
       organization: scopedOrg, departments: filtered.departments, roles: resolvedRoles, users: filtered.users,
-      agents: db.getAgents(), sources: filtered.sources, signals: filtered.signals, workItems: filtered.workItems,
-      projects: filtered.projects, projectMembers: filtered.projectMembers, dependencies: filtered.dependencies,
-      executions: filtered.executions, evidence: filtered.evidence, approvals: filtered.approvals, events: filtered.events,
-      metricDefinitions: db.getMetricDefinitions(), discoveries: filtered.discoveries, riskAlerts: filtered.riskAlerts,
-      workflows: filtered.workflows, workflowRuns: filtered.workflowRuns, transactions: filtered.transactions,
-      agentDistilledRules: db.getAgentDistilledRules(),
+      agents: agentsOn ? db.getAgents() : [],
+      sources: scopedSources,
+      signals: tasksOn ? filtered.signals : [],
+      workItems: tasksOn ? filtered.workItems : [],
+      projects: tasksOn ? filtered.projects : [],
+      projectMembers: tasksOn ? filtered.projectMembers : [],
+      dependencies: tasksOn ? filtered.dependencies : [],
+      executions: agentsOn ? filtered.executions : [],
+      evidence: tasksOn || agentsOn || approvalOn ? filtered.evidence : [],
+      approvals: approvalOn || tasksOn ? filtered.approvals : [],
+      events: filtered.events,
+      metricDefinitions: tasksOn ? db.getMetricDefinitions() : [],
+      discoveries: tasksOn ? filtered.discoveries : [],
+      riskAlerts: tasksOn ? filtered.riskAlerts : [],
+      workflows: agentsOn ? filtered.workflows : [],
+      workflowRuns: agentsOn ? filtered.workflowRuns : [],
+      transactions: agentsOn ? filtered.transactions : [],
+      agentDistilledRules: agentsOn ? db.getAgentDistilledRules() : [],
       bridgePanelConfig: canReadBridge ? db.getExtensionConfig('bridge_storage')?.config || null : null,
       directorySsoConfig: security.hasPermission(req.auth!, 'org:manage') ? db.getExtensionConfig('directory_sso')?.config || null : null,
       llmStatus: llm.getStatus(), auditIntegrity: canViewAudit ? db.verifyAuditLogIntegrity() : null,
       rbacMatrix: security.getPolicyMatrix(), allPermissionActions: ALL_PERMISSION_ACTIONS,
+      capabilities,
       currentUser: req.auth!.user, currentRole: req.auth!.role, currentRoles: req.auth!.roles, permissions: req.auth!.permissions,
     });
   });
@@ -2702,18 +2841,28 @@ export function createHAFlowApp(options?: {
     res.json(runtime.takeoverExecution({ executionId: req.params.id, newHumanUserId, note: typeof req.body?.note === 'string' ? req.body.note : undefined, actorId: req.auth!.user.id, actorName: req.auth!.user.name }));
   }));
 
-  // ---- Mount Domain Routers ----
-  api.use(createIntegrationAndAnalyticsRouter({ db, llm, security, fieldCollection, schedulingSkill, discoveryEngine, runtime, riskMonitor, connectorManager, workflowEngine, txManager, analytics, weaverOaService }));
-  api.use(createKnowledgeHubRouter({ db, security, knowledge }));
-  api.use(createDocStudioRouter({ db, security, docStudio }));
-  api.use(createGoalAgentRouter({ security, skills: enterpriseSkills, goalAgent }));
+  // ---- Mount Domain Routers (strictly gated by HAFLOW_ENABLED_PACKS) ----
+  if (hasPack('pack-tasks') || hasPack('pack-approval') || hasPack('pack-agents')) {
+    api.use(createIntegrationAndAnalyticsRouter({ db, llm, security, fieldCollection, schedulingSkill, discoveryEngine, runtime, riskMonitor, connectorManager, workflowEngine, txManager, analytics, weaverOaService }));
+  }
+  if (hasPack('pack-knowledge')) {
+    api.use(createKnowledgeHubRouter({ db, security, knowledge }));
+    api.use(createDocStudioRouter({ db, security, docStudio }));
+  }
+  if (hasPack('pack-agents')) {
+    api.use(createGoalAgentRouter({ security, skills: enterpriseSkills, goalAgent }));
+  }
   api.use(createPlatformAdminRouter({ security, platformAdmin, skills: enterpriseSkills, connectorActions }));
-  api.use(createPersonalApprovalRouter({ security, approvalAgent }));
+  if (hasPack('pack-approval')) {
+    api.use(createPersonalApprovalRouter({ security, approvalAgent }));
+  }
   api.use(createRbacGovernanceRouter({ db, security, countPermanentActiveExecUsers }));
-  api.use(createAiBaseRouter({ security, aiGateway, mcpBridge, bsCopilot }));
-  api.use(createAiBaseM2Router({ security, aiGateway, pythonSandbox, semanticLayer, hybridRag, csDesktopAgent }));
-  api.use(createAiBaseM3Router({ security, multiTenantRebac, telemetryAndGate, mcpBridge }));
-  api.use(createAiBaseM4Router({ security, vendorDomAdapters }));
+  if (hasPack('pack-aibase')) {
+    api.use(createAiBaseRouter({ security, aiGateway, mcpBridge, bsCopilot }));
+    api.use(createAiBaseM2Router({ security, aiGateway, pythonSandbox, semanticLayer, hybridRag, csDesktopAgent }));
+    api.use(createAiBaseM3Router({ security, multiTenantRebac, telemetryAndGate, mcpBridge }));
+    api.use(createAiBaseM4Router({ security, vendorDomAdapters }));
+  }
 
   api.use((_req, res) => { res.status(404).json({ error: 'API 接口不存在，请检查路径或刷新页面后重试', code: 'API_NOT_FOUND' }); });
   app.use('/api', api);

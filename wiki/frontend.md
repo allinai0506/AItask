@@ -13,10 +13,12 @@ updated: 2026-12-09
 - **15 个模块与 KeepAlive 渲染**：`App.tsx` 不再用销毁重建式 `switch`，而是通过 `KeepAliveModuleSlot` + `ModuleVisibilityProvider`（`src/utils/moduleVisibility.tsx`）对访问过的模块做 CSS `hidden` 保活，避免切换菜单丢失表单/筛选状态，并支持按菜单悬停预加载（`src/utils/modulePreload.ts`）。
   - 核心 15 个 `NavModule`：`dashboard`、`approvalAgent`、`inbox`、`goalAgent`、`discovery`、`workItems`、`projects`、`agents`、`risks`、`systemAdmin`、`docStudio`、`knowledgeHub`、`analytics`、`integrations`、`organization`。
 - **双工作台模式**（`AppShell.tsx`）：支持 `workspaceMode = 'executive' | 'full'` 切换。高管精简模式聚焦 5 个核心入口（今日工作台、合规审查与文书、分类知识文档库、AI 专项排查、经营复盘与报表）；完整模式按「工作与消息入口 / 任务执行与风控 / 报表与系统治理」分组展示全部业务模块，并已统一双模式菜单命名、移除与 `systemAdmin` 内部标签页重复的独立后台入口（`integrations`、`organization` 已收口进 `SystemAdminConsoleView` 内嵌页签，但仍保留 `NavModule` 以便深链跳转）。
+- **能力包动态裁剪**（`HAFLOW_ENABLED_PACKS`）：`useAppStore` 在 `checkAuthStatus` 与 `refreshBootstrap` 中同步 `GET /api/system/capabilities`；`App.tsx` KeepAlive 槽位、`AppShell.tsx` 导航与顶部「新建任务」按钮、`modulePreload.ts` 预加载及 `SystemAdminConsoleView.tsx` 页签与总览卡片均按 `enabledPacks` 动态裁剪，在 `e9-lite` 模式下自动以 `approvalagent` 为默认落地页且零 404 预请求。
 
 Evidence:
 - `src/App.tsx`（`KeepAliveModuleSlot`、`SecurityWatermarkOverlay`）
-- `src/components/layout/AppShell.tsx`（`EXECUTIVE_NAV_ITEMS`、`NAV_GROUPS`、`workspaceMode`）
+- `src/components/layout/AppShell.tsx`（`EXECUTIVE_NAV_GROUPS`、`NAV_GROUPS`、`workspaceMode`）
+- `src/utils/capabilities.ts#resolveEnabledCapabilityPacks`
 - `src/types/domain.ts#NavModule`、`src/utils/modulePreload.ts`
 
 ## 数据流、前端缓存与 401/会话恢复（FACT）

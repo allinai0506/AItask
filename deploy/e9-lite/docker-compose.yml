@@ -1,0 +1,67 @@
+# HAFlow — 泛微 E9 智能审批 Lite 版（单容器极简旁挂部署）
+# 启动方式：
+#   cd deploy/e9-lite
+#   cp .env.e9-lite.example .env   # 或直接配置环境变量
+#   docker compose up -d --build
+#
+# 启用能力包：core + pack-approval + pack-knowledge
+# 默认落地页：我的审批代理（approvalagent）
+# 未启用模块（任务中枢 / 智能体编排 / 通用 AI 底座 M1-M4）已在服务端 404 门禁拦截且前端菜单动态裁剪。
+
+services:
+  haflow-e9-lite:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    container_name: haflow-e9-lite
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      APP_ENV: production
+      PORT: "3000"
+      APP_URL: "${APP_URL:-http://127.0.0.1:3000}"
+
+      # 核心能力包开关：E9 智能审批 Lite 版
+      HAFLOW_ENABLED_PACKS: "${HAFLOW_ENABLED_PACKS:-e9-lite}"
+
+      # SQLite WAL 持久化（挂本地 POSIX 卷）
+      DB_PATH: /app/data/haflow.sqlite
+      DB_BACKUP_DIR: /app/data/backups
+      DB_BACKUP_RETENTION_COUNT: "${DB_BACKUP_RETENTION_COUNT:-14}"
+
+      # 生产管理员强密码（留空则首次打开登录页一次性认领，≥12 位含字母与数字）
+      ADMIN_INITIAL_PASSWORD: "${ADMIN_INITIAL_PASSWORD:-}"
+      SESSION_SECRET: "${SESSION_SECRET:-}"
+      SESSION_TTL_MINUTES: "${SESSION_TTL_MINUTES:-480}"
+      SESSION_IDLE_MINUTES: "${SESSION_IDLE_MINUTES:-120}"
+
+      # 大模型配置（Gemini 默认 / OpenAI 兼容内网私有网关）
+      LLM_PROVIDER: "${LLM_PROVIDER:-gemini}"
+      LLM_MODEL: "${LLM_MODEL:-gemini-4-hydrogen}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      LLM_BASE_URL: "${LLM_BASE_URL:-}"
+      LLM_API_KEY: "${LLM_API_KEY:-}"
+
+      # 泛微 OA E9 连接器配置（RSA 注册与 paService 协议；留空则诚实返回 external_env_required）
+      CONNECTOR_INTRANET_ALLOWLIST: "${CONNECTOR_INTRANET_ALLOWLIST:-}"
+      CONNECTOR_STRICT_WEBHOOK_SIGNATURE: "true"
+      WEAVER_OA_URL: "${WEAVER_OA_URL:-}"
+      WEAVER_APP_ID: "${WEAVER_APP_ID:-}"
+      WEAVER_TOKEN: "${WEAVER_TOKEN:-}"
+      WEAVER_OA_DEFAULT_USER_ID: "${WEAVER_OA_DEFAULT_USER_ID:-}"
+
+      # 可选：企业微信扫码免登与推送
+      WECOM_CORP_ID: "${WECOM_CORP_ID:-}"
+      WECOM_AGENT_ID: "${WECOM_AGENT_ID:-}"
+      WECOM_AGENT_SECRET: "${WECOM_AGENT_SECRET:-}"
+      WECOM_WEBHOOK_URL: "${WECOM_WEBHOOK_URL:-}"
+    volumes:
+      - ./data:/app/data
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3000/api/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

@@ -39,6 +39,7 @@ import {
   Signal,
   Source,
   SourceSystem,
+  SystemCapabilitiesPayload,
   TaskDependency,
   TransactionRecord,
   User,
@@ -48,6 +49,7 @@ import {
   WorkflowDefinition,
   WorkflowRun,
 } from '../types/domain';
+import { FULL_CAPABILITIES_DEFAULT, isNavModuleEnabled } from '../utils/capabilities';
 
 export interface ParsedDocumentClientResult {
   fileName: string;
@@ -200,6 +202,7 @@ interface BootstrapPayload {
   permissions: string[];
   rbacMatrix?: RoleMatrixEntry[];
   allPermissionActions?: string[];
+  capabilities?: SystemCapabilitiesPayload;
 }
 
 export type WorkspaceMode = 'executive' | 'full';
@@ -221,6 +224,7 @@ export interface AppState {
   isBootstrapping: boolean;
   busyAction: string | null;
   llmStatus: LLMStatusInfo | null;
+  capabilities: SystemCapabilitiesPayload;
 
   selectedWorkItemId: string | null;
   selectedProjectId: string | null;
@@ -640,9 +644,9 @@ function readInitialWorkspaceMode(): WorkspaceMode {
   return 'executive';
 }
 
-function createClearedSessionState() {
+function createClearedSessionState(defaultModule: NavModule = 'dashboard') {
   return {
-    activeModule: 'dashboard' as NavModule,
+    activeModule: defaultModule,
     viewportMode: 'pc' as ViewportMode,
     workspaceMode: readInitialWorkspaceMode(),
     isAuthenticated: false,
@@ -777,10 +781,14 @@ export const useAppStore = create<AppState>()((set, get) => {
       set({ currentUserId: loginRes.user.id, currentRole: loginRes.role, permissions: loginRes.permissions });
       await get().refreshBootstrap();
       if (loginEpoch !== sessionEpoch || getMemoryAuthToken() !== loginRes.token) return false;
+      const caps = get().capabilities;
+      const targetDefaultModule = isNavModuleEnabled(caps.enabledPacks, get().activeModule)
+        ? get().activeModule
+        : caps.defaultModule;
       set({
         isAuthenticated: true,
         authError: null,
-        activeModule: 'dashboard',
+        activeModule: targetDefaultModule,
         toastMessage: { id: Date.now(), text: buildWelcome(loginRes), tone: 'success' },
       });
       return true;
@@ -788,7 +796,7 @@ export const useAppStore = create<AppState>()((set, get) => {
       if (loginEpoch === sessionEpoch) {
         sessionEpoch += 1;
         setMemoryAuthToken(null);
-        set({ ...createClearedSessionState(), authError: errText(err) });
+        set({ ...createClearedSessionState(get().capabilities.defaultModule), authError: errText(err) });
       }
       return false;
     } finally {
@@ -798,6 +806,7 @@ export const useAppStore = create<AppState>()((set, get) => {
 
   return {
     ...createClearedSessionState(),
+    capabilities: FULL_CAPABILITIES_DEFAULT,
     authStatus: null,
     authError: null,
     isBootstrapping: true,
@@ -807,15 +816,23 @@ export const useAppStore = create<AppState>()((set, get) => {
       const shouldRestoreSession = !get().isAuthenticated;
       try {
         const statusPromise = apiRequest<AuthRuntimeStatus>('/auth/status');
+        const capsPromise = apiRequest<SystemCapabilitiesPayload>('/system/capabilities').catch(() => null);
         const sessionPromise = shouldRestoreSession
           ? apiRequest<
               { authenticated: false } | { authenticated: true; token: string; user: User; role: Role; permissions: string[] }
             >('/auth/session').catch(() => null)
           : Promise.resolve(null);
 
-        const [status, sessionRes] = await Promise.all([statusPromise, sessionPromise]);
+        const [status, capsRes, sessionRes] = await Promise.all([statusPromise, capsPromise, sessionPromise]);
         if (checkEpoch !== sessionEpoch) return;
-        set({ authStatus: status });
+        const nextCaps = capsRes && Array.isArray(capsRes.enabledPacks) ? capsRes : get().capabilities;
+        set((state) => ({
+          authStatus: status,
+          capabilities: nextCaps,
+          activeModule: isNavModuleEnabled(nextCaps.enabledPacks, state.activeModule)
+            ? state.activeModule
+            : nextCaps.defaultModule,
+        }));
         if (shouldRestoreSession && sessionRes && sessionRes.authenticated && sessionRes.token && sessionRes.user && sessionRes.role) {
           const restoredToken = sessionRes.token;
           try {
@@ -890,7 +907,7 @@ export const useAppStore = create<AppState>()((set, get) => {
       lastAppliedBootstrapRef = null;
       const tokenToRevoke = getMemoryAuthToken();
       setMemoryAuthToken(null);
-      set({ ...createClearedSessionState(), authError: null });
+      set({ ...createClearedSessionState(get().capabilities.defaultModule), authError: null });
       if (tokenToRevoke) {
         try {
           await apiRequest('/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${tokenToRevoke}` } });
@@ -905,7 +922,7 @@ export const useAppStore = create<AppState>()((set, get) => {
       setMemoryAuthToken(null);
       const nextError = message || '服务端会话已失效或超时，请重新登录';
       set((state) => ({
-        ...createClearedSessionState(),
+        ...createClearedSessionState(state.capabilities.defaultModule),
         authError: !state.isAuthenticated && state.authError ? state.authError : nextError,
       }));
       if (!get().authStatus) void get().checkAuthStatus();
@@ -958,7 +975,15 @@ export const useAppStore = create<AppState>()((set, get) => {
             const autoIncludeDemo = !state.dashboardDemoToggledByUser
               ? allowPreview && liveWorkCount === 0
               : state.dashboardIncludeDemo;
+            const nextCaps = data.capabilities && Array.isArray(data.capabilities.enabledPacks)
+              ? data.capabilities
+              : state.capabilities;
+            const nextActiveModule = isNavModuleEnabled(nextCaps.enabledPacks, state.activeModule)
+              ? state.activeModule
+              : nextCaps.defaultModule;
             return {
+              capabilities: nextCaps,
+              activeModule: nextActiveModule,
               organization: data.organization,
               departments: data.departments,
               roles: data.roles,
@@ -1045,14 +1070,28 @@ export const useAppStore = create<AppState>()((set, get) => {
       set((state) => {
         try { window.localStorage.setItem('haflow_workspace_mode', mode); } catch { /* ignore */ }
         const core: NavModule[] = ['dashboard', 'approvalagent', 'inbox', 'workitems', 'projects'];
-        return { workspaceMode: mode, activeModule: mode === 'executive' && !core.includes(state.activeModule) ? 'dashboard' : state.activeModule };
+        const keep = mode !== 'executive' || core.includes(state.activeModule);
+        const nextModule = keep
+          ? state.activeModule
+          : isNavModuleEnabled(state.capabilities.enabledPacks, 'dashboard')
+            ? 'dashboard'
+            : state.capabilities.defaultModule;
+        return {
+          workspaceMode: mode,
+          activeModule: isNavModuleEnabled(state.capabilities.enabledPacks, nextModule)
+            ? nextModule
+            : state.capabilities.defaultModule,
+        };
       }),
     setDashboardIncludeDemo: (includeDemo) => set({ dashboardIncludeDemo: includeDemo, dashboardDemoToggledByUser: true }),
 
     navigate: (module, opts) =>
       set((s) => {
         const isUnifiedPm = module === 'projects' || module === 'workitems';
-        const resolvedModule: NavModule = isUnifiedPm ? 'projects' : module;
+        const candidateModule: NavModule = isUnifiedPm ? 'projects' : module;
+        const resolvedModule: NavModule = isNavModuleEnabled(s.capabilities.enabledPacks, candidateModule)
+          ? candidateModule
+          : s.capabilities.defaultModule;
         const nextProjectId =
           opts && 'projectId' in opts
             ? opts.projectId ?? null

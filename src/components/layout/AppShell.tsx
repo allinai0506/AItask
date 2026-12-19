@@ -26,6 +26,7 @@ import { FormEvent, ReactNode, startTransition, useEffect, useMemo, useRef, useS
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../../store/useAppStore';
 import { NavModule } from '../../types/domain';
+import { isNavModuleEnabled, isPackEnabled } from '../../utils/capabilities';
 import { preloadModule } from '../../utils/modulePreload';
 import { CreateWorkItemModal } from '../shared/CreateWorkItemModal';
 import { DemoScriptLauncherModal } from '../shared/DemoScriptLauncherModal';
@@ -176,6 +177,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     toastMessage,
     clearToast,
     permissions,
+    capabilities,
   } = useAppStore(
     useShallow((s) => ({
       activeModule: s.activeModule,
@@ -198,6 +200,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       toastMessage: s.toastMessage,
       clearToast: s.clearToast,
       permissions: s.permissions,
+      capabilities: s.capabilities,
     }))
   );
 
@@ -236,7 +239,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     } else {
       logoClickRef.current = { count: 1, lastAt: now };
     }
-    navigate('dashboard');
+    navigate(capabilities.defaultModule);
   };
 
   useEffect(() => {
@@ -298,6 +301,57 @@ export function AppShell({ children }: { children: ReactNode }) {
     }
   };
 
+  const enabledPacks = capabilities.enabledPacks;
+  const tasksPackEnabled = isPackEnabled(enabledPacks, 'pack-tasks');
+  const dashboardEnabled = isNavModuleEnabled(enabledPacks, 'dashboard');
+  const docStudioEnabled = isNavModuleEnabled(enabledPacks, 'docstudio');
+
+  const visibleNavGroups = useMemo(
+    () =>
+      NAV_GROUPS.map((g) => ({
+        ...g,
+        items: g.items.filter((it) => isNavModuleEnabled(enabledPacks, it.id)),
+      })).filter((g) => g.items.length > 0),
+    [enabledPacks]
+  );
+
+  const visibleExecutiveGroups = useMemo(
+    () =>
+      EXECUTIVE_NAV_GROUPS.map((g) => ({
+        ...g,
+        items: g.items
+          .map((item): ExecutiveNavItem | null => {
+            const visibleChildren = item.children?.filter((c) => isNavModuleEnabled(enabledPacks, c.id));
+            const selfEnabled = isNavModuleEnabled(enabledPacks, item.id);
+            if (visibleChildren && visibleChildren.length > 0) {
+              const effectiveId = selfEnabled ? item.id : visibleChildren[0].id;
+              return {
+                ...item,
+                id: effectiveId,
+                label: selfEnabled ? item.label : visibleChildren.length === 1 ? visibleChildren[0].label : item.label,
+                matches: item.matches.filter((m) => isNavModuleEnabled(enabledPacks, m)),
+                children: !selfEnabled && visibleChildren.length === 1 ? undefined : visibleChildren,
+              };
+            }
+            if (!selfEnabled) return null;
+            return {
+              ...item,
+              matches: item.matches.filter((m) => isNavModuleEnabled(enabledPacks, m)),
+              children: undefined,
+            };
+          })
+          .filter((x): x is ExecutiveNavItem => x !== null),
+      })).filter((g) => g.items.length > 0),
+    [enabledPacks]
+  );
+
+  const hasExtraFullMenuModules = useMemo(() => {
+    const execSet = new Set<NavModule>(
+      visibleExecutiveGroups.flatMap((g) => g.items.flatMap((it) => [it.id, ...(it.children || []).map((c) => c.id)]))
+    );
+    return visibleNavGroups.some((g) => g.items.some((it) => it.id !== 'admincenter' && !execSet.has(it.id)));
+  }, [visibleExecutiveGroups, visibleNavGroups]);
+
   const isExecutiveCore = EXECUTIVE_CORE_MODULES.includes(activeModule);
   const selectedProject = useMemo(
     () => (selectedProjectId ? projects.find((p) => p.id === selectedProjectId) || null : null),
@@ -316,9 +370,9 @@ export function AppShell({ children }: { children: ReactNode }) {
       <button
         key={item.id}
         type="button"
-        onPointerDown={() => preloadModule(item.id, { permissions })}
-        onMouseEnter={() => preloadModule(item.id, { permissions })}
-        onFocus={() => preloadModule(item.id, { permissions })}
+        onPointerDown={() => preloadModule(item.id, { permissions, enabledPacks })}
+        onMouseEnter={() => preloadModule(item.id, { permissions, enabledPacks })}
+        onFocus={() => preloadModule(item.id, { permissions, enabledPacks })}
         onClick={() => {
           startTransition(() => navigate(item.id));
           setMobileNavOpen(false);
@@ -384,9 +438,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           )}
           <button
             type="button"
-            onPointerDown={() => preloadModule(item.id, { permissions })}
-            onMouseEnter={() => preloadModule(item.id, { permissions })}
-            onFocus={() => preloadModule(item.id, { permissions })}
+            onPointerDown={() => preloadModule(item.id, { permissions, enabledPacks })}
+            onMouseEnter={() => preloadModule(item.id, { permissions, enabledPacks })}
+            onFocus={() => preloadModule(item.id, { permissions, enabledPacks })}
             onClick={() => {
               startTransition(() => navigate(item.id));
               if (hasChildren) {
@@ -474,9 +528,9 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <button
                   key={child.id}
                   type="button"
-                  onPointerDown={() => preloadModule(child.id, { permissions })}
-                  onMouseEnter={() => preloadModule(child.id, { permissions })}
-                  onFocus={() => preloadModule(child.id, { permissions })}
+                  onPointerDown={() => preloadModule(child.id, { permissions, enabledPacks })}
+                  onMouseEnter={() => preloadModule(child.id, { permissions, enabledPacks })}
+                  onFocus={() => preloadModule(child.id, { permissions, enabledPacks })}
                   onClick={() => {
                     startTransition(() => navigate(child.id));
                     setMobileNavOpen(false);
@@ -508,10 +562,13 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const headerBreadcrumb = useMemo<Array<{ label: string; onClick?: () => void }>>(() => {
     if (activeModule === 'approvalagent' || activeModule === 'inbox') {
-      return [
-        { label: '今日工作台', onClick: () => startTransition(() => navigate('dashboard')) },
-        { label: MODULE_TITLES[activeModule] },
-      ];
+      if (dashboardEnabled) {
+        return [
+          { label: '今日工作台', onClick: () => startTransition(() => navigate('dashboard')) },
+          { label: MODULE_TITLES[activeModule] },
+        ];
+      }
+      return [{ label: MODULE_TITLES[activeModule] }];
     }
     if ((activeModule === 'projects' || activeModule === 'workitems') && selectedProject) {
       return [
@@ -523,13 +580,13 @@ export function AppShell({ children }: { children: ReactNode }) {
       return [
         {
           label: '文书与知识',
-          onClick: activeModule === 'knowledge' ? () => startTransition(() => navigate('docstudio')) : undefined,
+          onClick: activeModule === 'knowledge' && docStudioEnabled ? () => startTransition(() => navigate('docstudio')) : undefined,
         },
         { label: MODULE_TITLES[activeModule] },
       ];
     }
     return [{ label: MODULE_TITLES[activeModule] }];
-  }, [activeModule, navigate, selectProject, selectedProject]);
+  }, [activeModule, navigate, selectProject, selectedProject, dashboardEnabled, docStudioEnabled]);
 
   const renderNav = () => (
     <div className="flex flex-col h-full bg-white border-r border-[#DCE5F2]">
@@ -537,10 +594,18 @@ export function AppShell({ children }: { children: ReactNode }) {
         <button
           type="button"
           onClick={handleBrandLogoClick}
-          className="flex items-center gap-2.5 text-[19px] font-bold tracking-tight text-[#0D306F] cursor-pointer whitespace-nowrap"
+          className="flex items-center gap-2 text-[19px] font-bold tracking-tight text-[#0D306F] cursor-pointer whitespace-nowrap"
         >
           <span className="w-2.5 h-2.5 rounded-sm bg-gradient-to-br from-[#21569E] to-[#0D306F] shrink-0" aria-hidden="true" />
-          HAFlow
+          <span>HAFlow</span>
+          {capabilities.isLite && (
+            <span
+              title={capabilities.profileLabel}
+              className="text-[11px] font-semibold tracking-normal px-1.5 py-0.5 rounded bg-[#EEF4FB] border border-[#C7D9F1] text-[#174A8D]"
+            >
+              Lite
+            </span>
+          )}
         </button>
         <button type="button" onClick={() => setMobileNavOpen(false)} aria-label="关闭导航" className="lg:hidden p-1 text-[#697D9B]">
           <X className="w-4 h-4" />
@@ -551,7 +616,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         {workspaceMode === 'executive' ? (
           <div className="flex flex-col h-full justify-between">
             <div className="space-y-4">
-              {EXECUTIVE_NAV_GROUPS.map((g) => (
+              {visibleExecutiveGroups.map((g) => (
                 <div key={g.label} className="space-y-1">
                   <div className="px-3 mb-1 text-[11.5px] font-medium text-[#7E92AE]">{g.label}</div>
                   {g.items.map(renderExecutiveNavItem)}
@@ -580,13 +645,15 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <SlidersHorizontal className="w-4 h-4 shrink-0" />
                 <span>系统管理与配置中心</span>
               </button>
-              <button
-                type="button"
-                onClick={() => setWorkspaceMode('full')}
-                className="w-full text-left px-3 py-1.5 text-[12.5px] text-[#697D9B] hover:text-[#21569E] transition-colors cursor-pointer"
-              >
-                展开全部专业菜单 →
-              </button>
+              {hasExtraFullMenuModules && (
+                <button
+                  type="button"
+                  onClick={() => setWorkspaceMode('full')}
+                  className="w-full text-left px-3 py-1.5 text-[12.5px] text-[#697D9B] hover:text-[#21569E] transition-colors cursor-pointer"
+                >
+                  展开全部专业菜单 →
+                </button>
+              )}
             </div>
           </div>
         ) : (
@@ -598,7 +665,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             >
               ← 返回精简高管工作台
             </button>
-            {NAV_GROUPS.map((g) => (
+            {visibleNavGroups.map((g) => (
               <div key={g.label} className="space-y-0.5">
                 <div className="px-3 mb-1 text-[12px] font-medium text-[#7E92AE]">{g.label}</div>
                 {g.items.map(renderNavBtn)}
@@ -770,23 +837,25 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <span className="tabular-nums text-[#21569E] font-semibold">{notifSummary.totalBadgeCount}</span>
               )}
             </button>
-            <button
-              type="button"
-              onClick={() => setCreateOpen(true)}
-              className="inline-flex items-center justify-center gap-1.5 h-8.5 px-3 text-[13px] font-medium text-[#174A8D] bg-[#EEF4FB] hover:bg-[#E1ECFA] border border-[#C7D9F1] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>新建任务</span>
-              <HelpTip
-                title="新建工作事项（严格七要素校验）"
-                content="正式任务需补齐目标、责任人、起止时间、优先级、验收标准与所属项目，缺项仅可暂存「待确认」。"
-              />
-            </button>
+            {tasksPackEnabled && (
+              <button
+                type="button"
+                onClick={() => setCreateOpen(true)}
+                className="inline-flex items-center justify-center gap-1.5 h-8.5 px-3 text-[13px] font-medium text-[#174A8D] bg-[#EEF4FB] hover:bg-[#E1ECFA] border border-[#C7D9F1] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>新建任务</span>
+                <HelpTip
+                  title="新建工作事项（严格七要素校验）"
+                  content="正式任务需补齐目标、责任人、起止时间、优先级、验收标准与所属项目，缺项仅可暂存「待确认」。"
+                />
+              </button>
+            )}
           </div>
         </header>
 
         <main className="flex-1 p-4 lg:p-6 w-full">
-          {workspaceMode === 'executive' && !isExecutiveCore && (
+          {workspaceMode === 'executive' && !isExecutiveCore && dashboardEnabled && (
             <div className="mb-4 px-4 py-2.5 bg-white border border-[#DCE5F2] rounded-lg flex items-center justify-between text-[13px]">
               <span className="text-[#465B78]">
                 当前正查看系统管理页面：<strong className="text-[#0D306F]">{MODULE_TITLES[activeModule]}</strong>

@@ -151,3 +151,48 @@
 - **认证加固（`server/security/auditAndRbac.ts`）**：废除无密码下拉登录，强制邮箱/账号 + 密码认证；采用每用户独立随机盐 + `scrypt` 哈希（自动透明迁移旧静态盐哈希）；连续 5 次密码错误自动锁定；Bearer Token 仅在服务端存 SHA-256 哈希、前端仅存内存，支持主动注销、绝对超时、空闲超时与改密全量吊销；生产环境彻底禁用演示账号并支持首次启动一次性高管强密码认领。
 - **身份防冒充与跨部门隔离**：服务端严格只信任会话令牌绑定的真实身份，忽略任何客户端伪造的 `X-User-Id` / `X-Role` 请求头或 `body.actorId`；未认证返回 `401`，越权返回 `403` 并落盘审计日志。
 - **只追加审计日志**：`audit_logs` 受数据库级 SQLite 触发器与 HTTP 路由双重保护（禁止 `UPDATE` / `DELETE`），按序写入 SHA-256 哈希链并支持完整性校验（`GET /api/audit-logs/integrity`）；普通开发数据库重置保留全部历史审计并追加重置记录；生产环境彻底禁止数据库重置（`403`）。
+
+---
+
+## 6. 模块化能力包裁剪架构（`HAFLOW_ENABLED_PACKS` / E9 智能审批 Lite 版）
+
+### 6.1 架构升级背景
+面向**泛微 OA E9** 等缺少原生 AI 能力的老系统客户（而非自带 AI 的 E10），客户通常不希望一次性部署全量任务中枢与所有连接器，而是希望以极简形态旁挂落地「智能审批 + 制度/合规依据」。为此，系统在单体内核之上引入 **Capability Packs（能力包）裁剪层**，做到「一套代码、同一份 SQLite Schema、按环境变量按需启停、后续可无损平滑扩容」。
+
+### 6.2 能力包定义与预设档位（单一事实源：`src/utils/capabilities.ts`）
+
+| 能力包 ID | 是否必选 | 包含模块与核心能力 |
+| --- | --- | --- |
+| `core` | 必选 | 认证与企微免登、RBAC/部门隔离、只追加审计、统一 LLM 网关、SQLite 热备、`organization`、`admincenter` |
+| `pack-approval` | 可选 | 个人审批代理（预审归类 / 批量签批 / 规则编译）、泛微 OA E9 原生 RSA / paService 连接器、`approvalagent` |
+| `pack-tasks` | 可选 | 七要素门禁工作台、会议收件箱、项目与任务、风险催办、AI 主动发现、经营报表（`dashboard`/`inbox`/`projects`/`workitems`/`risks`/`discovery`/`analytics`） |
+| `pack-knowledge` | 可选 | 分类制度文档库、业务档案、合规审查与 DocStudio 起草（`knowledge`/`docstudio`） |
+| `pack-agents` | 可选 | DAG 智能体执行中心、AI 专项排查、企业技能工厂、全量 8 大连接器与低代码工作流（`agents`/`goalagent`/`integrations`） |
+| `pack-aibase` | 可选 | 通用企业 AI 底座 M1–M4（统一 AI/MCP 网关、Python 沙箱、语义层、BBox 混合检索、C/S 试点、多租户与老系统 DOM 适配器） |
+
+常用 `HAFLOW_ENABLED_PACKS` 预设：
+- 留空 / `full` / `all`：**全量企业版**（默认，100% 向后兼容）
+- `e9-lite`（别名 `e9_lite` / `lite`）：**E9 智能审批 Lite 版**（`core,pack-approval,pack-knowledge`，默认落地页 `approvalagent`）
+- `approval-only`：**极简审批版**（`core,pack-approval`）
+- `knowledge-only`：**知识与文书版**（`core,pack-knowledge`）
+- 逗号分隔自定义组合：例如 `core,pack-approval,pack-aibase`（`profileId: 'custom'`）
+
+> **安全 Fail-Closed 约束**：任何未识别的 token 均被安全忽略并如实回显于 `unknownTokens`，绝不静默解锁全量能力包。
+
+### 6.3 服务端与前端双端裁剪机制
+1. **服务端门禁（`server/app.ts`）**：
+   - `createHAFlowApp({ enabledPacks })` 读取并解析 `HAFLOW_ENABLED_PACKS`，在启动阶段跳过禁用域路由器挂载。
+   - `/api` 入口统一挂载能力包门禁中间件：访问禁用能力包接口一律返回 HTTP `404` `{ error, code: 'CAPABILITY_PACK_DISABLED', pack, enabledPacks }`；`GET /.well-known/webmcp.json` 随 `pack-aibase` 受控。
+   - 新增公开只读元数据接口 **`GET /api/system/capabilities`**，并在 `GET /api/health` 与 `GET /api/bootstrap` 返回当前能力摘要；`/api/bootstrap` 同时将禁用域集合置空，且在仅开启 `pack-approval`（未开启 `pack-agents`）时将 `sources` 过滤至泛微 OA。
+2. **前端动态裁剪（零无效菜单、零 404 预加载）**：
+   - `src/store/useAppStore.ts`：启动与刷新时探测 `/system/capabilities` 与 `/bootstrap`，将 `capabilities` 写入全局状态；`navigate()` 与 `setWorkspaceMode()` 自动拦截并重定向禁用模块至 `defaultModule`。
+   - `src/App.tsx`：KeepAlive 槽位与 URL `?module=` 参数仅挂载已启用模块。
+   - `src/components/layout/AppShell.tsx`：动态过滤 `NAV_GROUPS` / `EXECUTIVE_NAV_GROUPS`（空组自动隐藏）、隐藏无权/禁用的面包屑与「新建任务」按钮，并在 Lite 模式下于 Logo 旁显示紧凑 `Lite` 徽标。
+   - `src/utils/modulePreload.ts`：`preloadAllModuleChunks`、`preloadCoreWorkspaceModules` 与 `preloadModule` 按 `enabledPacks` 跳过禁用 chunk 与 API 预加载，避免首屏触发 404。
+   - `src/components/modules/SystemAdminConsoleView.tsx`：按能力包裁剪一级域与 AI/集成二级页签，跳过禁用接口请求，并在「平台总览」新增「当前运行能力包与部署模式」状态卡片。
+
+### 6.4 极简部署与演进路线
+- **阶段 1（已完成）**：落地 `HAFLOW_ENABLED_PACKS`、`GET /api/system/capabilities`、服务端/前端双端裁剪与单容器部署包 `deploy/e9-lite/`（验证测试见 `tests/capability_packs.test.ts`）。
+  - 开发启动：`HAFLOW_ENABLED_PACKS=e9-lite npm run dev`
+  - 生产容器：`cd deploy/e9-lite && docker compose up -d --build`
+- **阶段 2（后续规划，尚未实施）**：新增去壳轻路由（如 `/embed/approval-card`），对接泛微 OA E9 `Ecode` / 流程自定义 Tab / 伴生浏览器插件，形成「原位审批副驾 + 独立轻量中枢」双拓扑。

@@ -62,9 +62,13 @@ Evidence:
 
 - **优雅停机**：SIGTERM/SIGINT → 幂等 `gracefulShutdown`：置 `shuttingDown`（健康探针 `/health/live`、`/health/ready`、`/health` 立即返回 503 `draining`）→ 停巡检定时器 → 10s 强杀兜底 → 关 server/vite → `db.close()`（内部先 `wal_checkpoint(TRUNCATE)`）→ exit。请求超时：`keepAliveTimeout=65s` / `headersTimeout=66s`。
 - **部署**：CI（`.github/workflows/ci.yml`，Node 22）串行执行 `npm ci → lint(tsc --noEmit) → build(vite + esbuild 双产物) → test`。生产启动 `NODE_ENV=production npm start`（`node server.ts` 加载 `dist/server-runtime.mjs`）。**必须从仓库根目录启动**——迁移 runner 以 `process.cwd()` 定位 `db/migrations`。
+- **能力包按需裁剪（`HAFLOW_ENABLED_PACKS`）**：`src/utils/capabilities.ts#resolveEnabledCapabilityPacks` 定义 6 个能力包（`core` 必选、`pack-approval`、`pack-tasks`、`pack-knowledge`、`pack-agents`、`pack-aibase`）及预设档位（`full`、`e9-lite`、`approval-only`、`knowledge-only`）。`createHAFlowApp` 在服务端按配置跳过禁用域路由器挂载并对禁用前缀返回 `404 CAPABILITY_PACK_DISABLED`（未知 token 安全忽略并报告于 `unknownTokens`，绝不静默全开）；前端通过公开接口 `GET /api/system/capabilities` 与 `/api/bootstrap` 同步能力集，动态裁剪导航菜单、预加载与系统管理页签。面向泛微 OA E9 客户的单容器精简部署位于 `deploy/e9-lite/docker-compose.yml`。
 
 Evidence:
 - `server/runtimeEntry.ts#gracefulShutdown`
+- `src/utils/capabilities.ts#resolveEnabledCapabilityPacks`
+- `server/app.ts#createHAFlowApp`
+- `deploy/e9-lite/docker-compose.yml`
 - `.github/workflows/ci.yml`、`package.json#scripts`、`server/db/database.ts`
 
 相关页面：[[api-surface]]、[[data-model]]、[[frontend]]、[[gotchas]]

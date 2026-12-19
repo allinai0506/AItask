@@ -1340,6 +1340,34 @@ export type NavModule =
   | 'approvalagent'
   | 'admincenter';
 
+export type CapabilityPackId =
+  | 'core'
+  | 'pack-approval'
+  | 'pack-tasks'
+  | 'pack-knowledge'
+  | 'pack-agents'
+  | 'pack-aibase';
+
+export interface CapabilityPackMeta {
+  id: CapabilityPackId;
+  name: string;
+  description: string;
+  mandatory: boolean;
+  modules: NavModule[];
+}
+
+export interface SystemCapabilitiesPayload {
+  profileId: string;
+  profileLabel: string;
+  isLite: boolean;
+  enabledPacks: CapabilityPackId[];
+  disabledPacks: CapabilityPackId[];
+  enabledModules: NavModule[];
+  defaultModule: NavModule;
+  unknownTokens: string[];
+  packs: Array<CapabilityPackMeta & { enabled: boolean }>;
+}
+
 export type KnowledgeProfileKind = '客户' | '供应商' | '项目' | '合同' | '公司家底';
 
 export interface KnowledgeBusinessProfile {

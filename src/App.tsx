@@ -5,6 +5,7 @@ import { GlobalTooltipProvider } from './components/shared/GlobalTooltipProvider
 import { getMemoryAuthToken, setOnUnauthorizedHandler } from './services/apiClient';
 import { useAppStore } from './store/useAppStore';
 import { NavModule, Role, ViewportMode } from './types/domain';
+import { isNavModuleEnabled } from './utils/capabilities';
 import { LAZY_MODULE_COMPONENTS, preloadAllModuleChunks, preloadCoreWorkspaceModules } from './utils/modulePreload';
 import { ModuleVisibilityProvider } from './utils/moduleVisibility';
 
@@ -72,6 +73,7 @@ export default function App() {
   const currentUserId = useAppStore((state) => state.currentUserId);
   const currentRole = useAppStore((state) => state.currentRole);
   const permissions = useAppStore((state) => state.permissions);
+  const capabilities = useAppStore((state) => state.capabilities);
   const isBootstrapping = useAppStore((state) => state.isBootstrapping);
   const busyAction = useAppStore((state) => state.busyAction);
   const checkAuthStatus = useAppStore((state) => state.checkAuthStatus);
@@ -81,7 +83,7 @@ export default function App() {
 
   // Keep visited modules mounted (CSS hidden when inactive) so tab & sidebar switches are instant (< 2ms),
   // zero Suspense flashes, and scroll/filter state stays intact. Visibility context keeps data fresh & pauses timers.
-  const [visitedModules, setVisitedModules] = useState<NavModule[]>(['dashboard']);
+  const [visitedModules, setVisitedModules] = useState<NavModule[]>([]);
 
   const hasValidSession = hasValidSessionState({
     isAuthenticated,
@@ -125,26 +127,35 @@ export default function App() {
     }
   }, [isAuthenticated, hasValidSession, isBootstrapping, busyAction, currentUserId, currentRole, handleUnauthorized]);
 
-  // Track visited modules for instant keep-alive switching; reset cleanly on user switch / logout
+  // Track visited modules for instant keep-alive switching; reset cleanly on user switch / logout / pack change
+  const effectiveModule: NavModule = isNavModuleEnabled(capabilities.enabledPacks, deferredModule)
+    ? deferredModule
+    : capabilities.defaultModule;
+
   useEffect(() => {
     if (!hasValidSession) {
-      setVisitedModules(['dashboard']);
+      setVisitedModules([]);
       return;
     }
-    setVisitedModules((prev) => (prev.includes(deferredModule) ? prev : [...prev, deferredModule]));
-  }, [deferredModule, hasValidSession, currentUserId]);
+    setVisitedModules((prev) => {
+      const kept = prev.filter((m) => isNavModuleEnabled(capabilities.enabledPacks, m));
+      return kept.includes(effectiveModule) ? kept : [...kept, effectiveModule];
+    });
+  }, [effectiveModule, hasValidSession, currentUserId, capabilities.enabledPacks]);
 
-  // Warm JS chunks silently on idle even while on LoginView (zero API calls);
-  // once authenticated, warm all RBAC-allowed API payloads immediately.
+  // Warm enabled JS chunks silently on idle even while on LoginView (zero API calls);
+  // once authenticated, warm all RBAC + capability-allowed API payloads immediately.
   useEffect(() => {
-    preloadAllModuleChunks();
-  }, []);
-
-  useEffect(() => {
-    if (hasValidSession) {
-      preloadCoreWorkspaceModules(permissions, currentUserId);
+    if (!isBootstrapping) {
+      preloadAllModuleChunks(capabilities.enabledPacks);
     }
-  }, [hasValidSession, permissions, currentUserId]);
+  }, [isBootstrapping, capabilities.enabledPacks]);
+
+  useEffect(() => {
+    if (hasValidSession && !isBootstrapping) {
+      preloadCoreWorkspaceModules(permissions, currentUserId, capabilities.enabledPacks);
+    }
+  }, [hasValidSession, isBootstrapping, permissions, currentUserId, capabilities.enabledPacks]);
 
   if (isBootstrapping) {
     return (
@@ -166,15 +177,16 @@ export default function App() {
     );
   }
 
-  const mountedModules = visitedModules.includes(deferredModule)
-    ? visitedModules
-    : [...visitedModules, deferredModule];
+  const enabledVisited = visitedModules.filter((m) => isNavModuleEnabled(capabilities.enabledPacks, m));
+  const mountedModules = enabledVisited.includes(effectiveModule)
+    ? enabledVisited
+    : [...enabledVisited, effectiveModule];
 
   return (
     <>
       <AppShell>
         {mountedModules.map((mod) => (
-          <KeepAliveModuleSlot key={`${currentUserId}:${mod}`} mod={mod} isCurrent={mod === deferredModule} />
+          <KeepAliveModuleSlot key={`${currentUserId}:${mod}`} mod={mod} isCurrent={mod === effectiveModule} />
         ))}
       </AppShell>
       <GlobalTooltipProvider />

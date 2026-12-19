@@ -11,6 +11,7 @@ import {
   PlatformAdminOverview,
 } from '../../types/domain';
 import { isRuleRelevantToScope } from '../../utils/agentRulesMatcher';
+import { isPackEnabled } from '../../utils/capabilities';
 import { useRefreshOnModuleReactivated } from '../../utils/moduleVisibility';
 import {
   btnDanger,
@@ -114,20 +115,51 @@ export function SystemAdminConsoleView() {
   const roles = useAppStore((s) => s.roles);
   const departments = useAppStore((s) => s.departments);
   const events = useAppStore((s) => s.events);
+  const capabilities = useAppStore((s) => s.capabilities);
+  const enabledPacks = capabilities.enabledPacks;
+  const agentsPackEnabled = isPackEnabled(enabledPacks, 'pack-agents');
+  const approvalPackEnabled = isPackEnabled(enabledPacks, 'pack-approval');
+  const knowledgePackEnabled = isPackEnabled(enabledPacks, 'pack-knowledge');
+  const aiBasePackEnabled = isPackEnabled(enabledPacks, 'pack-aibase');
+  const integrationsTabEnabled = agentsPackEnabled || approvalPackEnabled;
   const canManage = permissions.includes('org:manage');
 
+  const visibleDomains = useMemo(
+    () => PRIMARY_DOMAINS.filter((item) => item.id !== 'integrations' || integrationsTabEnabled),
+    [integrationsTabEnabled]
+  );
+
   const [domain, setDomain] = useState<PrimaryDomain>('overview');
-  const [aiTab, setAiTab] = useState<AiSubTab>('skills');
+  const [aiTab, setAiTab] = useState<AiSubTab>(agentsPackEnabled ? 'skills' : 'governance');
   const [integrationTab, setIntegrationTab] = useState<IntegrationTab>('connectors');
   const [detailConnectorId, setDetailConnectorId] = useState<string | null>(null);
   const [orgTab, setOrgTab] = useState<OrgTab>('directory');
 
+  useEffect(() => {
+    if (domain === 'integrations' && !integrationsTabEnabled) {
+      setDomain('overview');
+    }
+  }, [domain, integrationsTabEnabled]);
+
+  useEffect(() => {
+    const isAgentTab = aiTab === 'skills' || aiTab === 'agent_dispatch' || aiTab === 'agent_rules';
+    const isAiBaseTab = aiTab.startsWith('ai_base_');
+    if (isAgentTab && !agentsPackEnabled) setAiTab('governance');
+    else if (isAiBaseTab && !aiBasePackEnabled) setAiTab(agentsPackEnabled ? 'skills' : 'governance');
+  }, [aiTab, agentsPackEnabled, aiBasePackEnabled]);
+
   const initOv = peekApiCache<PlatformAdminOverview>('/admin/platform/overview');
-  const initSk = peekApiCache<{ catalog: EnterpriseSkillInfo[]; customSkills: EnterpriseCustomSkill[] }>('/admin/platform/skills');
-  const initTpl = peekApiCache<{ items?: ConnectorActionTemplate[] }>('/admin/platform/action-templates');
-  const initDocs = peekApiCache<{ templates?: KnowledgeDocTemplate[] }>('/knowledge/templates?includeObsolete=false');
+  const initSk = agentsPackEnabled
+    ? peekApiCache<{ catalog: EnterpriseSkillInfo[]; customSkills: EnterpriseCustomSkill[] }>('/admin/platform/skills')
+    : null;
+  const initTpl = agentsPackEnabled
+    ? peekApiCache<{ items?: ConnectorActionTemplate[] }>('/admin/platform/action-templates')
+    : null;
+  const initDocs = knowledgePackEnabled
+    ? peekApiCache<{ templates?: KnowledgeDocTemplate[] }>('/knowledge/templates?includeObsolete=false')
+    : null;
   const initDb = canManage ? peekApiCache<LiveDbStatus>('/admin/db/status') : null;
-  const hasWarmInit = Boolean(initOv && initSk);
+  const hasWarmInit = Boolean(initOv && (!agentsPackEnabled || initSk));
 
   const [loading, setLoading] = useState(!hasWarmInit);
   const [busy, setBusy] = useState<string | null>(null);
@@ -168,14 +200,22 @@ export function SystemAdminConsoleView() {
   }, [sources, goToIntegration]);
 
   const loadAll = useCallback(async (opts?: { silent?: boolean }) => {
-    const hasWarm = Boolean(peekApiCache('/admin/platform/overview') && peekApiCache('/admin/platform/skills'));
+    const hasWarm = Boolean(
+      peekApiCache('/admin/platform/overview') && (!agentsPackEnabled || peekApiCache('/admin/platform/skills'))
+    );
     if (!opts?.silent && !hasWarm) setLoading(true);
     try {
       const [ov, sk, tpl, docs, db] = await Promise.all([
         apiRequest<PlatformAdminOverview>('/admin/platform/overview'),
-        apiRequest<{ catalog: EnterpriseSkillInfo[]; customSkills: EnterpriseCustomSkill[] }>('/admin/platform/skills'),
-        apiRequest<{ items?: ConnectorActionTemplate[] }>('/admin/platform/action-templates').catch(() => ({ items: [] })),
-        apiRequest<{ templates?: KnowledgeDocTemplate[] }>('/knowledge/templates?includeObsolete=false').catch(() => ({ templates: [] })),
+        agentsPackEnabled
+          ? apiRequest<{ catalog: EnterpriseSkillInfo[]; customSkills: EnterpriseCustomSkill[] }>('/admin/platform/skills')
+          : Promise.resolve({ catalog: [] as EnterpriseSkillInfo[], customSkills: [] as EnterpriseCustomSkill[] }),
+        agentsPackEnabled
+          ? apiRequest<{ items?: ConnectorActionTemplate[] }>('/admin/platform/action-templates').catch(() => ({ items: [] }))
+          : Promise.resolve({ items: [] as ConnectorActionTemplate[] }),
+        knowledgePackEnabled
+          ? apiRequest<{ templates?: KnowledgeDocTemplate[] }>('/knowledge/templates?includeObsolete=false').catch(() => ({ templates: [] }))
+          : Promise.resolve({ templates: [] as KnowledgeDocTemplate[] }),
         canManage
           ? apiRequest<LiveDbStatus>('/admin/db/status').catch(() => null)
           : Promise.resolve<LiveDbStatus | null>(null),
@@ -191,15 +231,15 @@ export function SystemAdminConsoleView() {
     } finally {
       setLoading(false);
     }
-  }, [canManage]);
+  }, [canManage, agentsPackEnabled, knowledgePackEnabled]);
 
   useEffect(() => {
     void loadAll({ silent: hasWarmInit });
-    // Warm nested admin lazy tabs immediately so switching domains inside admincenter never shows fallback
-    void import('./IntegrationsView').catch(() => {});
+    // Warm nested admin lazy tabs only for enabled capability packs
+    if (integrationsTabEnabled) void import('./IntegrationsView').catch(() => {});
     void import('./OrganizationView').catch(() => {});
-    void import('./AgentsView').catch(() => {});
-  }, [loadAll]);
+    if (agentsPackEnabled) void import('./AgentsView').catch(() => {});
+  }, [loadAll, hasWarmInit, integrationsTabEnabled, agentsPackEnabled]);
 
   useRefreshOnModuleReactivated(() => {
     void loadAll({ silent: true });
@@ -330,7 +370,7 @@ export function SystemAdminConsoleView() {
             aria-label="系统管理一级导航"
             className="flex items-center gap-6 overflow-x-auto border-b border-[#DCE5F2] -mx-5 px-5"
           >
-            {PRIMARY_DOMAINS.map((item) => {
+            {visibleDomains.map((item) => {
               const active = domain === item.id;
               return (
                 <button
@@ -361,19 +401,29 @@ export function SystemAdminConsoleView() {
             aria-label="AI 能力与治理二级导航"
             className="bg-[#F4F7FB] px-5 py-2.5 flex flex-wrap items-center gap-1.5"
           >
-            <SubTabButton active={aiTab === 'skills'} label="企业技能工厂" count={catalog.length} onClick={() => setAiTab('skills')} />
+            {agentsPackEnabled && (
+              <SubTabButton active={aiTab === 'skills'} label="企业技能工厂" count={catalog.length} onClick={() => setAiTab('skills')} />
+            )}
             <SubTabButton active={aiTab === 'governance'} label="AI 治理底线" onClick={() => setAiTab('governance')} />
-            <SubTabButton active={aiTab === 'ai_base_m1'} label="AI 底座与端侧赋能 (M1)" onClick={() => setAiTab('ai_base_m1')} />
-            <SubTabButton active={aiTab === 'ai_base_m2'} label="计算沙箱与语义/C-S 试点 (M2)" onClick={() => setAiTab('ai_base_m2')} />
-            <SubTabButton active={aiTab === 'ai_base_m3'} label="多租户与可观测/交付 (M3)" onClick={() => setAiTab('ai_base_m3')} />
-            <SubTabButton active={aiTab === 'ai_base_m4'} label="老系统适配器与受控壳 (M4)" onClick={() => setAiTab('ai_base_m4')} />
-            <span aria-hidden="true" className="h-4 w-px bg-[#CBD8EA] mx-1 hidden sm:inline-block" />
-            <SubTabButton active={aiTab === 'agent_dispatch'} label="智能体调度与执行" count={executions.length} onClick={() => setAiTab('agent_dispatch')} />
-            <SubTabButton active={aiTab === 'agent_rules'} label="护栏规则学习" count={activeRuleCount} onClick={() => setAiTab('agent_rules')} />
+            {aiBasePackEnabled && (
+              <>
+                <SubTabButton active={aiTab === 'ai_base_m1'} label="AI 底座与端侧赋能 (M1)" onClick={() => setAiTab('ai_base_m1')} />
+                <SubTabButton active={aiTab === 'ai_base_m2'} label="计算沙箱与语义/C-S 试点 (M2)" onClick={() => setAiTab('ai_base_m2')} />
+                <SubTabButton active={aiTab === 'ai_base_m3'} label="多租户与可观测/交付 (M3)" onClick={() => setAiTab('ai_base_m3')} />
+                <SubTabButton active={aiTab === 'ai_base_m4'} label="老系统适配器与受控壳 (M4)" onClick={() => setAiTab('ai_base_m4')} />
+              </>
+            )}
+            {agentsPackEnabled && (
+              <>
+                <span aria-hidden="true" className="h-4 w-px bg-[#CBD8EA] mx-1 hidden sm:inline-block" />
+                <SubTabButton active={aiTab === 'agent_dispatch'} label="智能体调度与执行" count={executions.length} onClick={() => setAiTab('agent_dispatch')} />
+                <SubTabButton active={aiTab === 'agent_rules'} label="护栏规则学习" count={activeRuleCount} onClick={() => setAiTab('agent_rules')} />
+              </>
+            )}
           </div>
         )}
 
-        {domain === 'integrations' && (
+        {domain === 'integrations' && integrationsTabEnabled && (
           <div
             aria-label="连接器与集成二级导航"
             className="bg-[#F4F7FB] px-5 py-2.5 flex flex-wrap items-center gap-1.5"
@@ -387,24 +437,28 @@ export function SystemAdminConsoleView() {
                 setDetailConnectorId(null);
               }}
             />
-            <SubTabButton
-              active={integrationTab === 'action_templates'}
-              label="动作模板库"
-              count={actionTemplates.length}
-              onClick={() => setIntegrationTab('action_templates')}
-            />
-            <SubTabButton
-              active={integrationTab === 'workflows'}
-              label="低代码工作流"
-              count={workflows.length}
-              onClick={() => setIntegrationTab('workflows')}
-            />
-            <SubTabButton
-              active={integrationTab === 'transactions'}
-              label="跨系统事务"
-              count={transactions.length}
-              onClick={() => setIntegrationTab('transactions')}
-            />
+            {agentsPackEnabled && (
+              <>
+                <SubTabButton
+                  active={integrationTab === 'action_templates'}
+                  label="动作模板库"
+                  count={actionTemplates.length}
+                  onClick={() => setIntegrationTab('action_templates')}
+                />
+                <SubTabButton
+                  active={integrationTab === 'workflows'}
+                  label="低代码工作流"
+                  count={workflows.length}
+                  onClick={() => setIntegrationTab('workflows')}
+                />
+                <SubTabButton
+                  active={integrationTab === 'transactions'}
+                  label="跨系统事务"
+                  count={transactions.length}
+                  onClick={() => setIntegrationTab('transactions')}
+                />
+              </>
+            )}
           </div>
         )}
 
@@ -429,31 +483,98 @@ export function SystemAdminConsoleView() {
           <KpiStrip
             items={[
               {
-                label: '已授权技能',
-                value: overview.skills.builtinCount + overview.skills.customEnabledCount,
-                sub: `自定义 ${overview.skills.customTotalCount}`,
-                onClick: () => {
-                  setDomain('ai');
-                  setAiTab('skills');
-                },
+                label: '部署模式',
+                value: capabilities.isLite ? 'Lite 精简' : '全量企业',
+                sub: `${capabilities.enabledPacks.length}/${capabilities.packs.length} 能力包`,
               },
-              {
-                label: '已接连接器',
-                value: `${overview.connectors.liveConfiguredCount}/${overview.connectors.totalCount}`,
-                onClick: () => goToIntegration('connectors'),
-              },
-              {
-                label: '知识文档',
-                value: overview.knowledge.activeDocumentCount,
-                onClick: () => navigate('knowledge'),
-              },
-              {
-                label: '审查规则',
-                value: overview.knowledge.activeRuleCount,
-                onClick: () => navigate('knowledge'),
-              },
+              ...(agentsPackEnabled
+                ? [
+                    {
+                      label: '已授权技能',
+                      value: overview.skills.builtinCount + overview.skills.customEnabledCount,
+                      sub: `自定义 ${overview.skills.customTotalCount}`,
+                      onClick: () => {
+                        setDomain('ai');
+                        setAiTab('skills');
+                      },
+                    },
+                  ]
+                : []),
+              ...(integrationsTabEnabled
+                ? [
+                    {
+                      label: '已接连接器',
+                      value: `${overview.connectors.liveConfiguredCount}/${overview.connectors.totalCount}`,
+                      onClick: () => goToIntegration('connectors'),
+                    },
+                  ]
+                : []),
+              ...(knowledgePackEnabled
+                ? [
+                    {
+                      label: '知识文档',
+                      value: overview.knowledge.activeDocumentCount,
+                      onClick: () => navigate('knowledge'),
+                    },
+                    {
+                      label: '审查规则',
+                      value: overview.knowledge.activeRuleCount,
+                      onClick: () => navigate('knowledge'),
+                    },
+                  ]
+                : []),
             ]}
           />
+
+          <Card className="p-4 space-y-3 text-[13px]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-semibold text-[#0D306F]">当前运行能力包与部署模式</div>
+                <div className="text-xs text-[#697D9B] mt-0.5">
+                  当前配置：<span className="font-medium text-[#0F2544]">{capabilities.profileLabel}</span>
+                  <span className="mx-1.5 text-[#CBD8EA]">|</span>
+                  环境变量 <code className="font-mono text-[11.5px] bg-[#F4F7FB] border border-[#DCE5F2] px-1.5 py-0.5 rounded">HAFLOW_ENABLED_PACKS={capabilities.profileId === 'full' ? 'full' : capabilities.profileId === 'custom' ? capabilities.enabledPacks.join(',') : capabilities.profileId}</code>
+                </div>
+              </div>
+              <span
+                className={`text-xs font-semibold px-2 py-0.5 rounded border ${
+                  capabilities.isLite
+                    ? 'bg-[#EEF4FB] border-[#C7D9F1] text-[#174A8D]'
+                    : 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]'
+                }`}
+              >
+                {capabilities.isLite ? '按需裁剪模式（未启用模块已在服务端 404 门禁拦截）' : '全量模块已启用'}
+              </span>
+            </div>
+            {capabilities.unknownTokens.length > 0 && (
+              <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800">
+                检测到未识别的能力包标识（已安全忽略）：{capabilities.unknownTokens.join(', ')}
+              </div>
+            )}
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+              {capabilities.packs.map((pack) => (
+                <div
+                  key={pack.id}
+                  className={`p-3 rounded-lg border space-y-1 ${
+                    pack.enabled ? 'bg-[#F7FAFE] border-[#C7D9F1]' : 'bg-[#F8FAFC] border-[#E2E8F0] opacity-70'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[#0F2544] truncate">{pack.name}</span>
+                    <span
+                      className={`text-[11px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${
+                        pack.enabled ? 'bg-[#E1ECFA] text-[#174A8D]' : 'bg-[#E2E8F0] text-[#475569]'
+                      }`}
+                    >
+                      {pack.mandatory ? '必选底座' : pack.enabled ? '已启用' : '已裁剪'}
+                    </span>
+                  </div>
+                  <div className="font-mono text-[11px] text-[#697D9B]">{pack.id}</div>
+                  <p className="text-xs text-[#465B78] leading-relaxed">{pack.description}</p>
+                </div>
+              ))}
+            </div>
+          </Card>
 
           <Card className="p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -673,15 +794,24 @@ export function SystemAdminConsoleView() {
               </div>
             </div>
             <div className="flex flex-wrap gap-2 pt-1">
-              <button type="button" onClick={() => navigate('knowledge')} className={btnSecondary}>进入分类知识文档库</button>
-              <button type="button" onClick={() => navigate('goalagent')} className={btnSecondary}>进入 AI 专项排查</button>
-              <button type="button" onClick={openWeaverConnector} className={btnSecondary}>配置泛微 OA 连接器</button>
+              {knowledgePackEnabled && (
+                <button type="button" onClick={() => navigate('knowledge')} className={btnSecondary}>进入分类知识文档库</button>
+              )}
+              {agentsPackEnabled && (
+                <button type="button" onClick={() => navigate('goalagent')} className={btnSecondary}>进入 AI 专项排查</button>
+              )}
+              {approvalPackEnabled && (
+                <button type="button" onClick={() => navigate('approvalagent')} className={btnSecondary}>进入我的审批代理</button>
+              )}
+              {integrationsTabEnabled && (
+                <button type="button" onClick={openWeaverConnector} className={btnSecondary}>配置泛微 OA 连接器</button>
+              )}
             </div>
           </Card>
         </div>
       )}
 
-      {domain === 'ai' && aiTab === 'skills' && (
+      {domain === 'ai' && aiTab === 'skills' && agentsPackEnabled && (
         <Card className="p-4 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -807,7 +937,7 @@ export function SystemAdminConsoleView() {
         />
       )}
 
-      {domain === 'ai' && aiTab === 'ai_base_m1' && (
+      {domain === 'ai' && aiTab === 'ai_base_m1' && aiBasePackEnabled && (
         <Suspense fallback={<div className="p-6 text-sm text-[#465B78]">加载 AI 底座控制台...</div>}>
           <LazyAiBaseM1Panel
             canManage={canManage}
@@ -817,7 +947,7 @@ export function SystemAdminConsoleView() {
         </Suspense>
       )}
 
-      {domain === 'ai' && aiTab === 'ai_base_m2' && (
+      {domain === 'ai' && aiTab === 'ai_base_m2' && aiBasePackEnabled && (
         <Suspense fallback={<div className="p-6 text-sm text-[#465B78]">加载 M2 计算沙箱与语义/C-S 控制台...</div>}>
           <LazyAiBaseM2Panel
             canManage={canManage}
@@ -827,7 +957,7 @@ export function SystemAdminConsoleView() {
         </Suspense>
       )}
 
-      {domain === 'ai' && aiTab === 'ai_base_m3' && (
+      {domain === 'ai' && aiTab === 'ai_base_m3' && aiBasePackEnabled && (
         <Suspense fallback={<div className="p-6 text-sm text-[#465B78]">加载 M3 多租户治理与可观测/交付控制台...</div>}>
           <LazyAiBaseM3Panel
             canManage={canManage}
@@ -837,7 +967,7 @@ export function SystemAdminConsoleView() {
         </Suspense>
       )}
 
-      {domain === 'ai' && aiTab === 'ai_base_m4' && (
+      {domain === 'ai' && aiTab === 'ai_base_m4' && aiBasePackEnabled && (
         <Suspense fallback={<div className="p-6 text-sm text-[#465B78]">加载 M4 老系统适配器与受控桌面浏览器壳控制台...</div>}>
           <LazyAiBaseM4Panel
             canManage={canManage}
@@ -847,7 +977,7 @@ export function SystemAdminConsoleView() {
         </Suspense>
       )}
 
-      {domain === 'ai' && agentInnerTab && (
+      {domain === 'ai' && agentInnerTab && agentsPackEnabled && (
         <Suspense fallback={<div className="p-6 text-sm text-[#465B78]">加载中...</div>}>
           <LazyAgentsView
             embedded
@@ -857,7 +987,7 @@ export function SystemAdminConsoleView() {
         </Suspense>
       )}
 
-      {domain === 'integrations' && (
+      {domain === 'integrations' && integrationsTabEnabled && (
         <Suspense fallback={<div className="p-6 text-sm text-[#465B78]">加载中...</div>}>
           <LazyIntegrationsView
             embedded
