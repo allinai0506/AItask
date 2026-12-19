@@ -12,7 +12,7 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
-import { FormEvent, useCallback, useEffect, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { apiRequest } from '../../services/apiClient';
 import {
   btnDanger,
@@ -201,6 +201,9 @@ export function AiBaseM1Panel({
   const [captureSummary, setCaptureSummary] = useState('老版 ERP 采购付款单 #PO-2026-0892 金额 48.5 万元超部门单笔阈值，且未附合同扫描件，需转 HAFlow 指挥中枢复核。');
   const [captureResult, setCaptureResult] = useState<Record<string, unknown> | null>(null);
 
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
@@ -221,11 +224,11 @@ export function AiBaseM1Panel({
       setTools(Array.isArray(mcp.tools) ? mcp.tools : []);
       setProposals(Array.isArray(hitl.proposals) ? hitl.proposals : []);
     } catch (err) {
-      onError(err);
+      onErrorRef.current(err);
     } finally {
       setLoading(false);
     }
-  }, [onError]);
+  }, []);
 
   useEffect(() => {
     void loadAll();
@@ -670,7 +673,7 @@ export function AiBaseM1Panel({
                     </div>
                     <div className="text-xs text-[#465B78] mt-0.5">{t.description}</div>
                   </div>
-                  {canManage && t.sourceType !== 'haflow_hub' && (
+                  {canManage && t.sourceType === 'openapi_import' && (
                     <button
                       type="button"
                       onClick={() => void handleDeleteTool(t.id)}

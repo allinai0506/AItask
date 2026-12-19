@@ -11,7 +11,7 @@ import {
   Table2,
   Upload,
 } from 'lucide-react';
-import { FormEvent, ReactNode, useCallback, useEffect, useState } from 'react';
+import { FormEvent, ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { ApiRequestError, apiRequest } from '../../services/apiClient';
 import {
   btnPrimary,
@@ -268,6 +268,9 @@ export function AiBaseM2Panel(props: {
   const [csDryRunResult, setCsDryRunResult] = useState<Record<string, unknown> | null>(null);
   const [simulateDrift, setSimulateDrift] = useState(true);
 
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
@@ -282,11 +285,11 @@ export function AiBaseM2Panel(props: {
       setRagOv(rag);
       setCsOv(cs);
     } catch (err) {
-      onError(err);
+      onErrorRef.current(err);
     } finally {
       setLoading(false);
     }
-  }, [onError]);
+  }, []);
 
   useEffect(() => {
     void loadAll();
@@ -309,12 +312,21 @@ export function AiBaseM2Panel(props: {
       } else {
         payload = JSON.parse(sbPayloadText) as Record<string, unknown>;
       }
-      const res = await apiRequest<Record<string, unknown>>('/ai-base/m2/sandbox/run', {
+      const res = await apiRequest<{
+        run?: { status?: string; errorMessage?: string };
+        externalEnvRequired?: boolean;
+      }>('/ai-base/m2/sandbox/run', {
         method: 'POST',
         body: { driver: sbDriver, taskType: sbTask, payload },
       });
-      setSbResult(res);
-      onSuccess('隔离 Python 沙箱计算完成，已生成可复现输入/代码 SHA-256 哈希');
+      setSbResult(res as Record<string, unknown>);
+      if (res.externalEnvRequired || res.run?.status === 'external_env_required') {
+        onError(new Error(res.run?.errorMessage || '所选外部沙箱驱动未配置（external_env_required），严禁伪造执行成功'));
+      } else if (res.run?.status && res.run.status !== 'succeeded' && res.run.status !== 'completed') {
+        onError(new Error(res.run?.errorMessage || `沙箱执行未完成（状态：${res.run.status}）`));
+      } else {
+        onSuccess('隔离 Python 沙箱计算完成，已生成可复现输入/代码 SHA-256 哈希');
+      }
       await loadAll();
     } catch (err) {
       if (err instanceof ApiRequestError && err.status === 403) {

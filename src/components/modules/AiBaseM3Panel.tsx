@@ -9,7 +9,7 @@ import {
   ShieldCheck,
   UserX,
 } from 'lucide-react';
-import { FormEvent, ReactNode, useCallback, useEffect, useState } from 'react';
+import { FormEvent, ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { apiRequest } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
 import {
@@ -159,6 +159,9 @@ export function AiBaseM3Panel(props: {
   // M3.2 Latest quality gate result
   const [latestGate, setLatestGate] = useState<Record<string, unknown> | null>(null);
 
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
@@ -173,11 +176,11 @@ export function AiBaseM3Panel(props: {
       setWebMcp(wm);
       setDeployCatalog(dep);
     } catch (err) {
-      onError(err);
+      onErrorRef.current(err);
     } finally {
       setLoading(false);
     }
-  }, [onError]);
+  }, []);
 
   useEffect(() => {
     void loadAll();
