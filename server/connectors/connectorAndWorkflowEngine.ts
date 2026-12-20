@@ -132,6 +132,21 @@ export class ConnectorManager {
       }
     }
 
+    if (adapter.code === 'weaver-oa' && sigCheck.mode === 'verified') {
+      const rawSig = params.headers?.['x-weaver-signature'];
+      const rawTs = params.headers?.['x-weaver-timestamp'];
+      const sigStr = Array.isArray(rawSig) ? rawSig[0] : rawSig;
+      const tsStr = Array.isArray(rawTs) ? rawTs[0] : rawTs;
+      if (sigStr && tsStr) {
+        const nonceHash = crypto.createHash('sha256').update(`wh:weaver:${tsStr}:${sigStr.toLowerCase()}`, 'utf8').digest('hex');
+        if (!this.db.consumeWeaverWebhookNonce(nonceHash, 'weaver-oa', 10 * 60 * 1000)) {
+          const reason = '检测到重复投递的泛微 OA Webhook 签名请求（防重放拦截）';
+          this.recordConnectorRun(source, '失败', 0, Date.now() - started, reason);
+          throw new WebhookSignatureError(reason, sigCheck.algorithm);
+        }
+      }
+    }
+
     const mapping = executeFieldMapping(params.payload, source.fieldMappings);
     if (!mapping.success) {
       this.recordConnectorRun(source, '失败', 0, Date.now() - started, `字段映射失败：${mapping.errors.join('；')}`);

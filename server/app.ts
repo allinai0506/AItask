@@ -3024,7 +3024,7 @@ export function createHAFlowApp(options?: {
 
   // ---- Mount Domain Routers (strictly gated by HAFLOW_ENABLED_PACKS) ----
   if (hasPack('pack-tasks') || hasPack('pack-approval') || hasPack('pack-agents')) {
-    api.use(createIntegrationAndAnalyticsRouter({ db, llm, security, fieldCollection, schedulingSkill, discoveryEngine, runtime, riskMonitor, connectorManager, workflowEngine, txManager, analytics, weaverOaService }));
+    api.use(createIntegrationAndAnalyticsRouter({ db, llm, security, fieldCollection, schedulingSkill, discoveryEngine, runtime, riskMonitor, connectorManager, workflowEngine, txManager, analytics, weaverOaService, embedPolicy }));
   }
   if (hasPack('pack-knowledge')) {
     api.use(createKnowledgeHubRouter({ db, security, knowledge }));
@@ -3041,6 +3041,8 @@ export function createHAFlowApp(options?: {
         approvalAgent,
         knowledge,
         knowledgeEnabled: hasPack('pack-knowledge'),
+        db,
+        weaverOaService,
       })
     );
   }

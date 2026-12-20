@@ -2267,6 +2267,113 @@ export interface WeaverTodoPullResult {
   message: string;
 }
 
+export type WeaverDiagnosticStatus = 'pass' | 'warn' | 'fail';
+
+export interface WeaverDiagnosticCheck {
+  id: string;
+  title: string;
+  status: WeaverDiagnosticStatus;
+  summary: string;
+  fixHint?: string;
+  copyLabel?: string;
+  copyValue?: string;
+}
+
+export interface WeaverDiagnosticsResponse {
+  overallStatus: WeaverDiagnosticStatus;
+  readyCount: number;
+  totalCount: number;
+  checkedAt: string;
+  oaOrigin: string | null;
+  haflowOrigin: string | null;
+  embedOriginAllowed: boolean;
+  checks: WeaverDiagnosticCheck[];
+}
+
+export interface WeaverSmartConnectResult {
+  ok: boolean;
+  mode: 'live_http' | 'external_env_required' | 'url_blocked' | 'disabled' | 'remote_error';
+  latencyMs: number;
+  chosenRsaEncoding?: WeaverRsaEncoding;
+  chosenSendSpkHeader?: boolean;
+  attempts: Array<{
+    rsaEncoding: WeaverRsaEncoding;
+    sendSpkHeader: boolean;
+    ok: boolean;
+    message: string;
+  }>;
+  configResponse: WeaverOaConfigResponse;
+  message: string;
+}
+
+export interface WeaverAutoMatchUserItem {
+  haflowUserId: string;
+  haflowUserName: string;
+  haflowEmail: string;
+  e9UserId: string;
+  e9UserName: string;
+  e9Workcode?: string;
+  e9LoginId?: string;
+  departmentName?: string;
+  matchReason: 'workcode' | 'login_id' | 'email_prefix' | 'unique_name';
+  alreadyMapped: boolean;
+}
+
+export interface WeaverAmbiguousUserItem {
+  haflowUserId: string;
+  haflowUserName: string;
+  haflowEmail: string;
+  candidates: WeaverOrgUserRecord[];
+}
+
+export interface WeaverAutoMatchResponse {
+  ok: boolean;
+  mode: 'live_http' | 'external_env_required' | 'url_blocked' | 'disabled' | 'remote_error';
+  message: string;
+  appliedCount: number;
+  existingCount: number;
+  totalE9Users: number;
+  matched: WeaverAutoMatchUserItem[];
+  ambiguous: WeaverAmbiguousUserItem[];
+  unmatchedHaflowUsers: Array<{ id: string; name: string; email: string; departmentId: string }>;
+  mappings: WeaverUserMapping[];
+}
+
+export interface WeaverFieldPresetItem {
+  key: string;
+  label: string;
+  required?: boolean;
+  group: 'common' | 'expense_payment' | 'employee_expense';
+  hint: string;
+  keywords: string[];
+}
+
+export interface WeaverSetupKitResponse {
+  haflowOrigin: string;
+  oaOrigin: string | null;
+  embedOriginAllowed: boolean;
+  suggestedAllowedOrigins: string;
+  visualPickerEnabled: boolean;
+  prefilledSnippet: string;
+  itHandoffText: string;
+  fieldPresets: WeaverFieldPresetItem[];
+}
+
+export interface WeaverFormValidationFindingView {
+  code: string;
+  label: string;
+  status: 'pass' | 'warning' | 'missing' | 'unverified';
+  detail: string;
+  nextAction?: string;
+}
+
+export interface WeaverFormValidationReportView {
+  formKind: 'employee_expense' | 'expense_payment';
+  overallStatus: 'pass' | 'needs_action' | 'unverified';
+  summary: string;
+  findings: WeaverFormValidationFindingView[];
+}
+
 // ---- Leader Personal Approval Agent ----
 export type PersonalApprovalDecision = 'suggest_approve' | 'suggest_reject' | 'must_review';
 export type PersonalApprovalAutonomyMode = 'suggest_only' | 'batch_confirm';

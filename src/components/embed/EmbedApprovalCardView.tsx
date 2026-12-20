@@ -26,6 +26,7 @@ import type {
   PersonalApprovalPreReviewItem,
   Priority,
   SystemCapabilitiesPayload,
+  WeaverFormValidationReportView,
 } from '../../types/domain';
 import { isPackEnabled } from '../../utils/capabilities';
 import { btnPrimary, btnSecondary, inputCls } from '../shared/ui';
@@ -75,6 +76,14 @@ interface EmbedPreReviewResponse {
   };
   matchedKnowledgeRefs: KnowledgeRefItem[];
   paymentPreReview?: PaymentPreReviewResult;
+  formValidationReport?: WeaverFormValidationReportView;
+  appliedFieldMapping?: {
+    workflowId: string;
+    workflowName: string;
+    formKind: string;
+    mappedFieldCount: number;
+  };
+  autoEnrichedFromE9?: boolean;
   aiStatus: 'completed' | 'skipped' | 'not_configured' | 'failed';
   aiMessage: string;
   llmConfigured: boolean;
@@ -931,6 +940,57 @@ export function EmbedApprovalCardView() {
                             <div className="text-[11px] text-[#697D9B]">{ref.policyRef || ref.scenario}</div>
                           </li>
                         ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {/* Deterministic Weaver E9 Real Form Rules Checklist */}
+                  {result.formValidationReport && result.formValidationReport.findings.length > 0 && (
+                    <div
+                      data-testid="e9-form-validation-card"
+                      className="p-3 rounded-lg bg-white border border-[#DCE5F2] space-y-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11.5px]">
+                        <span className="font-semibold text-[#0D306F]">
+                          {result.formValidationReport.formKind === 'employee_expense'
+                            ? '报销表单自动核验'
+                            : '付款表单自动核验'}
+                        </span>
+                        <span className="text-[10.5px] text-[#697D9B]">
+                          {result.autoEnrichedFromE9 ? '已自动读取泛微单据' : ''}
+                          {result.autoEnrichedFromE9 && result.appliedFieldMapping ? ' · ' : ''}
+                          {result.appliedFieldMapping ? `已套用映射 ${result.appliedFieldMapping.workflowId}` : ''}
+                        </span>
+                      </div>
+                      <ul className="space-y-1.5 text-[11.5px]">
+                        {result.formValidationReport.findings.map((f) => {
+                          const badge =
+                            f.status === 'pass'
+                              ? 'bg-[#ECFDF5] text-[#065F46] border-[#A7F3D0]'
+                              : f.status === 'missing'
+                                ? 'bg-[#FFF1F2] text-[#9F1239] border-[#FECDD3]'
+                                : f.status === 'warning'
+                                  ? 'bg-[#FFFBEB] text-[#92400E] border-[#FDE68A]'
+                                  : 'bg-[#F1F5F9] text-[#475569] border-[#CBD5E1]';
+                          const text =
+                            f.status === 'pass'
+                              ? '通过'
+                              : f.status === 'missing'
+                                ? '待补项'
+                                : f.status === 'warning'
+                                  ? '需核对'
+                                  : '未核验';
+                          return (
+                            <li key={f.code} className="rounded border border-[#E6EDF7] bg-[#F8FAFC] px-2.5 py-1.5 space-y-0.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-medium text-[#0F2544]">{f.label}</span>
+                                <span className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${badge}`}>{text}</span>
+                              </div>
+                              <div className="text-[#465B78] leading-snug">{f.detail}</div>
+                              {f.nextAction && <div className="text-[#92400E] text-[11px]">下一步：{f.nextAction}</div>}
+                            </li>
+                          );
+                        })}
                       </ul>
                     </div>
                   )}

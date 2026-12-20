@@ -33,6 +33,14 @@ import {
   evaluateEmployeeExpenseRules,
   evaluateExpensePaymentRules,
 } from '../agents/weaverE9FormRules';
+import {
+  autoMatchOrgUsers,
+  generateItHandoffGuide,
+  generatePrefilledEcodeSnippet,
+  inferFieldMappingSuggestions,
+  WEAVER_FIELD_PRESETS,
+} from '../connectors/weaverE9SetupAssistant';
+import { isEmbedOriginAllowed, type EmbedSecurityPolicy } from '../security/embedPolicy';
 import { evaluateOutboundUrlPolicy } from '../connectors/urlPolicy';
 import { HAFlowDatabase, ProductionResetForbiddenError } from '../db/database';
 import { nowTimestamp } from '../db/seedBootstrap';
@@ -66,6 +74,7 @@ export interface RouteServices {
   txManager: TransactionManager;
   analytics: AnalyticsService;
   weaverOaService: WeaverOaService;
+  embedPolicy?: EmbedSecurityPolicy;
 }
 
 export const VALID_PRIORITIES: Priority[] = ['P0', 'P1', 'P2', 'P3'];
@@ -224,7 +233,7 @@ function parsePeriodOptions(src: Record<string, unknown>) {
 
 export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router {
   const router = Router();
-  const { db, security, fieldCollection, discoveryEngine, riskMonitor, connectorManager, workflowEngine, txManager, analytics, weaverOaService } = svc;
+  const { db, security, fieldCollection, discoveryEngine, riskMonitor, connectorManager, workflowEngine, txManager, analytics, weaverOaService, embedPolicy } = svc;
   const tencentMeetingService = new TencentMeetingService(db, security, fieldCollection);
 
   // ---- Risks & Automated Follow-up ----
@@ -521,7 +530,13 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
   }));
 
   router.get('/connectors/weaver-oa/user-mappings', security.requireAuth, (_req, res) => {
-    res.json({ items: db.listWeaverUserMappings() });
+    const haflowUsers = db.getUsers().map((u) => ({
+      id: u.id,
+      name: u.name,
+      email: u.email,
+      departmentId: u.departmentId,
+    }));
+    res.json({ items: db.listWeaverUserMappings(), haflowUsers });
   });
 
   router.put('/connectors/weaver-oa/user-mappings', security.requireAuth, wrap((req, res) => {
@@ -626,6 +641,481 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
       ? evaluateEmployeeExpenseRules(payload)
       : evaluateExpensePaymentRules(payload);
     res.json(report);
+  }));
+
+  // ---- Zero-Knowledge Onboarding Wizard Helpers (Smart Connect / Diagnostics / Auto-Match / Setup Kit / Sandbox) ----
+  const extractOrigin = (rawUrl: string): string | null => {
+    try {
+      const u = new URL(rawUrl.trim());
+      return u.protocol === 'http:' || u.protocol === 'https:' ? u.origin : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const resolveRequestOrigin = (req: express.Request): string => {
+    const envUrl = (process.env.APP_URL || '').trim();
+    const envOrigin = envUrl ? extractOrigin(envUrl) : null;
+    if (envOrigin) return envOrigin;
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+    const host = String(req.headers['x-forwarded-host'] || req.get('host') || 'localhost:3000').split(',')[0].trim();
+    return extractOrigin(`${proto}://${host}`) || 'http://localhost:3000';
+  };
+
+  router.post('/connectors/weaver-oa/smart-connect', security.requireAuth, wrap(async (req, res) => {
+    if (!requireConnectorOrOrgManage(
+      req, res, '越权执行泛微 E9 智能连通测试被拦截',
+      `${req.auth!.user.name} 无权修改或探测泛微 E9 配置。`,
+      '权限不足：仅系统管理员或集成管理员可执行一键连测'
+    )) return;
+
+    const b = (req.body || {}) as Record<string, unknown>;
+    const started = Date.now();
+    const current = weaverOaService.getPublicConfigResponse().config;
+    const savePayload: Record<string, unknown> = {
+      enabled: true,
+      apiBaseUrl: typeof b.apiBaseUrl === 'string' ? b.apiBaseUrl.trim() : current.apiBaseUrl,
+      appId: typeof b.appId === 'string' ? b.appId.trim() : current.appId,
+      defaultUserId: typeof b.defaultUserId === 'string' && b.defaultUserId.trim() ? b.defaultUserId.trim() : current.defaultUserId,
+    };
+    weaverOaService.saveConfig(savePayload, req.auth!.user.id, req.auth!.user.name);
+
+    const combos: Array<{ rsaEncoding: 'hex' | 'base64'; sendSpkHeader: boolean }> = [
+      { rsaEncoding: 'hex', sendSpkHeader: false },
+      { rsaEncoding: 'base64', sendSpkHeader: false },
+      { rsaEncoding: 'hex', sendSpkHeader: true },
+      { rsaEncoding: 'base64', sendSpkHeader: true },
+    ];
+
+    const attempts: Array<{ rsaEncoding: 'hex' | 'base64'; sendSpkHeader: boolean; ok: boolean; message: string }> = [];
+    for (let i = 0; i < combos.length; i += 1) {
+      const combo = combos[i];
+      weaverOaService.saveConfig(
+        { rsaEncoding: combo.rsaEncoding, sendSpkHeader: combo.sendSpkHeader },
+        req.auth!.user.id,
+        req.auth!.user.name
+      );
+      const testRes = await weaverOaService.testConnection(req.auth!.user.id, req.auth!.user.name, {
+        userId: String(savePayload.defaultUserId || '') || undefined,
+        forceRefresh: true,
+        forceReRegister: false,
+      });
+      attempts.push({
+        rsaEncoding: combo.rsaEncoding,
+        sendSpkHeader: combo.sendSpkHeader,
+        ok: testRes.ok,
+        message: testRes.message,
+      });
+      if (testRes.ok) {
+        res.json({
+          ok: true,
+          mode: 'live_http',
+          latencyMs: Date.now() - started,
+          chosenRsaEncoding: combo.rsaEncoding,
+          chosenSendSpkHeader: combo.sendSpkHeader,
+          attempts,
+          configResponse: weaverOaService.getPublicConfigResponse(),
+          message: i === 0
+            ? '已自动连上泛微 E9（默认参数一次通过）。'
+            : `已自动切换为兼容模式（${combo.rsaEncoding.toUpperCase()}${combo.sendSpkHeader ? ' + 附带公钥头' : ''}）并成功连上泛微 E9。`,
+        });
+        return;
+      }
+      // Stop immediately on non-recoverable local/config errors (no point retrying other encodings)
+      if (testRes.mode === 'external_env_required' || testRes.mode === 'url_blocked' || testRes.mode === 'disabled') {
+        weaverOaService.saveConfig(
+          { rsaEncoding: current.rsaEncoding, sendSpkHeader: current.sendSpkHeader },
+          req.auth!.user.id,
+          req.auth!.user.name
+        );
+        res.status(testRes.mode === 'external_env_required' ? 503 : 400).json({
+          ok: false,
+          mode: testRes.mode,
+          latencyMs: Date.now() - started,
+          attempts,
+          configResponse: weaverOaService.getPublicConfigResponse(),
+          message: testRes.message,
+        });
+        return;
+      }
+    }
+
+    // Restore original encoding defaults when all attempts failed
+    weaverOaService.saveConfig(
+      { rsaEncoding: current.rsaEncoding, sendSpkHeader: current.sendSpkHeader },
+      req.auth!.user.id,
+      req.auth!.user.name
+    );
+    const lastMsg = attempts[attempts.length - 1]?.message || '泛微 E9 连通性检测未通过';
+    res.status(400).json({
+      ok: false,
+      mode: 'remote_error',
+      latencyMs: Date.now() - started,
+      attempts,
+      configResponse: weaverOaService.getPublicConfigResponse(),
+      message: `已自动尝试 4 种兼容组合仍未连上：${lastMsg}。建议点击「一键体检」或复制 IT 放行清单交由泛微管理员核对。`,
+    });
+  }));
+
+  router.get('/connectors/weaver-oa/diagnostics', security.requireAuth, (req, res) => {
+    const pub = weaverOaService.getPublicConfigResponse();
+    const haflowOrigin = resolveRequestOrigin(req);
+    const oaOrigin = pub.effective.apiBaseUrl ? extractOrigin(pub.effective.apiBaseUrl) : null;
+    const mappings = db.listWeaverUserMappings().filter((m) => m.active);
+    const fieldMappings = db.listWeaverFieldMappings();
+    const usersCount = db.getUsers().length;
+    const allowedOrigins = embedPolicy?.allowedOrigins || [];
+    const embedAllowed = oaOrigin
+      ? Boolean(embedPolicy && isEmbedOriginAllowed(oaOrigin, embedPolicy, haflowOrigin))
+      : false;
+    const suggestedOrigins = Array.from(new Set([...allowedOrigins, ...(oaOrigin ? [oaOrigin] : [])])).join(',');
+
+    const checks: Array<{
+      id: string;
+      title: string;
+      status: 'pass' | 'warn' | 'fail';
+      summary: string;
+      fixHint?: string;
+      copyLabel?: string;
+      copyValue?: string;
+    }> = [];
+
+    checks.push(
+      pub.envStatus.restApiReady
+        ? {
+            id: 'base_config',
+            title: 'OA 网址与授权码',
+            status: 'pass',
+            summary: `已填写 ${pub.effective.apiBaseUrl}`,
+          }
+        : {
+            id: 'base_config',
+            title: 'OA 网址与授权码',
+            status: 'fail',
+            summary: '尚未填完泛微 OA 网址或授权码 AppID。',
+            fixHint: '在第 1 步填写网址与 AppID，然后点「保存并一键自动测通」。',
+          }
+    );
+
+    checks.push(
+      pub.envStatus.tokenCached
+        ? {
+            id: 'handshake_token',
+            title: '连接握手状态',
+            status: 'pass',
+            summary: '已成功换取动态令牌（失效会自动续期）。',
+          }
+        : pub.envStatus.authStatePersisted
+          ? {
+              id: 'handshake_token',
+              title: '连接握手状态',
+              status: 'warn',
+              summary: '已保存加密凭据，尚未缓存最新令牌。',
+              fixHint: '点击第 1 步「保存并一键自动测通」完成实时验证。',
+            }
+          : {
+              id: 'handshake_token',
+              title: '连接握手状态',
+              status: 'warn',
+              summary: '尚未完成首次握手验证。',
+              fixHint: '请确认泛微已登记 AppID，并在第 1 步点击测通。',
+            }
+    );
+
+    checks.push(
+      !oaOrigin
+        ? {
+            id: 'embed_whitelist',
+            title: '嵌入白名单放行',
+            status: 'warn',
+            summary: '请先填写泛微 OA 网址后再校验跨域白名单。',
+            fixHint: '填写后系统会自动检查是否需要加入允许列表。',
+          }
+        : embedAllowed
+          ? {
+              id: 'embed_whitelist',
+              title: '嵌入白名单放行',
+              status: 'pass',
+              summary: `已允许 ${oaOrigin} 嵌入右侧副驾卡片。`,
+            }
+          : {
+              id: 'embed_whitelist',
+              title: '嵌入白名单放行',
+              status: 'fail',
+              summary: `尚未把 ${oaOrigin} 加入嵌入白名单，泛微页面打开卡片会被浏览器拦截。`,
+              fixHint: '在服务端环境变量 HAFLOW_EMBED_ALLOWED_ORIGINS 中填入右侧值并重启服务。',
+              copyLabel: '复制白名单值',
+              copyValue: suggestedOrigins,
+            }
+    );
+
+    checks.push(
+      mappings.length > 0
+        ? {
+            id: 'user_mapping',
+            title: '人员账号配对',
+            status: mappings.length >= Math.min(usersCount, 1) && (!pub.config.strictUserMapping || mappings.length === usersCount) ? 'pass' : 'warn',
+            summary: `已配对 ${mappings.length} / ${usersCount} 位活跃人员${pub.config.strictUserMapping ? '（已启用严格模式）' : ''}。`,
+            fixHint: mappings.length < usersCount ? '可在第 2 步一键拉取泛微人员自动补全剩余账号。' : undefined,
+          }
+        : {
+            id: 'user_mapping',
+            title: '人员账号配对',
+            status: pub.config.strictUserMapping ? 'fail' : 'warn',
+            summary: `暂未绑定泛微与本系统人员对应关系（共 ${usersCount} 人）。`,
+            fixHint: '前往第 2 步点击「一键拉取并智能配对」。',
+          }
+    );
+
+    checks.push(
+      fieldMappings.length > 0
+        ? {
+            id: 'field_mapping',
+            title: '流程表单字段',
+            status: 'pass',
+            summary: `已配置 ${fieldMappings.length} 条流程的表单字段映射。`,
+          }
+        : {
+            id: 'field_mapping',
+            title: '流程表单字段',
+            status: 'warn',
+            summary: '还没有配置报销或付款流程的字段对应关系。',
+            fixHint: '前往第 3 步选模板并保存字段映射，卡片即可自动套用校验规则。',
+          }
+    );
+
+    checks.push(
+      pub.envStatus.authStateKeyMode === 'env_key'
+        ? {
+            id: 'secret_persistence',
+            title: '密钥持久化保护',
+            status: 'pass',
+            summary: '已使用环境变量主密钥加密保存泛微凭据，重启不丢失。',
+          }
+        : {
+            id: 'secret_persistence',
+            title: '密钥持久化保护',
+            status: 'warn',
+            summary: '当前使用进程临时密钥加密，服务重启后需重新握手。',
+            fixHint: '正式部署建议配置环境变量 WEAVER_AUTH_STATE_KEY。',
+          }
+    );
+
+    const readyCount = checks.filter((c) => c.status === 'pass').length;
+    const overallStatus = checks.some((c) => c.status === 'fail')
+      ? 'fail'
+      : checks.some((c) => c.status === 'warn')
+        ? 'warn'
+        : 'pass';
+
+    res.json({
+      overallStatus,
+      readyCount,
+      totalCount: checks.length,
+      checkedAt: new Date().toISOString(),
+      oaOrigin,
+      haflowOrigin,
+      embedOriginAllowed: embedAllowed,
+      checks,
+    });
+  });
+
+  router.post('/connectors/weaver-oa/org-users/auto-match', security.requireAuth, wrap(async (req, res) => {
+    if (!requireConnectorOrOrgManage(
+      req, res, '越权执行泛微 E9 人员自动配对被拦截',
+      `${req.auth!.user.name} 无权同步或自动配对泛微 E9 人员。`,
+      '权限不足：仅系统管理员或集成管理员可执行人员同步与智能配对'
+    )) return;
+
+    const b = (req.body || {}) as Record<string, unknown>;
+    const applyMatched = Boolean(b.applyMatched);
+    const syncRes = await weaverOaService.syncOrgUsers({
+      pageNo: b.pageNo !== undefined ? Number(b.pageNo) : 1,
+      pageSize: b.pageSize !== undefined ? Math.min(200, Math.max(10, Number(b.pageSize) || 100)) : 100,
+      userId: typeof b.userId === 'string' ? b.userId.trim() : undefined,
+      actorId: req.auth!.user.id,
+      actorName: req.auth!.user.name,
+    });
+
+    if (!syncRes.ok) {
+      res.status(syncRes.mode === 'external_env_required' ? 503 : 400).json({
+        ok: false,
+        mode: syncRes.mode,
+        message: syncRes.message,
+        appliedCount: 0,
+        existingCount: db.listWeaverUserMappings().length,
+        totalE9Users: 0,
+        matched: [],
+        ambiguous: [],
+        unmatchedHaflowUsers: [],
+        mappings: db.listWeaverUserMappings(),
+      });
+      return;
+    }
+
+    const haflowUsers = db.getUsers();
+    const existing = db.listWeaverUserMappings();
+    const report = autoMatchOrgUsers(haflowUsers, syncRes.users, existing);
+    let appliedCount = 0;
+
+    if (applyMatched) {
+      for (const item of report.matched) {
+        if (item.alreadyMapped) continue;
+        db.upsertWeaverUserMapping(
+          {
+            haflowUserId: item.haflowUserId,
+            e9UserId: item.e9UserId,
+            e9Workcode: item.e9Workcode || '',
+            e9LoginId: item.e9LoginId || '',
+            e9UserName: item.e9UserName || '',
+            departmentName: item.departmentName || '',
+            active: true,
+          },
+          req.auth!.user.id
+        );
+        item.alreadyMapped = true;
+        appliedCount += 1;
+      }
+      if (appliedCount > 0) {
+        security.recordAudit({
+          actorType: 'human', actorId: req.auth!.user.id, actorName: req.auth!.user.name,
+          category: '权限变更', entityType: 'Source', entityId: 'src-weaver-oa',
+          action: '批量自动配对泛微 E9 人员', result: '成功',
+          detail: `自动绑定 ${appliedCount} 位唯一匹配人员（歧义重名 ${report.ambiguous.length} 位保持人工确认）。`,
+        });
+      }
+    }
+
+    const mappings = db.listWeaverUserMappings();
+    res.json({
+      ok: true,
+      mode: 'live_http',
+      message: applyMatched
+        ? `已自动绑定 ${appliedCount} 位唯一匹配人员；重名需人工确认 ${report.ambiguous.length} 位，未匹配 ${report.unmatchedHaflowUsers.length} 位。`
+        : `已拉取 ${syncRes.users.length} 位泛微人员，识别出 ${report.matched.filter((m) => !m.alreadyMapped).length} 位可一键绑定的唯一匹配，${report.ambiguous.length} 位重名需确认。`,
+      appliedCount,
+      existingCount: mappings.length,
+      totalE9Users: syncRes.users.length,
+      matched: report.matched,
+      ambiguous: report.ambiguous,
+      unmatchedHaflowUsers: report.unmatchedHaflowUsers,
+      mappings,
+    });
+  }));
+
+  router.post('/connectors/weaver-oa/field-mappings/infer', security.requireAuth, wrap((req, res) => {
+    const b = (req.body || {}) as Record<string, unknown>;
+    const fk = String(b.formKind || 'expense_payment');
+    const formKind = fk === 'employee_expense' || fk === 'expense_payment' ? fk : 'generic';
+    const rawFields = Array.isArray(b.fields) ? b.fields : [];
+    const normalized = rawFields
+      .map((f) => {
+        const obj = (f || {}) as Record<string, unknown>;
+        return {
+          fieldName: String(obj.fieldName || '').trim(),
+          fieldLabel: obj.fieldLabel ? String(obj.fieldLabel).trim() : undefined,
+          fieldValue: String(obj.fieldValue ?? ''),
+        };
+      })
+      .filter((f) => Boolean(f.fieldName));
+    res.json({
+      suggestions: inferFieldMappingSuggestions(normalized, formKind),
+      presets: WEAVER_FIELD_PRESETS,
+    });
+  }));
+
+  router.get('/connectors/weaver-oa/setup-kit', security.requireAuth, (req, res) => {
+    const pub = weaverOaService.getPublicConfigResponse();
+    const haflowOrigin = resolveRequestOrigin(req);
+    const oaOrigin = pub.effective.apiBaseUrl ? extractOrigin(pub.effective.apiBaseUrl) : null;
+    const allowedOrigins = embedPolicy?.allowedOrigins || [];
+    const embedOriginAllowed = oaOrigin
+      ? Boolean(embedPolicy && isEmbedOriginAllowed(oaOrigin, embedPolicy, haflowOrigin))
+      : false;
+    const suggestedAllowedOrigins = Array.from(new Set([...allowedOrigins, ...(oaOrigin ? [oaOrigin] : [])])).join(',');
+    const visualPickerEnabled = req.query.visualPicker === '1' || req.query.visualPicker === 'true';
+    const fieldMappings = db.listWeaverFieldMappings();
+
+    res.json({
+      haflowOrigin,
+      oaOrigin,
+      embedOriginAllowed,
+      suggestedAllowedOrigins,
+      visualPickerEnabled,
+      prefilledSnippet: generatePrefilledEcodeSnippet({
+        haflowOrigin,
+        fieldMappings,
+        visualPickerEnabled,
+      }),
+      itHandoffText: generateItHandoffGuide({
+        haflowOrigin,
+        oaUrl: pub.effective.apiBaseUrl,
+        appId: pub.effective.appId,
+        suggestedAllowedOrigins,
+      }),
+      fieldPresets: WEAVER_FIELD_PRESETS,
+    });
+  });
+
+  router.post('/connectors/weaver-oa/sample-preview', security.requireAuth, wrap((req, res) => {
+    const scenario = String(req.body?.scenario || 'payment_missing_invoice');
+    if (scenario === 'expense_over_standard') {
+      res.json({
+        scenario,
+        title: '【离线示例】华东差旅报销单（超标未填原因）',
+        isOfflineSample: true,
+        report: evaluateEmployeeExpenseRules({
+          withinStandard: false,
+          overStandardReason: '',
+          hasPettyCash: true,
+          pettyCashAmountYuan: 2000,
+          pettyCashWorkflowRef: '',
+          linkedRequests: { travel: 'CC-2026-088' },
+          alreadyUsedLinkedRefs: ['CC-2026-088'],
+          invoiceRows: [{ invoiceNumber: '264420001234', isAbnormal: false }],
+        }),
+      });
+      return;
+    }
+    if (scenario === 'payment_pass') {
+      res.json({
+        scenario,
+        title: '【离线示例】服务器年度维保付款单（材料齐全）',
+        isOfflineSample: true,
+        report: evaluateExpensePaymentRules({
+          paymentType: '含票付款',
+          hasContract: true,
+          contractAmountYuan: 100000,
+          historicalPaidYuan: 40000,
+          currentPaymentYuan: 30000,
+          paymentRatioPercent: 30,
+          paymentRemark: '2026服务器维保二期款',
+          isOutsourcing: false,
+          bankAccount: '6222021001001234567',
+          hasVerifiedInvoice: true,
+          invoiceCount: 1,
+        }),
+      });
+      return;
+    }
+    res.json({
+      scenario: 'payment_missing_invoice',
+      title: '【离线示例】营销活动执行款付款单（待补发票与备注超长）',
+      isOfflineSample: true,
+      report: evaluateExpensePaymentRules({
+        paymentType: '含票付款',
+        hasContract: true,
+        contractAmountYuan: 50000,
+        historicalPaidYuan: 35000,
+        currentPaymentYuan: 20000,
+        paymentRatioPercent: 40,
+        paymentRemark: '支付华东区域冬季客户答谢会及展位搭建服务费尾款请财务加急安排出纳打款',
+        isOutsourcing: true,
+        crmCode: '',
+        bankAccount: '6222021001009998887',
+        hasVerifiedInvoice: false,
+      }),
+    });
   }));
 
   router.post('/connectors/:id/test-mapping', security.requireAuth, security.requirePermission('connector:manage'), wrap((req, res) => {

@@ -1,11 +1,25 @@
 import express, { Router } from 'express';
 import {
   EmbedPreReviewFeedbackAction,
+  PaymentEvidenceInputItem,
+  PaymentEvidenceStatus,
   PersonalApprovalBatchDecideItemInput,
   PersonalApprovalDecision,
   PersonalApprovalRuleConditions,
 } from '../../src/types/domain';
 import { PersonalApprovalAgentService } from '../agents/personalApprovalAgent';
+import {
+  evaluateEmployeeExpenseRules,
+  evaluateExpensePaymentRules,
+  type E9FormValidationReport,
+} from '../agents/weaverE9FormRules';
+import {
+  applyFieldMappingToObject,
+  buildExpenseRuleInputFromContext,
+  buildPaymentRuleInputFromContext,
+} from '../connectors/weaverE9SetupAssistant';
+import { WeaverOaService } from '../connectors/weaverOaService';
+import { HAFlowDatabase } from '../db/database';
 import { KnowledgeHubService } from '../knowledge/knowledgeService';
 import { SecurityService } from '../security/auditAndRbac';
 import { handleRouteError } from './integrationAndAnalyticsRoutes';
@@ -15,9 +29,11 @@ export function createPersonalApprovalRouter(deps: {
   approvalAgent: PersonalApprovalAgentService;
   knowledge?: KnowledgeHubService;
   knowledgeEnabled?: boolean;
+  db?: HAFlowDatabase;
+  weaverOaService?: WeaverOaService;
 }): Router {
   const router = Router();
-  const { security, approvalAgent, knowledge, knowledgeEnabled } = deps;
+  const { security, approvalAgent, knowledge, knowledgeEnabled, db, weaverOaService } = deps;
 
   const handleRuleOwnershipError = (err: unknown, req: express.Request, res: express.Response, verb: string) => {
     if (err instanceof Error && /权限不足/.test(err.message)) {
@@ -181,35 +197,209 @@ export function createPersonalApprovalRouter(deps: {
           }));
       }
 
+      const rawSource = typeof b.sourceSystem === 'string' ? b.sourceSystem.trim() : '泛微OA';
+      const isWeaverSource = /weaver|泛微|ecology|\be9\b/i.test(rawSource);
+      const rawExternalId = typeof b.externalId === 'string' ? b.externalId.trim() : '';
+      let resolvedProcessId = typeof b.processId === 'string' ? b.processId.trim() : '';
+      let resolvedProcessName = typeof b.processName === 'string' ? b.processName.trim() : '';
+      let resolvedOaStatus = typeof b.oaStatus === 'string' ? b.oaStatus.trim() : '';
+      let resolvedAmountYuan =
+        b.amountYuan !== undefined && b.amountYuan !== null && b.amountYuan !== '' ? Number(b.amountYuan) : null;
+      let resolvedAmountWan =
+        b.amountWan !== undefined && b.amountWan !== null && b.amountWan !== '' ? Number(b.amountWan) : null;
+      let resolvedEvidenceCount = b.evidenceCount !== undefined ? Number(b.evidenceCount) : 0;
+      let resolvedEvidenceStatus: PaymentEvidenceStatus | undefined =
+        typeof b.evidenceStatus === 'string' && b.evidenceStatus.trim()
+          ? (b.evidenceStatus.trim() as PaymentEvidenceStatus)
+          : undefined;
+      let resolvedEvidenceItems: PaymentEvidenceInputItem[] | undefined = Array.isArray(b.evidenceItems)
+        ? (b.evidenceItems as PaymentEvidenceInputItem[])
+        : undefined;
+      let rawFormFields: Record<string, unknown> =
+        b.formFields && typeof b.formFields === 'object' && !Array.isArray(b.formFields)
+          ? { ...(b.formFields as Record<string, unknown>) }
+          : {};
+      let autoEnrichedFromE9 = false;
+      let probedAttachmentCount: number | undefined;
+      let hasAccessibleAttachment: boolean | undefined;
+
+      // Best-effort live enrichment from Weaver E9 when REST OpenAPI is already configured and caller sends a numeric requestId
+      const shouldAutoEnrich =
+        Boolean(weaverOaService) &&
+        isWeaverSource &&
+        /^\d{1,20}$/.test(rawExternalId) &&
+        b.autoEnrichFromE9 !== false &&
+        (!resolvedEvidenceStatus && !resolvedEvidenceItems) &&
+        Boolean(weaverOaService?.getPublicConfigResponse().envStatus.restApiReady);
+
+      if (shouldAutoEnrich && weaverOaService) {
+        try {
+          const detailRes = await weaverOaService.getWorkflowRequest({
+            requestId: rawExternalId,
+            actorId: req.auth!.user.id,
+            actorName: req.auth!.user.name,
+          });
+          if (detailRes.ok && detailRes.workflow) {
+            autoEnrichedFromE9 = true;
+            const wf = detailRes.workflow;
+            if (!resolvedProcessId && wf.workflowId) resolvedProcessId = wf.workflowId;
+            if (!resolvedProcessName && wf.workflowName) resolvedProcessName = wf.workflowName;
+            if (!resolvedOaStatus && wf.status) resolvedOaStatus = wf.status;
+            if (Array.isArray(wf.mainTableFields)) {
+              for (const f of wf.mainTableFields) {
+                if (f.fieldName && rawFormFields[f.fieldName] === undefined && f.fieldValue !== '') {
+                  rawFormFields[f.fieldName] = f.fieldValue;
+                }
+              }
+            }
+            const attRefs = Array.isArray(wf.attachments) ? wf.attachments : [];
+            if (attRefs.length > 0) {
+              const fileIds = attRefs.map((a) => a.fileId).filter(Boolean).slice(0, 12);
+              const probeRes = await weaverOaService.probeAttachments({
+                fileIds,
+                actorId: req.auth!.user.id,
+                actorName: req.auth!.user.name,
+              });
+              if (probeRes.ok && Array.isArray(probeRes.items)) {
+                probedAttachmentCount = probeRes.items.filter((it) => it.status === 'accessible').length;
+                hasAccessibleAttachment = probedAttachmentCount > 0;
+                resolvedEvidenceCount = probeRes.items.filter((it) => it.status === 'accessible').length;
+                resolvedEvidenceItems = probeRes.items.map((it) => {
+                  const ref = attRefs.find((a) => a.fileId === it.fileId);
+                  const isUnauthorized = Boolean(it.reason && /无权|未授权|403|401/.test(it.reason));
+                  return {
+                    id: it.fileId,
+                    name: ref?.fileName || ref?.fieldLabel || `泛微附件 #${it.fileId}`,
+                    category: ref?.fieldLabel || undefined,
+                    url: it.status === 'accessible'
+                      ? `/api/connectors/weaver-oa/attachments/${encodeURIComponent(it.fileId)}/download`
+                      : null,
+                    authorized: !isUnauthorized,
+                    readStatus: it.status === 'accessible'
+                      ? 'ok'
+                      : isUnauthorized
+                        ? 'unauthorized'
+                        : it.status === 'missing'
+                          ? 'failed'
+                          : 'unknown',
+                  };
+                });
+                if (probeRes.items.some((it) => it.status === 'accessible')) {
+                  resolvedEvidenceStatus = 'available';
+                } else if (probeRes.items.every((it) => it.status === 'missing')) {
+                  resolvedEvidenceStatus = 'missing';
+                } else {
+                  resolvedEvidenceStatus = 'unknown';
+                }
+              }
+            }
+          }
+        } catch {
+          // Strict Fail-Closed: leave evidenceStatus undefined/unknown when live pull fails
+        }
+      }
+
+      // Apply saved Weaver E9 physical -> semantic field mapping automatically
+      const savedMapping = db && resolvedProcessId ? db.getWeaverFieldMapping(resolvedProcessId) : null;
+      const mappedFields = applyFieldMappingToObject(rawFormFields, savedMapping);
+      if (resolvedAmountYuan === null && mappedFields.amount !== undefined) {
+        const parsedAmt = Number(String(mappedFields.amount).replace(/[,，￥¥元\s]/g, ''));
+        if (Number.isFinite(parsedAmt)) {
+          resolvedAmountYuan = parsedAmt;
+          if (resolvedAmountWan === null) resolvedAmountWan = Number((parsedAmt / 10000).toFixed(4));
+        }
+      }
+
+      // Determine & run deterministic E9 form validation rules when formKind matches
+      const explicitFormKind =
+        b.formKind === 'employee_expense' || b.formKind === 'expense_payment' ? b.formKind : null;
+      const mappedFormKind =
+        savedMapping?.formKind === 'employee_expense' || savedMapping?.formKind === 'expense_payment'
+          ? savedMapping.formKind
+          : null;
+      const inferredFormKind =
+        explicitFormKind ||
+        mappedFormKind ||
+        (b.paymentReviewMode ? 'expense_payment' : null) ||
+        (/员工通用费用报销|费用报销/.test(`${resolvedProcessName} ${title}`) ? 'employee_expense' : null) ||
+        (/费用款项支付|付款申请|对公付款/.test(`${resolvedProcessName} ${title}`) ? 'expense_payment' : null);
+
+      let formValidationReport: E9FormValidationReport | undefined;
+      if (inferredFormKind === 'expense_payment') {
+        const ruleInput = buildPaymentRuleInputFromContext({
+          fields: mappedFields,
+          amountYuan: resolvedAmountYuan,
+          invoiceCount: probedAttachmentCount,
+          hasVerifiedInvoice: hasAccessibleAttachment === true ? true : undefined,
+        });
+        const hasSignalData =
+          ruleInput.paymentType !== undefined ||
+          ruleInput.hasContract !== undefined ||
+          ruleInput.contractAmountYuan !== undefined ||
+          ruleInput.bankAccount !== undefined ||
+          ruleInput.paymentRemark !== undefined ||
+          ruleInput.isOutsourcing !== undefined;
+        if (hasSignalData || explicitFormKind || mappedFormKind) {
+          formValidationReport = evaluateExpensePaymentRules(ruleInput);
+        }
+      } else if (inferredFormKind === 'employee_expense') {
+        const ruleInput = buildExpenseRuleInputFromContext({
+          fields: mappedFields,
+          paperAttachmentCount: probedAttachmentCount,
+        });
+        const hasSignalData =
+          ruleInput.withinStandard !== undefined ||
+          ruleInput.hasPettyCash !== undefined ||
+          ruleInput.linkedRequests !== undefined ||
+          (ruleInput.invoiceRows && ruleInput.invoiceRows.length > 0);
+        if (hasSignalData || explicitFormKind || mappedFormKind) {
+          formValidationReport = evaluateEmployeeExpenseRules(ruleInput);
+        }
+      }
+
       const result = await approvalAgent.evaluateExternalItem(
         req.auth!,
         {
-          externalId: typeof b.externalId === 'string' ? b.externalId : undefined,
+          externalId: rawExternalId || undefined,
           title,
           detailText,
-          sourceSystem: typeof b.sourceSystem === 'string' ? b.sourceSystem : '泛微OA',
-          processId: typeof b.processId === 'string' ? b.processId : undefined,
-          processName: typeof b.processName === 'string' ? b.processName : undefined,
+          sourceSystem: rawSource || '泛微OA',
+          processId: resolvedProcessId || undefined,
+          processName: resolvedProcessName || undefined,
           formName: typeof b.formName === 'string' ? b.formName : undefined,
           applicant: typeof b.applicant === 'string' ? b.applicant : undefined,
           ownerName: typeof b.ownerName === 'string' ? b.ownerName : undefined,
-          amountWan: b.amountWan !== undefined && b.amountWan !== null && b.amountWan !== '' ? Number(b.amountWan) : null,
-          amountYuan: b.amountYuan !== undefined && b.amountYuan !== null && b.amountYuan !== '' ? Number(b.amountYuan) : null,
+          amountWan: resolvedAmountWan,
+          amountYuan: resolvedAmountYuan,
           priority: b.priority,
-          evidenceCount: b.evidenceCount !== undefined ? Number(b.evidenceCount) : 0,
-          evidenceStatus: typeof b.evidenceStatus === 'string' ? b.evidenceStatus : undefined,
-          evidenceItems: Array.isArray(b.evidenceItems) ? b.evidenceItems : undefined,
+          evidenceCount: resolvedEvidenceCount,
+          evidenceStatus: resolvedEvidenceStatus,
+          evidenceItems: resolvedEvidenceItems,
           contactOwner: typeof b.contactOwner === 'string' ? b.contactOwner : undefined,
           returnUrl: typeof b.returnUrl === 'string' ? b.returnUrl : undefined,
-          oaStatus: typeof b.oaStatus === 'string' ? b.oaStatus : undefined,
+          oaStatus: resolvedOaStatus || undefined,
           paymentReviewMode: Boolean(b.paymentReviewMode),
           isOverdue: Boolean(b.isOverdue),
-          formFields: b.formFields && typeof b.formFields === 'object' ? (b.formFields as Record<string, unknown>) : undefined,
+          formFields: Object.keys(mappedFields).length > 0 ? mappedFields : undefined,
           useAi: Boolean(b.useAi),
         },
         knowledgeRefs
       );
-      res.json(result);
+      res.json({
+        ...result,
+        ...(formValidationReport ? { formValidationReport } : {}),
+        ...(savedMapping
+          ? {
+              appliedFieldMapping: {
+                workflowId: savedMapping.workflowId,
+                workflowName: savedMapping.workflowName,
+                formKind: savedMapping.formKind,
+                mappedFieldCount: Object.keys(savedMapping.fieldMap).length,
+              },
+            }
+          : {}),
+        ...(autoEnrichedFromE9 ? { autoEnrichedFromE9: true } : {}),
+      });
     } catch (err) {
       handleRouteError(err, res);
     }

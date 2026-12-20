@@ -1,0 +1,756 @@
+import type {
+  User,
+  WeaverAmbiguousUserItem,
+  WeaverAutoMatchUserItem,
+  WeaverFieldMappingProfile,
+  WeaverFieldPresetItem,
+  WeaverOrgUserRecord,
+  WeaverUserMapping,
+  WeaverWorkflowFieldValue,
+} from '../../src/types/domain';
+import type {
+  EmployeeExpenseRuleInput,
+  ExpensePaymentRuleInput,
+} from '../agents/weaverE9FormRules';
+
+/**
+ * Plain-Chinese semantic field presets for zero-JSON dropdown mapping in the
+ * Weaver E9 4-step onboarding wizard.
+ */
+export const WEAVER_FIELD_PRESETS: WeaverFieldPresetItem[] = [
+  {
+    key: 'title',
+    label: '单据标题',
+    required: true,
+    group: 'common',
+    hint: '例如流程标题/requestname',
+    keywords: ['标题', 'requestname', '主题', '事由标题'],
+  },
+  {
+    key: 'applicant',
+    label: '发起人 / 报销人',
+    group: 'common',
+    hint: '例如申请人、报销人姓名',
+    keywords: ['报销人', '申请人', '发起人', 'creater', 'applicant'],
+  },
+  {
+    key: 'department',
+    label: '申请部门',
+    group: 'common',
+    hint: '例如报销部门、申请部门',
+    keywords: ['部门', 'dept', 'department'],
+  },
+  {
+    key: 'amount',
+    label: '本次金额（元）',
+    required: true,
+    group: 'common',
+    hint: '例如付款金额、报销总金额、价税合计',
+    keywords: ['本次付款金额', '报销金额', '总金额', '付款金额', '价税合计', 'amount', 'je'],
+  },
+  {
+    key: 'content',
+    label: '事由 / 说明正文',
+    group: 'common',
+    hint: '例如费用事由、付款说明',
+    keywords: ['事由', '说明', '描述', '摘要', 'content', 'reason'],
+  },
+  {
+    key: 'oaStatus',
+    label: '单据状态',
+    group: 'common',
+    hint: '例如审批中、已归档',
+    keywords: ['状态', 'status'],
+  },
+  // Expense payment fields
+  {
+    key: 'paymentType',
+    label: '付款类型',
+    group: 'expense_payment',
+    hint: '例如含票付款、预付款、保证金/押金',
+    keywords: ['付款类型', '款项类型', '支付类型', 'paymenttype'],
+  },
+  {
+    key: 'hasContract',
+    label: '是否有合同',
+    group: 'expense_payment',
+    hint: '选择是/否',
+    keywords: ['是否有合同', '是否合同', '关联合同', 'hascontract'],
+  },
+  {
+    key: 'contractAmountYuan',
+    label: '合同总金额（元）',
+    group: 'expense_payment',
+    hint: '用于自动核验累计付款不超合同总额',
+    keywords: ['合同金额', '合同总额', 'contractamount'],
+  },
+  {
+    key: 'historicalPaidYuan',
+    label: '历史已付金额（元）',
+    group: 'expense_payment',
+    hint: '与本次金额相加比对合同总额',
+    keywords: ['已付金额', '历史已付', '累计已付', 'paid'],
+  },
+  {
+    key: 'paymentRatio',
+    label: '本次付款比例（%）',
+    group: 'expense_payment',
+    hint: '自动对比 本次金额÷合同金额',
+    keywords: ['付款比例', '占比', 'ratio'],
+  },
+  {
+    key: 'paymentRemark',
+    label: '付款备注',
+    group: 'expense_payment',
+    hint: '校验是否超过 20 字银企直联建议长度',
+    keywords: ['付款备注', '银企备注', '转账备注'],
+  },
+  {
+    key: 'isOutsourcing',
+    label: '是否外包业务',
+    group: 'expense_payment',
+    hint: '外包业务将检查 CRM 编号',
+    keywords: ['外包', 'outsourc'],
+  },
+  {
+    key: 'crmCode',
+    label: 'CRM 编号',
+    group: 'expense_payment',
+    hint: '外包项目必填编号',
+    keywords: ['crm', '商机编号', '项目编号'],
+  },
+  {
+    key: 'bankAccount',
+    label: '收款银行账号',
+    group: 'expense_payment',
+    hint: '校验账号格式与空值',
+    keywords: ['银行账号', '收款账号', '账号', 'bankaccount'],
+  },
+  // Employee expense fields
+  {
+    key: 'withinStandard',
+    label: '是否在申请标准内',
+    group: 'employee_expense',
+    hint: '超标时自动检查超标原因是否已填',
+    keywords: ['申请标准', '超标', '标准内'],
+  },
+  {
+    key: 'overStandardReason',
+    label: '超标原因',
+    group: 'employee_expense',
+    hint: '超出申请标准时必填',
+    keywords: ['超标原因', '超标说明'],
+  },
+  {
+    key: 'hasPettyCash',
+    label: '是否支取备用金',
+    group: 'employee_expense',
+    hint: '选择是/否',
+    keywords: ['备用金', '借款'],
+  },
+  {
+    key: 'pettyCashAmountYuan',
+    label: '备用金金额（元）',
+    group: 'employee_expense',
+    hint: '用于冲抵核销勾稽',
+    keywords: ['备用金金额', '借款金额'],
+  },
+  {
+    key: 'pettyCashWorkflowRef',
+    label: '原支取备用金流程',
+    group: 'employee_expense',
+    hint: '原借款单据编号',
+    keywords: ['原支取', '备用金流程', '借款流程'],
+  },
+  {
+    key: 'linkedTravel',
+    label: '关联出差申请',
+    group: 'employee_expense',
+    hint: '防止同一出差单重复报销',
+    keywords: ['出差申请', '关联出差'],
+  },
+  {
+    key: 'linkedCar',
+    label: '关联用车申请',
+    group: 'employee_expense',
+    hint: '防止同一用车单重复报销',
+    keywords: ['用车申请', '关联用车'],
+  },
+  {
+    key: 'linkedTraining',
+    label: '关联外部培训申请',
+    group: 'employee_expense',
+    hint: '防止同一培训单重复报销',
+    keywords: ['培训申请', '外部培训'],
+  },
+  {
+    key: 'linkedMeal',
+    label: '关联用餐申请',
+    group: 'employee_expense',
+    hint: '防止同一用餐单重复报销',
+    keywords: ['用餐申请', '关联用餐'],
+  },
+];
+
+export function getPresetsForFormKind(
+  formKind: 'employee_expense' | 'expense_payment' | 'generic'
+): WeaverFieldPresetItem[] {
+  if (formKind === 'employee_expense') {
+    return WEAVER_FIELD_PRESETS.filter((p) => p.group === 'common' || p.group === 'employee_expense');
+  }
+  if (formKind === 'expense_payment') {
+    return WEAVER_FIELD_PRESETS.filter((p) => p.group === 'common' || p.group === 'expense_payment');
+  }
+  return WEAVER_FIELD_PRESETS.filter((p) => p.group === 'common');
+}
+
+/**
+ * Infers semantic field mapping suggestions from real Weaver E9 mainTableFields.
+ */
+export function inferFieldMappingSuggestions(
+  fields: WeaverWorkflowFieldValue[],
+  formKind: 'employee_expense' | 'expense_payment' | 'generic'
+): Record<string, string> {
+  const presets = getPresetsForFormKind(formKind);
+  const suggestions: Record<string, string> = {};
+  for (const preset of presets) {
+    let bestField: WeaverWorkflowFieldValue | null = null;
+    let bestScore = 0;
+    for (const f of fields) {
+      const hay = `${f.fieldLabel || ''} ${f.fieldName || ''}`.toLowerCase();
+      if (!hay.trim()) continue;
+      let score = 0;
+      for (const kw of preset.keywords) {
+        const kwLower = kw.toLowerCase();
+        if (f.fieldLabel && f.fieldLabel.trim().toLowerCase() === kwLower) score += 10;
+        else if (hay.includes(kwLower)) score += kwLower.length >= 3 ? 5 : 2;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestField = f;
+      }
+    }
+    if (bestField && bestScore >= 2) {
+      suggestions[preset.key] = bestField.fieldName;
+    }
+  }
+  return suggestions;
+}
+
+function parseBoolLoose(val: unknown): boolean | undefined {
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'number') return val === 1 ? true : val === 0 ? false : undefined;
+  const s = String(val ?? '').trim().toLowerCase();
+  if (!s) return undefined;
+  if (['1', 'true', 'yes', '是', '有', '在标准内', '已附'].includes(s)) return true;
+  if (['0', 'false', 'no', '否', '无', '超标', '超出'].includes(s)) return false;
+  return undefined;
+}
+
+function parseNumLoose(val: unknown): number | undefined {
+  if (val === undefined || val === null || val === '') return undefined;
+  const cleaned = String(val).replace(/[,，￥¥元%\s]/g, '');
+  if (!cleaned) return undefined;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+/**
+ * Normalizes raw physical Weaver E9 formFields (fieldXXXX -> value) into semantic keys
+ * using a saved WeaverFieldMappingProfile. Existing semantic keys win if already provided.
+ */
+export function applyFieldMappingToObject(
+  rawFields: Record<string, unknown>,
+  mapping?: WeaverFieldMappingProfile | null
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...rawFields };
+  if (!mapping?.fieldMap) return out;
+  for (const [semanticKey, physicalFieldId] of Object.entries(mapping.fieldMap)) {
+    if (!physicalFieldId) continue;
+    if (out[semanticKey] !== undefined && out[semanticKey] !== '') continue;
+    const rawVal = rawFields[physicalFieldId];
+    if (rawVal !== undefined && rawVal !== '') {
+      out[semanticKey] = rawVal;
+    }
+  }
+  return out;
+}
+
+export function buildPaymentRuleInputFromContext(params: {
+  fields: Record<string, unknown>;
+  amountYuan?: number | null;
+  hasVerifiedInvoice?: boolean;
+  invoiceCount?: number;
+}): ExpensePaymentRuleInput {
+  const f = params.fields;
+  return {
+    paymentType: f.paymentType !== undefined ? String(f.paymentType || '').trim() || undefined : undefined,
+    hasContract: parseBoolLoose(f.hasContract),
+    contractAmountYuan: parseNumLoose(f.contractAmountYuan),
+    historicalPaidYuan: parseNumLoose(f.historicalPaidYuan),
+    currentPaymentYuan:
+      params.amountYuan !== undefined && params.amountYuan !== null && Number.isFinite(params.amountYuan)
+        ? params.amountYuan
+        : parseNumLoose(f.amount),
+    paymentRatioPercent: parseNumLoose(f.paymentRatio ?? f.paymentRatioPercent),
+    isOutsourcing: parseBoolLoose(f.isOutsourcing),
+    crmCode: f.crmCode !== undefined ? String(f.crmCode || '').trim() || undefined : undefined,
+    bankAccount: f.bankAccount !== undefined ? String(f.bankAccount || '') : undefined,
+    paymentRemark: f.paymentRemark !== undefined ? String(f.paymentRemark || '').trim() || undefined : undefined,
+    invoiceCount: params.invoiceCount,
+    hasVerifiedInvoice: params.hasVerifiedInvoice,
+  };
+}
+
+export function buildExpenseRuleInputFromContext(params: {
+  fields: Record<string, unknown>;
+  paperAttachmentCount?: number;
+  eInvoiceCount?: number;
+}): EmployeeExpenseRuleInput {
+  const f = params.fields;
+  const linkedTravel = String(f.linkedTravel || '').trim();
+  const linkedCar = String(f.linkedCar || '').trim();
+  const linkedTraining = String(f.linkedTraining || '').trim();
+  const linkedMeal = String(f.linkedMeal || '').trim();
+  const invoiceRows = Array.isArray(f.invoiceRows)
+    ? (f.invoiceRows as EmployeeExpenseRuleInput['invoiceRows'])
+    : undefined;
+  return {
+    withinStandard: parseBoolLoose(f.withinStandard),
+    overStandardReason: f.overStandardReason !== undefined ? String(f.overStandardReason || '').trim() || undefined : undefined,
+    hasPettyCash: parseBoolLoose(f.hasPettyCash),
+    pettyCashAmountYuan: parseNumLoose(f.pettyCashAmountYuan),
+    pettyCashWorkflowRef:
+      f.pettyCashWorkflowRef !== undefined ? String(f.pettyCashWorkflowRef || '').trim() || undefined : undefined,
+    linkedRequests:
+      linkedTravel || linkedCar || linkedTraining || linkedMeal
+        ? {
+            travel: linkedTravel || undefined,
+            car: linkedCar || undefined,
+            training: linkedTraining || undefined,
+            meal: linkedMeal || undefined,
+          }
+        : undefined,
+    alreadyUsedLinkedRefs: Array.isArray(f.alreadyUsedLinkedRefs)
+      ? f.alreadyUsedLinkedRefs.map((x) => String(x || '').trim()).filter(Boolean)
+      : undefined,
+    invoiceRows,
+    paperAttachmentCount: params.paperAttachmentCount,
+    eInvoiceCount: params.eInvoiceCount,
+  };
+}
+
+/**
+ * Deterministic, conservative HAFlow <-> Weaver E9 user matcher.
+ * Never guesses when multiple E9 users share the same name (placed in `ambiguous`).
+ */
+export function autoMatchOrgUsers(
+  haflowUsers: User[],
+  e9Users: WeaverOrgUserRecord[],
+  existingMappings: WeaverUserMapping[]
+): {
+  matched: WeaverAutoMatchUserItem[];
+  ambiguous: WeaverAmbiguousUserItem[];
+  unmatchedHaflowUsers: Array<{ id: string; name: string; email: string; departmentId: string }>;
+} {
+  const existingByHaflow = new Map(existingMappings.map((m) => [m.haflowUserId, m]));
+  const byWorkcode = new Map<string, WeaverOrgUserRecord[]>();
+  const byLogin = new Map<string, WeaverOrgUserRecord[]>();
+  const byName = new Map<string, WeaverOrgUserRecord[]>();
+
+  const pushMap = (map: Map<string, WeaverOrgUserRecord[]>, key: string | undefined, rec: WeaverOrgUserRecord) => {
+    const k = String(key || '').trim().toLowerCase();
+    if (!k) return;
+    const arr = map.get(k) || [];
+    arr.push(rec);
+    map.set(k, arr);
+  };
+
+  for (const u of e9Users) {
+    if (!u.e9UserId) continue;
+    pushMap(byWorkcode, u.workcode, u);
+    pushMap(byLogin, u.loginId, u);
+    pushMap(byLogin, u.email ? u.email.split('@')[0] : '', u);
+    pushMap(byName, u.name, u);
+  }
+
+  const matched: WeaverAutoMatchUserItem[] = [];
+  const ambiguous: WeaverAmbiguousUserItem[] = [];
+  const unmatchedHaflowUsers: Array<{ id: string; name: string; email: string; departmentId: string }> = [];
+
+  for (const hu of haflowUsers) {
+    const alreadyMapped = existingByHaflow.has(hu.id);
+    const emailPrefix = String(hu.email || '').split('@')[0]?.trim().toLowerCase() || '';
+    const nameKey = String(hu.name || '').trim().toLowerCase();
+
+    const makeMatch = (e9: WeaverOrgUserRecord, reason: WeaverAutoMatchUserItem['matchReason']): WeaverAutoMatchUserItem => ({
+      haflowUserId: hu.id,
+      haflowUserName: hu.name,
+      haflowEmail: hu.email,
+      e9UserId: e9.e9UserId,
+      e9UserName: e9.name,
+      e9Workcode: e9.workcode,
+      e9LoginId: e9.loginId,
+      departmentName: e9.departmentName,
+      matchReason: reason,
+      alreadyMapped,
+    });
+
+    const wcHits = byWorkcode.get(emailPrefix) || byWorkcode.get(hu.id.toLowerCase()) || [];
+    if (wcHits.length === 1) {
+      matched.push(makeMatch(wcHits[0], 'workcode'));
+      continue;
+    }
+
+    const loginHits = byLogin.get(emailPrefix) || [];
+    if (loginHits.length === 1) {
+      matched.push(makeMatch(loginHits[0], 'login_id'));
+      continue;
+    }
+
+    const emailMatches = e9Users.filter(
+      (e) => e.email && hu.email && e.email.trim().toLowerCase() === hu.email.trim().toLowerCase()
+    );
+    if (emailMatches.length === 1) {
+      matched.push(makeMatch(emailMatches[0], 'email_prefix'));
+      continue;
+    }
+
+    const nameHits = nameKey ? byName.get(nameKey) || [] : [];
+    if (nameHits.length === 1) {
+      matched.push(makeMatch(nameHits[0], 'unique_name'));
+      continue;
+    }
+    if (nameHits.length > 1 || loginHits.length > 1 || wcHits.length > 1) {
+      const merged = Array.from(
+        new Map([...wcHits, ...loginHits, ...nameHits].map((item) => [item.e9UserId, item])).values()
+      );
+      ambiguous.push({
+        haflowUserId: hu.id,
+        haflowUserName: hu.name,
+        haflowEmail: hu.email,
+        candidates: merged,
+      });
+      continue;
+    }
+
+    unmatchedHaflowUsers.push({
+      id: hu.id,
+      name: hu.name,
+      email: hu.email,
+      departmentId: hu.departmentId,
+    });
+  }
+
+  return { matched, ambiguous, unmatchedHaflowUsers };
+}
+
+function safeJsonForInlineScript(value: unknown): string {
+  return JSON.stringify(value, null, 2)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+/**
+ * Generates a ready-to-paste Weaver E9 Ecode snippet pre-filled with the real
+ * HAFlow origin, saved per-workflow field mappings, and optional visual click-to-pick mode.
+ */
+export function generatePrefilledEcodeSnippet(params: {
+  haflowOrigin: string;
+  fieldMappings: WeaverFieldMappingProfile[];
+  visualPickerEnabled?: boolean;
+}): string {
+  const safeOrigin = /^https?:\/\//i.test(params.haflowOrigin)
+    ? params.haflowOrigin.replace(/\/+$/, '')
+    : 'https://haflow.example.com';
+
+  const workflowMaps: Record<string, Record<string, unknown>> = {};
+  for (const m of params.fieldMappings) {
+    workflowMaps[m.workflowId] = {
+      ...m.fieldMap,
+      formKind: m.formKind,
+      remarkFieldId: m.remarkFieldId || 'remark',
+      attachmentFieldIds: m.attachmentFieldIds || [],
+      detailTables: m.detailTables || {},
+    };
+  }
+
+  const configBlock = {
+    HAFLOW_BASE_URL: safeOrigin,
+    DRAWER_WIDTH: '440px',
+    DEFAULT_TAB: 'approval',
+    AUTO_OPEN: false,
+    AMOUNT_UNIT: 'yuan',
+    VISUAL_FIELD_PICKER: Boolean(params.visualPickerEnabled),
+    WORKFLOW_FIELD_MAPS: workflowMaps,
+  };
+
+  return `/**
+ * HAFlow × 泛微 OA E9 专属原位挂载脚本（系统自动生成，免手工改代码）
+ * 生成地址：${safeOrigin}
+ * 使用方法：整段复制 → 粘贴至泛微 E9「Ecode 开发平台 / 流程自定义代码块」→ 保存并发布即可。
+ * 安全边界：仅做只读预审辅助与意见草稿回填，绝不自动点击同意/退回/提交/付款。
+ */
+(function () {
+  'use strict';
+  if (window.__HAFLOW_E9_COPILOT_MOUNTED__) return;
+
+  var CONFIG = ${safeJsonForInlineScript(configBlock)};
+  var parsedUrl;
+  try {
+    parsedUrl = new URL(CONFIG.HAFLOW_BASE_URL);
+    if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') return;
+  } catch (_e) { return; }
+  var haflowOrigin = parsedUrl.origin;
+  window.__HAFLOW_E9_COPILOT_MOUNTED__ = true;
+
+  var isOpen = Boolean(CONFIG.AUTO_OPEN);
+  var activeTab = CONFIG.DEFAULT_TAB === 'docstudio' ? 'docstudio' : 'approval';
+  var frameReady = false;
+  var lastHref = window.location.href;
+  var lastSig = '';
+
+  function getWf() { return window.WfForm && typeof window.WfForm === 'object' ? window.WfForm : null; }
+  function wfBase() {
+    var wf = getWf();
+    try { return wf && typeof wf.getBaseInfo === 'function' ? (wf.getBaseInfo() || null) : null; } catch (_e) { return null; }
+  }
+  function wfVal(fid) {
+    var wf = getWf();
+    if (!wf || !fid) return '';
+    try {
+      if (typeof wf.getBrowserShowName === 'function') {
+        var shown = wf.getBrowserShowName(String(fid));
+        if (shown !== null && shown !== undefined && String(shown).trim() !== '') return String(shown).trim();
+      }
+      if (typeof wf.getFieldValue === 'function') {
+        var raw = wf.getFieldValue(String(fid));
+        return raw === null || raw === undefined ? '' : String(raw).trim();
+      }
+    } catch (_e) {}
+    return '';
+  }
+  function qParam(name) {
+    try {
+      var v = new URLSearchParams(window.location.search).get(name);
+      if (v) return v;
+      var h = window.location.hash || '';
+      var i = h.indexOf('?');
+      return i >= 0 ? (new URLSearchParams(h.slice(i + 1)).get(name) || '') : '';
+    } catch (_e) { return ''; }
+  }
+  function parseAmt(txt) {
+    var s = String(txt || '').replace(/,/g, '').trim();
+    var wm = s.match(/(\\d+(?:\\.\\d+)?)\\s*万/);
+    if (wm) { var w = Number(wm[1]); return Number.isFinite(w) ? { amountYuan: Number((w * 10000).toFixed(2)), amountWan: Number(w.toFixed(4)) } : {}; }
+    var nm = s.match(/(\\d+(?:\\.\\d+)?)/);
+    if (!nm) return {};
+    var n = Number(nm[1]);
+    if (!Number.isFinite(n)) return {};
+    return { amountYuan: Number(n.toFixed(2)), amountWan: Number((n / 10000).toFixed(4)) };
+  }
+  function currentMap(processId) {
+    return (processId && CONFIG.WORKFLOW_FIELD_MAPS[processId]) || {};
+  }
+  function extractContext() {
+    var base = wfBase();
+    var requestId = String((base && base.requestid) || qParam('requestid') || '').trim();
+    var processId = String((base && base.workflowid) || qParam('workflowid') || '').trim();
+    var fm = currentMap(processId);
+    var titleEl = document.querySelector('#requestname, input[name="requestname"], .wea-req-workflow-title');
+    var title = wfVal(fm.title) || (titleEl && (titleEl.value || titleEl.textContent || '').trim()) || document.title || '泛微 E9 审批单';
+    var processNameEl = document.querySelector('.wea-req-workflow-name, .workflow-name, #workflowname');
+    var amt = parseAmt(wfVal(fm.amount));
+    var formFields = {};
+    Object.keys(fm).forEach(function (k) {
+      if (k === 'formKind' || k === 'remarkFieldId' || k === 'attachmentFieldIds' || k === 'detailTables') return;
+      var v = wfVal(fm[k]);
+      if (v !== '') formFields[k] = v;
+    });
+    return {
+      sourceSystem: 'weaver_oa_e9',
+      contextSource: base ? 'wfform' : 'dom_fallback',
+      externalId: requestId,
+      processId: processId || undefined,
+      processName: (processNameEl && (processNameEl.textContent || '').trim()) || undefined,
+      title: title,
+      applicant: wfVal(fm.applicant) || undefined,
+      department: wfVal(fm.department) || undefined,
+      content: wfVal(fm.content) || '',
+      oaStatus: wfVal(fm.oaStatus) || undefined,
+      amountYuan: amt.amountYuan,
+      amountWan: amt.amountWan,
+      returnUrl: window.location.href,
+      formFields: Object.keys(formFields).length > 0 ? formFields : undefined
+    };
+  }
+
+  function showToast(msg, isWarn) {
+    var old = document.getElementById('haflow-e9-toast');
+    if (old && old.parentNode) old.parentNode.removeChild(old);
+    var t = document.createElement('div');
+    t.id = 'haflow-e9-toast';
+    t.textContent = msg;
+    t.style.cssText = 'position:fixed;right:24px;bottom:84px;z-index:2147483002;padding:8px 14px;border-radius:8px;font-size:12px;color:#fff;font-family:system-ui,sans-serif;box-shadow:0 8px 24px rgba(15,23,42,.2);background:' + (isWarn ? '#b45309' : '#0f766e');
+    document.body.appendChild(t);
+    window.setTimeout(function () { if (t.parentNode) t.parentNode.removeChild(t); }, 3400);
+  }
+
+  function fillOpinion(opinion, processId) {
+    var fm = currentMap(processId);
+    var wf = getWf();
+    if (wf && fm.remarkFieldId && typeof wf.changeFieldValue === 'function') {
+      try { wf.changeFieldValue(String(fm.remarkFieldId), { value: opinion }); return { ok: true, method: 'WfForm' }; } catch (_e) {}
+    }
+    var ta = document.querySelector('textarea[name="remark"], #remark, textarea.wea-req-remark-textarea');
+    if (ta) {
+      var desc = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value');
+      if (desc && desc.set) desc.set.call(ta, opinion); else ta.value = opinion;
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      ta.dispatchEvent(new Event('change', { bubbles: true }));
+      return { ok: true, method: '签批文本框' };
+    }
+    var rt = document.querySelector('.wea-req-remark [contenteditable="true"], .edui-body-container[contenteditable="true"]');
+    if (rt) {
+      rt.textContent = opinion;
+      rt.dispatchEvent(new Event('input', { bubbles: true }));
+      return { ok: true, method: '富文本栏' };
+    }
+    return { ok: false, method: 'none' };
+  }
+
+  var btn = document.createElement('button');
+  btn.type = 'button';
+  btn.textContent = 'AI 审批预审';
+  btn.style.cssText = 'position:fixed;right:20px;bottom:24px;z-index:2147483000;padding:10px 16px;border:1px solid #334155;border-radius:999px;background:#0f172a;color:#f8fafc;font-size:13px;font-weight:600;cursor:pointer;box-shadow:0 8px 24px rgba(15,23,42,.24)';
+
+  var drawer = document.createElement('aside');
+  drawer.style.cssText = 'position:fixed;top:0;right:0;height:100vh;width:' + CONFIG.DRAWER_WIDTH + ';max-width:100vw;z-index:2147483001;background:#f4f6f9;border-left:1px solid #cbd5e1;display:flex;flex-direction:column;transition:transform 180ms ease;transform:' + (isOpen ? 'translateX(0)' : 'translateX(100%)');
+
+  var hdr = document.createElement('div');
+  hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:8px 12px;background:#fff;border-bottom:1px solid #e2e8f0;font-family:system-ui,sans-serif;font-size:12px;font-weight:600;color:#0f172a';
+  var titleSpan = document.createElement('span');
+  titleSpan.textContent = 'HAFlow · 智能审批副驾';
+  var actions = document.createElement('div');
+  actions.style.cssText = 'display:flex;gap:6px';
+  function mkSmallBtn(txt, fn) {
+    var b = document.createElement('button');
+    b.type = 'button'; b.textContent = txt;
+    b.style.cssText = 'font-size:11px;padding:4px 8px;border-radius:6px;border:1px solid #cbd5e1;background:#f8fafc;color:#334155;cursor:pointer';
+    b.addEventListener('click', fn);
+    return b;
+  }
+  var iframe = document.createElement('iframe');
+  iframe.title = 'HAFlow 智能审批副驾';
+  iframe.src = haflowOrigin + (activeTab === 'docstudio' ? '/embed/docstudio' : '/embed/approval-card') + '?parentOrigin=' + encodeURIComponent(window.location.origin);
+  iframe.style.cssText = 'flex:1;width:100%;border:0';
+
+  function pushCtx(force) {
+    if (!iframe.contentWindow) return;
+    var payload = extractContext();
+    var sig = JSON.stringify(payload);
+    if (!force && sig === lastSig) return;
+    lastSig = sig;
+    iframe.contentWindow.postMessage({ type: 'haflow:approval-context', payload: payload }, haflowOrigin);
+  }
+
+  actions.appendChild(mkSmallBtn('重读单据', function () { pushCtx(true); showToast('已重新读取当前单据', false); }));
+  if (CONFIG.VISUAL_FIELD_PICKER) {
+    var pickOn = false;
+    var pickBtn = mkSmallBtn('点选识别', function () {
+      pickOn = !pickOn;
+      pickBtn.textContent = pickOn ? '退出点选' : '点选识别';
+      pickBtn.style.background = pickOn ? '#0d306f' : '#f8fafc';
+      pickBtn.style.color = pickOn ? '#fff' : '#334155';
+      showToast(pickOn ? '点选模式已开启：请点击任意表单输入框复制它的字段编号' : '已退出点选模式', false);
+    });
+    document.addEventListener('click', function (ev) {
+      if (!pickOn) return;
+      var el = ev.target && ev.target.closest ? ev.target.closest('input,select,textarea,[data-fieldid]') : null;
+      if (!el || drawer.contains(el)) return;
+      var t = String(el.getAttribute('type') || '').toLowerCase();
+      if (t === 'password') { showToast('出于安全考虑，已跳过密码框', true); return; }
+      var fid = el.getAttribute('data-fieldid') || el.id || el.name || '';
+      if (!fid) { showToast('该位置未检测到泛微字段编号，请点输入框本体', true); return; }
+      ev.preventDefault(); ev.stopPropagation();
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(fid).catch(function () {});
+      showToast('已复制字段编号：' + fid + '（回到 HAFlow 第 3 步粘贴即可）', false);
+    }, true);
+    actions.appendChild(pickBtn);
+  }
+  actions.appendChild(mkSmallBtn('收起', function () { isOpen = false; drawer.style.transform = 'translateX(100%)'; }));
+  hdr.appendChild(titleSpan); hdr.appendChild(actions);
+  drawer.appendChild(hdr); drawer.appendChild(iframe);
+
+  btn.addEventListener('click', function () {
+    isOpen = !isOpen;
+    drawer.style.transform = isOpen ? 'translateX(0)' : 'translateX(100%)';
+    if (isOpen && frameReady) pushCtx(true);
+  });
+  window.addEventListener('message', function (ev) {
+    if (ev.origin !== haflowOrigin || ev.source !== iframe.contentWindow) return;
+    var d = ev.data;
+    if (!d || typeof d !== 'object') return;
+    if (d.type === 'haflow:embed-ready') { frameReady = true; pushCtx(true); return; }
+    if (d.type === 'haflow:request-refresh') { pushCtx(true); return; }
+    if (d.type === 'haflow:embed-close') { isOpen = false; drawer.style.transform = 'translateX(100%)'; return; }
+    if (d.type === 'haflow:fill-opinion' || d.type === 'haflow:fill-review-opinion') {
+      var op = d.payload && typeof d.payload.opinion === 'string' ? d.payload.opinion.trim() : '';
+      if (!op) return;
+      var ctx = extractContext();
+      var res = fillOpinion(op, ctx.processId);
+      if (res.ok) showToast('已回填意见草稿（' + res.method + '），请人工核对后提交', false);
+      else {
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(op).catch(function () {});
+        showToast('未定位到泛微签批栏，建议意见已复制到剪贴板', true);
+      }
+    }
+  });
+  function checkHref() {
+    if (window.location.href === lastHref) return;
+    lastHref = window.location.href; lastSig = '';
+    if (frameReady) window.setTimeout(function () { pushCtx(false); }, 350);
+  }
+  window.addEventListener('hashchange', checkHref);
+  window.addEventListener('popstate', checkHref);
+  window.setInterval(checkHref, 1200);
+  function mount() { if (document.body) { document.body.appendChild(btn); document.body.appendChild(drawer); } }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount); else mount();
+})();`;
+}
+
+/**
+ * Generates a ready-to-send plain-language Chinese checklist/ticket for the customer's Weaver E9 IT admin.
+ */
+export function generateItHandoffGuide(params: {
+  haflowOrigin: string;
+  oaUrl: string;
+  appId: string;
+  suggestedAllowedOrigins: string;
+}): string {
+  const oaLine = params.oaUrl ? params.oaUrl : '（待填写贵司泛微 E9 网址）';
+  const appIdLine = params.appId ? params.appId : '（待泛微管理员分配）';
+  return [
+    '【HAFlow × 泛微 E9 接入放行协助清单】',
+    '',
+    '您好！我们正在启用只读 AI 审批预审助手，不修改泛微源码或数据库业务表，仅需协助核对以下 4 项放行配置：',
+    '',
+    `1. 登记授权码 AppID：请在泛微数据库表 ECOLOGY_BIZ_EC 中登记以下 AppID 并刷新缓存：`,
+    `   ${appIdLine}`,
+    '',
+    '2. 放行鉴权接口免登录态校验：',
+    '   打开 ecology/WEB-INF/prop/weaver_session_filter.properties，',
+    '   在 unchecksessionurl 中追加：/api/ec/dev/auth/regist;/api/ec/dev/auth/applytoken;',
+    '',
+    '3. （如开启了 IP 白名单）在 weaver_rest_token.properties 的 allowIp 中加入 HAFlow 服务出口 IP。',
+    '',
+    '4. 如需把右侧审批副驾卡片嵌入泛微页面，请确认以下两项地址匹配：',
+    `   - 泛微 E9 访问地址：${oaLine}`,
+    `   - HAFlow 访问地址：${params.haflowOrigin}`,
+    `   - 对应 HAFlow 环境变量 HAFLOW_EMBED_ALLOWED_ORIGINS 建议设为：${params.suggestedAllowedOrigins || '（填入泛微 E9 的协议+域名+端口）'}`,
+    '',
+    '完成后回复我们即可，我们会在 HAFlow 后台点击「一键体检」自动验证。感谢支持！',
+  ].join('\n');
+}
