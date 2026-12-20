@@ -2136,6 +2136,8 @@ export interface WeaverWorkflowItem {
   requestName: string;
   workflowId?: string;
   workflowName?: string;
+  formId?: string;
+  isBill?: string;
   status?: string;
   currentNodeId?: string;
   currentNodeName?: string;
@@ -2183,6 +2185,7 @@ export interface WeaverAttachmentProbeItem {
   fileName?: string;
   reason?: string;
   proxyPath?: string;
+  probeMethod?: 'HEAD' | 'GET_RANGE';
 }
 
 export interface WeaverAttachmentProbeResult {
@@ -2215,6 +2218,9 @@ export interface WeaverFieldMappingProfile {
   detailTables: Record<string, string>;
   attachmentFieldIds: string[];
   remarkFieldId: string;
+  formId?: string;
+  isBill?: string;
+  clonedFromWorkflowId?: string;
   updatedBy: string;
   updatedAt: string;
 }
@@ -2354,6 +2360,10 @@ export interface WeaverSetupKitResponse {
   embedOriginAllowed: boolean;
   suggestedAllowedOrigins: string;
   visualPickerEnabled: boolean;
+  mobileAdaptive?: boolean;
+  grayWorkflowIds?: string[];
+  grayUserIds?: string[];
+  ssoProviderUrl?: string;
   prefilledSnippet: string;
   itHandoffText: string;
   fieldPresets: WeaverFieldPresetItem[];

@@ -1,0 +1,146 @@
+<%--
+  HAFlow × 泛微 OA E9 零二次登录桥接示例（JSP 参考模板，请由贵司泛微 IT 放入自定义扩展目录并按内网规范评审）
+  放置建议：ecology/custom/haflow/embed-ticket-bridge.jsp
+  作用：校验当前泛微登录态用户 -> 使用服务端共享密钥生成 HMAC-SHA256 断言 -> 调用 HAFlow
+        POST /api/auth/weaver-sso/exchange 换取 60 秒一次性 embedTicket -> 返回给前端 Ecode 脚本。
+
+  安全红线：
+  1. 严禁把共享密钥写死在 JSP 文件里，请从环境变量或泛微加密属性文件读取 WEAVER_SSO_SHARED_SECRET。
+  2. 本接口仅返回一次性 60 秒 embedTicket，绝不向浏览器下发长期管理员 Token。
+  3. 仅允许 POST，且应启用泛微同源校验 / CSRF 防护。
+  4. 与 HAFlow 的签名串格式严格一致：e9UserId|workcode|loginId|timestamp|nonce
+--%>
+<%@ page contentType="application/json; charset=UTF-8" pageEncoding="UTF-8" %>
+<%@ page import="java.io.*,java.net.*,java.nio.charset.StandardCharsets,java.security.SecureRandom,javax.crypto.Mac,javax.crypto.spec.SecretKeySpec" %>
+<%@ page import="weaver.hrm.HrmUserVarify,weaver.hrm.User" %>
+<%!
+  private static String jsonEscape(String s) {
+    if (s == null) return "";
+    return s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "").replace("\r", "");
+  }
+
+  private static String hmacSha256Hex(String secret, String message) throws Exception {
+    Mac mac = Mac.getInstance("HmacSHA256");
+    mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+    byte[] digest = mac.doFinal(message.getBytes(StandardCharsets.UTF_8));
+    StringBuilder hex = new StringBuilder(digest.length * 2);
+    for (byte b : digest) {
+      String h = Integer.toHexString(0xff & b);
+      if (h.length() == 1) hex.append('0');
+      hex.append(h);
+    }
+    return hex.toString();
+  }
+%>
+<%
+  response.setHeader("Cache-Control", "no-store");
+  if (!"POST".equalsIgnoreCase(request.getMethod())) {
+    response.setStatus(405);
+    out.print("{\"error\":\"Method Not Allowed\"}");
+    return;
+  }
+
+  // 1. 仅使用泛微服务端真实登录会话，严禁信任前端传入的 userid
+  User oaUser = HrmUserVarify.getUser(request, response);
+  if (oaUser == null) {
+    response.setStatus(401);
+    out.print("{\"error\":\"未检测到泛微登录会话\"}");
+    return;
+  }
+
+  // 2. 从服务器环境变量读取配置（绝不硬编码密钥）
+  String haflowBaseUrl = System.getenv("HAFLOW_INTERNAL_BASE_URL");
+  String sharedSecret = System.getenv("WEAVER_SSO_SHARED_SECRET");
+  String allowedOaOrigin = System.getenv("HAFLOW_OA_PUBLIC_ORIGIN");
+  if (haflowBaseUrl == null || haflowBaseUrl.trim().isEmpty() || sharedSecret == null || sharedSecret.trim().isEmpty()) {
+    response.setStatus(503);
+    out.print("{\"error\":\"服务端尚未配置 HAFLOW_INTERNAL_BASE_URL 或 WEAVER_SSO_SHARED_SECRET\"}");
+    return;
+  }
+
+  String e9UserId = String.valueOf(oaUser.getUID());
+  String workcode = oaUser.getLoginid() != null ? "" : ""; // 按贵司实际情况可改为 oaUser.getWorkcode()
+  String loginId = oaUser.getLoginid() != null ? oaUser.getLoginid() : "";
+  String timestamp = String.valueOf(System.currentTimeMillis());
+
+  byte[] nonceBytes = new byte[16];
+  new SecureRandom().nextBytes(nonceBytes);
+  StringBuilder nonceSb = new StringBuilder();
+  for (byte b : nonceBytes) nonceSb.append(String.format("%02x", b));
+  String nonce = nonceSb.toString();
+
+  // 3. 构造与 HAFlow 服务端严格一致的规范签名串
+  String canonical = e9UserId + "|" + workcode + "|" + loginId + "|" + timestamp + "|" + nonce;
+  String signature = hmacSha256Hex(sharedSecret.trim(), canonical);
+
+  // 4. 校验并透传 purpose / targetOrigin（默认审批预审卡）
+  String targetOrigin = (allowedOaOrigin != null && !allowedOaOrigin.trim().isEmpty())
+    ? allowedOaOrigin.trim()
+    : (request.getScheme() + "://" + request.getServerName()
+        + ((request.getServerPort() == 80 || request.getServerPort() == 443) ? "" : ":" + request.getServerPort()));
+  String purpose = "embed_approval_card";
+  String rawBody = "";
+  BufferedReader reader = request.getReader();
+  StringBuilder sb = new StringBuilder();
+  String line;
+  while ((line = reader.readLine()) != null) sb.append(line);
+  rawBody = sb.toString();
+  if (rawBody.contains("embed_docstudio")) {
+    purpose = "embed_docstudio";
+  }
+
+  String exchangeUrl = haflowBaseUrl.replaceAll("/+$", "") + "/api/auth/weaver-sso/exchange";
+  String payload = "{"
+    + "\"e9UserId\":\"" + jsonEscape(e9UserId) + "\","
+    + "\"workcode\":\"" + jsonEscape(workcode) + "\","
+    + "\"loginId\":\"" + jsonEscape(loginId) + "\","
+    + "\"timestamp\":\"" + jsonEscape(timestamp) + "\","
+    + "\"nonce\":\"" + jsonEscape(nonce) + "\","
+    + "\"signature\":\"" + jsonEscape(signature) + "\","
+    + "\"issueEmbedTicket\":true,"
+    + "\"purpose\":\"" + purpose + "\","
+    + "\"targetOrigin\":\"" + jsonEscape(targetOrigin) + "\""
+    + "}";
+
+  HttpURLConnection conn = null;
+  try {
+    conn = (HttpURLConnection) new URL(exchangeUrl).openConnection();
+    conn.setRequestMethod("POST");
+    conn.setConnectTimeout(5000);
+    conn.setReadTimeout(8000);
+    conn.setDoOutput(true);
+    conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+    try (OutputStream os = conn.getOutputStream()) {
+      os.write(payload.getBytes(StandardCharsets.UTF_8));
+    }
+
+    int code = conn.getResponseCode();
+    InputStream is = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+    ByteArrayOutputStream respBuf = new ByteArrayOutputStream();
+    if (is != null) {
+      byte[] buf = new byte[1024];
+      int n;
+      while ((n = is.read(buf)) != -1) respBuf.write(buf, 0, n);
+    }
+    String respText = respBuf.toString("UTF-8");
+    if (code < 200 || code >= 300) {
+      response.setStatus(code == 403 ? 403 : 502);
+      out.print("{\"error\":\"HAFlow 换票失败\",\"status\":" + code + "}");
+      return;
+    }
+
+    // 5. 仅向前端透传一次性 ticket（不透传后端长期 token）
+    java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"ticket\"\\s*:\\s*\"([^\"]+)\"").matcher(respText);
+    if (!m.find()) {
+      response.setStatus(502);
+      out.print("{\"error\":\"HAFlow 未返回 embedTicket\"}");
+      return;
+    }
+    out.print("{\"ticket\":\"" + jsonEscape(m.group(1)) + "\",\"purpose\":\"" + purpose + "\"}");
+  } catch (Exception ex) {
+    response.setStatus(502);
+    out.print("{\"error\":\"连接 HAFlow 换票服务失败\"}");
+  } finally {
+    if (conn != null) conn.disconnect();
+  }
+%>

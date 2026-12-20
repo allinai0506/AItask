@@ -453,24 +453,129 @@ function safeJsonForInlineScript(value: unknown): string {
     .replace(/\u2029/g, '\\u2029');
 }
 
+const SENSITIVE_FIELD_RE = /password|passwd|pwd|ukey|pin|secret|token|apikey|cvv|证件秘钥|密码/i;
+
+/**
+ * Parses either a scanned JSON field list (from the Ecode "扫描全表字段" button)
+ * or a CSV table exported from Weaver E9 backend into clean WeaverWorkflowFieldValue items.
+ * Automatically skips password / UKey / token fields.
+ */
+export function parseImportedFieldScan(rawInput: string): WeaverWorkflowFieldValue[] {
+  const cleaned = String(rawInput || '').replace(/^\uFEFF/, '').trim();
+  if (!cleaned) return [];
+
+  const dedup = new Map<string, WeaverWorkflowFieldValue>();
+  const addField = (nameRaw: unknown, labelRaw?: unknown, valueRaw?: unknown) => {
+    const fieldName = String(nameRaw ?? '').trim();
+    const fieldLabel = String(labelRaw ?? '').trim();
+    if (!fieldName || !/^[A-Za-z0-9_.-]{1,80}$/.test(fieldName)) return;
+    if (SENSITIVE_FIELD_RE.test(fieldName) || SENSITIVE_FIELD_RE.test(fieldLabel)) return;
+    if (dedup.has(fieldName)) return;
+    dedup.set(fieldName, {
+      fieldName,
+      fieldLabel: fieldLabel || undefined,
+      fieldValue: valueRaw !== undefined && valueRaw !== null ? String(valueRaw).slice(0, 200) : '',
+    });
+  };
+
+  if (cleaned.startsWith('[') || cleaned.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(cleaned) as unknown;
+      const list: unknown[] = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === 'object'
+          ? (
+              Array.isArray((parsed as Record<string, unknown>).fields)
+                ? ((parsed as Record<string, unknown>).fields as unknown[])
+                : Array.isArray((parsed as Record<string, unknown>).mainTableFields)
+                  ? ((parsed as Record<string, unknown>).mainTableFields as unknown[])
+                  : Array.isArray((parsed as Record<string, unknown>).formFields)
+                    ? ((parsed as Record<string, unknown>).formFields as unknown[])
+                    : []
+            )
+          : [];
+      if (list.length > 0) {
+        for (const item of list) {
+          if (!item || typeof item !== 'object') continue;
+          const o = item as Record<string, unknown>;
+          addField(
+            o.fieldName ?? o.name ?? o.fieldId ?? o.id,
+            o.fieldLabel ?? o.label ?? o.title ?? o.cnName,
+            o.fieldValue ?? o.value ?? ''
+          );
+        }
+        return Array.from(dedup.values());
+      }
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+          if (typeof v === 'string' || typeof v === 'number') {
+            addField(k, typeof v === 'string' ? v : '', '');
+          }
+        }
+        return Array.from(dedup.values());
+      }
+    } catch {
+      // fall through to CSV parser
+    }
+  }
+
+  const lines = cleaned.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const cols = line
+      .split(/[,\t]/)
+      .map((c) => c.trim().replace(/^"(.*)"$/, '$1').trim());
+    if (cols.length === 0) continue;
+    if (i === 0 && /^(fieldname|field_id|fieldid|字段编号|字段名|编码)/i.test(cols[0])) {
+      continue;
+    }
+    addField(cols[0], cols[1] || '', cols[2] || '');
+  }
+  return Array.from(dedup.values());
+}
+
+function normalizeStringList(items?: string[]): string[] {
+  if (!Array.isArray(items)) return [];
+  return Array.from(
+    new Set(
+      items
+        .map((s) => String(s || '').trim())
+        .filter((s) => /^[A-Za-z0-9_-]{1,64}$/.test(s))
+    )
+  );
+}
+
 /**
  * Generates a ready-to-paste Weaver E9 Ecode snippet pre-filled with the real
- * HAFlow origin, saved per-workflow field mappings, and optional visual click-to-pick mode.
+ * HAFlow origin, saved per-workflow field mappings, emergency kill-switch,
+ * gray-release allowlist, dropdown label support, detail/attachment extraction,
+ * whole-form field scanner, optional SSO bridge hook, and EM7 mobile bottom sheet.
  */
 export function generatePrefilledEcodeSnippet(params: {
   haflowOrigin: string;
   fieldMappings: WeaverFieldMappingProfile[];
   visualPickerEnabled?: boolean;
+  grayWorkflowIds?: string[];
+  grayUserIds?: string[];
+  mobileAdaptive?: boolean;
+  ssoProviderUrl?: string;
 }): string {
   const safeOrigin = /^https?:\/\//i.test(params.haflowOrigin)
     ? params.haflowOrigin.replace(/\/+$/, '')
     : 'https://haflow.example.com';
+
+  const rawSsoUrl = String(params.ssoProviderUrl || '').trim();
+  const safeSsoUrl =
+    /^\/[A-Za-z0-9/_.-]+$/.test(rawSsoUrl) || /^https?:\/\//i.test(rawSsoUrl)
+      ? rawSsoUrl
+      : '';
 
   const workflowMaps: Record<string, Record<string, unknown>> = {};
   for (const m of params.fieldMappings) {
     workflowMaps[m.workflowId] = {
       ...m.fieldMap,
       formKind: m.formKind,
+      formId: m.formId || '',
       remarkFieldId: m.remarkFieldId || 'remark',
       attachmentFieldIds: m.attachmentFieldIds || [],
       detailTables: m.detailTables || {},
@@ -478,12 +583,19 @@ export function generatePrefilledEcodeSnippet(params: {
   }
 
   const configBlock = {
+    ENABLED: true,
     HAFLOW_BASE_URL: safeOrigin,
     DRAWER_WIDTH: '440px',
     DEFAULT_TAB: 'approval',
     AUTO_OPEN: false,
     AMOUNT_UNIT: 'yuan',
+    MOBILE_ADAPTIVE: params.mobileAdaptive !== false,
     VISUAL_FIELD_PICKER: Boolean(params.visualPickerEnabled),
+    SSO_PROVIDER_URL: safeSsoUrl,
+    GRAY_RELEASE: {
+      workflowIds: normalizeStringList(params.grayWorkflowIds),
+      userIds: normalizeStringList(params.grayUserIds),
+    },
     WORKFLOW_FIELD_MAPS: workflowMaps,
   };
 
@@ -491,6 +603,7 @@ export function generatePrefilledEcodeSnippet(params: {
  * HAFlow × 泛微 OA E9 专属原位挂载脚本（系统自动生成，免手工改代码）
  * 生成地址：${safeOrigin}
  * 使用方法：整段复制 → 粘贴至泛微 E9「Ecode 开发平台 / 流程自定义代码块」→ 保存并发布即可。
+ * 10 秒应急回滚：把下方 CONFIG.ENABLED 改为 false 并保存，全站立即隐藏不留残余 DOM。
  * 安全边界：仅做只读预审辅助与意见草稿回填，绝不自动点击同意/退回/提交/付款。
  */
 (function () {
@@ -498,6 +611,8 @@ export function generatePrefilledEcodeSnippet(params: {
   if (window.__HAFLOW_E9_COPILOT_MOUNTED__) return;
 
   var CONFIG = ${safeJsonForInlineScript(configBlock)};
+  if (!CONFIG.ENABLED) return;
+
   var parsedUrl;
   try {
     parsedUrl = new URL(CONFIG.HAFLOW_BASE_URL);
@@ -511,26 +626,36 @@ export function generatePrefilledEcodeSnippet(params: {
   var frameReady = false;
   var lastHref = window.location.href;
   var lastSig = '';
+  var SENSITIVE_RE = /password|passwd|pwd|ukey|pin|secret|token|apikey|cvv|密码/i;
 
   function getWf() { return window.WfForm && typeof window.WfForm === 'object' ? window.WfForm : null; }
   function wfBase() {
     var wf = getWf();
     try { return wf && typeof wf.getBaseInfo === 'function' ? (wf.getBaseInfo() || null) : null; } catch (_e) { return null; }
   }
+  function wfRawVal(fid) {
+    var wf = getWf();
+    if (!wf || !fid || typeof wf.getFieldValue !== 'function') return '';
+    try {
+      var raw = wf.getFieldValue(String(fid));
+      return raw === null || raw === undefined ? '' : String(raw).trim();
+    } catch (_e) { return ''; }
+  }
   function wfVal(fid) {
     var wf = getWf();
     if (!wf || !fid) return '';
+    var key = String(fid);
     try {
+      if (typeof wf.getSelectShowName === 'function') {
+        var optText = wf.getSelectShowName(key);
+        if (optText !== null && optText !== undefined && String(optText).trim() !== '') return String(optText).trim();
+      }
       if (typeof wf.getBrowserShowName === 'function') {
-        var shown = wf.getBrowserShowName(String(fid));
+        var shown = wf.getBrowserShowName(key);
         if (shown !== null && shown !== undefined && String(shown).trim() !== '') return String(shown).trim();
       }
-      if (typeof wf.getFieldValue === 'function') {
-        var raw = wf.getFieldValue(String(fid));
-        return raw === null || raw === undefined ? '' : String(raw).trim();
-      }
     } catch (_e) {}
-    return '';
+    return wfRawVal(key);
   }
   function qParam(name) {
     try {
@@ -540,6 +665,26 @@ export function generatePrefilledEcodeSnippet(params: {
       var i = h.indexOf('?');
       return i >= 0 ? (new URLSearchParams(h.slice(i + 1)).get(name) || '') : '';
     } catch (_e) { return ''; }
+  }
+  function currentUserId() {
+    var base = wfBase();
+    return String(
+      (base && (base.currentuserid || base.userid)) ||
+      window._weaver_curuserid ||
+      qParam('f_weaver_belongto_userid') ||
+      ''
+    ).trim();
+  }
+  function isGrayAllowed() {
+    var g = CONFIG.GRAY_RELEASE || {};
+    var wfList = Array.isArray(g.workflowIds) ? g.workflowIds : [];
+    var uList = Array.isArray(g.userIds) ? g.userIds : [];
+    var base = wfBase();
+    var wfId = String((base && base.workflowid) || qParam('workflowid') || '').trim();
+    var uId = currentUserId();
+    if (wfList.length > 0 && (!wfId || wfList.indexOf(wfId) === -1)) return false;
+    if (uList.length > 0 && (!uId || uList.indexOf(uId) === -1)) return false;
+    return true;
   }
   function parseAmt(txt) {
     var s = String(txt || '').replace(/,/g, '').trim();
@@ -551,29 +696,114 @@ export function generatePrefilledEcodeSnippet(params: {
     if (!Number.isFinite(n)) return {};
     return { amountYuan: Number(n.toFixed(2)), amountWan: Number((n / 10000).toFixed(4)) };
   }
-  function currentMap(processId) {
-    return (processId && CONFIG.WORKFLOW_FIELD_MAPS[processId]) || {};
+  function currentMap(processId, formId) {
+    if (processId && CONFIG.WORKFLOW_FIELD_MAPS[processId]) return CONFIG.WORKFLOW_FIELD_MAPS[processId];
+    if (formId) {
+      var keys = Object.keys(CONFIG.WORKFLOW_FIELD_MAPS);
+      for (var i = 0; i < keys.length; i += 1) {
+        var m = CONFIG.WORKFLOW_FIELD_MAPS[keys[i]];
+        if (m && m.formId && String(m.formId) === String(formId)) return m;
+      }
+    }
+    return {};
+  }
+  function extractDetailRows(tableMark, maxRows) {
+    var wf = getWf();
+    if (!wf || !tableMark || typeof wf.getDetailAllRowIndexStr !== 'function') return [];
+    var limit = Math.max(1, Math.min(50, maxRows || 30));
+    try {
+      var idxStr = String(wf.getDetailAllRowIndexStr(tableMark) || '').trim();
+      if (!idxStr) return [];
+      var rowIndices = idxStr.split(',').filter(Boolean).slice(0, limit);
+      var fids = typeof wf.getDetailAllRowFieldIds === 'function' ? (wf.getDetailAllRowFieldIds(tableMark) || []) : [];
+      var rows = [];
+      for (var i = 0; i < rowIndices.length; i += 1) {
+        var rIdx = rowIndices[i];
+        var row = { rowIndex: rIdx };
+        for (var j = 0; j < fids.length; j += 1) {
+          var fid = String(fids[j]);
+          var val = wfVal(fid + '_' + rIdx);
+          if (val !== '') row[fid] = val;
+        }
+        rows.push(row);
+      }
+      return rows;
+    } catch (_e) { return []; }
+  }
+  function extractAttachmentRefs(fieldIds) {
+    if (!Array.isArray(fieldIds) || fieldIds.length === 0) return [];
+    var refs = [];
+    for (var i = 0; i < fieldIds.length; i += 1) {
+      var fid = String(fieldIds[i] || '').trim();
+      if (!fid) continue;
+      var raw = wfRawVal(fid);
+      if (!raw) continue;
+      var ids = raw.split(/[\\s,;]+/).filter(function (part) { return /^[A-Za-z0-9_-]{1,64}$/.test(part); });
+      for (var k = 0; k < ids.length; k += 1) {
+        refs.push({ fieldId: fid, fileId: ids[k], source: 'wfform_field' });
+      }
+    }
+    return refs;
+  }
+  function scanWholeFormFields() {
+    var nodes = document.querySelectorAll('input,select,textarea,[data-fieldid]');
+    var seen = {};
+    var out = [];
+    for (var i = 0; i < nodes.length; i += 1) {
+      var el = nodes[i];
+      if (drawer.contains(el)) continue;
+      var t = String(el.getAttribute('type') || '').toLowerCase();
+      if (t === 'password' || t === 'hidden' || t === 'button' || t === 'submit') continue;
+      var fid = String(el.getAttribute('data-fieldid') || el.id || el.name || '').trim();
+      if (!fid || !/^[A-Za-z0-9_.-]{1,80}$/.test(fid) || seen[fid]) continue;
+      var label = '';
+      var tr = el.closest ? el.closest('tr') : null;
+      if (tr) {
+        var td = tr.querySelector('td.etype_1, td.fieldName, th, .wea-field-label');
+        if (td) label = String(td.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 40);
+      }
+      if (!label && el.id) {
+        var lb = document.querySelector('label[for="' + el.id.replace(/"/g, '') + '"]');
+        if (lb) label = String(lb.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 40);
+      }
+      if (SENSITIVE_RE.test(fid) || SENSITIVE_RE.test(label)) continue;
+      seen[fid] = true;
+      out.push({ fieldName: fid, fieldLabel: label || fid, fieldValue: '' });
+    }
+    return out;
   }
   function extractContext() {
     var base = wfBase();
     var requestId = String((base && base.requestid) || qParam('requestid') || '').trim();
     var processId = String((base && base.workflowid) || qParam('workflowid') || '').trim();
-    var fm = currentMap(processId);
+    var formId = base && base.formid !== undefined ? String(base.formid).trim() : '';
+    var isBill = base && base.isbill !== undefined ? String(base.isbill).trim() : '';
+    var fm = currentMap(processId, formId);
     var titleEl = document.querySelector('#requestname, input[name="requestname"], .wea-req-workflow-title');
     var title = wfVal(fm.title) || (titleEl && (titleEl.value || titleEl.textContent || '').trim()) || document.title || '泛微 E9 审批单';
     var processNameEl = document.querySelector('.wea-req-workflow-name, .workflow-name, #workflowname');
     var amt = parseAmt(wfVal(fm.amount));
     var formFields = {};
     Object.keys(fm).forEach(function (k) {
-      if (k === 'formKind' || k === 'remarkFieldId' || k === 'attachmentFieldIds' || k === 'detailTables') return;
+      if (k === 'formKind' || k === 'formId' || k === 'remarkFieldId' || k === 'attachmentFieldIds' || k === 'detailTables') return;
       var v = wfVal(fm[k]);
       if (v !== '') formFields[k] = v;
     });
+    var attachmentRefs = extractAttachmentRefs(fm.attachmentFieldIds);
+    var detailTables = {};
+    if (fm.detailTables && typeof fm.detailTables === 'object') {
+      Object.keys(fm.detailTables).forEach(function (alias) {
+        var rows = extractDetailRows(fm.detailTables[alias], 30);
+        if (rows.length > 0) detailTables[alias] = rows;
+      });
+    }
     return {
       sourceSystem: 'weaver_oa_e9',
       contextSource: base ? 'wfform' : 'dom_fallback',
       externalId: requestId,
       processId: processId || undefined,
+      formId: formId || undefined,
+      isBill: isBill || undefined,
       processName: (processNameEl && (processNameEl.textContent || '').trim()) || undefined,
       title: title,
       applicant: wfVal(fm.applicant) || undefined,
@@ -583,7 +813,9 @@ export function generatePrefilledEcodeSnippet(params: {
       amountYuan: amt.amountYuan,
       amountWan: amt.amountWan,
       returnUrl: window.location.href,
-      formFields: Object.keys(formFields).length > 0 ? formFields : undefined
+      formFields: Object.keys(formFields).length > 0 ? formFields : undefined,
+      attachmentRefs: attachmentRefs.length > 0 ? attachmentRefs : undefined,
+      detailTables: Object.keys(detailTables).length > 0 ? detailTables : undefined
     };
   }
 
@@ -598,8 +830,8 @@ export function generatePrefilledEcodeSnippet(params: {
     window.setTimeout(function () { if (t.parentNode) t.parentNode.removeChild(t); }, 3400);
   }
 
-  function fillOpinion(opinion, processId) {
-    var fm = currentMap(processId);
+  function fillOpinion(opinion, processId, formId) {
+    var fm = currentMap(processId, formId);
     var wf = getWf();
     if (wf && fm.remarkFieldId && typeof wf.changeFieldValue === 'function') {
       try { wf.changeFieldValue(String(fm.remarkFieldId), { value: opinion }); return { ok: true, method: 'WfForm' }; } catch (_e) {}
@@ -621,20 +853,56 @@ export function generatePrefilledEcodeSnippet(params: {
     return { ok: false, method: 'none' };
   }
 
+  function requestEmbedTicket(purpose) {
+    if (typeof CONFIG.EMBED_TICKET_PROVIDER === 'function') {
+      return Promise.resolve().then(function () { return CONFIG.EMBED_TICKET_PROVIDER(purpose); });
+    }
+    if (!CONFIG.SSO_PROVIDER_URL) return Promise.resolve('');
+    return fetch(CONFIG.SSO_PROVIDER_URL, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ purpose: purpose, targetOrigin: window.location.origin })
+    })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) { return d && typeof d.ticket === 'string' ? d.ticket : ''; })
+      .catch(function () { return ''; });
+  }
+
   var btn = document.createElement('button');
   btn.type = 'button';
   btn.textContent = 'AI 审批预审';
   btn.style.cssText = 'position:fixed;right:20px;bottom:24px;z-index:2147483000;padding:10px 16px;border:1px solid #334155;border-radius:999px;background:#0f172a;color:#f8fafc;font-size:13px;font-weight:600;cursor:pointer;box-shadow:0 8px 24px rgba(15,23,42,.24)';
 
   var drawer = document.createElement('aside');
-  drawer.style.cssText = 'position:fixed;top:0;right:0;height:100vh;width:' + CONFIG.DRAWER_WIDTH + ';max-width:100vw;z-index:2147483001;background:#f4f6f9;border-left:1px solid #cbd5e1;display:flex;flex-direction:column;transition:transform 180ms ease;transform:' + (isOpen ? 'translateX(0)' : 'translateX(100%)');
+  function applyResponsiveLayout() {
+    var isMobile = Boolean(CONFIG.MOBILE_ADAPTIVE) && window.innerWidth <= 640;
+    if (isMobile) {
+      drawer.style.cssText = 'position:fixed;left:0;right:0;top:auto;bottom:0;height:78vh;width:100vw;max-width:100vw;z-index:2147483001;background:#f4f6f9;border-top:1px solid #cbd5e1;border-radius:14px 14px 0 0;box-shadow:0 -12px 32px rgba(15,23,42,.2);display:flex;flex-direction:column;transition:transform 180ms ease;transform:' + (isOpen ? 'translateY(0)' : 'translateY(105%)');
+      btn.style.right = '14px';
+      btn.style.bottom = '16px';
+      btn.style.padding = '8px 14px';
+    } else {
+      drawer.style.cssText = 'position:fixed;top:0;right:0;bottom:auto;left:auto;height:100vh;width:' + CONFIG.DRAWER_WIDTH + ';max-width:100vw;z-index:2147483001;background:#f4f6f9;border-left:1px solid #cbd5e1;border-radius:0;box-shadow:-12px 0 36px rgba(15,23,42,.16);display:flex;flex-direction:column;transition:transform 180ms ease;transform:' + (isOpen ? 'translateX(0)' : 'translateX(100%)');
+      btn.style.right = '20px';
+      btn.style.bottom = '24px';
+      btn.style.padding = '10px 16px';
+    }
+  }
+  function setDrawerVisibility() {
+    var allowed = isGrayAllowed();
+    btn.style.display = allowed ? 'inline-flex' : 'none';
+    if (!allowed) isOpen = false;
+    drawer.style.display = allowed ? 'flex' : 'none';
+    applyResponsiveLayout();
+  }
 
   var hdr = document.createElement('div');
-  hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:8px 12px;background:#fff;border-bottom:1px solid #e2e8f0;font-family:system-ui,sans-serif;font-size:12px;font-weight:600;color:#0f172a';
+  hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:8px 12px;background:#fff;border-bottom:1px solid #e2e8f0;font-family:system-ui,sans-serif;font-size:12px;font-weight:600;color:#0f172a;border-radius:14px 14px 0 0';
   var titleSpan = document.createElement('span');
   titleSpan.textContent = 'HAFlow · 智能审批副驾';
   var actions = document.createElement('div');
-  actions.style.cssText = 'display:flex;gap:6px';
+  actions.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end';
   function mkSmallBtn(txt, fn) {
     var b = document.createElement('button');
     b.type = 'button'; b.textContent = txt;
@@ -671,36 +939,52 @@ export function generatePrefilledEcodeSnippet(params: {
       var el = ev.target && ev.target.closest ? ev.target.closest('input,select,textarea,[data-fieldid]') : null;
       if (!el || drawer.contains(el)) return;
       var t = String(el.getAttribute('type') || '').toLowerCase();
-      if (t === 'password') { showToast('出于安全考虑，已跳过密码框', true); return; }
       var fid = el.getAttribute('data-fieldid') || el.id || el.name || '';
+      if (t === 'password' || SENSITIVE_RE.test(fid)) { showToast('出于安全考虑，已跳过密码或密钥框', true); return; }
       if (!fid) { showToast('该位置未检测到泛微字段编号，请点输入框本体', true); return; }
       ev.preventDefault(); ev.stopPropagation();
       if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(fid).catch(function () {});
       showToast('已复制字段编号：' + fid + '（回到 HAFlow 第 3 步粘贴即可）', false);
     }, true);
     actions.appendChild(pickBtn);
+    actions.appendChild(mkSmallBtn('扫描全表字段', function () {
+      var list = scanWholeFormFields();
+      var txt = JSON.stringify(list, null, 2);
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).catch(function () {});
+      showToast('已扫描 ' + list.length + ' 个表单字段（已跳过密码/密钥）并复制到剪贴板', false);
+    }));
   }
-  actions.appendChild(mkSmallBtn('收起', function () { isOpen = false; drawer.style.transform = 'translateX(100%)'; }));
+  actions.appendChild(mkSmallBtn('收起', function () { isOpen = false; applyResponsiveLayout(); }));
   hdr.appendChild(titleSpan); hdr.appendChild(actions);
   drawer.appendChild(hdr); drawer.appendChild(iframe);
 
   btn.addEventListener('click', function () {
     isOpen = !isOpen;
-    drawer.style.transform = isOpen ? 'translateX(0)' : 'translateX(100%)';
+    applyResponsiveLayout();
     if (isOpen && frameReady) pushCtx(true);
   });
+  window.addEventListener('resize', applyResponsiveLayout);
   window.addEventListener('message', function (ev) {
     if (ev.origin !== haflowOrigin || ev.source !== iframe.contentWindow) return;
     var d = ev.data;
     if (!d || typeof d !== 'object') return;
-    if (d.type === 'haflow:embed-ready') { frameReady = true; pushCtx(true); return; }
+    if (d.type === 'haflow:embed-ready') {
+      frameReady = true;
+      var purpose = activeTab === 'docstudio' ? 'embed_docstudio' : 'embed_approval_card';
+      requestEmbedTicket(purpose).then(function (ticket) {
+        if (ticket && iframe.contentWindow) {
+          iframe.contentWindow.postMessage({ type: 'haflow:auth-ticket', payload: { ticket: ticket } }, haflowOrigin);
+        }
+      }).finally(function () { pushCtx(true); });
+      return;
+    }
     if (d.type === 'haflow:request-refresh') { pushCtx(true); return; }
-    if (d.type === 'haflow:embed-close') { isOpen = false; drawer.style.transform = 'translateX(100%)'; return; }
+    if (d.type === 'haflow:embed-close') { isOpen = false; applyResponsiveLayout(); return; }
     if (d.type === 'haflow:fill-opinion' || d.type === 'haflow:fill-review-opinion') {
       var op = d.payload && typeof d.payload.opinion === 'string' ? d.payload.opinion.trim() : '';
       if (!op) return;
       var ctx = extractContext();
-      var res = fillOpinion(op, ctx.processId);
+      var res = fillOpinion(op, ctx.processId, ctx.formId);
       if (res.ok) showToast('已回填意见草稿（' + res.method + '），请人工核对后提交', false);
       else {
         if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(op).catch(function () {});
@@ -711,12 +995,18 @@ export function generatePrefilledEcodeSnippet(params: {
   function checkHref() {
     if (window.location.href === lastHref) return;
     lastHref = window.location.href; lastSig = '';
-    if (frameReady) window.setTimeout(function () { pushCtx(false); }, 350);
+    setDrawerVisibility();
+    if (frameReady && isGrayAllowed()) window.setTimeout(function () { pushCtx(false); }, 350);
   }
   window.addEventListener('hashchange', checkHref);
   window.addEventListener('popstate', checkHref);
   window.setInterval(checkHref, 1200);
-  function mount() { if (document.body) { document.body.appendChild(btn); document.body.appendChild(drawer); } }
+  function mount() {
+    if (!document.body) return;
+    document.body.appendChild(btn);
+    document.body.appendChild(drawer);
+    setDrawerVisibility();
+  }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount); else mount();
 })();`;
 }

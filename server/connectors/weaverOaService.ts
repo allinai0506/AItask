@@ -409,6 +409,8 @@ function parseWorkflowItem(raw: Record<string, unknown>): WeaverWorkflowItem {
     requestName: String(raw.requestName ?? raw.requestname ?? raw.title ?? '').trim() || `泛微流程 ${String(raw.requestId ?? '')}`,
     workflowId: String(wfBase.workflowId ?? raw.workflowId ?? raw.workflowid ?? '').trim() || undefined,
     workflowName: String(wfBase.workflowName ?? raw.workflowName ?? raw.workflowname ?? '').trim() || undefined,
+    formId: String(wfBase.formId ?? wfBase.formid ?? raw.formId ?? raw.formid ?? '').trim() || undefined,
+    isBill: String(wfBase.isBill ?? wfBase.isbill ?? raw.isBill ?? raw.isbill ?? '').trim() || undefined,
     status: String(raw.status ?? raw.currentStatus ?? '').trim() || undefined,
     currentNodeId: String(raw.currentNodeId ?? raw.nodeId ?? raw.nodeid ?? '').trim() || undefined,
     currentNodeName: String(raw.currentNodeName ?? raw.nodeName ?? '').trim() || undefined,
@@ -1600,50 +1602,103 @@ export class WeaverOaService {
       };
     }
 
+    const resolvedUser = this.resolveEffectiveWeaverUserId({
+      explicitUserId: params.userId,
+      haflowUserId: params.actorId,
+    });
+    const belongToQuery =
+      resolvedUser.ok && resolvedUser.userId && resolvedUser.source !== 'default'
+        ? `&f_weaver_belongto_userid=${encodeURIComponent(resolvedUser.userId)}`
+        : '';
+
     const items: WeaverAttachmentProbeItem[] = [];
     for (const fileId of cleanedIds) {
-      const targetUrl = `${authRes.apiBaseUrl}/weaver/weaver.file.FileDownload?fileid=${encodeURIComponent(fileId)}`;
+      const targetUrl = `${authRes.apiBaseUrl}/weaver/weaver.file.FileDownload?fileid=${encodeURIComponent(fileId)}${belongToQuery}`;
       const urlCheck = evaluateOutboundUrlPolicy(targetUrl, parseIntranetAllowlist());
       if (!urlCheck.allowed) {
         items.push({ fileId, status: 'unverified', reason: `出站 URL 安全策略已拦截：${urlCheck.reason}` });
         continue;
       }
       try {
-        const resp = await this.fetchImpl(targetUrl, {
-          method: 'HEAD',
-          headers: authRes.headers,
-          redirect: 'manual',
-          signal: AbortSignal.timeout(8000),
-        });
+        let probeMethod: 'HEAD' | 'GET_RANGE' = 'HEAD';
+        let resp: Response;
+        try {
+          resp = await this.fetchImpl(targetUrl, {
+            method: 'HEAD',
+            headers: authRes.headers,
+            redirect: 'manual',
+            signal: AbortSignal.timeout(8000),
+          });
+          if (resp.status === 405 || resp.status === 501) {
+            probeMethod = 'GET_RANGE';
+            resp = await this.fetchImpl(targetUrl, {
+              method: 'GET',
+              headers: { ...authRes.headers, Range: 'bytes=0-0' },
+              redirect: 'manual',
+              signal: AbortSignal.timeout(8000),
+            });
+          }
+        } catch (headErr) {
+          const msg = headErr instanceof Error ? headErr.message : String(headErr);
+          if (/method|head|405|501/i.test(msg)) {
+            probeMethod = 'GET_RANGE';
+            resp = await this.fetchImpl(targetUrl, {
+              method: 'GET',
+              headers: { ...authRes.headers, Range: 'bytes=0-0' },
+              redirect: 'manual',
+              signal: AbortSignal.timeout(8000),
+            });
+          } else {
+            throw headErr;
+          }
+        }
+
+        // Release response body promptly when using Range GET fallback
+        if (probeMethod === 'GET_RANGE' && resp.body && typeof resp.body.cancel === 'function') {
+          try {
+            await resp.body.cancel();
+          } catch {
+            // ignore cancellation errors
+          }
+        }
+
         const contentType = String(resp.headers.get('content-type') || '').toLowerCase();
-        const contentLengthRaw = Number(resp.headers.get('content-length'));
+        const contentRange = String(resp.headers.get('content-range') || '');
+        const rangeTotalMatch = contentRange.match(/\/(\d+)\s*$/);
+        const contentLengthRaw = rangeTotalMatch
+          ? Number(rangeTotalMatch[1])
+          : Number(resp.headers.get('content-length'));
         const contentLength = Number.isFinite(contentLengthRaw) && contentLengthRaw >= 0 ? contentLengthRaw : undefined;
         const fileName = parseContentDispositionFilename(resp.headers.get('content-disposition'));
+        const isReadableStatus = resp.status === 206 || resp.ok;
 
         if (resp.status === 404) {
-          items.push({ fileId, status: 'missing', httpStatus: 404, reason: '泛微返回 404，附件不存在或已删除' });
+          items.push({ fileId, status: 'missing', httpStatus: 404, probeMethod, reason: '泛微返回 404，附件不存在或已删除' });
         } else if (resp.status === 401 || resp.status === 403 || (resp.status >= 300 && resp.status < 400)) {
           items.push({
             fileId,
             status: 'unverified',
             httpStatus: resp.status,
-            reason: `附件鉴权未通过或发生登录重定向（HTTP ${resp.status}），无法确认是否存在或无权读取`,
+            probeMethod,
+            reason: `附件鉴权未通过或发生登录重定向（HTTP ${resp.status}），无法确认是否存在或无权读取（部分老版本需改走 DOC API 或配置免登放行）`,
           });
-        } else if (resp.ok && !contentType.includes('text/html')) {
+        } else if (isReadableStatus && !contentType.includes('text/html')) {
           items.push({
             fileId,
             status: 'accessible',
             httpStatus: resp.status,
+            probeMethod,
             contentType: contentType || 'application/octet-stream',
             contentLength,
             fileName,
             proxyPath: `/api/connectors/weaver-oa/attachments/${encodeURIComponent(fileId)}/download`,
           });
-        } else if (resp.ok && contentType.includes('text/html')) {
+        } else if (isReadableStatus && contentType.includes('text/html')) {
           items.push({
             fileId,
             status: 'unverified',
             httpStatus: resp.status,
+            probeMethod,
             contentType,
             reason: '泛微返回了 HTML 页面（疑似登录页或错误页），按未核验处理',
           });
@@ -1652,6 +1707,7 @@ export class WeaverOaService {
             fileId,
             status: 'unverified',
             httpStatus: resp.status,
+            probeMethod,
             reason: `泛微附件探测返回 HTTP ${resp.status}，无法确认可读性`,
           });
         }

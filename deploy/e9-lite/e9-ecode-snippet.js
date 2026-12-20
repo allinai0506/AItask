@@ -13,10 +13,19 @@
   'use strict';
 
   var CONFIG = {
+    // 10 秒应急回滚开关：改成 false 并保存即可全站隐藏，不留残余 DOM
+    ENABLED: true,
     HAFLOW_BASE_URL: 'https://haflow.corp.internal',
     DRAWER_WIDTH: '440px',
     DEFAULT_TAB: 'approval', // 'approval' | 'docstudio'
     AUTO_OPEN: false,
+    // 移动端（EM7 / 窄屏 <= 640px）自动切换为底部抽屉
+    MOBILE_ADAPTIVE: true,
+    // 灰度发布白名单：留空代表全量放开；填写后仅匹配流程/人员可见
+    GRAY_RELEASE: {
+      workflowIds: [],
+      userIds: [],
+    },
     // 未显式标注“万/元”时的裸数值默认单位（泛微付款/报销表单默认均为元）
     AMOUNT_UNIT: 'yuan', // 'yuan' | 'wan'
     // 可选：由企业门户/E9 后端提供的异步票据函数，入参为 purpose（'embed_approval_card' | 'embed_docstudio'），返回一次性 ticket 字符串
@@ -53,6 +62,7 @@
     },
   };
 
+  if (!CONFIG.ENABLED) return;
   if (window.__HAFLOW_E9_COPILOT_MOUNTED__) return;
 
   var haflowOrigin;
@@ -135,9 +145,20 @@
   function safeWfFieldShowValue(fieldId) {
     var wf = getWfForm();
     if (!wf || !fieldId) return '';
+    var key = String(fieldId);
+    if (typeof wf.getSelectShowName === 'function') {
+      try {
+        var optText = wf.getSelectShowName(key);
+        if (optText !== null && optText !== undefined && String(optText).trim() !== '') {
+          return String(optText).trim();
+        }
+      } catch (_err) {
+        // fallback below
+      }
+    }
     if (typeof wf.getBrowserShowName === 'function') {
       try {
-        var shown = wf.getBrowserShowName(String(fieldId));
+        var shown = wf.getBrowserShowName(key);
         if (shown !== null && shown !== undefined && String(shown).trim() !== '') {
           return String(shown).trim();
         }
@@ -145,7 +166,24 @@
         // fallback to raw field value
       }
     }
-    return safeWfFieldValue(fieldId);
+    return safeWfFieldValue(key);
+  }
+
+  function isGrayAllowed() {
+    var g = CONFIG.GRAY_RELEASE || {};
+    var wfList = Array.isArray(g.workflowIds) ? g.workflowIds : [];
+    var uList = Array.isArray(g.userIds) ? g.userIds : [];
+    var baseInfo = safeWfBaseInfo();
+    var wfId = (baseInfo && baseInfo.workflowid !== undefined ? String(baseInfo.workflowid).trim() : '') || readQueryParam('workflowid');
+    var uId = String(
+      (baseInfo && (baseInfo.currentuserid || baseInfo.userid)) ||
+      window._weaver_curuserid ||
+      readQueryParam('f_weaver_belongto_userid') ||
+      ''
+    ).trim();
+    if (wfList.length > 0 && (!wfId || wfList.indexOf(wfId) === -1)) return false;
+    if (uList.length > 0 && (!uId || uList.indexOf(uId) === -1)) return false;
+    return true;
   }
 
   function extractDetailTableRows(tableMark, maxRows) {
@@ -591,6 +629,7 @@
     if (window.location.href === lastObservedHref) return;
     lastObservedHref = window.location.href;
     lastContextSignature = '';
+    refreshGrayVisibility();
     scheduleRouteRefresh();
   }
 
@@ -619,16 +658,53 @@
     iframe.src = buildEmbedUrl(activeTab);
   }
 
+  function applyResponsiveLayout() {
+    var isMobile = Boolean(CONFIG.MOBILE_ADAPTIVE) && window.innerWidth <= 640;
+    if (isMobile) {
+      drawer.style.top = 'auto';
+      drawer.style.bottom = '0';
+      drawer.style.left = '0';
+      drawer.style.right = '0';
+      drawer.style.width = '100vw';
+      drawer.style.height = '78vh';
+      drawer.style.borderLeft = '0';
+      drawer.style.borderTop = '1px solid #cbd5e1';
+      drawer.style.borderRadius = '14px 14px 0 0';
+      drawer.style.transform = isOpen ? 'translateY(0)' : 'translateY(105%)';
+    } else {
+      drawer.style.top = '0';
+      drawer.style.bottom = 'auto';
+      drawer.style.left = 'auto';
+      drawer.style.right = '0';
+      drawer.style.width = CONFIG.DRAWER_WIDTH;
+      drawer.style.height = '100vh';
+      drawer.style.borderTop = '0';
+      drawer.style.borderLeft = '1px solid #cbd5e1';
+      drawer.style.borderRadius = '0';
+      drawer.style.transform = isOpen ? 'translateX(0)' : 'translateX(100%)';
+    }
+  }
+
+  function refreshGrayVisibility() {
+    var allowed = isGrayAllowed();
+    toggleBtn.style.display = allowed ? 'inline-flex' : 'none';
+    if (!allowed) isOpen = false;
+    drawer.style.display = allowed ? 'flex' : 'none';
+    applyResponsiveLayout();
+  }
+
   function setDrawerOpen(nextOpen, targetTab) {
     if (targetTab === 'approval' || targetTab === 'docstudio') {
       switchTab(targetTab);
     }
     isOpen = Boolean(nextOpen);
-    drawer.style.transform = isOpen ? 'translateX(0)' : 'translateX(100%)';
+    applyResponsiveLayout();
     if (isOpen && frameReady) {
       pushContext(true);
     }
   }
+
+  window.addEventListener('resize', applyResponsiveLayout);
 
   toggleBtn.addEventListener('click', function () {
     setDrawerOpen(!isOpen);
@@ -716,6 +792,7 @@
     if (!document.body) return;
     document.body.appendChild(toggleBtn);
     document.body.appendChild(drawer);
+    refreshGrayVisibility();
     installSpaRouteWatchers();
   }
 

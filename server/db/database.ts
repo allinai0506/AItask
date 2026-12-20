@@ -1925,6 +1925,9 @@ export class HAFlowDatabase {
       detailTables: safeJson<Record<string, string>>(r.detail_tables_json, {}),
       attachmentFieldIds: safeJson<string[]>(r.attachment_field_ids_json, []),
       remarkFieldId: String(r.remark_field_id || 'remark'),
+      formId: String(r.form_id || ''),
+      isBill: String(r.is_bill || ''),
+      clonedFromWorkflowId: String(r.cloned_from_workflow_id || ''),
       updatedBy: String(r.updated_by || 'system'),
       updatedAt: String(r.updated_at || nowTimestamp()),
     };
@@ -1940,6 +1943,24 @@ export class HAFlowDatabase {
     return r ? this.mapWeaverFieldMappingRow(r) : null;
   }
 
+  public findWeaverFieldMappingByFormId(formId: string, isBill?: string): WeaverFieldMappingProfile | null {
+    const cleanFormId = String(formId || '').trim();
+    if (!cleanFormId) return null;
+    const cleanIsBill = String(isBill ?? '').trim();
+    if (cleanIsBill) {
+      const exact = this.db
+        .prepare(
+          'SELECT * FROM weaver_oa_field_mappings WHERE form_id = ? AND (is_bill = ? OR is_bill = \'\') ORDER BY CASE WHEN is_bill = ? THEN 0 ELSE 1 END, updated_at DESC LIMIT 1'
+        )
+        .get(cleanFormId, cleanIsBill, cleanIsBill) as SqlRow | undefined;
+      if (exact) return this.mapWeaverFieldMappingRow(exact);
+    }
+    const row = this.db
+      .prepare('SELECT * FROM weaver_oa_field_mappings WHERE form_id = ? ORDER BY updated_at DESC LIMIT 1')
+      .get(cleanFormId) as SqlRow | undefined;
+    return row ? this.mapWeaverFieldMappingRow(row) : null;
+  }
+
   public upsertWeaverFieldMapping(
     input: Omit<WeaverFieldMappingProfile, 'updatedBy' | 'updatedAt'>,
     updatedBy: string
@@ -1947,7 +1968,21 @@ export class HAFlowDatabase {
     const updatedAt = nowTimestamp();
     this.upsertConflict(
       'weaver_oa_field_mappings',
-      ['workflow_id', 'workflow_name', 'process_code', 'form_kind', 'field_map_json', 'detail_tables_json', 'attachment_field_ids_json', 'remark_field_id', 'updated_by', 'updated_at'],
+      [
+        'workflow_id',
+        'workflow_name',
+        'process_code',
+        'form_kind',
+        'field_map_json',
+        'detail_tables_json',
+        'attachment_field_ids_json',
+        'remark_field_id',
+        'form_id',
+        'is_bill',
+        'cloned_from_workflow_id',
+        'updated_by',
+        'updated_at',
+      ],
       [
         input.workflowId.trim(),
         (input.workflowName || '').trim(),
@@ -1957,6 +1992,9 @@ export class HAFlowDatabase {
         JSON.stringify(input.detailTables || {}),
         JSON.stringify(Array.isArray(input.attachmentFieldIds) ? input.attachmentFieldIds : []),
         (input.remarkFieldId || 'remark').trim() || 'remark',
+        (input.formId || '').trim(),
+        (input.isBill || '').trim(),
+        (input.clonedFromWorkflowId || '').trim(),
         updatedBy,
         updatedAt,
       ],

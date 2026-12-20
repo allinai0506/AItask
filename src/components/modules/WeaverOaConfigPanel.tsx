@@ -86,6 +86,10 @@ export function WeaverOaConfigPanel({
   const [diagnostics, setDiagnostics] = useState<WeaverDiagnosticsResponse | null>(null);
   const [setupKit, setSetupKit] = useState<WeaverSetupKitResponse | null>(null);
   const [visualPickerEnabled, setVisualPickerEnabled] = useState(true);
+  const [mobileAdaptive, setMobileAdaptive] = useState(true);
+  const [grayWorkflowIds, setGrayWorkflowIds] = useState('');
+  const [grayUserIds, setGrayUserIds] = useState('');
+  const [ssoProviderUrl, setSsoProviderUrl] = useState('');
 
   const [form, setForm] = useState<Omit<WeaverOaConfig, 'updatedBy' | 'updatedAt'>>({
     enabled: true,
@@ -114,6 +118,8 @@ export function WeaverOaConfigPanel({
   const [fieldMappings, setFieldMappings] = useState<WeaverFieldMappingProfile[]>([]);
   const [fieldWorkflowId, setFieldWorkflowId] = useState('');
   const [fieldWorkflowName, setFieldWorkflowName] = useState('');
+  const [fieldFormId, setFieldFormId] = useState('');
+  const [fieldIsBill, setFieldIsBill] = useState('');
   const [fieldFormKind, setFieldFormKind] = useState<'expense_payment' | 'employee_expense' | 'generic'>('expense_payment');
   const [fieldRemarkId, setFieldRemarkId] = useState('remark');
   const [fieldAttachIds, setFieldAttachIds] = useState('');
@@ -121,6 +127,10 @@ export function WeaverOaConfigPanel({
   const [sampleRequestIdForFields, setSampleRequestIdForFields] = useState('');
   const [discoveredFields, setDiscoveredFields] = useState<WeaverWorkflowFieldValue[]>([]);
   const [discoveredTodos, setDiscoveredTodos] = useState<Array<{ workflowId?: string; workflowName?: string; requestId: string; requestName: string }>>([]);
+  const [importScanText, setImportScanText] = useState('');
+  const [cloneSourceId, setCloneSourceId] = useState<string | null>(null);
+  const [cloneTargetId, setCloneTargetId] = useState('');
+  const [cloneTargetName, setCloneTargetName] = useState('');
 
   // Step 4: Sandbox preview
   const [sandboxScenario, setSandboxScenario] = useState<'payment_missing_invoice' | 'payment_pass' | 'expense_over_standard'>('payment_missing_invoice');
@@ -176,16 +186,30 @@ export function WeaverOaConfigPanel({
     void loadAll();
   }, [loadAll]);
 
-  const refreshKit = useCallback(async (nextVisualPicker: boolean) => {
+  const refreshKit = useCallback(async (opts?: {
+    visualPicker?: boolean;
+    mobileAdaptive?: boolean;
+    grayWorkflowIds?: string;
+    grayUserIds?: string;
+    ssoProviderUrl?: string;
+  }) => {
     try {
-      const kitRes = await apiRequest<WeaverSetupKitResponse>(
-        `/connectors/weaver-oa/setup-kit?visualPicker=${nextVisualPicker ? '1' : '0'}`
-      );
+      const qs = new URLSearchParams({
+        visualPicker: (opts?.visualPicker ?? visualPickerEnabled) ? '1' : '0',
+        mobileAdaptive: (opts?.mobileAdaptive ?? mobileAdaptive) ? '1' : '0',
+      });
+      const gWf = (opts?.grayWorkflowIds ?? grayWorkflowIds).trim();
+      const gUser = (opts?.grayUserIds ?? grayUserIds).trim();
+      const sso = (opts?.ssoProviderUrl ?? ssoProviderUrl).trim();
+      if (gWf) qs.set('grayWorkflowIds', gWf);
+      if (gUser) qs.set('grayUserIds', gUser);
+      if (sso) qs.set('ssoProviderUrl', sso);
+      const kitRes = await apiRequest<WeaverSetupKitResponse>(`/connectors/weaver-oa/setup-kit?${qs.toString()}`);
       setSetupKit(kitRes);
     } catch (err) {
       onError?.(err);
     }
-  }, [onError]);
+  }, [grayUserIds, grayWorkflowIds, mobileAdaptive, onError, ssoProviderUrl, visualPickerEnabled]);
 
   const copyText = async (key: string, text: string, label: string) => {
     try {
@@ -444,6 +468,8 @@ export function WeaverOaConfigPanel({
         body: {
           workflowId: fieldWorkflowId.trim(),
           workflowName: fieldWorkflowName.trim(),
+          formId: fieldFormId.trim(),
+          isBill: fieldIsBill.trim(),
           formKind: fieldFormKind,
           remarkFieldId: fieldRemarkId.trim() || 'remark',
           fieldMap: cleanedMap,
@@ -451,9 +477,60 @@ export function WeaverOaConfigPanel({
         },
       });
       setFieldMappings(res.items || []);
-      await refreshKit(visualPickerEnabled);
+      await refreshKit();
       await handleRunDiagnosticsSilently();
       onSuccess?.('已保存流程字段对应关系，并自动更新第 4 步专属脚本');
+    } catch (err) {
+      onError?.(err);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleImportFieldScan = async () => {
+    if (!canManage || !importScanText.trim()) return;
+    setBusyKey('importScan');
+    try {
+      const res = await apiRequest<{
+        fields: WeaverWorkflowFieldValue[];
+        suggestions: Record<string, string>;
+      }>('/connectors/weaver-oa/field-mappings/import', {
+        method: 'POST',
+        body: { rawInput: importScanText, formKind: fieldFormKind },
+      });
+      setDiscoveredFields(res.fields || []);
+      setFieldMapDraft((prev) => ({ ...(res.suggestions || {}), ...prev }));
+      onSuccess?.(`已导入 ${res.fields.length} 个字段（已跳过密码与密钥）并更新智能推荐`);
+    } catch (err) {
+      onError?.(err);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleCloneFieldMapping = async (sourceWorkflowId: string) => {
+    if (!canManage) return;
+    if (!cloneTargetId.trim()) {
+      onError?.(new Error('请填写新版本流程编号'));
+      return;
+    }
+    setBusyKey('cloneMap');
+    try {
+      const res = await apiRequest<{ items: WeaverFieldMappingProfile[] }>('/connectors/weaver-oa/field-mappings/clone', {
+        method: 'POST',
+        body: {
+          sourceWorkflowId,
+          targetWorkflowId: cloneTargetId.trim(),
+          targetWorkflowName: cloneTargetName.trim() || undefined,
+        },
+      });
+      setFieldMappings(res.items || []);
+      setCloneSourceId(null);
+      setCloneTargetId('');
+      setCloneTargetName('');
+      await refreshKit();
+      await handleRunDiagnosticsSilently();
+      onSuccess?.('已克隆至新版本流程并同步更新专属脚本');
     } catch (err) {
       onError?.(err);
     } finally {
@@ -464,6 +541,8 @@ export function WeaverOaConfigPanel({
   const handleLoadMappingIntoEditor = (fm: WeaverFieldMappingProfile) => {
     setFieldWorkflowId(fm.workflowId);
     setFieldWorkflowName(fm.workflowName || '');
+    setFieldFormId(fm.formId || '');
+    setFieldIsBill(fm.isBill || '');
     setFieldFormKind(fm.formKind);
     setFieldRemarkId(fm.remarkFieldId || 'remark');
     setFieldAttachIds((fm.attachmentFieldIds || []).join(', '));
@@ -478,7 +557,7 @@ export function WeaverOaConfigPanel({
         { method: 'DELETE' }
       );
       setFieldMappings(res.items || []);
-      await refreshKit(visualPickerEnabled);
+      await refreshKit();
       await handleRunDiagnosticsSilently();
     } catch (err) {
       onError?.(err);
@@ -1077,6 +1156,31 @@ export function WeaverOaConfigPanel({
                 ))}
               </div>
             )}
+            <details className="pt-2 border-t border-[#DCE5F2]">
+              <summary className="cursor-pointer text-[12px] font-medium text-[#21569E] select-none">
+                批量导入扫描 JSON / CSV 字段清单（可配合第 4 步「扫描全表字段」按钮使用）
+              </summary>
+              <div className="mt-2 space-y-2">
+                <textarea
+                  rows={4}
+                  value={importScanText}
+                  onChange={(e) => setImportScanText(e.target.value)}
+                  placeholder={'粘贴 JSON 数组（如 [{"fieldName":"field10004","fieldLabel":"本次付款金额"}]）或 CSV（fieldName,fieldLabel），系统自动跳过密码/密钥字段'}
+                  className={`${inputCls} font-mono text-[11px]`}
+                />
+                {canManage && (
+                  <button
+                    type="button"
+                    onClick={() => void handleImportFieldScan()}
+                    disabled={busyKey !== null || !importScanText.trim()}
+                    className={btnSecondary}
+                  >
+                    <Wand2 className="w-3.5 h-3.5" />
+                    {busyKey === 'importScan' ? '解析中...' : '导入字段并智能推荐'}
+                  </button>
+                )}
+              </div>
+            </details>
           </div>
 
           <form onSubmit={handleSaveFieldMapping} className="space-y-3">
@@ -1114,6 +1218,24 @@ export function WeaverOaConfigPanel({
                   value={fieldRemarkId}
                   onChange={(e) => setFieldRemarkId(e.target.value)}
                   placeholder="默认 remark"
+                  className={inputCls}
+                />
+              </Field>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              <Field label="表单编号 formId（推荐填写）" hint="泛微流程「另存为新版本」后 workflowId 会变，但 formId 不变，可自动回退匹配">
+                <input
+                  value={fieldFormId}
+                  onChange={(e) => setFieldFormId(e.target.value)}
+                  placeholder="例如 -42"
+                  className={inputCls}
+                />
+              </Field>
+              <Field label="表单类型 isBill（可选）" hint="泛微常用 0=老表单，1=新建模表单">
+                <input
+                  value={fieldIsBill}
+                  onChange={(e) => setFieldIsBill(e.target.value)}
+                  placeholder="例如 1"
                   className={inputCls}
                 />
               </Field>
@@ -1199,20 +1321,65 @@ export function WeaverOaConfigPanel({
             ) : (
               <div className="divide-y divide-[#DCE5F2] rounded-lg border border-[#DCE5F2]">
                 {fieldMappings.map((fm) => (
-                  <div key={fm.workflowId} className="px-3 py-2 flex items-center justify-between gap-2">
-                    <div className="min-w-0 truncate text-[#0F2544]">
-                      <span className="font-medium">{fm.workflowName || `流程 #${fm.workflowId}`}</span>
-                      <span className="text-[#697D9B] ml-2 text-[12px]">
-                        #{fm.workflowId} · {fm.formKind === 'expense_payment' ? '费用款项支付' : fm.formKind === 'employee_expense' ? '员工通用费用报销' : '通用流程'} · 已配 {Object.keys(fm.fieldMap).length} 个字段
-                      </span>
+                  <div key={fm.workflowId} className="px-3 py-2 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0 truncate text-[#0F2544]">
+                        <span className="font-medium">{fm.workflowName || `流程 #${fm.workflowId}`}</span>
+                        <span className="text-[#697D9B] ml-2 text-[12px]">
+                          #{fm.workflowId}
+                          {fm.formId ? ` · formId ${fm.formId}` : ''}
+                          {fm.clonedFromWorkflowId ? ` · 克隆自 #${fm.clonedFromWorkflowId}` : ''}
+                          {' · '}
+                          {fm.formKind === 'expense_payment' ? '费用款项支付' : fm.formKind === 'employee_expense' ? '员工通用费用报销' : '通用流程'}
+                          {' · '}已配 {Object.keys(fm.fieldMap).length} 个字段
+                        </span>
+                      </div>
+                      {canManage && (
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCloneSourceId(cloneSourceId === fm.workflowId ? null : fm.workflowId);
+                              setCloneTargetId('');
+                              setCloneTargetName(`${fm.workflowName || `流程 #${fm.workflowId}`}（新版）`);
+                            }}
+                            className="text-[12px] text-[#0D306F] hover:underline cursor-pointer"
+                          >
+                            克隆到新版本
+                          </button>
+                          <button type="button" onClick={() => handleLoadMappingIntoEditor(fm)} className="text-[12px] text-[#21569E] hover:underline cursor-pointer">
+                            编辑
+                          </button>
+                          <button type="button" onClick={() => void handleDeleteFieldMapping(fm.workflowId)} className="text-[#697D9B] hover:text-rose-600 cursor-pointer" aria-label="删除流程映射">
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
                     </div>
-                    {canManage && (
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button type="button" onClick={() => handleLoadMappingIntoEditor(fm)} className="text-[12px] text-[#21569E] hover:underline cursor-pointer">
-                          编辑
+                    {cloneSourceId === fm.workflowId && (
+                      <div className="flex flex-wrap items-center gap-2 p-2 rounded bg-[#F7FAFE] border border-[#DCE5F2]">
+                        <input
+                          value={cloneTargetId}
+                          onChange={(e) => setCloneTargetId(e.target.value)}
+                          placeholder="新版本 workflowId *"
+                          className={`${inputCls} w-44`}
+                        />
+                        <input
+                          value={cloneTargetName}
+                          onChange={(e) => setCloneTargetName(e.target.value)}
+                          placeholder="新版本名称（可选）"
+                          className={`${inputCls} flex-1 min-w-[160px]`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleCloneFieldMapping(fm.workflowId)}
+                          disabled={busyKey !== null || !cloneTargetId.trim()}
+                          className={btnPrimary}
+                        >
+                          {busyKey === 'cloneMap' ? '克隆中...' : '确认克隆'}
                         </button>
-                        <button type="button" onClick={() => void handleDeleteFieldMapping(fm.workflowId)} className="text-[#697D9B] hover:text-rose-600 cursor-pointer" aria-label="删除流程映射">
-                          <Trash2 className="w-3.5 h-3.5" />
+                        <button type="button" onClick={() => setCloneSourceId(null)} className={btnSecondary}>
+                          取消
                         </button>
                       </div>
                     )}
@@ -1235,19 +1402,68 @@ export function WeaverOaConfigPanel({
                   已自动填入当前服务地址和第 3 步保存的全部流程字段映射，直接贴进泛微 E9 的「Ecode 开发平台 / 自定义代码块」即可。
                 </p>
               </div>
-              <label className="flex items-center gap-2 text-[#0F2544] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={visualPickerEnabled}
-                  onChange={(e) => {
-                    const next = e.target.checked;
-                    setVisualPickerEnabled(next);
-                    void refreshKit(next);
-                  }}
-                  className="h-4 w-4 accent-[#21569E]"
-                />
-                在泛微页面右上角附带「点选识别」小按钮（点输入框即可复制字段编号，调试完可关掉）
-              </label>
+              <div className="space-y-2 text-[12.5px]">
+                <label className="flex items-center gap-2 text-[#0F2544] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={visualPickerEnabled}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setVisualPickerEnabled(next);
+                      void refreshKit({ visualPicker: next });
+                    }}
+                    className="h-4 w-4 accent-[#21569E]"
+                  />
+                  附带「点选识别」与「扫描全表字段」调试按钮（调试完可关掉）
+                </label>
+                <label className="flex items-center gap-2 text-[#0F2544] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={mobileAdaptive}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setMobileAdaptive(next);
+                      void refreshKit({ mobileAdaptive: next });
+                    }}
+                    className="h-4 w-4 accent-[#21569E]"
+                  />
+                  开启移动端（EM7 / 窄屏 ≤ 640px）底部抽屉自适应
+                </label>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2 pt-1">
+                  <Field label="仅对指定流程编号显示（灰度，留空=全量）">
+                    <input
+                      value={grayWorkflowIds}
+                      onChange={(e) => setGrayWorkflowIds(e.target.value)}
+                      placeholder="例如 105, 108"
+                      className={inputCls}
+                    />
+                  </Field>
+                  <Field label="仅对指定人员编号显示（灰度，留空=全量）">
+                    <input
+                      value={grayUserIds}
+                      onChange={(e) => setGrayUserIds(e.target.value)}
+                      placeholder="例如 1, 128"
+                      className={inputCls}
+                    />
+                  </Field>
+                </div>
+                <Field label="可选：免登换票接口地址（SSO 桥接）" hint="详见 deploy/e9-lite/e9-sso-ticket-bridge.jsp.example">
+                  <div className="flex gap-2">
+                    <input
+                      value={ssoProviderUrl}
+                      onChange={(e) => setSsoProviderUrl(e.target.value)}
+                      placeholder="/custom/haflow/embed-ticket-bridge.jsp"
+                      className={`${inputCls} flex-1`}
+                    />
+                    <button type="button" onClick={() => void refreshKit()} className={btnSecondary}>
+                      应用并重生成
+                    </button>
+                  </div>
+                </Field>
+                <div className="rounded-md bg-[#F7FAFE] border border-[#DCE5F2] px-2.5 py-1.5 text-[11.5px] text-[#465B78]">
+                  10 秒应急回滚：把脚本顶部 <code className="font-mono text-[#0D306F]">CONFIG.ENABLED</code> 改为 <code className="font-mono text-[#0D306F]">false</code> 保存即可全站立即隐藏。更多 EM7 与 Nginx 说明见 <code className="font-mono text-[#0D306F]">deploy/e9-lite/E9_EM7_AND_NGINX_GUIDE.md</code>。
+                </div>
+              </div>
               <textarea
                 readOnly
                 rows={9}

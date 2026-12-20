@@ -80,6 +80,8 @@ HAFLOW_ENABLED_PACKS=e9-lite npm run dev
 | [`./.env.e9-lite.example`](./.env.e9-lite.example) | 单容器生产环境变量模板（复制为 `.env` 后填写，不含真实密钥） |
 | [`./e9-field-probe.js`](./e9-field-probe.js) | 泛微 E9 页面只读字段排查脚本（F12 控制台生成 `CONFIG.SELECTORS`，屏蔽密码/UKey 字段） |
 | [`./l3-headless-pre-review-example.ts`](./l3-headless-pre-review-example.ts) | L3 无头协议集成模板（服务端调用预审 + 可选字段回写/IM 通知，默认安全预演） |
+| [`./e9-sso-ticket-bridge.jsp.example`](./e9-sso-ticket-bridge.jsp.example) | 零二次登录 HMAC 换票 JSP 参考模板（环境变量读取密钥，仅下发 60 秒一次性 `embedTicket`） |
+| [`./E9_EM7_AND_NGINX_GUIDE.md`](./E9_EM7_AND_NGINX_GUIDE.md) | 10 秒应急回滚、灰度放量、EM7 移动端适配、Nginx 反代与流程版本升级运维手册 |
 | [`./PILOT_CHECKLIST.md`](./PILOT_CHECKLIST.md) | 泛微 E9 真实租户与大模型密钥联调验收清单（含回滚预案与签收表） |
 
 L3 无头模板快速试跑（默认 `--dry-run`，不外发）：

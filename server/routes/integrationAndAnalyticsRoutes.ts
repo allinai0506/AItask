@@ -38,6 +38,7 @@ import {
   generateItHandoffGuide,
   generatePrefilledEcodeSnippet,
   inferFieldMappingSuggestions,
+  parseImportedFieldScan,
   WEAVER_FIELD_PRESETS,
 } from '../connectors/weaverE9SetupAssistant';
 import { isEmbedOriginAllowed, type EmbedSecurityPolicy } from '../security/embedPolicy';
@@ -619,8 +620,80 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
         ? b.attachmentFieldIds.map((x) => String(x || '').trim()).filter(Boolean)
         : [],
       remarkFieldId: String(b.remarkFieldId || 'remark').trim() || 'remark',
+      formId: String(b.formId || '').trim(),
+      isBill: String(b.isBill || '').trim(),
+      clonedFromWorkflowId: String(b.clonedFromWorkflowId || '').trim(),
     }, req.auth!.user.id);
     res.json({ item: saved, items: db.listWeaverFieldMappings() });
+  }));
+
+  router.post('/connectors/weaver-oa/field-mappings/clone', security.requireAuth, wrap((req, res) => {
+    if (!requireConnectorOrOrgManage(
+      req, res, '越权克隆泛微 E9 字段映射被拦截',
+      `${req.auth!.user.name} 无权克隆泛微 E9 字段映射。`,
+      '权限不足：仅系统管理员或集成管理员可克隆泛微 E9 字段映射'
+    )) return;
+    const b = (req.body || {}) as Record<string, unknown>;
+    const sourceWorkflowId = String(b.sourceWorkflowId || '').trim();
+    const targetWorkflowId = String(b.targetWorkflowId || '').trim();
+    if (!sourceWorkflowId || !targetWorkflowId || !/^[A-Za-z0-9_-]{1,64}$/.test(targetWorkflowId)) {
+      res.status(400).json({ error: '请填写合法的源流程编号与新版本流程编号' });
+      return;
+    }
+    if (sourceWorkflowId === targetWorkflowId) {
+      res.status(400).json({ error: '新版本流程编号不能与源流程编号相同' });
+      return;
+    }
+    const source = db.getWeaverFieldMapping(sourceWorkflowId);
+    if (!source) {
+      res.status(404).json({ error: `未找到源流程 #${sourceWorkflowId} 的字段映射` });
+      return;
+    }
+    const targetName = String(b.targetWorkflowName || '').trim() || `${source.workflowName || `流程 #${sourceWorkflowId}`}（新版）`;
+    const saved = db.upsertWeaverFieldMapping({
+      workflowId: targetWorkflowId,
+      workflowName: targetName,
+      processCode: source.processCode,
+      formKind: source.formKind,
+      fieldMap: { ...source.fieldMap },
+      detailTables: { ...source.detailTables },
+      attachmentFieldIds: [...source.attachmentFieldIds],
+      remarkFieldId: source.remarkFieldId,
+      formId: source.formId || '',
+      isBill: source.isBill || '',
+      clonedFromWorkflowId: sourceWorkflowId,
+    }, req.auth!.user.id);
+    res.json({ item: saved, items: db.listWeaverFieldMappings() });
+  }));
+
+  router.post('/connectors/weaver-oa/field-mappings/import', security.requireAuth, wrap((req, res) => {
+    if (!requireConnectorOrOrgManage(
+      req, res, '越权导入泛微 E9 扫描字段被拦截',
+      `${req.auth!.user.name} 无权导入泛微 E9 扫描字段。`,
+      '权限不足：仅系统管理员或集成管理员可导入字段清单'
+    )) return;
+    const b = (req.body || {}) as Record<string, unknown>;
+    const rawInput = String(b.rawInput || '');
+    if (!rawInput.trim()) {
+      res.status(400).json({ error: '请粘贴扫描得到的 JSON 或导出的 CSV 字段清单' });
+      return;
+    }
+    if (rawInput.length > 200_000) {
+      res.status(400).json({ error: '导入文本超过 200KB 上限，请仅保留当前流程字段' });
+      return;
+    }
+    const fk = String(b.formKind || 'expense_payment');
+    const formKind = fk === 'employee_expense' || fk === 'expense_payment' ? fk : 'generic';
+    const fields = parseImportedFieldScan(rawInput);
+    if (fields.length === 0) {
+      res.status(400).json({ error: '未能识别到有效字段（请确认包含 fieldName / 字段编号，且密码与密钥字段已自动过滤）' });
+      return;
+    }
+    res.json({
+      fields,
+      suggestions: inferFieldMappingSuggestions(fields, formKind),
+      presets: WEAVER_FIELD_PRESETS,
+    });
   }));
 
   router.delete('/connectors/weaver-oa/field-mappings/:workflowId', security.requireAuth, wrap((req, res) => {
@@ -1034,6 +1107,17 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
       : false;
     const suggestedAllowedOrigins = Array.from(new Set([...allowedOrigins, ...(oaOrigin ? [oaOrigin] : [])])).join(',');
     const visualPickerEnabled = req.query.visualPicker === '1' || req.query.visualPicker === 'true';
+    const mobileAdaptive = req.query.mobileAdaptive !== '0' && req.query.mobileAdaptive !== 'false';
+    const parseListQuery = (val: unknown): string[] =>
+      String(val || '')
+        .split(/[\s,;，；]+/)
+        .map((s) => s.trim())
+        .filter((s) => /^[A-Za-z0-9_-]{1,64}$/.test(s));
+    const grayWorkflowIds = parseListQuery(req.query.grayWorkflowIds);
+    const grayUserIds = parseListQuery(req.query.grayUserIds);
+    const rawSsoUrl = String(req.query.ssoProviderUrl || '').trim();
+    const ssoProviderUrl =
+      /^\/[A-Za-z0-9/_.-]+$/.test(rawSsoUrl) || /^https?:\/\//i.test(rawSsoUrl) ? rawSsoUrl : '';
     const fieldMappings = db.listWeaverFieldMappings();
 
     res.json({
@@ -1042,10 +1126,18 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
       embedOriginAllowed,
       suggestedAllowedOrigins,
       visualPickerEnabled,
+      mobileAdaptive,
+      grayWorkflowIds,
+      grayUserIds,
+      ssoProviderUrl,
       prefilledSnippet: generatePrefilledEcodeSnippet({
         haflowOrigin,
         fieldMappings,
         visualPickerEnabled,
+        grayWorkflowIds,
+        grayUserIds,
+        mobileAdaptive,
+        ssoProviderUrl,
       }),
       itHandoffText: generateItHandoffGuide({
         haflowOrigin,

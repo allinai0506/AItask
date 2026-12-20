@@ -37,6 +37,8 @@
 | `deploy/e9-lite/e9-field-probe.js` | 泛微 E9 页面只读字段排查脚本（F12 控制台生成 `CONFIG.SELECTORS`，屏蔽密码/UKey 字段） |
 | `deploy/e9-lite/l3-headless-pre-review-example.ts` | L3 无头协议集成模板（服务端预审 + 可选泛微字段回写 / IM Webhook 通知，默认安全预演） |
 | `deploy/e9-lite/PILOT_CHECKLIST.md` | 泛微 E9 真实租户与大模型密钥试点联调验收清单（含回滚方案与签收表） |
+| `deploy/e9-lite/e9-sso-ticket-bridge.jsp.example` | 泛微 E9 服务端零二次登录 HMAC 断言换票 JSP 参考模板（零硬编码密钥，仅下发 60 秒一次性 `embedTicket`） |
+| `deploy/e9-lite/E9_EM7_AND_NGINX_GUIDE.md` | 10 秒应急回滚、灰度放量、EM7 移动端底部抽屉、Nginx HTTPS `/haflow/` 反代与流程跨版本升级手册 |
 | `tests/embed_approval_card.test.ts` | 覆盖嵌入白名单解析、CSP 路由隔离、单据预审、制度引用、Fail-Closed AI 与 `pack-approval` 门禁的自动化测试 |
 
 ---

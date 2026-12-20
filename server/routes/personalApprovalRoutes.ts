@@ -202,6 +202,8 @@ export function createPersonalApprovalRouter(deps: {
       const rawExternalId = typeof b.externalId === 'string' ? b.externalId.trim() : '';
       let resolvedProcessId = typeof b.processId === 'string' ? b.processId.trim() : '';
       let resolvedProcessName = typeof b.processName === 'string' ? b.processName.trim() : '';
+      let resolvedFormId = typeof b.formId === 'string' ? b.formId.trim() : '';
+      let resolvedIsBill = typeof b.isBill === 'string' ? b.isBill.trim() : '';
       let resolvedOaStatus = typeof b.oaStatus === 'string' ? b.oaStatus.trim() : '';
       let resolvedAmountYuan =
         b.amountYuan !== undefined && b.amountYuan !== null && b.amountYuan !== '' ? Number(b.amountYuan) : null;
@@ -244,6 +246,8 @@ export function createPersonalApprovalRouter(deps: {
             const wf = detailRes.workflow;
             if (!resolvedProcessId && wf.workflowId) resolvedProcessId = wf.workflowId;
             if (!resolvedProcessName && wf.workflowName) resolvedProcessName = wf.workflowName;
+            if (!resolvedFormId && wf.formId) resolvedFormId = wf.formId;
+            if (!resolvedIsBill && wf.isBill) resolvedIsBill = wf.isBill;
             if (!resolvedOaStatus && wf.status) resolvedOaStatus = wf.status;
             if (Array.isArray(wf.mainTableFields)) {
               for (const f of wf.mainTableFields) {
@@ -299,8 +303,19 @@ export function createPersonalApprovalRouter(deps: {
         }
       }
 
-      // Apply saved Weaver E9 physical -> semantic field mapping automatically
-      const savedMapping = db && resolvedProcessId ? db.getWeaverFieldMapping(resolvedProcessId) : null;
+      // Apply saved Weaver E9 physical -> semantic field mapping automatically.
+      // When E9 admins "Save as new version", workflowId changes while formId stays stable.
+      const exactMapping = db && resolvedProcessId ? db.getWeaverFieldMapping(resolvedProcessId) : null;
+      const formFallbackMapping =
+        !exactMapping && db && resolvedFormId
+          ? db.findWeaverFieldMappingByFormId(resolvedFormId, resolvedIsBill || undefined)
+          : null;
+      const savedMapping = exactMapping || formFallbackMapping;
+      const mappingMatchedBy: 'workflow_id' | 'form_id_fallback' | null = exactMapping
+        ? 'workflow_id'
+        : formFallbackMapping
+          ? 'form_id_fallback'
+          : null;
       const mappedFields = applyFieldMappingToObject(rawFormFields, savedMapping);
       if (resolvedAmountYuan === null && mappedFields.amount !== undefined) {
         const parsedAmt = Number(String(mappedFields.amount).replace(/[,，￥¥元\s]/g, ''));
@@ -394,6 +409,8 @@ export function createPersonalApprovalRouter(deps: {
                 workflowId: savedMapping.workflowId,
                 workflowName: savedMapping.workflowName,
                 formKind: savedMapping.formKind,
+                formId: savedMapping.formId || undefined,
+                matchedBy: mappingMatchedBy || 'workflow_id',
                 mappedFieldCount: Object.keys(savedMapping.fieldMap).length,
               },
             }

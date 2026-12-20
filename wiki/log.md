@@ -146,3 +146,8 @@ PR #1 审核发现的 2 处失实表述，逐条对照代码验证后修正：
 ## [2026-12-20] update | 落地泛微 E9 傻瓜式 4 步接入向导、绿灯体检板与预审卡自动串联
 
 新增 `server/connectors/weaverE9SetupAssistant.ts`（语义字段预设与关键词推荐、保守式唯一人员自动配对器、自动转义防 XSS 的预填 Ecode 脚本生成器与可选页面点选识别助手、面向 IT 的一键放行清单生成器）；清理 `server/routes/integrationAndAnalyticsRoutes.ts` 重复路由并新增 `smart-connect`（`hex`/`base64` 与兼容公钥头自动探测）、`diagnostics`（6 项绿黄红体检与可复制白名单值）、`org-users/auto-match`、`field-mappings/infer`、`setup-kit` 与 `sample-preview` 离线沙盒接口；打通 `POST /api/approval-agent/embed-pre-review` 与 `EmbedApprovalCardView.tsx` 自动读取流程字段映射、按需探测真实泛微附件权限并执行报销/付款确定性校验规则；将 `WeaverOaConfigPanel.tsx` 重构为 4 步零门槛向导，并新增 `tests/weaver_e9_wizard_and_pipeline.test.ts` 验证。
+
+## [2026-12-20] update | 补齐泛微 E9 资深实施加固项（灰度回滚、formId 版本回退、Range 探测与免登桥接交付包）
+
+新增迁移 `db/migrations/033_weaver_e9_form_id_and_org_compat.sql`（为 `weaver_oa_field_mappings` 增加 `form_id`/`is_bill`/`cloned_from_workflow_id` 及索引）并在 `HAFlowDatabase` 增加 `findWeaverFieldMappingByFormId`；升级 `WeaverOaService.probeAttachments` 支持 `HEAD 405/501 -> GET Range: bytes=0-0` 降级探测（`401/403/3xx/text/html` 严格保持 `unverified`）及映射用户 `f_weaver_belongto_userid` 透传；升级 `weaverE9SetupAssistant.ts`（新增 `parseImportedFieldScan` 支持 JSON/CSV 并过滤密码/UKey 字段）与 `deploy/e9-lite/e9-ecode-snippet.js`（新增 `ENABLED` 10 秒回滚开关、`GRAY_RELEASE` 灰度白名单、`getSelectShowName` 下拉中文值、`detailTables`/`attachmentFieldIds` 采集、全表字段扫描、可选 SSO 换票钩子与 EM7 窄屏底部抽屉）；新增 `POST /api/connectors/weaver-oa/field-mappings/clone`、`POST /api/connectors/weaver-oa/field-mappings/import`、`embed-pre-review` `formId` 自动回退匹配及交付模板 `deploy/e9-lite/e9-sso-ticket-bridge.jsp.example`、`deploy/e9-lite/E9_EM7_AND_NGINX_GUIDE.md`；同步更新 `WeaverOaConfigPanel.tsx` 并新增 `tests/weaver_e9_veteran_hardening.test.ts` 验证。
+
