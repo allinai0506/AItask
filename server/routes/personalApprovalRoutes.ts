@@ -133,6 +133,7 @@ export function createPersonalApprovalRouter(deps: {
         severity: string;
         policyRef: string;
         suggestedClause: string;
+        updatedAt?: string;
       }> = [];
 
       if (knowledgeEnabled && knowledge && security.hasPermission(req.auth!, 'knowledge:read')) {
@@ -176,6 +177,7 @@ export function createPersonalApprovalRouter(deps: {
             severity: rule.severity,
             policyRef: rule.policyRef,
             suggestedClause: rule.suggestedClause,
+            updatedAt: rule.updatedAt,
           }));
       }
 
@@ -192,8 +194,15 @@ export function createPersonalApprovalRouter(deps: {
           applicant: typeof b.applicant === 'string' ? b.applicant : undefined,
           ownerName: typeof b.ownerName === 'string' ? b.ownerName : undefined,
           amountWan: b.amountWan !== undefined && b.amountWan !== null && b.amountWan !== '' ? Number(b.amountWan) : null,
+          amountYuan: b.amountYuan !== undefined && b.amountYuan !== null && b.amountYuan !== '' ? Number(b.amountYuan) : null,
           priority: b.priority,
           evidenceCount: b.evidenceCount !== undefined ? Number(b.evidenceCount) : 0,
+          evidenceStatus: typeof b.evidenceStatus === 'string' ? b.evidenceStatus : undefined,
+          evidenceItems: Array.isArray(b.evidenceItems) ? b.evidenceItems : undefined,
+          contactOwner: typeof b.contactOwner === 'string' ? b.contactOwner : undefined,
+          returnUrl: typeof b.returnUrl === 'string' ? b.returnUrl : undefined,
+          oaStatus: typeof b.oaStatus === 'string' ? b.oaStatus : undefined,
+          paymentReviewMode: Boolean(b.paymentReviewMode),
           isOverdue: Boolean(b.isOverdue),
           formFields: b.formFields && typeof b.formFields === 'object' ? (b.formFields as Record<string, unknown>) : undefined,
           useAi: Boolean(b.useAi),

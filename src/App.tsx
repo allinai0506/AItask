@@ -17,11 +17,16 @@ const LazyEmbedDocStudioCardView = lazy(() =>
   import('./components/embed/EmbedDocStudioCardView').then((m) => ({ default: m.EmbedDocStudioCardView }))
 );
 
-function resolveEmbedRoute(): 'approval-card' | 'docstudio' | null {
+const LazyWeaverE9FormPreviewView = lazy(() =>
+  import('./components/embed/WeaverE9FormPreviewView').then((m) => ({ default: m.WeaverE9FormPreviewView }))
+);
+
+function resolveEmbedRoute(): 'approval-card' | 'docstudio' | 'e9-forms' | null {
   if (typeof window === 'undefined') return null;
   const p = window.location.pathname.replace(/\/+$/, '');
   if (p === '/embed/approval-card') return 'approval-card';
   if (p === '/embed/docstudio') return 'docstudio';
+  if (p === '/e9-forms') return 'e9-forms';
   return null;
 }
 
@@ -107,6 +112,19 @@ export default function App() {
         }
       >
         <LazyEmbedDocStudioCardView />
+      </Suspense>
+    );
+  }
+  if (embedRoute === 'e9-forms') {
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-dvh bg-[#e9edf2] flex items-center justify-center p-4 text-[13px] text-[#555555]">
+            正在加载泛微 E9 表单页面...
+          </div>
+        }
+      >
+        <LazyWeaverE9FormPreviewView />
       </Suspense>
     );
   }

@@ -19,6 +19,9 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 're
 import { ApiRequestError, apiRequest, setMemoryAuthToken } from '../../services/apiClient';
 import type {
   EmbedPreReviewFeedbackAction,
+  PaymentEvidenceInputItem,
+  PaymentEvidenceStatus,
+  PaymentPreReviewResult,
   PersonalApprovalDecision,
   PersonalApprovalPreReviewItem,
   Priority,
@@ -26,6 +29,7 @@ import type {
 } from '../../types/domain';
 import { isPackEnabled } from '../../utils/capabilities';
 import { btnPrimary, btnSecondary, inputCls } from '../shared/ui';
+import { ReadOnlyPaymentPreReviewCard } from './ReadOnlyPaymentPreReviewCard';
 
 interface EmbedApprovalContext {
   externalId: string;
@@ -37,8 +41,15 @@ interface EmbedApprovalContext {
   formName: string;
   applicant: string;
   amountWan: string;
+  amountYuan: string;
   priority: '' | Priority;
   evidenceCount: number;
+  evidenceStatus?: PaymentEvidenceStatus;
+  evidenceItems?: PaymentEvidenceInputItem[];
+  contactOwner: string;
+  returnUrl: string;
+  oaStatus: string;
+  paymentReviewMode: boolean;
   isOverdue: boolean;
   formFields?: Record<string, unknown>;
 }
@@ -50,6 +61,7 @@ interface KnowledgeRefItem {
   severity: string;
   policyRef: string;
   suggestedClause: string;
+  updatedAt?: string;
 }
 
 interface EmbedPreReviewResponse {
@@ -62,6 +74,7 @@ interface EmbedPreReviewResponse {
     requireEvidenceForAcceptance: boolean;
   };
   matchedKnowledgeRefs: KnowledgeRefItem[];
+  paymentPreReview?: PaymentPreReviewResult;
   aiStatus: 'completed' | 'skipped' | 'not_configured' | 'failed';
   aiMessage: string;
   llmConfigured: boolean;
@@ -77,10 +90,23 @@ const EMPTY_CONTEXT: EmbedApprovalContext = {
   formName: '',
   applicant: '',
   amountWan: '',
+  amountYuan: '',
   priority: '',
   evidenceCount: 0,
+  contactOwner: '',
+  returnUrl: '',
+  oaStatus: '',
+  paymentReviewMode: false,
   isOverdue: false,
 };
+
+function parseEvidenceStatus(raw: unknown): PaymentEvidenceStatus | undefined {
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  if (s === 'available' || s === 'missing' || s === 'unreadable' || s === 'unauthorized' || s === 'unknown') {
+    return s;
+  }
+  return undefined;
+}
 
 function normalizeOrigin(raw: string | null | undefined): string | null {
   if (!raw) return null;
@@ -109,10 +135,16 @@ function readContextFromSearch(): {
   const applicant = (params.get('applicant') || params.get('ownerName') || '').trim();
   const sourceSystem = (params.get('sourceSystem') || '泛微OA').trim() || '泛微OA';
   const amountWan = (params.get('amountWan') || '').trim();
+  const amountYuan = (params.get('amountYuan') || '').trim();
   const rawPriority = (params.get('priority') || '').trim().toUpperCase();
   const priority: '' | Priority =
     rawPriority === 'P0' || rawPriority === 'P1' || rawPriority === 'P2' || rawPriority === 'P3' ? rawPriority : '';
   const evidenceCount = Math.max(0, Number.parseInt(params.get('evidenceCount') || '0', 10) || 0);
+  const evidenceStatus = parseEvidenceStatus(params.get('evidenceStatus'));
+  const contactOwner = (params.get('contactOwner') || '').trim();
+  const returnUrl = (params.get('returnUrl') || '').trim();
+  const oaStatus = (params.get('oaStatus') || '').trim();
+  const paymentReviewMode = params.get('paymentReviewMode') === '1' || params.get('paymentReviewMode') === 'true';
   const isOverdue = params.get('isOverdue') === '1' || params.get('isOverdue') === 'true';
   const parentOrigin = normalizeOrigin(params.get('parentOrigin'));
   const rawTicket = (params.get('ticket') || '').trim();
@@ -129,8 +161,14 @@ function readContextFromSearch(): {
       formName,
       applicant,
       amountWan,
+      amountYuan,
       priority,
       evidenceCount,
+      evidenceStatus,
+      contactOwner,
+      returnUrl,
+      oaStatus,
+      paymentReviewMode,
       isOverdue,
     },
     parentOrigin,
@@ -252,8 +290,15 @@ export function EmbedApprovalCardView() {
             formName: ctx.formName.trim() || undefined,
             applicant: ctx.applicant.trim() || undefined,
             amountWan: ctx.amountWan.trim() !== '' ? Number(ctx.amountWan) : null,
+            amountYuan: ctx.amountYuan.trim() !== '' ? Number(ctx.amountYuan) : null,
             priority: ctx.priority || undefined,
             evidenceCount: ctx.evidenceCount,
+            evidenceStatus: ctx.evidenceStatus,
+            evidenceItems: ctx.evidenceItems,
+            contactOwner: ctx.contactOwner.trim() || undefined,
+            returnUrl: ctx.returnUrl.trim() || undefined,
+            oaStatus: ctx.oaStatus.trim() || undefined,
+            paymentReviewMode: ctx.paymentReviewMode,
             isOverdue: ctx.isOverdue,
             formFields: ctx.formFields,
             useAi,
@@ -401,11 +446,21 @@ export function EmbedApprovalCardView() {
             p.amountWan !== undefined && p.amountWan !== null && p.amountWan !== ''
               ? String(p.amountWan)
               : '',
+          amountYuan:
+            p.amountYuan !== undefined && p.amountYuan !== null && p.amountYuan !== ''
+              ? String(p.amountYuan)
+              : '',
           priority:
             p.priority === 'P0' || p.priority === 'P1' || p.priority === 'P2' || p.priority === 'P3'
               ? p.priority
               : '',
           evidenceCount: Math.max(0, Number(p.evidenceCount) || 0),
+          evidenceStatus: parseEvidenceStatus(p.evidenceStatus),
+          evidenceItems: Array.isArray(p.evidenceItems) ? (p.evidenceItems as PaymentEvidenceInputItem[]) : undefined,
+          contactOwner: String(p.contactOwner ?? '').trim(),
+          returnUrl: String(p.returnUrl ?? '').trim(),
+          oaStatus: String(p.oaStatus ?? '').trim(),
+          paymentReviewMode: Boolean(p.paymentReviewMode),
           isOverdue: Boolean(p.isOverdue),
           formFields:
             p.formFields && typeof p.formFields === 'object'
@@ -432,9 +487,17 @@ export function EmbedApprovalCardView() {
     const key = JSON.stringify([
       context.externalId,
       context.title,
+      context.processId,
       context.processName,
       context.amountWan,
+      context.amountYuan,
       context.evidenceCount,
+      context.evidenceStatus,
+      context.evidenceItems,
+      context.contactOwner,
+      context.returnUrl,
+      context.oaStatus,
+      context.paymentReviewMode,
       context.content,
       context.priority,
       context.isOverdue,
@@ -583,14 +646,16 @@ export function EmbedApprovalCardView() {
           <div className="flex items-center gap-1 shrink-0">
             {userName && (
               <>
-                <button
-                  type="button"
-                  title="编辑/录入单据上下文"
-                  onClick={() => setShowEditor((v) => !v)}
-                  className="p-1.5 rounded-lg text-[#465B78] hover:bg-[#F4F7FB] hover:text-[#0D306F] cursor-pointer"
-                >
-                  <Edit3 className="w-3.5 h-3.5" />
-                </button>
+                {!result?.paymentPreReview && (
+                  <button
+                    type="button"
+                    title="编辑/录入单据上下文"
+                    onClick={() => setShowEditor((v) => !v)}
+                    className="p-1.5 rounded-lg text-[#465B78] hover:bg-[#F4F7FB] hover:text-[#0D306F] cursor-pointer"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                  </button>
+                )}
                 <button
                   type="button"
                   title="重新执行规则预审"
@@ -614,8 +679,8 @@ export function EmbedApprovalCardView() {
         </header>
 
         {/* Body */}
-        <div className="p-3.5 space-y-3 flex-1 overflow-y-auto">
-          {feedback && (
+        <div className="p-3 space-y-2.5 flex-1 overflow-y-auto">
+          {feedback && !result?.paymentPreReview && (
             <div
               role="status"
               className={`px-3 py-2 rounded-lg border text-[12px] font-medium ${
@@ -688,13 +753,17 @@ export function EmbedApprovalCardView() {
             </form>
           ) : (
             <>
-              {/* Context Summary Bar */}
-              {context.title && !showEditor && (
+              {/* Context Summary Bar (hidden in payment readonly card to avoid duplicating facts or implying raw evidenceCount means missing) */}
+              {context.title && !showEditor && !result?.paymentPreReview && (
                 <div className="px-3 py-2 rounded-lg bg-[#F4F7FB] border border-[#DCE5F2] space-y-1">
                   <div className="text-[12.5px] font-semibold text-[#0F2544] leading-snug">{context.title}</div>
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11.5px] text-[#697D9B]">
                     {context.applicant && <span>发起：{context.applicant}</span>}
-                    {context.amountWan && <span>金额：{context.amountWan} 万元</span>}
+                    {context.amountYuan ? (
+                      <span>金额：{Number(context.amountYuan).toLocaleString('zh-CN')} 元</span>
+                    ) : (
+                      context.amountWan && <span>金额：{context.amountWan} 万元</span>
+                    )}
                     <span>附件：{context.evidenceCount} 份</span>
                     {context.priority && <span>级别：{context.priority}</span>}
                   </div>
@@ -719,6 +788,7 @@ export function EmbedApprovalCardView() {
                         type="button"
                         onClick={() =>
                           setContext({
+                            ...EMPTY_CONTEXT,
                             externalId: 'E9-REQ-20261219-08',
                             title: '关于华东储能项目逆变器采购合同用印付款申请',
                             processName: '合同用印与大额付款审批',
@@ -804,7 +874,16 @@ export function EmbedApprovalCardView() {
               )}
 
               {/* Pre-Review Result */}
-              {result && decisionMeta && (
+              {result?.paymentPreReview && !showEditor && (
+                <div className="space-y-2.5">
+                  <div className="px-3 py-2 rounded-lg bg-[#F4F7FB] border border-[#DCE5F2] text-[12px] font-semibold text-[#0F2544] leading-snug">
+                    {context.title}
+                  </div>
+                  <ReadOnlyPaymentPreReviewCard data={result.paymentPreReview} externalId={context.externalId} />
+                </div>
+              )}
+
+              {result && decisionMeta && !result.paymentPreReview && (
                 <div className="space-y-3">
                   <div className={`p-3 rounded-xl border space-y-2 ${decisionMeta.toneClass}`}>
                     <div className="flex items-center justify-between gap-2">

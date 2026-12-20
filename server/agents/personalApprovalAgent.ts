@@ -7,7 +7,9 @@ import {
   PersonalApprovalBatchDecideItemInput, PersonalApprovalBatchDecideResult, PersonalApprovalDecision,
   PersonalApprovalDryRunResult, PersonalApprovalPreReviewItem, PersonalApprovalPreReviewResponse,
   PersonalApprovalProfile, PersonalApprovalRule, PersonalApprovalRuleConditions,
-  PersonalApprovalRuleDraft, Priority, WorkItem, WorkItemStatus,
+  PersonalApprovalRuleDraft, PaymentEvidenceInputItem, PaymentEvidenceReadStatus,
+  PaymentEvidenceStatus, PaymentPreReviewEvidenceView, PaymentPreReviewResult,
+  Priority, WorkItem, WorkItemStatus,
 } from '../../src/types/domain';
 import { WorkflowEngine } from '../connectors/connectorAndWorkflowEngine';
 import { HAFlowDatabase } from '../db/database';
@@ -53,11 +55,66 @@ export function extractAmountInWan(text: string): number | null {
     if (!raw) continue;
     const val = Number(String(raw).replace(/,/g, ''));
     if (Number.isFinite(val) && val >= 100) {
-      const wan = Math.round((val / 10000) * 1000) / 1000;
+      const wan = Math.round((val / 10000) * 10000) / 10000;
       maxWan = maxWan === null ? wan : Math.max(maxWan, wan);
     }
   }
   return maxWan;
+}
+
+const VALID_EVIDENCE_STATUSES = new Set<PaymentEvidenceStatus>([
+  'available',
+  'missing',
+  'unreadable',
+  'unauthorized',
+  'unknown',
+]);
+
+const VALID_EVIDENCE_READ_STATUSES = new Set<PaymentEvidenceReadStatus>([
+  'ok',
+  'failed',
+  'unauthorized',
+  'unknown',
+]);
+
+function sanitizeSafeAuthorizedUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 1000) return null;
+  // Reject control characters and backslashes that could bypass protocol checks
+  if (/[\u0000-\u001f\u007f\\]/.test(trimmed)) return null;
+  // Allow same-origin absolute path starting with single '/' (never protocol-relative '//')
+  if (trimmed.startsWith('/')) {
+    return trimmed.startsWith('//') ? null : trimmed;
+  }
+  try {
+    const u = new URL(trimmed);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+function formatPaymentAmount(amountYuan: number | null, amountWan: number | null): PaymentPreReviewResult['amount'] {
+  if (amountYuan !== null && Number.isFinite(amountYuan) && amountYuan >= 0) {
+    const yuan = Math.round(amountYuan * 100) / 100;
+    const wan = Number((yuan / 10000).toFixed(4));
+    return {
+      yuan,
+      wan,
+      display: `${yuan.toLocaleString('zh-CN')} 元（${wan} 万元）`,
+    };
+  }
+  if (amountWan !== null && Number.isFinite(amountWan) && amountWan >= 0) {
+    const wan = Number(amountWan.toFixed(4));
+    const yuan = Math.round(wan * 10000 * 100) / 100;
+    return {
+      yuan,
+      wan,
+      display: `${yuan.toLocaleString('zh-CN')} 元（${wan} 万元）`,
+    };
+  }
+  return { yuan: null, wan: null, display: '未提供可信金额' };
 }
 
 function sanitizeStringArray(input: unknown, maxItems = 20, maxLen = 40): string[] {
@@ -1090,8 +1147,15 @@ export class PersonalApprovalAgentService {
       applicant?: string;
       ownerName?: string;
       amountWan?: number | null;
+      amountYuan?: number | null;
       priority?: Priority;
       evidenceCount?: number;
+      evidenceStatus?: PaymentEvidenceStatus;
+      evidenceItems?: PaymentEvidenceInputItem[];
+      contactOwner?: string;
+      returnUrl?: string;
+      oaStatus?: string;
+      paymentReviewMode?: boolean;
       isOverdue?: boolean;
       formFields?: Record<string, unknown>;
       useAi?: boolean;
@@ -1103,6 +1167,7 @@ export class PersonalApprovalAgentService {
       severity: string;
       policyRef: string;
       suggestedClause: string;
+      updatedAt?: string;
     }>
   ): Promise<{
     ledgerId: string;
@@ -1115,7 +1180,9 @@ export class PersonalApprovalAgentService {
       severity: string;
       policyRef: string;
       suggestedClause: string;
+      updatedAt?: string;
     }>;
+    paymentPreReview?: PaymentPreReviewResult;
     aiStatus: 'completed' | 'skipped' | 'not_configured' | 'failed';
     aiMessage: string;
     llmConfigured: boolean;
@@ -1132,24 +1199,49 @@ export class PersonalApprovalAgentService {
     const priority: Priority | undefined = input.priority && VALID_PRIORITIES.has(input.priority) ? input.priority : undefined;
     const evidenceCount = Number.isFinite(Number(input.evidenceCount)) ? Math.max(0, Math.floor(Number(input.evidenceCount))) : 0;
     const isOverdue = Boolean(input.isOverdue);
-    const explicitAmount =
-      input.amountWan !== null && input.amountWan !== undefined && Number.isFinite(Number(input.amountWan)) && Number(input.amountWan) >= 0
-        ? Number(input.amountWan)
+
+    const rawProcessId = typeof input.processId === 'string' ? input.processId.trim() : '';
+    const rawProcessName = typeof input.processName === 'string' ? input.processName.trim() : '';
+    const rawFormName = typeof input.formName === 'string' ? input.formName.trim() : '';
+    const isPaymentMode =
+      Boolean(input.paymentReviewMode) ||
+      rawProcessName.includes('费用款项支付') ||
+      rawFormName.includes('费用款项支付');
+    const processIdTrusted = Boolean(rawProcessId);
+
+    const explicitAmountYuan =
+      input.amountYuan !== null && input.amountYuan !== undefined && Number.isFinite(Number(input.amountYuan)) && Number(input.amountYuan) >= 0
+        ? Math.round(Number(input.amountYuan) * 100) / 100
         : null;
-    const extractedAmountWan = explicitAmount ?? extractAmountInWan(detailText);
+    const explicitAmountWan =
+      explicitAmountYuan !== null
+        ? Number((explicitAmountYuan / 10000).toFixed(4))
+        : input.amountWan !== null && input.amountWan !== undefined && Number.isFinite(Number(input.amountWan)) && Number(input.amountWan) >= 0
+          ? Number(Number(input.amountWan).toFixed(4))
+          : null;
+    const extractedAmountWan = explicitAmountWan ?? extractAmountInWan(detailText);
+
+    const rawEvidenceStatus = typeof input.evidenceStatus === 'string' ? input.evidenceStatus.trim() : '';
+    const explicitEvidenceStatus: PaymentEvidenceStatus = VALID_EVIDENCE_STATUSES.has(rawEvidenceStatus as PaymentEvidenceStatus)
+      ? (rawEvidenceStatus as PaymentEvidenceStatus)
+      : 'unknown';
 
     const payloadFields = input.formFields && typeof input.formFields === 'object' ? input.formFields : undefined;
     const catalog = buildApprovalProcessCatalog(this.db);
     const canonicalSystem = canonicalizeSystemKey(sourceSystem);
-    const proc = inferCandidateProcess({
-      catalog,
-      sourceSystem,
-      targetKind: 'workflow_approval',
-      title,
-      detailText,
-      workflowId: input.processId,
-      workflowName: input.processName,
-    });
+    // Fail-Closed for payment mode: never infer or substitute a same-name process when trusted processId is absent
+    const proc =
+      isPaymentMode && !processIdTrusted
+        ? undefined
+        : inferCandidateProcess({
+            catalog,
+            sourceSystem,
+            targetKind: 'workflow_approval',
+            title,
+            detailText,
+            workflowId: rawProcessId || undefined,
+            workflowName: isPaymentMode ? undefined : rawProcessName || undefined,
+          });
     const formFields = extractStructuredFormFields({
       detailText,
       sourceSystem,
@@ -1172,9 +1264,9 @@ export class PersonalApprovalAgentService {
       detailText,
       sourceSystem,
       canonicalSystem,
-      processId: input.processId || proc?.id,
-      processName: input.processName || proc?.processName,
-      formName: input.formName || proc?.formName,
+      processId: rawProcessId || (isPaymentMode ? undefined : proc?.id),
+      processName: rawProcessName || (isPaymentMode ? undefined : proc?.processName),
+      formName: rawFormName || (isPaymentMode ? undefined : proc?.formName),
       formFields,
       ownerName,
       projectName: '',
@@ -1182,7 +1274,7 @@ export class PersonalApprovalAgentService {
       priority,
       evidenceCount,
       isOverdue,
-      canDirectDecide: true,
+      canDirectDecide: !isPaymentMode,
       extractedAmountWan,
     };
 
@@ -1198,7 +1290,14 @@ export class PersonalApprovalAgentService {
     const riskFlags: string[] = [];
     if (cand.priority === 'P0') riskFlags.push('P0紧急');
     if (cand.isOverdue) riskFlags.push('已超期');
-    if (cand.evidenceCount === 0) riskFlags.push('未见附件佐证');
+    // Only flag missing evidence when NOT in ambiguous/unverified payment mode
+    if (!isPaymentMode && cand.evidenceCount === 0 && explicitEvidenceStatus === 'unknown') {
+      riskFlags.push('未见附件佐证');
+    } else if (explicitEvidenceStatus === 'missing') {
+      riskFlags.push('确认缺件');
+    } else if (explicitEvidenceStatus === 'unreadable' || explicitEvidenceStatus === 'unauthorized') {
+      riskFlags.push('附件未核验');
+    }
     if (cand.extractedAmountWan !== null) riskFlags.push(`识别金额 ${cand.extractedAmountWan} 万元`);
 
     const noteFor = (d: PersonalApprovalDecision, custom?: string) =>
@@ -1233,12 +1332,15 @@ export class PersonalApprovalAgentService {
     const sourceSystemLower = cand.sourceSystem.toLowerCase();
     let matchedRule: PersonalApprovalRule | null = null;
     let matchedReasons: string[] = [];
-    for (const cr of compiledActiveRules) {
-      const res = this.matchesCompiledRule(cand, haystackLower, sourceSystemLower, cr);
-      if (res.matched) {
-        matchedRule = cr.rule;
-        matchedReasons = res.matchedReasons;
-        break;
+    // Fail-Closed: in payment mode without a trusted processId, do NOT match rules by same-name/keyword fallback
+    if (!(isPaymentMode && !processIdTrusted)) {
+      for (const cr of compiledActiveRules) {
+        const res = this.matchesCompiledRule(cand, haystackLower, sourceSystemLower, cr);
+        if (res.matched) {
+          matchedRule = cr.rule;
+          matchedReasons = res.matchedReasons;
+          break;
+        }
       }
     }
 
@@ -1391,6 +1493,228 @@ export class PersonalApprovalAgentService {
       }
     }
 
+    let paymentPreReview: PaymentPreReviewResult | undefined;
+    if (isPaymentMode) {
+      const amount = formatPaymentAmount(explicitAmountYuan, cand.extractedAmountWan);
+      const safeReturnUrl = sanitizeSafeAuthorizedUrl(input.returnUrl);
+      const confirmedOwnerName =
+        typeof input.contactOwner === 'string' && input.contactOwner.trim()
+          ? input.contactOwner.trim().slice(0, 48)
+          : null;
+      const oaStatus =
+        typeof input.oaStatus === 'string' && input.oaStatus.trim()
+          ? input.oaStatus.trim().slice(0, 80)
+          : '未提供 OA 状态（预审未改动原单状态）';
+
+      const normalizedEvidenceItems: PaymentPreReviewEvidenceView[] = Array.isArray(input.evidenceItems)
+        ? input.evidenceItems
+            .filter((ev) => ev && typeof ev === 'object' && String(ev.name || '').trim())
+            .slice(0, 20)
+            .map((ev, idx) => {
+              const name = String(ev.name).trim().slice(0, 120);
+              const category = typeof ev.category === 'string' && ev.category.trim() ? ev.category.trim().slice(0, 40) : null;
+              const rawStatus = typeof ev.readStatus === 'string' ? ev.readStatus.trim() : '';
+              let readStatus: PaymentEvidenceReadStatus = VALID_EVIDENCE_READ_STATUSES.has(rawStatus as PaymentEvidenceReadStatus)
+                ? (rawStatus as PaymentEvidenceReadStatus)
+                : ev.authorized === false
+                  ? 'unauthorized'
+                  : 'unknown';
+              if (ev.authorized === false && readStatus === 'ok') {
+                readStatus = 'unauthorized';
+              }
+              const candidateUrl = sanitizeSafeAuthorizedUrl(ev.url);
+              if (readStatus === 'unauthorized') {
+                return { id: String(ev.id || `ev-${idx + 1}`), name, category, readStatus, safeUrl: null, unavailableReason: '无权读取该原件链接' };
+              }
+              if (readStatus === 'failed') {
+                return { id: String(ev.id || `ev-${idx + 1}`), name, category, readStatus, safeUrl: null, unavailableReason: '附件读取失败，暂时无法打开原件' };
+              }
+              if (readStatus === 'ok') {
+                return {
+                  id: String(ev.id || `ev-${idx + 1}`),
+                  name,
+                  category,
+                  readStatus,
+                  safeUrl: candidateUrl,
+                  unavailableReason: candidateUrl ? null : '未提供可用的授权原件链接',
+                };
+              }
+              return { id: String(ev.id || `ev-${idx + 1}`), name, category, readStatus: 'unknown', safeUrl: null, unavailableReason: '附件读取状态未核验' };
+            })
+        : [];
+
+      const hasFailedOrUnauthorizedItem = normalizedEvidenceItems.some(
+        (ev) => ev.readStatus === 'failed' || ev.readStatus === 'unauthorized'
+      );
+      const hasReadableAcceptanceProof = normalizedEvidenceItems.some(
+        (ev) =>
+          ev.readStatus === 'ok' &&
+          Boolean(ev.safeUrl) &&
+          ((ev.category || '').includes('验收') || ev.name.includes('验收'))
+      );
+      const allProvidedItemsReadable =
+        normalizedEvidenceItems.length > 0 &&
+        normalizedEvidenceItems.every((ev) => ev.readStatus === 'ok');
+
+      // Derive rule & real version strictly from persisted rule/config metadata (never invent v1.0)
+      const firstKnowledgeRef = (knowledgeRefs || [])[0];
+      let ruleId: string | null = null;
+      let ruleName: string | null = null;
+      let ruleVersion: string | null = null;
+      let ruleSource: string | null = null;
+      let policyRef: string | null = null;
+
+      if (processIdTrusted) {
+        const matchedRuleTargetsPaymentOrAcceptance =
+          matchedRule &&
+          (matchedRule.name.includes('验收') ||
+            (Array.isArray(matchedRule.conditions.processIds) &&
+              matchedRule.conditions.processIds.includes(rawProcessId)));
+
+        if (matchedRuleTargetsPaymentOrAcceptance && matchedRule) {
+          ruleId = matchedRule.id;
+          ruleName = matchedRule.name;
+          ruleVersion = matchedRule.updatedAt ? `更新于 ${matchedRule.updatedAt.slice(0, 10)}` : null;
+          ruleSource = '个人审批规则';
+        } else if (profile.requireEvidenceForAcceptance) {
+          ruleId = 'profile:require_evidence_for_acceptance';
+          ruleName = '验收证明为必需';
+          ruleVersion = profile.updatedAt ? `配置更新于 ${profile.updatedAt.slice(0, 10)}` : null;
+          ruleSource = '个人预审配置';
+          policyRef = '个人预审风控开关（requireEvidenceForAcceptance）';
+        } else if (matchedRule) {
+          ruleId = matchedRule.id;
+          ruleName = matchedRule.name;
+          ruleVersion = matchedRule.updatedAt ? `更新于 ${matchedRule.updatedAt.slice(0, 10)}` : null;
+          ruleSource = '个人审批规则';
+        } else if (firstKnowledgeRef) {
+          ruleId = firstKnowledgeRef.id;
+          ruleName = firstKnowledgeRef.title;
+          ruleVersion = firstKnowledgeRef.updatedAt ? `更新于 ${firstKnowledgeRef.updatedAt.slice(0, 10)}` : null;
+          ruleSource = '企业制度规则';
+          policyRef = firstKnowledgeRef.policyRef || null;
+        }
+      }
+
+      const effectiveEvidenceStatus: PaymentEvidenceStatus =
+        explicitEvidenceStatus === 'unreadable' || normalizedEvidenceItems.some((ev) => ev.readStatus === 'failed')
+          ? 'unreadable'
+          : explicitEvidenceStatus === 'unauthorized' || normalizedEvidenceItems.some((ev) => ev.readStatus === 'unauthorized')
+            ? 'unauthorized'
+            : explicitEvidenceStatus === 'missing'
+              ? 'missing'
+              : explicitEvidenceStatus === 'available' || (allProvidedItemsReadable && hasReadableAcceptanceProof)
+                ? 'available'
+                : 'unknown';
+
+      let verdict: PaymentPreReviewResult['verdict'] = 'unverified';
+      let verdictLabel = '未核验';
+      let verdictReason = '未核验，需人工确认。';
+      let unverifiedReason: string | null = null;
+      let missingItems: string[] = [];
+      let actionText = '请返回原单人工核验。';
+
+      if (!processIdTrusted) {
+        verdict = 'unverified';
+        verdictLabel = '未核验';
+        verdictReason = '缺少可信流程 ID，未套用同名流程规则，需人工确认。';
+        unverifiedReason = '未收到可信流程 ID（processId），系统已按 Fail-Closed 跳过同名流程匹配。';
+        actionText = '请在原单据中确认可信流程 ID 后再核验，或由审批人按制度人工复核。';
+        item = {
+          ...item,
+          decision: 'must_review',
+          engineSource: 'fallback',
+          matchedRuleId: null,
+          matchedRuleName: null,
+          reason: verdictReason,
+          suggestedNote: '',
+        };
+      } else if (hasFailedOrUnauthorizedItem || effectiveEvidenceStatus === 'unreadable' || effectiveEvidenceStatus === 'unauthorized') {
+        verdict = 'unverified';
+        verdictLabel = '未核验';
+        verdictReason = '附件读取失败或无权读取，未将其视作缺件，也不建议通过。';
+        unverifiedReason =
+          effectiveEvidenceStatus === 'unauthorized'
+            ? '当前账号无权读取附件原件，无法确认材料是否齐全。'
+            : '附件读取失败，无法确认材料是否齐全。';
+        actionText = '请联系原单据管理员核查附件读取权限或接口故障后再重新核验；当前不建议通过。';
+        item = {
+          ...item,
+          decision: 'must_review',
+          reason: verdictReason,
+          suggestedNote: '',
+        };
+      } else if (effectiveEvidenceStatus === 'missing') {
+        verdict = 'missing_material';
+        const requiresAcceptance =
+          !ruleName || ruleName.includes('验收') || Boolean(profile.requireEvidenceForAcceptance);
+        verdictLabel = requiresAcceptance ? '待补验收证明' : '待补材料';
+        missingItems = [requiresAcceptance ? '验收证明' : '必需附件材料'];
+        verdictReason = `已确认缺少必需材料：${missingItems.join('、')}，当前暂不能付款。`;
+        actionText = `请补充「${missingItems.join('、')}」原件后重新核验，当前暂不能付款。`;
+        item = {
+          ...item,
+          decision: 'must_review',
+          reason: verdictReason,
+          suggestedNote: '',
+        };
+      } else if (effectiveEvidenceStatus === 'available') {
+        if (ruleName) {
+          verdict = 'rule_passed';
+          verdictLabel = '规则核验通过';
+          verdictReason = `「${ruleName}」规则核验通过，所需原件已核验可读。此结果仅为只读预审，不代表已审批或已付款。`;
+          actionText = '规则核验通过；请返回原单复核业务内容后，在泛微 OA 内自行作出审批决策。';
+        } else {
+          verdict = 'unverified';
+          verdictLabel = '未核验';
+          verdictReason = '未命中可用付款规则，需人工确认。';
+          unverifiedReason = '当前流程下未找到已启用的付款核验规则。';
+          actionText = '请返回原单由审批人按公司财务制度人工核验。';
+        }
+      } else {
+        verdict = 'unverified';
+        verdictLabel = '未核验';
+        verdictReason = '未核验，需人工确认：上游未提供可信附件核验状态，未按附件数量推断缺件。';
+        unverifiedReason = '上游未返回可信附件状态（未将空值或附件数量 0 视作缺件）。';
+        actionText = '请返回原单人工核对验收证明等原件是否存在且可读。';
+        item = {
+          ...item,
+          decision: 'must_review',
+          reason: verdictReason,
+          suggestedNote: '',
+        };
+      }
+
+      paymentPreReview = {
+        cardMode: 'payment_readonly',
+        readOnly: true,
+        processIdTrusted,
+        verdict,
+        verdictLabel,
+        reason: verdictReason,
+        amount,
+        oaStatus,
+        basis: {
+          ruleId,
+          ruleName,
+          ruleVersion,
+          ruleSource,
+          policyRef,
+          evidenceStatus: effectiveEvidenceStatus,
+          evidenceItems: normalizedEvidenceItems,
+          unverifiedReason,
+        },
+        nextStep: {
+          actionText,
+          missingItems,
+          confirmedOwnerName,
+          ownerNote: confirmedOwnerName ? null : '现有数据未确认具体责任人，请返回原单查看发起人或财务经办。',
+          returnUrl: safeReturnUrl,
+          returnUrlNote: safeReturnUrl ? null : '未提供可用的原单授权链接，请在泛微 OA 待办列表中按单号查找。',
+        },
+      };
+    }
+
     const ledgerId = `epl-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
     const ledgerTs = nowTimestamp();
     this.db.insertEmbedPreReviewLedger({
@@ -1426,6 +1750,7 @@ export class PersonalApprovalAgentService {
         requireEvidenceForAcceptance: profile.requireEvidenceForAcceptance,
       },
       matchedKnowledgeRefs: knowledgeRefs || [],
+      ...(paymentPreReview ? { paymentPreReview } : {}),
       aiStatus,
       aiMessage,
       llmConfigured,

@@ -20,6 +20,8 @@
     DRAWER_WIDTH: '440px',
     DEFAULT_TAB: 'approval', // 'approval' | 'docstudio'
     AUTO_OPEN: false,
+    // 未显式标注“万/元”时的裸数值默认单位（泛微付款/报销表单默认均为元）
+    AMOUNT_UNIT: 'yuan', // 'yuan' | 'wan'
     // 可选：由企业门户/E9 后端提供的异步票据函数，入参为 purpose（'embed_approval_card' | 'embed_docstudio'），返回一次性 ticket 字符串
     EMBED_TICKET_PROVIDER: null,
     SELECTORS: {
@@ -69,20 +71,34 @@
     return (el.textContent || '').trim();
   }
 
-  function parseAmountWan(rawText) {
-    if (!rawText) return undefined;
+  function parseAmount(rawText) {
+    if (!rawText) return { amountYuan: undefined, amountWan: undefined };
     var cleaned = String(rawText).replace(/,/g, '').trim();
     var wanMatch = cleaned.match(/(\d+(?:\.\d+)?)\s*万/);
     if (wanMatch) {
       var wanNum = Number(wanMatch[1]);
-      return Number.isFinite(wanNum) ? wanNum : undefined;
+      if (!Number.isFinite(wanNum)) return { amountYuan: undefined, amountWan: undefined };
+      return {
+        amountYuan: Number((wanNum * 10000).toFixed(2)),
+        amountWan: Number(wanNum.toFixed(4)),
+      };
     }
     var numMatch = cleaned.match(/(\d+(?:\.\d+)?)/);
-    if (!numMatch) return undefined;
+    if (!numMatch) return { amountYuan: undefined, amountWan: undefined };
     var rawNum = Number(numMatch[1]);
-    if (!Number.isFinite(rawNum)) return undefined;
-    // 若数值 >= 1000 且未标“万”，默认按“元”折算为“万元”
-    return rawNum >= 1000 ? Number((rawNum / 10000).toFixed(4)) : rawNum;
+    if (!Number.isFinite(rawNum)) return { amountYuan: undefined, amountWan: undefined };
+    var hasYuanMarker = /元|¥|￥|rmb|cny/i.test(cleaned);
+    var unitIsYuan = hasYuanMarker || CONFIG.AMOUNT_UNIT !== 'wan';
+    if (unitIsYuan) {
+      return {
+        amountYuan: Number(rawNum.toFixed(2)),
+        amountWan: Number((rawNum / 10000).toFixed(4)),
+      };
+    }
+    return {
+      amountYuan: Number((rawNum * 10000).toFixed(2)),
+      amountWan: Number(rawNum.toFixed(4)),
+    };
   }
 
   function readQueryParam(name) {
@@ -102,7 +118,7 @@
     var processName = readElementText(queryFirst(CONFIG.SELECTORS.processName)) || '泛微 E9 流程审批';
     var applicant = readElementText(queryFirst(CONFIG.SELECTORS.applicant));
     var department = readElementText(queryFirst(CONFIG.SELECTORS.department));
-    var amountWan = parseAmountWan(readElementText(queryFirst(CONFIG.SELECTORS.amount)));
+    var parsedAmount = parseAmount(readElementText(queryFirst(CONFIG.SELECTORS.amount)));
     var rawContent = readElementText(queryFirst(CONFIG.SELECTORS.content));
     var content = rawContent.length > 6000 ? rawContent.slice(0, 6000) : rawContent;
 
@@ -115,7 +131,12 @@
     };
     if (applicant) payload.applicant = applicant;
     if (department) payload.department = department;
-    if (typeof amountWan === 'number' && Number.isFinite(amountWan)) payload.amountWan = amountWan;
+    if (typeof parsedAmount.amountYuan === 'number' && Number.isFinite(parsedAmount.amountYuan)) {
+      payload.amountYuan = parsedAmount.amountYuan;
+    }
+    if (typeof parsedAmount.amountWan === 'number' && Number.isFinite(parsedAmount.amountWan)) {
+      payload.amountWan = parsedAmount.amountWan;
+    }
     return payload;
   }
 

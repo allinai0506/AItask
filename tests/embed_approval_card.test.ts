@@ -695,4 +695,220 @@ describe('Phase 2: Weaver E9 Embedded Approval Card (/embed/approval-card)', () 
       assert.equal(body.pack, 'pack-knowledge');
     });
   });
+
+  it('8. Read-only payment pre-review card: exact 999 vs 1,000 amounts, fail-closed missing processId, tri-state evidence, safe URLs', async () => {
+    await withServer({ enabledPacks: 'e9-lite' }, async (baseUrl) => {
+      const token = await loginAsExecutive(baseUrl);
+      const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+
+      // 8a. Control A: 999 元 vs 1,000 元 accuracy (both explicit amountYuan and detailText parsing)
+      const amt999Res = (await (
+        await fetch(`${baseUrl}/api/approval-agent/embed-pre-review`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            externalId: 'PAY-999',
+            processId: 'wf_expense_pay_001',
+            processName: '费用款项支付',
+            title: '小额办公维修费支付（999元）',
+            detailText: '申请支付维修费 999 元。',
+            evidenceCount: 1,
+            evidenceStatus: 'available',
+            evidenceItems: [
+              { id: 'ev-1', name: '项目验收证明_PAY999.pdf', category: '验收证明', readStatus: 'ok', url: 'https://oa.xinghai.internal/doc/999' },
+            ],
+            contactOwner: '林财务',
+            returnUrl: 'https://oa.xinghai.internal/request/PAY-999',
+            oaStatus: '待审批',
+          }),
+        })
+      ).json()) as {
+        item: { decision: string; extractedAmountWan: number };
+        paymentPreReview?: {
+          readOnly: boolean;
+          verdict: string;
+          verdictLabel: string;
+          amount: { yuan: number; wan: number; display: string };
+          basis: { ruleName: string | null; ruleVersion: string | null; evidenceItems: Array<{ safeUrl: string | null }> };
+          nextStep: { confirmedOwnerName: string | null; returnUrl: string | null };
+        };
+      };
+      assert.equal(amt999Res.paymentPreReview?.readOnly, true);
+      assert.equal(amt999Res.paymentPreReview?.amount.yuan, 999);
+      assert.equal(amt999Res.paymentPreReview?.amount.wan, 0.0999);
+      assert.equal(amt999Res.item.extractedAmountWan, 0.0999);
+      assert.equal(amt999Res.paymentPreReview?.verdict, 'rule_passed');
+      assert.equal(amt999Res.paymentPreReview?.verdictLabel, '规则核验通过');
+      assert.ok(!amt999Res.paymentPreReview?.verdictLabel.includes('已审批'));
+      assert.ok(amt999Res.paymentPreReview?.basis.ruleVersion && amt999Res.paymentPreReview.basis.ruleVersion.length > 0);
+      assert.equal(amt999Res.paymentPreReview?.basis.evidenceItems[0].safeUrl, 'https://oa.xinghai.internal/doc/999');
+      assert.equal(amt999Res.paymentPreReview?.nextStep.confirmedOwnerName, '林财务');
+
+      const amt1000Res = (await (
+        await fetch(`${baseUrl}/api/approval-agent/embed-pre-review`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            externalId: 'PAY-1000',
+            processId: 'wf_expense_pay_001',
+            processName: '费用款项支付',
+            title: '小额办公维修费支付（1,000元）',
+            amountYuan: 1000,
+            evidenceCount: 1,
+            evidenceStatus: 'available',
+            evidenceItems: [
+              { id: 'ev-2', name: '项目验收证明_PAY1000.pdf', category: '验收证明', readStatus: 'ok', url: '/mock-oa/attachments/1000.txt' },
+            ],
+          }),
+        })
+      ).json()) as {
+        paymentPreReview?: {
+          amount: { yuan: number; wan: number; display: string };
+          nextStep: { confirmedOwnerName: string | null };
+        };
+      };
+      assert.equal(amt1000Res.paymentPreReview?.amount.yuan, 1000);
+      assert.equal(amt1000Res.paymentPreReview?.amount.wan, 0.1);
+      // Must NOT invent owner name when contactOwner is omitted
+      assert.equal(amt1000Res.paymentPreReview?.nextStep.confirmedOwnerName, null);
+
+      // 8b. Control B: Missing trusted processId must NOT match same-name process rule
+      const noProcIdRes = (await (
+        await fetch(`${baseUrl}/api/approval-agent/embed-pre-review`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            externalId: 'PAY-NO-PROC',
+            processId: '',
+            processName: '费用款项支付',
+            title: '费用款项支付测试单',
+            amountYuan: 999,
+            evidenceStatus: 'available',
+            evidenceItems: [{ name: '验收证明.pdf', category: '验收证明', readStatus: 'ok', url: '/mock-oa/ok.txt' }],
+          }),
+        })
+      ).json()) as {
+        item: { decision: string; matchedRuleId: string | null };
+        paymentPreReview?: {
+          processIdTrusted: boolean;
+          verdict: string;
+          reason: string;
+          basis: { ruleId: string | null; ruleName: string | null };
+        };
+      };
+      assert.equal(noProcIdRes.paymentPreReview?.processIdTrusted, false);
+      assert.equal(noProcIdRes.paymentPreReview?.verdict, 'unverified');
+      assert.equal(noProcIdRes.paymentPreReview?.basis.ruleId, null);
+      assert.equal(noProcIdRes.item.matchedRuleId, null);
+      assert.equal(noProcIdRes.item.decision, 'must_review');
+      assert.ok(noProcIdRes.paymentPreReview?.reason.includes('缺少可信流程 ID'));
+
+      // 8c. Confirmed missing acceptance proof -> 待补验收证明
+      const missingRes = (await (
+        await fetch(`${baseUrl}/api/approval-agent/embed-pre-review`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            externalId: 'PAY-MISS',
+            processId: 'wf_expense_pay_001',
+            processName: '费用款项支付',
+            title: '缺验收证明付款单',
+            amountYuan: 1000,
+            evidenceStatus: 'missing',
+            contactOwner: '林财务',
+          }),
+        })
+      ).json()) as {
+        item: { decision: string };
+        paymentPreReview?: {
+          verdict: string;
+          verdictLabel: string;
+          nextStep: { missingItems: string[] };
+        };
+      };
+      assert.equal(missingRes.paymentPreReview?.verdict, 'missing_material');
+      assert.equal(missingRes.paymentPreReview?.verdictLabel, '待补验收证明');
+      assert.deepEqual(missingRes.paymentPreReview?.nextStep.missingItems, ['验收证明']);
+      assert.equal(missingRes.item.decision, 'must_review');
+
+      // 8d. Unknown evidence status with evidenceCount=0 must NOT be inferred as missing
+      const unknownEvRes = (await (
+        await fetch(`${baseUrl}/api/approval-agent/embed-pre-review`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            externalId: 'PAY-UNKNOWN',
+            processId: 'wf_expense_pay_001',
+            processName: '费用款项支付',
+            title: '未知附件状态付款单',
+            amountYuan: 999,
+            evidenceCount: 0,
+          }),
+        })
+      ).json()) as {
+        item: { decision: string; riskFlags: string[] };
+        paymentPreReview?: { verdict: string; verdictLabel: string };
+      };
+      assert.equal(unknownEvRes.paymentPreReview?.verdict, 'unverified');
+      assert.equal(unknownEvRes.paymentPreReview?.verdictLabel, '未核验');
+      assert.ok(!unknownEvRes.item.riskFlags.includes('未见附件佐证'));
+      assert.equal(unknownEvRes.item.decision, 'must_review');
+
+      // 8e. Unauthorized / failed attachment read -> 未核验, never treated as missing, never suggests approve, unsafe URLs stripped
+      const unauthEvRes = (await (
+        await fetch(`${baseUrl}/api/approval-agent/embed-pre-review`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            externalId: 'PAY-UNAUTH',
+            processId: 'wf_expense_pay_001',
+            processName: '费用款项支付',
+            title: '无权读取附件付款单',
+            amountYuan: 1000,
+            evidenceStatus: 'unauthorized',
+            evidenceItems: [
+              { id: 'u1', name: '受限验收证明.pdf', category: '验收证明', authorized: false, readStatus: 'unauthorized', url: 'javascript:alert(1)' },
+            ],
+            returnUrl: '//evil.example.com/steal',
+          }),
+        })
+      ).json()) as {
+        item: { decision: string };
+        paymentPreReview?: {
+          verdict: string;
+          verdictLabel: string;
+          basis: { evidenceItems: Array<{ safeUrl: string | null }> };
+          nextStep: { returnUrl: string | null };
+        };
+      };
+      assert.equal(unauthEvRes.paymentPreReview?.verdict, 'unverified');
+      assert.equal(unauthEvRes.paymentPreReview?.verdictLabel, '未核验');
+      assert.equal(unauthEvRes.item.decision, 'must_review');
+      assert.equal(unauthEvRes.paymentPreReview?.basis.evidenceItems[0].safeUrl, null);
+      assert.equal(unauthEvRes.paymentPreReview?.nextStep.returnUrl, null);
+
+      const failedEvRes = (await (
+        await fetch(`${baseUrl}/api/approval-agent/embed-pre-review`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            externalId: 'PAY-FAIL',
+            processId: 'wf_expense_pay_001',
+            processName: '费用款项支付',
+            title: '附件读取失败付款单',
+            amountYuan: 1000,
+            evidenceItems: [{ id: 'f1', name: '接口超时验收证明.pdf', category: '验收证明', readStatus: 'failed', url: 'https://oa.xinghai.internal/fail' }],
+          }),
+        })
+      ).json()) as {
+        item: { decision: string };
+        paymentPreReview?: { verdict: string; verdictLabel: string; basis: { evidenceItems: Array<{ safeUrl: string | null }> } };
+      };
+      assert.equal(failedEvRes.paymentPreReview?.verdict, 'unverified');
+      assert.equal(failedEvRes.paymentPreReview?.verdictLabel, '未核验');
+      assert.equal(failedEvRes.item.decision, 'must_review');
+      assert.equal(failedEvRes.paymentPreReview?.basis.evidenceItems[0].safeUrl, null);
+    });
+  });
 });
+

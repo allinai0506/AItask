@@ -288,6 +288,43 @@ export function createHAFlowApp(options?: {
     next();
   });
 
+  // Read-only allowlisted preview documents for the local /e9-forms Weaver E9 form layout showcase
+  const E9_DEMO_DOCS: Record<string, { title: string; body: string }> = {
+    'accept-proof-e9-pay': {
+      title: '项目服务验收证明（本地演示原件）',
+      body: [
+        '【本地演示文件 · 非真实客户单据】',
+        '文档类型：项目服务验收证明',
+        '对应流程：费用款项支付（wf_expense_pay_e9）',
+        '演示单号：FKSQ-20260807-0012',
+        '供应商：星云机电维保有限公司',
+        '验收内容：2026 年 Q2 园区配电与空调例行巡检保养已完成，各项运行指标正常。',
+        '验收结论：验收合格，具备合同约定付款节点条件。',
+        '验收日期：2026-08-05',
+      ].join('\n'),
+    },
+    'contract-e9-pay': {
+      title: '年度维保框架合同节选（本地演示原件）',
+      body: [
+        '【本地演示文件 · 非真实客户合同】',
+        '合同编号：HT-2026-YW-018',
+        '合同总价（含税）：120,000.00 元',
+        '付款节点：分季度验收合格后 15 个工作日内支付当期服务费。',
+        '必要附件：服务验收证明、增值税专用发票、对账单。',
+      ].join('\n'),
+    },
+  };
+  app.get('/demo/e9-attachments/:docId', (req, res) => {
+    const docId = String(req.params.docId || '').trim();
+    const doc = Object.prototype.hasOwnProperty.call(E9_DEMO_DOCS, docId) ? E9_DEMO_DOCS[docId] : null;
+    if (!doc) {
+      res.status(404).type('text/plain; charset=utf-8').send('未找到对应的演示原件');
+      return;
+    }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.type('text/plain; charset=utf-8').send(`${doc.title}\n${'='.repeat(36)}\n${doc.body}\n`);
+  });
+
   const responseCache = new HotReadResponseCache(db, security, llm);
   // W3C WebMCP standard public tool discovery descriptor (only active when pack-aibase is enabled)
   app.get('/.well-known/webmcp.json', (req, res) => {

@@ -59,6 +59,12 @@ export function PersonalApprovalAgentView() {
             <LineChart className="w-3.5 h-3.5" />
             <span>副驾预审台账与 ROI</span>
           </button>
+          <a
+            href="/e9-forms"
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md font-medium text-[#21569E] hover:bg-white/70 transition-colors"
+          >
+            <span>E9 真实表单</span>
+          </a>
         </div>
       </div>
 

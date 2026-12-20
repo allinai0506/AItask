@@ -2397,3 +2397,59 @@ export interface EmbedPreReviewLedgerResponse {
   stats: EmbedPreReviewRoiStats;
   entries: EmbedPreReviewLedgerEntry[];
 }
+
+export type PaymentEvidenceStatus = 'available' | 'missing' | 'unreadable' | 'unauthorized' | 'unknown';
+export type PaymentEvidenceReadStatus = 'ok' | 'failed' | 'unauthorized' | 'unknown';
+export type PaymentPreReviewVerdict = 'rule_passed' | 'missing_material' | 'unverified';
+
+export interface PaymentEvidenceInputItem {
+  id?: string;
+  name: string;
+  category?: string;
+  url?: string | null;
+  authorized?: boolean;
+  readStatus?: PaymentEvidenceReadStatus;
+}
+
+export interface PaymentPreReviewEvidenceView {
+  id: string;
+  name: string;
+  category: string | null;
+  readStatus: PaymentEvidenceReadStatus;
+  safeUrl: string | null;
+  unavailableReason: string | null;
+}
+
+export interface PaymentPreReviewResult {
+  cardMode: 'payment_readonly';
+  readOnly: true;
+  processIdTrusted: boolean;
+  verdict: PaymentPreReviewVerdict;
+  verdictLabel: string;
+  reason: string;
+  amount: {
+    yuan: number | null;
+    wan: number | null;
+    display: string;
+  };
+  oaStatus: string;
+  basis: {
+    ruleId: string | null;
+    ruleName: string | null;
+    ruleVersion: string | null;
+    ruleSource: string | null;
+    policyRef: string | null;
+    evidenceStatus: PaymentEvidenceStatus;
+    evidenceItems: PaymentPreReviewEvidenceView[];
+    unverifiedReason: string | null;
+  };
+  nextStep: {
+    actionText: string;
+    missingItems: string[];
+    confirmedOwnerName: string | null;
+    ownerNote: string | null;
+    returnUrl: string | null;
+    returnUrlNote: string | null;
+  };
+}
+
