@@ -1,19 +1,29 @@
 import crypto from 'node:crypto';
 import {
   Signal,
+  WeaverAttachmentProbeItem,
+  WeaverAttachmentProbeResult,
   WeaverOaConfig,
   WeaverOaConfigResponse,
   WeaverOaEnvStatus,
   WeaverOaTestResult,
+  WeaverOrgSyncResult,
+  WeaverOrgUserRecord,
   WeaverRsaEncoding,
   WeaverTodoPullResult,
+  WeaverWorkflowAttachmentRef,
   WeaverWorkflowDetailResult,
+  WeaverWorkflowDetailTable,
+  WeaverWorkflowFieldValue,
   WeaverWorkflowItem,
+  WeaverWorkflowListCategory,
+  WeaverWorkflowLogsResult,
+  WeaverWorkflowRequestLog,
 } from '../../src/types/domain';
 import { HAFlowDatabase } from '../db/database';
 import { nowTimestamp } from '../db/seedBootstrap';
 import { SecurityService } from '../security/auditAndRbac';
-import { readConfiguredSecret } from '../security/runtimeConfig';
+import { isProductionMode, readConfiguredSecret } from '../security/runtimeConfig';
 import { FieldCollectionSkill } from '../skills/fieldCollectionSkill';
 import { evaluateOutboundUrlPolicy, parseIntranetAllowlist } from './urlPolicy';
 
@@ -54,6 +64,79 @@ export interface WeaverApiCallResult {
 }
 
 let cachedEphemeralCpkBase64: string | null = null;
+const ephemeralStateKey = crypto.randomBytes(32);
+
+function resolveAuthStateKey(): { key: Buffer; mode: 'env_key' | 'ephemeral_key' } {
+  const configured = readConfiguredSecret('WEAVER_AUTH_STATE_KEY') || readConfiguredSecret('SESSION_SECRET');
+  if (configured) {
+    return {
+      key: crypto.createHash('sha256').update(`haflow-weaver-auth:${configured}`, 'utf8').digest(),
+      mode: 'env_key',
+    };
+  }
+  return { key: ephemeralStateKey, mode: 'ephemeral_key' };
+}
+
+function encryptAuthSecret(plain: string): string {
+  if (!plain) return '';
+  const { key } = resolveAuthStateKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const ct = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `v1:${iv.toString('base64')}:${tag.toString('base64')}:${ct.toString('base64')}`;
+}
+
+function decryptAuthSecret(encoded: string): string {
+  if (!encoded || !encoded.startsWith('v1:')) return '';
+  try {
+    const parts = encoded.split(':');
+    if (parts.length !== 4) return '';
+    const { key } = resolveAuthStateKey();
+    const iv = Buffer.from(parts[1], 'base64');
+    const tag = Buffer.from(parts[2], 'base64');
+    const ct = Buffer.from(parts[3], 'base64');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
+  } catch {
+    return '';
+  }
+}
+
+function isSafeFileId(id: string): boolean {
+  return /^[A-Za-z0-9_-]{1,64}$/.test((id || '').trim());
+}
+
+function sanitizeDownloadFilename(rawName: string, fallbackId: string): string {
+  const cleaned = String(rawName || '')
+    .replace(/[\r\n"/\\:*?<>|]/g, '_')
+    .trim()
+    .slice(0, 120);
+  return cleaned || `weaver-file-${fallbackId}`;
+}
+
+function parseContentDispositionFilename(headerVal: string | null): string | undefined {
+  if (!headerVal) return undefined;
+  const utf8Match = headerVal.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim());
+    } catch {
+      return utf8Match[1].trim();
+    }
+  }
+  const plainMatch = headerVal.match(/filename\s*=\s*"?([^";]+)"?/i);
+  return plainMatch?.[1]?.trim() || undefined;
+}
+
+const WORKFLOW_LIST_ENDPOINTS: Record<WeaverWorkflowListCategory, { path: string; label: string }> = {
+  todo: { path: '/api/workflow/paService/getToDoWorkflowRequestList', label: '待办流程' },
+  handled: { path: '/api/workflow/paService/getHandledWorkflowRequestList', label: '已办流程' },
+  done: { path: '/api/workflow/paService/getDoneWorkflowRequestList', label: '办结流程' },
+  my: { path: '/api/workflow/paService/getMyWorkflowRequestList', label: '我发起的流程' },
+  forwarded: { path: '/api/workflow/paService/getBeForwardedWorkflowRequestList', label: '抄送流程' },
+};
 
 /**
  * Normalizes a Weaver Ecology 9 `spk` (raw Base64 X.509 SPKI public key or PEM)
@@ -148,33 +231,186 @@ function isWeaverBusinessError(parsed: unknown): string | null {
   return null;
 }
 
+function extractAttachmentRefsFromField(
+  f: Record<string, unknown>,
+  meta: {
+    fieldName: string;
+    fieldLabel?: string;
+    source: 'main_table' | 'detail_table';
+    tableName?: string;
+    rowIndex?: number;
+  }
+): WeaverWorkflowAttachmentRef[] {
+  const refs: WeaverWorkflowAttachmentRef[] = [];
+  const seen = new Set<string>();
+  const pushRef = (fileId: string, docId?: string, fileName?: string) => {
+    const cleanId = (fileId || '').trim();
+    if (!cleanId || !isSafeFileId(cleanId) || seen.has(cleanId)) return;
+    seen.add(cleanId);
+    refs.push({
+      fileId: cleanId,
+      docId: docId && isSafeFileId(docId) ? docId.trim() : undefined,
+      fileName: fileName ? fileName.trim().slice(0, 160) : undefined,
+      fieldName: meta.fieldName,
+      fieldLabel: meta.fieldLabel,
+      source: meta.source,
+      tableName: meta.tableName,
+      rowIndex: meta.rowIndex,
+    });
+  };
+
+  // Structured attachment arrays returned by newer E9 patches
+  const candidateArrays = [f.attachmentList, f.attachments, f.files, f.fileList];
+  for (const arr of candidateArrays) {
+    if (!Array.isArray(arr)) continue;
+    for (const item of arr) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Record<string, unknown>;
+      const fid = String(obj.imagefileid ?? obj.imageFileId ?? obj.fileId ?? obj.fileid ?? obj.docid ?? obj.docId ?? '').trim();
+      const did = String(obj.docid ?? obj.docId ?? '').trim() || undefined;
+      const fname = String(obj.filename ?? obj.fileName ?? obj.docsubject ?? obj.name ?? '').trim() || undefined;
+      pushRef(fid, did, fname);
+    }
+  }
+
+  // Scalar Weaver E9 attachment fields (fieldType 6/7/file or explicit imageFileId/docIds properties)
+  const fieldType = String(f.fieldType ?? f.fieldHtmlType ?? '').trim().toLowerCase();
+  const fieldValue = String(f.fieldValue ?? f.value ?? '').trim();
+  const fieldShowValue = String(f.fieldShowValue ?? '').trim();
+  const isAttachmentTyped =
+    fieldType === '6' ||
+    fieldType === 'file' ||
+    fieldType === 'upload' ||
+    fieldType === 'doc' ||
+    /附件|发票|凭证|合同原件|验收/.test(meta.fieldLabel || '') ||
+    /attach|file|invoice|doc/i.test(meta.fieldName);
+
+  const explicitFileId = String(f.imagefileid ?? f.imageFileId ?? f.fileId ?? '').trim();
+  if (explicitFileId) {
+    for (const part of explicitFileId.split(/[\s,;]+/)) {
+      pushRef(part, String(f.docId ?? f.docid ?? '').trim() || undefined, fieldShowValue || undefined);
+    }
+  }
+
+  if (fieldValue && isAttachmentTyped) {
+    // Extract safe numeric/alphanumeric fileid= or docid= from link text without any HTML parsing
+    const queryMatches = `${fieldValue} ${fieldShowValue}`.matchAll(/(?:imagefileid|fileid|docid)=(\d{1,24})/gi);
+    for (const m of queryMatches) {
+      if (m[1]) pushRef(m[1], undefined, undefined);
+    }
+    if (refs.length === 0 && /^[0-9,\s]+$/.test(fieldValue)) {
+      const ids = fieldValue.split(/[\s,]+/).filter((x) => /^\d{1,24}$/.test(x));
+      const names = fieldShowValue && !/^[0-9,\s]+$/.test(fieldShowValue) ? fieldShowValue.split(/[,，]/).map((s) => s.trim()) : [];
+      ids.forEach((id, idx) => pushRef(id, id, names[idx]));
+    }
+  }
+
+  return refs;
+}
+
+function parseFieldList(rawFields: unknown, maxFields = 200): WeaverWorkflowFieldValue[] {
+  if (!Array.isArray(rawFields)) return [];
+  const out: WeaverWorkflowFieldValue[] = [];
+  for (const rawField of rawFields.slice(0, maxFields)) {
+    if (!rawField || typeof rawField !== 'object') continue;
+    const f = rawField as Record<string, unknown>;
+    const fieldName = String(f.fieldName || f.name || '').trim();
+    const fieldValue = String(f.fieldShowValue ?? f.fieldValue ?? f.value ?? '').trim();
+    const fieldLabel = String(f.fieldShowName || f.fieldLabel || '').trim() || undefined;
+    const fieldType = String(f.fieldType ?? f.fieldHtmlType ?? '').trim() || undefined;
+    if (fieldName && fieldValue !== '') {
+      out.push({ fieldName, fieldLabel, fieldValue, fieldType });
+    }
+  }
+  return out;
+}
+
 function parseWorkflowItem(raw: Record<string, unknown>): WeaverWorkflowItem {
   const wfBase = (raw.workflowBaseInfo || raw.workflowBase || {}) as Record<string, unknown>;
   const mainTable = (raw.workflowMainTableInfo || {}) as Record<string, unknown>;
   const records = Array.isArray(mainTable.requestRecords)
     ? (mainTable.requestRecords as Array<Record<string, unknown>>)
     : [];
-  const mainTableFields: Array<{ fieldName: string; fieldLabel?: string; fieldValue: string }> = [];
+  const mainTableFields: WeaverWorkflowFieldValue[] = [];
+  const attachments: WeaverWorkflowAttachmentRef[] = [];
+  const seenFileIds = new Set<string>();
+
+  const appendAttachments = (items: WeaverWorkflowAttachmentRef[]) => {
+    for (const item of items) {
+      if (seenFileIds.has(item.fileId)) continue;
+      seenFileIds.add(item.fileId);
+      attachments.push(item);
+    }
+  };
+
   for (const rec of records.slice(0, 1)) {
-    const fields = Array.isArray(rec.workflowRequestTableFields)
+    const rawFields = Array.isArray(rec.workflowRequestTableFields)
       ? (rec.workflowRequestTableFields as Array<Record<string, unknown>>)
       : [];
-    for (const f of fields.slice(0, 30)) {
+    // Support real E9 forms with 35–80+ main-table fields (previously truncated at 30)
+    mainTableFields.push(...parseFieldList(rawFields, 200));
+    for (const f of rawFields.slice(0, 200)) {
       const fieldName = String(f.fieldName || f.name || '').trim();
-      const fieldValue = String(f.fieldShowValue ?? f.fieldValue ?? f.value ?? '').trim();
+      if (!fieldName) continue;
       const fieldLabel = String(f.fieldShowName || f.fieldLabel || '').trim() || undefined;
-      if (fieldName && fieldValue !== '') {
-        mainTableFields.push({ fieldName, fieldLabel, fieldValue });
-      }
+      appendAttachments(
+        extractAttachmentRefsFromField(f, { fieldName, fieldLabel, source: 'main_table' })
+      );
     }
   }
+
+  // Parse detail tables (workflowDetailTableInfos or detailData across E9 patch variants)
+  const rawDetailInfos = Array.isArray(raw.workflowDetailTableInfos)
+    ? (raw.workflowDetailTableInfos as Array<Record<string, unknown>>)
+    : Array.isArray(raw.detailData)
+      ? (raw.detailData as Array<Record<string, unknown>>)
+      : [];
+  const detailTables: WeaverWorkflowDetailTable[] = [];
+  rawDetailInfos.slice(0, 10).forEach((dt, tableIndex) => {
+    const tableName = String(dt.tableDBName || dt.tableName || dt.title || `detail_${tableIndex + 1}`).trim();
+    const rawRows = Array.isArray(dt.workflowRequestTableRecords)
+      ? (dt.workflowRequestTableRecords as Array<Record<string, unknown>>)
+      : Array.isArray(dt.rows)
+        ? (dt.rows as Array<Record<string, unknown>>)
+        : [];
+    const rows = rawRows.slice(0, 100).map((rowObj, idx) => {
+      const recordOrder = Number(rowObj.recordOrder ?? rowObj.rowIndex ?? idx);
+      const rawRowFields = Array.isArray(rowObj.workflowRequestTableFields)
+        ? (rowObj.workflowRequestTableFields as Array<Record<string, unknown>>)
+        : Array.isArray(rowObj.fields)
+          ? (rowObj.fields as Array<Record<string, unknown>>)
+          : [];
+      for (const f of rawRowFields.slice(0, 120)) {
+        const fieldName = String(f.fieldName || f.name || '').trim();
+        if (!fieldName) continue;
+        const fieldLabel = String(f.fieldShowName || f.fieldLabel || '').trim() || undefined;
+        appendAttachments(
+          extractAttachmentRefsFromField(f, {
+            fieldName,
+            fieldLabel,
+            source: 'detail_table',
+            tableName,
+            rowIndex: Number.isFinite(recordOrder) ? recordOrder : idx,
+          })
+        );
+      }
+      return {
+        recordOrder: Number.isFinite(recordOrder) ? recordOrder : idx,
+        fields: parseFieldList(rawRowFields, 120),
+      };
+    }).filter((r) => r.fields.length > 0);
+    if (rows.length > 0) {
+      detailTables.push({ tableIndex, tableName, rows });
+    }
+  });
 
   return {
     requestId: String(raw.requestId ?? raw.requestid ?? '').trim(),
     requestName: String(raw.requestName ?? raw.requestname ?? raw.title ?? '').trim() || `泛微流程 ${String(raw.requestId ?? '')}`,
-    workflowId: String(wfBase.workflowId ?? raw.workflowId ?? '').trim() || undefined,
-    workflowName: String(wfBase.workflowName ?? raw.workflowName ?? '').trim() || undefined,
+    workflowId: String(wfBase.workflowId ?? raw.workflowId ?? raw.workflowid ?? '').trim() || undefined,
+    workflowName: String(wfBase.workflowName ?? raw.workflowName ?? raw.workflowname ?? '').trim() || undefined,
     status: String(raw.status ?? raw.currentStatus ?? '').trim() || undefined,
+    currentNodeId: String(raw.currentNodeId ?? raw.nodeId ?? raw.nodeid ?? '').trim() || undefined,
     currentNodeName: String(raw.currentNodeName ?? raw.nodeName ?? '').trim() || undefined,
     creatorId: String(raw.creatorId ?? raw.creater ?? '').trim() || undefined,
     creatorName: String(raw.creatorName ?? raw.createrName ?? '').trim() || undefined,
@@ -182,6 +418,8 @@ function parseWorkflowItem(raw: Record<string, unknown>): WeaverWorkflowItem {
     lastOperateTime: String(raw.lastOperateTime ?? raw.lastoperatedate ?? '').trim() || undefined,
     requestLevel: raw.requestLevel !== undefined ? String(raw.requestLevel) : undefined,
     mainTableFields: mainTableFields.length > 0 ? mainTableFields : undefined,
+    detailTables: detailTables.length > 0 ? detailTables : undefined,
+    attachments: attachments.length > 0 ? attachments : undefined,
   };
 }
 
@@ -206,6 +444,25 @@ export class WeaverOaService {
     token: string;
     expiresAtMs: number;
   } | null = null;
+  private inFlightRegist: Promise<{
+    ok: boolean;
+    mode: 'live_http' | 'url_blocked' | 'remote_error';
+    spk?: string;
+    secrit?: string;
+    registMode?: 'env_preregistered' | 'cached' | 'fresh_regist';
+    httpStatus?: number;
+    errorMessage?: string;
+  }> | null = null;
+  private inFlightToken: Promise<{
+    ok: boolean;
+    mode: 'live_http' | 'url_blocked' | 'remote_error';
+    token?: string;
+    spk?: string;
+    secrit?: string;
+    registMode?: 'env_preregistered' | 'cached' | 'fresh_regist';
+    httpStatus?: number;
+    errorMessage?: string;
+  }> | null = null;
 
   constructor(
     private readonly db: HAFlowDatabase,
@@ -219,6 +476,69 @@ export class WeaverOaService {
   public clearAuthCache(): void {
     this.cachedRegist = null;
     this.cachedToken = null;
+    this.db.deleteWeaverAuthState();
+  }
+
+  private hydrateAuthStateFromDb(cacheKey: string): void {
+    const persisted = this.db.getWeaverAuthState(cacheKey);
+    if (!persisted) return;
+    if (!this.cachedRegist && persisted.spkEnc && persisted.secritEnc) {
+      const spk = decryptAuthSecret(persisted.spkEnc);
+      const secrit = decryptAuthSecret(persisted.secritEnc);
+      if (spk && secrit) {
+        this.cachedRegist = { cacheKey, spk, secrit, source: persisted.source };
+      }
+    }
+    if (!this.cachedToken && persisted.tokenEnc && persisted.tokenExpiresAtMs > Date.now() + 10_000) {
+      const token = decryptAuthSecret(persisted.tokenEnc);
+      if (token) {
+        this.cachedToken = { cacheKey, token, expiresAtMs: persisted.tokenExpiresAtMs };
+      }
+    }
+  }
+
+  private persistAuthStateToDb(cacheKey: string, cpkPublicB64: string): void {
+    const keyInfo = resolveAuthStateKey();
+    const reg = this.cachedRegist && this.cachedRegist.cacheKey === cacheKey ? this.cachedRegist : null;
+    const tok = this.cachedToken && this.cachedToken.cacheKey === cacheKey ? this.cachedToken : null;
+    if (!reg && !tok) return;
+    this.db.upsertWeaverAuthState({
+      cacheKey,
+      cpkPublicB64,
+      spkEnc: reg ? encryptAuthSecret(reg.spk) : '',
+      secritEnc: reg ? encryptAuthSecret(reg.secrit) : '',
+      tokenEnc: tok ? encryptAuthSecret(tok.token) : '',
+      tokenExpiresAtMs: tok ? tok.expiresAtMs : 0,
+      keyMode: keyInfo.mode,
+      source: reg?.source || 'fresh_regist',
+    });
+  }
+
+  public resolveEffectiveWeaverUserId(params?: { explicitUserId?: string; haflowUserId?: string }): {
+    ok: boolean;
+    userId?: string;
+    source: 'explicit' | 'mapped' | 'default' | 'blocked';
+    reason?: string;
+  } {
+    const rt = this.resolveRuntime();
+    const explicit = (params?.explicitUserId || '').trim();
+    if (explicit) {
+      return { ok: true, userId: explicit, source: 'explicit' };
+    }
+    if (params?.haflowUserId) {
+      const mapped = this.db.findWeaverUserMappingByHaflowUserId(params.haflowUserId);
+      if (mapped && mapped.e9UserId) {
+        return { ok: true, userId: mapped.e9UserId, source: 'mapped' };
+      }
+    }
+    if (rt.config.strictUserMapping || (isProductionMode() && rt.defaultUserId === '1')) {
+      return {
+        ok: false,
+        source: 'blocked',
+        reason: '当前账号未绑定泛微 E9 人员映射（strictUserMapping / 生产最小权限门禁已拦截回退管理员 userid=1）',
+      };
+    }
+    return { ok: true, userId: rt.defaultUserId, source: 'default' };
   }
 
   public resolveRuntime(): WeaverOaEffectiveRuntime {
@@ -230,16 +550,21 @@ export class WeaverOaService {
     const preSecret = readConfiguredSecret('WEAVER_OA_SECRET');
     const customCpk = readConfiguredSecret('WEAVER_OA_CPK');
     const webhookSecret = readConfiguredSecret('WEAVER_TOKEN');
+    const ssoSharedSecret = readConfiguredSecret('WEAVER_SSO_SHARED_SECRET');
 
     const apiBaseUrl = (config.apiBaseUrl || envUrl).trim().replace(/\/+$/, '');
     const appId = (config.appId || envAppId).trim();
     const defaultUserId = (config.defaultUserId || envUserId || '1').trim() || '1';
     const cacheKey = `${apiBaseUrl}|${appId}|${config.rsaEncoding}`;
+    this.hydrateAuthStateFromDb(cacheKey);
     const hasValidCachedToken = Boolean(
       this.cachedToken &&
       this.cachedToken.cacheKey === cacheKey &&
       Date.now() < this.cachedToken.expiresAtMs - 10_000
     );
+    const keyInfo = resolveAuthStateKey();
+    const persistedRow = this.db.getWeaverAuthState(cacheKey);
+    const mappedUserCount = this.db.listWeaverUserMappings().filter((m) => m.active).length;
 
     const missingForRestApi = [
       !apiBaseUrl && '泛微 OA 服务地址（界面配置或环境变量 WEAVER_OA_URL）',
@@ -262,6 +587,13 @@ export class WeaverOaService {
         preRegisteredKeyPairConfigured: Boolean(preSpk && preSecret),
         customCpkConfigured: Boolean(customCpk),
         webhookSecretConfigured: Boolean(webhookSecret),
+        ssoSharedSecretConfigured: Boolean(ssoSharedSecret),
+        authStateKeyMode: keyInfo.mode,
+        authStatePersisted: Boolean(persistedRow && (persistedRow.spkEnc || persistedRow.tokenEnc)),
+        spkHeaderEnabled: Boolean(config.sendSpkHeader),
+        strictUserMappingEnabled: Boolean(config.strictUserMapping),
+        defaultUserFallbackWarning: defaultUserId === '1' && !config.strictUserMapping,
+        mappedUserCount,
         tokenCached: hasValidCachedToken,
         tokenExpiresAt: hasValidCachedToken && this.cachedToken
           ? new Date(this.cachedToken.expiresAtMs).toISOString()
@@ -283,6 +615,7 @@ export class WeaverOaService {
       },
       envStatus: rt.envStatus,
       webhookCallbackPath: '/api/webhooks/weaver-oa',
+      ssoExchangePath: '/api/auth/weaver-sso/exchange',
     };
   }
 
@@ -324,6 +657,9 @@ export class WeaverOaService {
             ? Math.min(86400, Math.max(300, Math.round(Number(input.tokenTtlSeconds) || 1800)))
             : cur.tokenTtlSeconds,
         skipSession: input.skipSession !== undefined ? Boolean(input.skipSession) : cur.skipSession,
+        sendSpkHeader: input.sendSpkHeader !== undefined ? Boolean(input.sendSpkHeader) : Boolean(cur.sendSpkHeader),
+        strictUserMapping:
+          input.strictUserMapping !== undefined ? Boolean(input.strictUserMapping) : Boolean(cur.strictUserMapping),
         autoIngestTodos:
           input.autoIngestTodos !== undefined ? Boolean(input.autoIngestTodos) : cur.autoIngestTodos,
         autoAnalyzeOnSync:
@@ -384,64 +720,80 @@ export class WeaverOaService {
     if (!options?.forceReRegister && rt.preSpk && rt.preSecret) {
       return { ok: true, mode: 'live_http', spk: rt.preSpk, secrit: rt.preSecret, registMode: 'env_preregistered' };
     }
+    this.hydrateAuthStateFromDb(cacheKey);
     if (!options?.forceReRegister && this.cachedRegist && this.cachedRegist.cacheKey === cacheKey) {
       return { ok: true, mode: 'live_http', spk: this.cachedRegist.spk, secrit: this.cachedRegist.secrit, registMode: 'cached' };
     }
-
-    const registUrl = `${rt.apiBaseUrl}/api/ec/dev/auth/regist`;
-    const urlCheck = evaluateOutboundUrlPolicy(registUrl, parseIntranetAllowlist());
-    if (!urlCheck.allowed) {
-      return { ok: false, mode: 'url_blocked', errorMessage: `出站 URL 安全策略已拦截：${urlCheck.reason}` };
+    if (!options?.forceReRegister && this.inFlightRegist) {
+      return this.inFlightRegist;
     }
 
-    const cpk = rt.customCpk || getOrGenerateWeaverClientCpk();
+    const doRegist = async () => {
+      const registUrl = `${rt.apiBaseUrl}/api/ec/dev/auth/regist`;
+      const urlCheck = evaluateOutboundUrlPolicy(registUrl, parseIntranetAllowlist());
+      if (!urlCheck.allowed) {
+        return { ok: false, mode: 'url_blocked' as const, errorMessage: `出站 URL 安全策略已拦截：${urlCheck.reason}` };
+      }
+
+      const persisted = this.db.getWeaverAuthState(cacheKey);
+      const cpk = rt.customCpk || persisted?.cpkPublicB64 || getOrGenerateWeaverClientCpk();
+      try {
+        const resp = await this.fetchImpl(registUrl, {
+          method: 'POST',
+          headers: {
+            appid: rt.appId,
+            cpk,
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(12000),
+        });
+        const rawText = await resp.text();
+        const parsed = tryParseJson(rawText) as Record<string, unknown> | null;
+        if (!resp.ok) {
+          return {
+            ok: false,
+            mode: 'remote_error' as const,
+            httpStatus: resp.status,
+            errorMessage: `泛微 regist 注册接口返回 HTTP ${resp.status}：${rawText.slice(0, 180)}`,
+          };
+        }
+        if (!parsed || isWeaverFalseStatus(parsed.status)) {
+          return {
+            ok: false,
+            mode: 'remote_error' as const,
+            httpStatus: resp.status,
+            errorMessage: `泛微 regist 注册被拒绝：${String(parsed?.msg || parsed?.message || parsed?.errMsg || rawText.slice(0, 180))}`,
+          };
+        }
+        const spk = String(parsed.spk || '').trim();
+        // Note: Official Weaver E9 intentionally spells the returned field "secrit"
+        const secrit = String(parsed.secrit ?? parsed.secret ?? '').trim();
+        if (!spk || !secrit) {
+          return {
+            ok: false,
+            mode: 'remote_error' as const,
+            httpStatus: resp.status,
+            errorMessage: '泛微 regist 注册响应缺少 spk 或 secrit 字段（请确认 ECOLOGY_BIZ_EC 已登记 AppID 且白名单已放行 /api/ec/dev/auth/regist）',
+          };
+        }
+        this.cachedRegist = { cacheKey, spk, secrit, source: 'fresh_regist' };
+        this.persistAuthStateToDb(cacheKey, cpk);
+        return { ok: true, mode: 'live_http' as const, spk, secrit, registMode: 'fresh_regist' as const, httpStatus: resp.status };
+      } catch (err) {
+        return {
+          ok: false,
+          mode: 'remote_error' as const,
+          errorMessage: `调用泛微 regist 注册接口失败：${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
+    };
+
+    const p = doRegist();
+    this.inFlightRegist = p;
     try {
-      const resp = await this.fetchImpl(registUrl, {
-        method: 'POST',
-        headers: {
-          appid: rt.appId,
-          cpk,
-          Accept: 'application/json',
-        },
-        signal: AbortSignal.timeout(12000),
-      });
-      const rawText = await resp.text();
-      const parsed = tryParseJson(rawText) as Record<string, unknown> | null;
-      if (!resp.ok) {
-        return {
-          ok: false,
-          mode: 'remote_error',
-          httpStatus: resp.status,
-          errorMessage: `泛微 regist 注册接口返回 HTTP ${resp.status}：${rawText.slice(0, 180)}`,
-        };
-      }
-      if (!parsed || isWeaverFalseStatus(parsed.status)) {
-        return {
-          ok: false,
-          mode: 'remote_error',
-          httpStatus: resp.status,
-          errorMessage: `泛微 regist 注册被拒绝：${String(parsed?.msg || parsed?.message || parsed?.errMsg || rawText.slice(0, 180))}`,
-        };
-      }
-      const spk = String(parsed.spk || '').trim();
-      // Note: Official Weaver E9 intentionally spells the returned field "secrit"
-      const secrit = String(parsed.secrit ?? parsed.secret ?? '').trim();
-      if (!spk || !secrit) {
-        return {
-          ok: false,
-          mode: 'remote_error',
-          httpStatus: resp.status,
-          errorMessage: '泛微 regist 注册响应缺少 spk 或 secrit 字段（请确认 ECOLOGY_BIZ_EC 已登记 AppID 且白名单已放行 /api/ec/dev/auth/regist）',
-        };
-      }
-      this.cachedRegist = { cacheKey, spk, secrit, source: 'fresh_regist' };
-      return { ok: true, mode: 'live_http', spk, secrit, registMode: 'fresh_regist', httpStatus: resp.status };
-    } catch (err) {
-      return {
-        ok: false,
-        mode: 'remote_error',
-        errorMessage: `调用泛微 regist 注册接口失败：${err instanceof Error ? err.message : String(err)}`,
-      };
+      return await p;
+    } finally {
+      if (this.inFlightRegist === p) this.inFlightRegist = null;
     }
   }
 
@@ -548,6 +900,8 @@ export class WeaverOaService {
         token,
         expiresAtMs: Date.now() + rt.config.tokenTtlSeconds * 1000,
       };
+      const persisted = this.db.getWeaverAuthState(cacheKey);
+      this.persistAuthStateToDb(cacheKey, rt.customCpk || persisted?.cpkPublicB64 || getOrGenerateWeaverClientCpk());
       return {
         ok: true,
         mode: 'live_http',
@@ -575,6 +929,7 @@ export class WeaverOaService {
    */
   public async buildAuthenticatedHeaders(options?: {
     userId?: string;
+    haflowUserId?: string;
     forceRefresh?: boolean;
     forceReRegister?: boolean;
   }): Promise<WeaverAuthHeadersResult> {
@@ -586,9 +941,22 @@ export class WeaverOaService {
         message: '泛微 E9 原生对接当前处于停用状态，请先在「系统管理 → 泛微 OA 配置」开启后再调用。',
       };
     }
-    const targetUserId = (options?.userId || rt.defaultUserId || '').trim();
+    const resolvedUser = this.resolveEffectiveWeaverUserId({
+      explicitUserId: options?.userId,
+      haflowUserId: options?.haflowUserId,
+    });
     const missing = [...rt.envStatus.missingForRestApi];
-    if (!targetUserId) missing.push('OA 操作人 UserID（默认用户 ID）');
+    if (!resolvedUser.ok || !resolvedUser.userId) {
+      if (missing.length === 0) {
+        return {
+          ok: false,
+          mode: 'external_env_required',
+          missingItems: ['泛微 E9 人员映射（请在配置页绑定当前用户的 E9 UserID）'],
+          message: resolvedUser.reason || '当前用户缺少泛微 E9 人员映射，拒绝回退管理员账号。',
+        };
+      }
+      missing.push('OA 操作人 UserID（人员映射或默认用户 ID）');
+    }
     if (missing.length > 0) {
       return {
         ok: false,
@@ -613,7 +981,7 @@ export class WeaverOaService {
 
     let encryptedUserId: string;
     try {
-      encryptedUserId = encryptWeaverRsa(targetUserId, tokenRes.spk, rt.config.rsaEncoding);
+      encryptedUserId = encryptWeaverRsa(resolvedUser.userId!, tokenRes.spk, rt.config.rsaEncoding);
     } catch (err) {
       return {
         ok: false,
@@ -628,6 +996,7 @@ export class WeaverOaService {
       userid: encryptedUserId,
       Accept: 'application/json',
     };
+    if (rt.config.sendSpkHeader) headers.spk = tokenRes.spk;
     if (rt.config.skipSession) headers.skipsession = '1';
 
     return {
@@ -646,12 +1015,14 @@ export class WeaverOaService {
     formBody?: Record<string, string>;
     jsonBody?: Record<string, unknown>;
     userId?: string;
+    haflowUserId?: string;
     retryOnAuthError?: boolean;
   }): Promise<WeaverApiCallResult> {
     const started = Date.now();
     const attempt = async (forceRefresh: boolean): Promise<WeaverApiCallResult & { authExpired?: boolean }> => {
       const authRes = await this.buildAuthenticatedHeaders({
         userId: params.userId,
+        haflowUserId: params.haflowUserId,
         forceRefresh,
       });
       if (!authRes.ok || !authRes.headers || !authRes.apiBaseUrl) {
@@ -913,6 +1284,7 @@ export class WeaverOaService {
       method: 'GET',
       pathWithQuery: `/api/workflow/paService/getWorkflowRequest?requestId=${encodeURIComponent(reqId)}`,
       userId: params.userId,
+      haflowUserId: params.actorId,
     });
     const latencyMs = Math.max(1, Date.now() - started);
     if (!res.ok) {
@@ -966,8 +1338,23 @@ export class WeaverOaService {
     actorId: string;
     actorName: string;
   }): Promise<WeaverTodoPullResult> {
+    return this.pullWorkflowListByCategory({ ...params, category: 'todo' });
+  }
+
+  public async pullWorkflowListByCategory(params: {
+    category: WeaverWorkflowListCategory;
+    userId?: string;
+    pageNo?: number;
+    pageSize?: number;
+    workflowId?: string;
+    ingestToInbox?: boolean;
+    autoAnalyze?: boolean;
+    actorId: string;
+    actorName: string;
+  }): Promise<WeaverTodoPullResult> {
     const started = Date.now();
     const rt = this.resolveRuntime();
+    const endpointMeta = WORKFLOW_LIST_ENDPOINTS[params.category] || WORKFLOW_LIST_ENDPOINTS.todo;
     const pageNo = Math.min(100, Math.max(1, Math.round(Number(params.pageNo) || 1)));
     const pageSize = Math.min(50, Math.max(1, Math.round(Number(params.pageSize) || 10)));
     const formBody: Record<string, string> = {
@@ -981,9 +1368,10 @@ export class WeaverOaService {
 
     const res = await this.callWeaverApi({
       method: 'POST',
-      pathWithQuery: '/api/workflow/paService/getToDoWorkflowRequestList',
+      pathWithQuery: endpointMeta.path,
       formBody,
       userId: params.userId,
+      haflowUserId: params.actorId,
     });
     const latencyMs = Math.max(1, Date.now() - started);
     if (!res.ok) {
@@ -992,26 +1380,32 @@ export class WeaverOaService {
         mode: res.mode,
         httpStatus: res.httpStatus,
         latencyMs,
+        category: params.category,
         missingItems: res.missingItems,
         items: [],
-        message: res.errorMessage || '拉取泛微 E9 待办流程列表失败',
+        message: res.errorMessage || `拉取泛微 E9 ${endpointMeta.label}列表失败`,
       };
     }
 
     const root = (res.data && typeof res.data === 'object' ? res.data : {}) as Record<string, unknown>;
+    const dataObj = root.data && typeof root.data === 'object' && !Array.isArray(root.data)
+      ? (root.data as Record<string, unknown>)
+      : null;
     const rawList: Array<Record<string, unknown>> = Array.isArray(root.data)
       ? (root.data as Array<Record<string, unknown>>)
       : Array.isArray(res.data)
         ? (res.data as Array<Record<string, unknown>>)
-        : Array.isArray((root.data as Record<string, unknown> | undefined)?.list)
-          ? ((root.data as Record<string, unknown>).list as Array<Record<string, unknown>>)
-          : [];
+        : Array.isArray(dataObj?.list)
+          ? (dataObj!.list as Array<Record<string, unknown>>)
+          : Array.isArray(dataObj?.records)
+            ? (dataObj!.records as Array<Record<string, unknown>>)
+            : [];
     const items = rawList
       .map((entry) => parseWorkflowItem(entry))
       .filter((item) => Boolean(item.requestId));
-    const totalSize = Number(root.totalSize ?? root.total ?? items.length);
+    const totalSize = Number(root.totalSize ?? root.total ?? root.count ?? dataObj?.totalSize ?? dataObj?.total ?? items.length);
 
-    const shouldIngest = params.ingestToInbox ?? rt.config.autoIngestTodos;
+    const shouldIngest = params.category === 'todo' && (params.ingestToInbox ?? rt.config.autoIngestTodos);
     const shouldAnalyze = params.autoAnalyze ?? rt.config.autoAnalyzeOnSync;
     let ingestedCount = 0;
     let deduplicatedCount = 0;
@@ -1086,9 +1480,9 @@ export class WeaverOaService {
       category: '系统集成',
       entityType: 'Source',
       entityId: 'src-weaver-oa',
-      action: shouldIngest ? '拉取泛微 E9 待办流程并写入收件箱' : '实时查询泛微 E9 待办流程列表',
+      action: shouldIngest ? '拉取泛微 E9 待办流程并写入收件箱' : `实时查询泛微 E9 ${endpointMeta.label}列表`,
       result: '成功',
-      detail: `返回 ${items.length} 条（总数 ${totalSize}），新入收件箱 ${ingestedCount} 条，幂等复用 ${deduplicatedCount} 条。`,
+      detail: `category=${params.category}，返回 ${items.length} 条（总数 ${totalSize}），新入收件箱 ${ingestedCount} 条，幂等复用 ${deduplicatedCount} 条。`,
     });
 
     return {
@@ -1096,6 +1490,7 @@ export class WeaverOaService {
       mode: 'live_http',
       httpStatus: res.httpStatus,
       latencyMs,
+      category: params.category,
       totalSize,
       items,
       ingestedCount: shouldIngest ? ingestedCount : undefined,
@@ -1103,7 +1498,489 @@ export class WeaverOaService {
       signals: shouldIngest ? signals : undefined,
       message: shouldIngest
         ? `已从泛微 E9 拉取 ${items.length} 条待办流程（新写入收件箱 ${ingestedCount} 条，幂等跳过 ${deduplicatedCount} 条）。`
-        : `已实时查询到 ${items.length} 条泛微 E9 待办流程（总计 ${totalSize} 条）。`,
+        : `已实时查询到 ${items.length} 条泛微 E9 ${endpointMeta.label}（总计 ${totalSize} 条）。`,
+    };
+  }
+
+  public async getWorkflowRequestLogs(params: {
+    requestId: string;
+    userId?: string;
+    actorId: string;
+    actorName: string;
+  }): Promise<WeaverWorkflowLogsResult> {
+    const started = Date.now();
+    const reqId = (params.requestId || '').trim();
+    if (!reqId || !isSafeFileId(reqId)) {
+      throw new Error('请输入合法的泛微流程请求 ID（requestId）');
+    }
+    const res = await this.callWeaverApi({
+      method: 'GET',
+      pathWithQuery: `/api/workflow/paService/getWorkflowRequestLogs?requestId=${encodeURIComponent(reqId)}`,
+      userId: params.userId,
+      haflowUserId: params.actorId,
+    });
+    const latencyMs = Math.max(1, Date.now() - started);
+    if (!res.ok) {
+      return {
+        ok: false,
+        mode: res.mode,
+        httpStatus: res.httpStatus,
+        latencyMs,
+        missingItems: res.missingItems,
+        logs: [],
+        message: res.errorMessage || '查询泛微 E9 审批流转意见失败',
+      };
+    }
+
+    const root = (res.data && typeof res.data === 'object' ? res.data : {}) as Record<string, unknown>;
+    const rawLogs: Array<Record<string, unknown>> = Array.isArray(root.data)
+      ? (root.data as Array<Record<string, unknown>>)
+      : Array.isArray(root.logs)
+        ? (root.logs as Array<Record<string, unknown>>)
+        : [];
+    const logs: WeaverWorkflowRequestLog[] = rawLogs.slice(0, 200).map((entry) => ({
+      logId: String(entry.logId ?? entry.logid ?? '').trim() || undefined,
+      nodeId: String(entry.nodeId ?? entry.nodeid ?? '').trim() || undefined,
+      nodeName: String(entry.nodeName ?? entry.nodename ?? '').trim() || undefined,
+      operatorId: String(entry.operatorId ?? entry.operator ?? '').trim() || undefined,
+      operatorName: String(entry.operatorName ?? entry.operatorname ?? '').trim() || undefined,
+      operatorDept: String(entry.operatorDept ?? entry.deptName ?? '').trim() || undefined,
+      operateType: String(entry.operateType ?? entry.logtype ?? '').trim() || undefined,
+      operateTime: String(entry.operateTime ?? entry.operatedate ?? '').trim() || undefined,
+      remark: String(entry.remark ?? entry.opinion ?? '').trim() || undefined,
+      receivedPersons: String(entry.receivedPersons ?? entry.receivedpersons ?? '').trim() || undefined,
+    }));
+
+    return {
+      ok: true,
+      mode: 'live_http',
+      httpStatus: res.httpStatus,
+      latencyMs,
+      logs,
+      message: `已获取流程 ${reqId} 的 ${logs.length} 条审批流转意见记录。`,
+    };
+  }
+
+  public async probeAttachments(params: {
+    fileIds: string[];
+    userId?: string;
+    actorId: string;
+    actorName: string;
+  }): Promise<WeaverAttachmentProbeResult> {
+    const started = Date.now();
+    const cleanedIds = Array.from(
+      new Set((params.fileIds || []).map((id) => String(id || '').trim()).filter(isSafeFileId))
+    ).slice(0, 20);
+    if (cleanedIds.length === 0) {
+      return {
+        ok: false,
+        mode: 'remote_error',
+        latencyMs: 1,
+        items: [],
+        message: '请至少提供一个合法的泛微附件 fileId',
+      };
+    }
+
+    const authRes = await this.buildAuthenticatedHeaders({
+      userId: params.userId,
+      haflowUserId: params.actorId,
+    });
+    if (!authRes.ok || !authRes.headers || !authRes.apiBaseUrl) {
+      return {
+        ok: false,
+        mode: authRes.mode,
+        latencyMs: Math.max(1, Date.now() - started),
+        missingItems: authRes.missingItems,
+        items: cleanedIds.map((fileId) => ({
+          fileId,
+          status: 'unverified',
+          reason: authRes.message,
+        })),
+        message: authRes.message,
+      };
+    }
+
+    const items: WeaverAttachmentProbeItem[] = [];
+    for (const fileId of cleanedIds) {
+      const targetUrl = `${authRes.apiBaseUrl}/weaver/weaver.file.FileDownload?fileid=${encodeURIComponent(fileId)}`;
+      const urlCheck = evaluateOutboundUrlPolicy(targetUrl, parseIntranetAllowlist());
+      if (!urlCheck.allowed) {
+        items.push({ fileId, status: 'unverified', reason: `出站 URL 安全策略已拦截：${urlCheck.reason}` });
+        continue;
+      }
+      try {
+        const resp = await this.fetchImpl(targetUrl, {
+          method: 'HEAD',
+          headers: authRes.headers,
+          redirect: 'manual',
+          signal: AbortSignal.timeout(8000),
+        });
+        const contentType = String(resp.headers.get('content-type') || '').toLowerCase();
+        const contentLengthRaw = Number(resp.headers.get('content-length'));
+        const contentLength = Number.isFinite(contentLengthRaw) && contentLengthRaw >= 0 ? contentLengthRaw : undefined;
+        const fileName = parseContentDispositionFilename(resp.headers.get('content-disposition'));
+
+        if (resp.status === 404) {
+          items.push({ fileId, status: 'missing', httpStatus: 404, reason: '泛微返回 404，附件不存在或已删除' });
+        } else if (resp.status === 401 || resp.status === 403 || (resp.status >= 300 && resp.status < 400)) {
+          items.push({
+            fileId,
+            status: 'unverified',
+            httpStatus: resp.status,
+            reason: `附件鉴权未通过或发生登录重定向（HTTP ${resp.status}），无法确认是否存在或无权读取`,
+          });
+        } else if (resp.ok && !contentType.includes('text/html')) {
+          items.push({
+            fileId,
+            status: 'accessible',
+            httpStatus: resp.status,
+            contentType: contentType || 'application/octet-stream',
+            contentLength,
+            fileName,
+            proxyPath: `/api/connectors/weaver-oa/attachments/${encodeURIComponent(fileId)}/download`,
+          });
+        } else if (resp.ok && contentType.includes('text/html')) {
+          items.push({
+            fileId,
+            status: 'unverified',
+            httpStatus: resp.status,
+            contentType,
+            reason: '泛微返回了 HTML 页面（疑似登录页或错误页），按未核验处理',
+          });
+        } else {
+          items.push({
+            fileId,
+            status: 'unverified',
+            httpStatus: resp.status,
+            reason: `泛微附件探测返回 HTTP ${resp.status}，无法确认可读性`,
+          });
+        }
+      } catch (err) {
+        items.push({
+          fileId,
+          status: 'unverified',
+          reason: `连接泛微附件接口失败：${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
+    }
+
+    const accessibleCount = items.filter((i) => i.status === 'accessible').length;
+    const missingCount = items.filter((i) => i.status === 'missing').length;
+    const unverifiedCount = items.filter((i) => i.status === 'unverified').length;
+
+    return {
+      ok: true,
+      mode: 'live_http',
+      latencyMs: Math.max(1, Date.now() - started),
+      items,
+      message: `已完成 ${items.length} 个泛微附件探测：可访问 ${accessibleCount} 个，确认缺失 ${missingCount} 个，未核验 ${unverifiedCount} 个。`,
+    };
+  }
+
+  public async downloadAttachment(params: {
+    fileId: string;
+    userId?: string;
+    actorId: string;
+    actorName: string;
+  }): Promise<
+    | { ok: true; contentType: string; fileName: string; body: Buffer }
+    | { ok: false; status: number; mode: 'external_env_required' | 'url_blocked' | 'disabled' | 'remote_error'; message: string }
+  > {
+    const fileId = String(params.fileId || '').trim();
+    if (!isSafeFileId(fileId)) {
+      return { ok: false, status: 400, mode: 'remote_error', message: '非法的泛微附件 fileId' };
+    }
+    const authRes = await this.buildAuthenticatedHeaders({
+      userId: params.userId,
+      haflowUserId: params.actorId,
+    });
+    if (!authRes.ok || !authRes.headers || !authRes.apiBaseUrl) {
+      return {
+        ok: false,
+        status: authRes.mode === 'external_env_required' ? 503 : 400,
+        mode: authRes.mode === 'live_http' ? 'remote_error' : authRes.mode,
+        message: authRes.message,
+      };
+    }
+
+    const targetUrl = `${authRes.apiBaseUrl}/weaver/weaver.file.FileDownload?fileid=${encodeURIComponent(fileId)}`;
+    const urlCheck = evaluateOutboundUrlPolicy(targetUrl, parseIntranetAllowlist());
+    if (!urlCheck.allowed) {
+      return { ok: false, status: 400, mode: 'url_blocked', message: `出站 URL 安全策略已拦截：${urlCheck.reason}` };
+    }
+
+    try {
+      const resp = await this.fetchImpl(targetUrl, {
+        method: 'GET',
+        headers: authRes.headers,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(15000),
+      });
+      const contentType = String(resp.headers.get('content-type') || 'application/octet-stream');
+      if (resp.status === 404) {
+        return { ok: false, status: 404, mode: 'remote_error', message: '泛微附件不存在或已删除' };
+      }
+      if (resp.status === 401 || resp.status === 403 || (resp.status >= 300 && resp.status < 400)) {
+        return { ok: false, status: 403, mode: 'remote_error', message: '无权读取该泛微附件或登录态失效' };
+      }
+      if (!resp.ok) {
+        return { ok: false, status: 502, mode: 'remote_error', message: `泛微附件下载失败 HTTP ${resp.status}` };
+      }
+      if (contentType.toLowerCase().includes('text/html')) {
+        return { ok: false, status: 502, mode: 'remote_error', message: '泛微返回 HTML 页面而非文件流，拒绝透传' };
+      }
+      const maxBytes = 20 * 1024 * 1024;
+      const arrBuf = await resp.arrayBuffer();
+      if (arrBuf.byteLength > maxBytes) {
+        return { ok: false, status: 413, mode: 'remote_error', message: '附件超过单文件 20MB 代理上限，请回泛微原单下载' };
+      }
+      const fileName = sanitizeDownloadFilename(
+        parseContentDispositionFilename(resp.headers.get('content-disposition')) || '',
+        fileId
+      );
+      this.security.recordAudit({
+        actorType: 'human',
+        actorId: params.actorId,
+        actorName: params.actorName,
+        category: '系统集成',
+        entityType: 'Source',
+        entityId: 'src-weaver-oa',
+        action: '经代理只读查看泛微 E9 附件',
+        result: '成功',
+        detail: `fileId=${fileId}，fileName=${fileName}，bytes=${arrBuf.byteLength}。`,
+      });
+      return {
+        ok: true,
+        contentType,
+        fileName,
+        body: Buffer.from(arrBuf),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        status: 502,
+        mode: 'remote_error',
+        message: `下载泛微附件失败：${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  }
+
+  public async syncOrgUsers(params: {
+    pageNo?: number;
+    pageSize?: number;
+    userId?: string;
+    actorId: string;
+    actorName: string;
+  }): Promise<WeaverOrgSyncResult> {
+    const started = Date.now();
+    const pageNo = Math.min(100, Math.max(1, Math.round(Number(params.pageNo) || 1)));
+    const pageSize = Math.min(200, Math.max(1, Math.round(Number(params.pageSize) || 50)));
+    const res = await this.callWeaverApi({
+      method: 'POST',
+      pathWithQuery: '/api/hrm/resful/getHrmResource',
+      formBody: { curpage: String(pageNo), pagesize: String(pageSize) },
+      userId: params.userId,
+      haflowUserId: params.actorId,
+    });
+    const latencyMs = Math.max(1, Date.now() - started);
+    if (!res.ok) {
+      return {
+        ok: false,
+        mode: res.mode,
+        httpStatus: res.httpStatus,
+        latencyMs,
+        missingItems: res.missingItems,
+        users: [],
+        matchedMappingCount: 0,
+        message: res.errorMessage || '同步泛微 E9 组织人员失败',
+      };
+    }
+    const root = (res.data && typeof res.data === 'object' ? res.data : {}) as Record<string, unknown>;
+    const rawList: Array<Record<string, unknown>> = Array.isArray(root.data)
+      ? (root.data as Array<Record<string, unknown>>)
+      : Array.isArray(root.dataList)
+        ? (root.dataList as Array<Record<string, unknown>>)
+        : [];
+    const users: WeaverOrgUserRecord[] = rawList
+      .map((u) => ({
+        e9UserId: String(u.id ?? u.userId ?? u.userid ?? '').trim(),
+        workcode: String(u.workcode ?? u.jobNumber ?? '').trim() || undefined,
+        loginId: String(u.loginid ?? u.loginId ?? '').trim() || undefined,
+        name: String(u.lastname ?? u.name ?? u.userName ?? '').trim() || '未命名员工',
+        departmentName: String(u.departmentname ?? u.departmentName ?? '').trim() || undefined,
+        email: String(u.email ?? '').trim() || undefined,
+        mobile: String(u.mobile ?? '').trim() || undefined,
+        status: String(u.status ?? '').trim() || undefined,
+      }))
+      .filter((u) => Boolean(u.e9UserId));
+
+    const mappings = this.db.listWeaverUserMappings();
+    let matchedMappingCount = 0;
+    for (const u of users) {
+      const m = mappings.find(
+        (x) =>
+          x.e9UserId === u.e9UserId ||
+          (u.workcode && x.e9Workcode === u.workcode) ||
+          (u.loginId && x.e9LoginId.toLowerCase() === u.loginId.toLowerCase())
+      );
+      if (m) matchedMappingCount += 1;
+    }
+
+    return {
+      ok: true,
+      mode: 'live_http',
+      httpStatus: res.httpStatus,
+      latencyMs,
+      users,
+      matchedMappingCount,
+      message: `已获取泛微 E9 人员 ${users.length} 名，其中命中本地映射 ${matchedMappingCount} 名。`,
+    };
+  }
+
+  /**
+   * Human-confirmed-only controlled workflow action gateway.
+   * Strictly rejects autonomous execution without explicit humanConfirmed === true.
+   */
+  public async executeControlledWorkflowAction(params: {
+    action: 'submit' | 'reject';
+    requestId: string;
+    remark: string;
+    humanConfirmed: boolean;
+    userId?: string;
+    actorId: string;
+    actorName: string;
+  }): Promise<WeaverApiCallResult> {
+    if (params.humanConfirmed !== true) {
+      return {
+        ok: false,
+        mode: 'remote_error',
+        latencyMs: 1,
+        errorMessage: '安全门禁拦截：泛微 E9 提交/退回操作必须经人工显式确认（humanConfirmed=true），严禁自动执行',
+      };
+    }
+    const reqId = String(params.requestId || '').trim();
+    if (!reqId || !isSafeFileId(reqId)) {
+      return {
+        ok: false,
+        mode: 'remote_error',
+        latencyMs: 1,
+        errorMessage: '请输入合法的泛微流程请求 ID（requestId）',
+      };
+    }
+    const endpoint =
+      params.action === 'reject'
+        ? '/api/workflow/paService/rejectRequest'
+        : '/api/workflow/paService/submitRequest';
+    const res = await this.callWeaverApi({
+      method: 'POST',
+      pathWithQuery: endpoint,
+      formBody: {
+        requestId: reqId,
+        remark: String(params.remark || '').slice(0, 2000),
+      },
+      userId: params.userId,
+      haflowUserId: params.actorId,
+    });
+    this.security.recordAudit({
+      actorType: 'human',
+      actorId: params.actorId,
+      actorName: params.actorName,
+      category: '系统集成',
+      entityType: 'Source',
+      entityId: 'src-weaver-oa',
+      action: params.action === 'reject' ? '人工确认退回泛微 E9 流程' : '人工确认提交泛微 E9 流程',
+      result: res.ok ? '成功' : '失败',
+      detail: `requestId=${reqId}，mode=${res.mode}，${res.ok ? '已发送至泛微 E9' : res.errorMessage || '调用失败'}`,
+    });
+    return res;
+  }
+
+  /**
+   * Verifies a signed server-to-server inbound Weaver E9 SSO assertion and resolves
+   * the mapped active HAFlow user. Rejects stale timestamps, replayed nonces, and unmapped users.
+   */
+  public verifyInboundSsoAssertion(payload: {
+    workcode?: string;
+    loginId?: string;
+    e9UserId?: string;
+    timestamp?: string | number;
+    nonce?: string;
+    signature?: string;
+  }):
+    | { ok: true; haflowUserId: string; e9UserId: string; mappingSource: string }
+    | { ok: false; status: number; code: string; error: string } {
+    const secret = readConfiguredSecret('WEAVER_SSO_SHARED_SECRET');
+    if (!secret) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'WEAVER_SSO_NOT_CONFIGURED',
+        error: '泛微 E9 入站 SSO 未配置：请在服务端设置 WEAVER_SSO_SHARED_SECRET',
+      };
+    }
+    const tsRaw = String(payload.timestamp ?? '').trim();
+    const nonce = String(payload.nonce ?? '').trim();
+    const sig = String(payload.signature ?? '').trim();
+    const e9UserId = String(payload.e9UserId ?? '').trim();
+    const workcode = String(payload.workcode ?? '').trim();
+    const loginId = String(payload.loginId ?? '').trim();
+    if (!tsRaw || !nonce || !sig || (!e9UserId && !workcode && !loginId)) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'WEAVER_SSO_INVALID_PAYLOAD',
+        error: 'SSO 断言缺少必要字段（e9UserId/workcode/loginId、timestamp、nonce、signature）',
+      };
+    }
+    const tsNum = Number(tsRaw);
+    const tsMs = tsNum > 1e12 ? tsNum : tsNum * 1000;
+    if (!Number.isFinite(tsMs) || Math.abs(Date.now() - tsMs) > 5 * 60 * 1000) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'WEAVER_SSO_TIMESTAMP_EXPIRED',
+        error: 'SSO 断言时间戳超出 ±5 分钟有效窗口',
+      };
+    }
+
+    const canonical = `${e9UserId}|${workcode}|${loginId}|${tsRaw}|${nonce}`;
+    const expected = crypto.createHmac('sha256', secret).update(canonical, 'utf8').digest('hex');
+    const actualBuf = Buffer.from(sig.toLowerCase(), 'utf8');
+    const expectedBuf = Buffer.from(expected.toLowerCase(), 'utf8');
+    if (actualBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(actualBuf, expectedBuf)) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'WEAVER_SSO_SIGNATURE_INVALID',
+        error: 'SSO 断言签名校验失败',
+      };
+    }
+
+    const nonceHash = crypto.createHash('sha256').update(`sso:${nonce}:${sig.toLowerCase()}`, 'utf8').digest('hex');
+    if (!this.db.consumeWeaverWebhookNonce(nonceHash, 'weaver-sso', 10 * 60 * 1000)) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'WEAVER_SSO_REPLAY_DETECTED',
+        error: '检测到重放的 SSO 断言 nonce',
+      };
+    }
+
+    const mapping = this.db.findWeaverUserMappingByE9Identity({ e9UserId, workcode, loginId });
+    if (!mapping) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'WEAVER_USER_NOT_MAPPED',
+        error: '该泛微 E9 账号尚未在 HAFlow 绑定有效用户映射（拒绝自动创建高权限账号）',
+      };
+    }
+
+    return {
+      ok: true,
+      haflowUserId: mapping.haflowUserId,
+      e9UserId: mapping.e9UserId,
+      mappingSource: e9UserId ? 'e9UserId' : workcode ? 'workcode' : 'loginId',
     };
   }
 }

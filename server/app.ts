@@ -223,6 +223,7 @@ export function createHAFlowApp(options?: {
   const knowledge = new KnowledgeHubService(db, llm);
   const docStudio = new DocStudioService(db, knowledge, llm);
   const weaverOaService = new WeaverOaService(db, security, fieldCollection, { fetchImpl: options?.fetchImpl });
+  connectorManager.attachWeaverOaService(weaverOaService);
   const connectorActions = new ConnectorActionService(db, { fetchImpl: options?.fetchImpl, weaverOaService });
   const platformAdmin = new PlatformAdminService(db, knowledge, llm, connectorActions);
   const enterpriseSkills = new EnterpriseSkillRegistry(db, knowledge, docStudio, connectorManager, platformAdmin, llm, connectorActions, security);
@@ -663,6 +664,79 @@ export function createHAFlowApp(options?: {
       expiresAt: result.expiresAt,
       authMethod: 'embed_ticket',
       purpose: result.purpose,
+    });
+  });
+
+  // ---- Inbound Weaver E9 Signed SSO Bridge (E9 backend -> HAFlow session or 60s embed ticket) ----
+  api.post('/auth/weaver-sso/exchange', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const b = (req.body || {}) as Record<string, unknown>;
+    const verified = weaverOaService.verifyInboundSsoAssertion({
+      e9UserId: typeof b.e9UserId === 'string' ? b.e9UserId : undefined,
+      workcode: typeof b.workcode === 'string' ? b.workcode : undefined,
+      loginId: typeof b.loginId === 'string' ? b.loginId : undefined,
+      timestamp: typeof b.timestamp === 'string' || typeof b.timestamp === 'number' ? b.timestamp : undefined,
+      nonce: typeof b.nonce === 'string' ? b.nonce : undefined,
+      signature: typeof b.signature === 'string' ? b.signature : undefined,
+    });
+    if (!verified.ok) {
+      res.status(verified.status).json({ error: verified.error, code: verified.code });
+      return;
+    }
+    const targetUser = db.getUsers().find((u) => u.id === verified.haflowUserId && u.active);
+    if (!targetUser) {
+      res.status(403).json({ error: '映射的 HAFlow 账号不存在或已停用', code: 'USER_INACTIVE' });
+      return;
+    }
+    const sessionRes = security.createSessionForUser(targetUser, {
+      authMethod: '泛微 E9 入站 SSO 断言换票',
+      clientIp: clientIpOf(req),
+      detail: `${targetUser.name} 通过泛微 E9 HMAC 断言（${verified.mappingSource}，e9UserId=${verified.e9UserId}）换取服务端会话。`,
+    });
+    if (!sessionRes.ok) {
+      res.status(sessionRes.status).json({ error: sessionRes.error, code: sessionRes.code });
+      return;
+    }
+    const issueEmbed = Boolean(b.issueEmbedTicket);
+    let embedTicket: { ticket: string; expiresAt: string; expiresInSeconds: number; embedUrlPath: string } | undefined;
+    if (issueEmbed) {
+      const authCtx = {
+        token: sessionRes.token,
+        user: sessionRes.user,
+        role: sessionRes.role,
+        roles: sessionRes.roles,
+        permissions: sessionRes.permissions,
+        expiresAt: sessionRes.expiresAt,
+      };
+      const tRes = embedTickets.issueTicket(authCtx, {
+        purpose: b.purpose,
+        targetOrigin: b.targetOrigin,
+        externalId: b.externalId,
+        selfOrigin: resolveOrigin(req),
+        clientIp: clientIpOf(req),
+      });
+      if (!tRes.ok) {
+        res.status(tRes.status).json({ error: tRes.error, code: tRes.code });
+        return;
+      }
+      embedTicket = {
+        ticket: tRes.ticket,
+        expiresAt: tRes.expiresAt,
+        expiresInSeconds: tRes.expiresInSeconds,
+        embedUrlPath: tRes.embedUrlPath,
+      };
+    }
+    setSessionCookie(req, res, sessionRes.token, security.getSessionTtlMinutes());
+    res.json({
+      token: sessionRes.token,
+      user: sessionRes.user,
+      role: sessionRes.role,
+      roles: sessionRes.roles,
+      permissions: sessionRes.permissions,
+      expiresAt: sessionRes.expiresAt,
+      authMethod: 'weaver_e9_sso',
+      e9UserId: verified.e9UserId,
+      embedTicket,
     });
   });
 

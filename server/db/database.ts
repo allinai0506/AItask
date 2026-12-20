@@ -22,8 +22,8 @@ import {
   Project, ProjectMember, ProjectMemberRole, RbacGovernanceSettings, ResourceAccessRule,
   ResourceAclAccessLevel, ResourceAclEffect, ResourceAclResourceType, ResourceAclSubjectType, RiskAlert,
   RiskNotificationRecord, Role, RoleDataScope, Signal, SodConflictRule, SodRuleType, Source, TaskDependency, TencentMeetingConfig,
-  TransactionRecord, User, UserRoleGrant, WeaverOaConfig, WeaverRsaEncoding, WorkDiscovery, WorkItem,
-  WorkflowDefinition, WorkflowRun,
+  TransactionRecord, User, UserRoleGrant, WeaverFieldMappingProfile, WeaverOaConfig, WeaverRsaEncoding,
+  WeaverUserMapping, WorkDiscovery, WorkItem, WorkflowDefinition, WorkflowRun,
 } from '../../src/types/domain';
 import { buildRebasedSeedBundle, nowTimestamp } from './seedBootstrap';
 import { isProductionMode, resolveBackupDir, resolveBackupRetentionCount, resolveDbPath } from '../security/runtimeConfig';
@@ -1721,13 +1721,15 @@ export class HAFlowDatabase {
   public getWeaverOaConfig(): WeaverOaConfig {
     const r = this.db.prepare(
       `SELECT enabled, api_base_url, app_id, default_user_id, rsa_encoding, token_ttl_seconds,
-              skip_session, auto_ingest_todos, auto_analyze_on_sync, updated_by, updated_at
+              skip_session, send_spk_header, strict_user_mapping,
+              auto_ingest_todos, auto_analyze_on_sync, updated_by, updated_at
        FROM weaver_oa_configs WHERE id = 'default'`
     ).get() as SqlRow | undefined;
     if (!r) {
       return {
         enabled: true, apiBaseUrl: '', appId: '', defaultUserId: '1', rsaEncoding: 'hex',
-        tokenTtlSeconds: 1800, skipSession: true, autoIngestTodos: false, autoAnalyzeOnSync: false,
+        tokenTtlSeconds: 1800, skipSession: true, sendSpkHeader: false, strictUserMapping: false,
+        autoIngestTodos: false, autoAnalyzeOnSync: false,
         updatedBy: 'system', updatedAt: nowTimestamp(),
       };
     }
@@ -1740,6 +1742,8 @@ export class HAFlowDatabase {
       rsaEncoding: enc,
       tokenTtlSeconds: Math.min(86400, Math.max(300, Number(r.token_ttl_seconds) || 1800)),
       skipSession: Number(r.skip_session) !== 0,
+      sendSpkHeader: Number(r.send_spk_header) !== 0,
+      strictUserMapping: Number(r.strict_user_mapping) !== 0,
       autoIngestTodos: Number(r.auto_ingest_todos) !== 0,
       autoAnalyzeOnSync: Number(r.auto_analyze_on_sync) !== 0,
       updatedBy: String(r.updated_by || 'system'),
@@ -1754,11 +1758,228 @@ export class HAFlowDatabase {
     const ttl = Math.min(86400, Math.max(300, Math.round(Number(input.tokenTtlSeconds) || 1800)));
     this.upsertConflict(
       'weaver_oa_configs',
-      ['id', 'enabled', 'api_base_url', 'app_id', 'default_user_id', 'rsa_encoding', 'token_ttl_seconds', 'skip_session', 'auto_ingest_todos', 'auto_analyze_on_sync', 'updated_by', 'updated_at'],
-      ['default', input.enabled ? 1 : 0, apiBaseUrl, input.appId.trim(), (input.defaultUserId || '1').trim() || '1', enc, ttl, input.skipSession ? 1 : 0, input.autoIngestTodos ? 1 : 0, input.autoAnalyzeOnSync ? 1 : 0, updatedBy, updatedAt],
+      [
+        'id', 'enabled', 'api_base_url', 'app_id', 'default_user_id', 'rsa_encoding',
+        'token_ttl_seconds', 'skip_session', 'send_spk_header', 'strict_user_mapping',
+        'auto_ingest_todos', 'auto_analyze_on_sync', 'updated_by', 'updated_at',
+      ],
+      [
+        'default', input.enabled ? 1 : 0, apiBaseUrl, input.appId.trim(),
+        (input.defaultUserId || '1').trim() || '1', enc, ttl,
+        input.skipSession ? 1 : 0, input.sendSpkHeader ? 1 : 0, input.strictUserMapping ? 1 : 0,
+        input.autoIngestTodos ? 1 : 0, input.autoAnalyzeOnSync ? 1 : 0, updatedBy, updatedAt,
+      ],
       'id'
     );
     return this.getWeaverOaConfig();
+  }
+
+  public getWeaverAuthState(cacheKey: string): {
+    cacheKey: string;
+    cpkPublicB64: string;
+    spkEnc: string;
+    secritEnc: string;
+    tokenEnc: string;
+    tokenExpiresAtMs: number;
+    keyMode: 'env_key' | 'ephemeral_key';
+    source: 'env_preregistered' | 'fresh_regist';
+    updatedAt: string;
+  } | null {
+    const r = this.db.prepare(
+      `SELECT cache_key, cpk_public_b64, spk_enc, secrit_enc, token_enc, token_expires_at_ms, key_mode, source, updated_at
+       FROM weaver_oa_auth_state WHERE cache_key = ?`
+    ).get(cacheKey) as SqlRow | undefined;
+    if (!r) return null;
+    return {
+      cacheKey: String(r.cache_key),
+      cpkPublicB64: String(r.cpk_public_b64 || ''),
+      spkEnc: String(r.spk_enc || ''),
+      secritEnc: String(r.secrit_enc || ''),
+      tokenEnc: String(r.token_enc || ''),
+      tokenExpiresAtMs: Number(r.token_expires_at_ms) || 0,
+      keyMode: String(r.key_mode) === 'env_key' ? 'env_key' : 'ephemeral_key',
+      source: String(r.source) === 'env_preregistered' ? 'env_preregistered' : 'fresh_regist',
+      updatedAt: String(r.updated_at || nowTimestamp()),
+    };
+  }
+
+  public upsertWeaverAuthState(state: {
+    cacheKey: string;
+    cpkPublicB64: string;
+    spkEnc: string;
+    secritEnc: string;
+    tokenEnc: string;
+    tokenExpiresAtMs: number;
+    keyMode: 'env_key' | 'ephemeral_key';
+    source: 'env_preregistered' | 'fresh_regist';
+  }): void {
+    this.upsertConflict(
+      'weaver_oa_auth_state',
+      ['cache_key', 'cpk_public_b64', 'spk_enc', 'secrit_enc', 'token_enc', 'token_expires_at_ms', 'key_mode', 'source', 'updated_at'],
+      [state.cacheKey, state.cpkPublicB64, state.spkEnc, state.secritEnc, state.tokenEnc, Math.round(state.tokenExpiresAtMs), state.keyMode, state.source, nowTimestamp()],
+      'cache_key'
+    );
+  }
+
+  public deleteWeaverAuthState(cacheKey?: string): void {
+    if (cacheKey) {
+      this.db.prepare('DELETE FROM weaver_oa_auth_state WHERE cache_key = ?').run(cacheKey);
+    } else {
+      this.db.prepare('DELETE FROM weaver_oa_auth_state').run();
+    }
+  }
+
+  private mapWeaverUserMappingRow(r: SqlRow): WeaverUserMapping {
+    return {
+      haflowUserId: String(r.haflow_user_id),
+      e9UserId: String(r.e9_user_id),
+      e9Workcode: String(r.e9_workcode || ''),
+      e9LoginId: String(r.e9_login_id || ''),
+      e9UserName: String(r.e9_user_name || ''),
+      departmentName: String(r.department_name || ''),
+      active: Number(r.active) !== 0,
+      updatedBy: String(r.updated_by || 'system'),
+      updatedAt: String(r.updated_at || nowTimestamp()),
+    };
+  }
+
+  public listWeaverUserMappings(): WeaverUserMapping[] {
+    const rows = this.db.prepare('SELECT * FROM weaver_oa_user_mappings ORDER BY updated_at DESC').all() as SqlRow[];
+    return rows.map((r) => this.mapWeaverUserMappingRow(r));
+  }
+
+  public findWeaverUserMappingByHaflowUserId(haflowUserId: string): WeaverUserMapping | null {
+    const r = this.db.prepare(
+      'SELECT * FROM weaver_oa_user_mappings WHERE haflow_user_id = ? AND active = 1'
+    ).get(haflowUserId) as SqlRow | undefined;
+    return r ? this.mapWeaverUserMappingRow(r) : null;
+  }
+
+  public findWeaverUserMappingByE9Identity(q: {
+    e9UserId?: string;
+    workcode?: string;
+    loginId?: string;
+  }): WeaverUserMapping | null {
+    if (q.e9UserId) {
+      const r = this.db.prepare('SELECT * FROM weaver_oa_user_mappings WHERE e9_user_id = ? AND active = 1 LIMIT 1').get(q.e9UserId) as SqlRow | undefined;
+      if (r) return this.mapWeaverUserMappingRow(r);
+    }
+    if (q.workcode) {
+      const r = this.db.prepare('SELECT * FROM weaver_oa_user_mappings WHERE e9_workcode = ? AND active = 1 LIMIT 1').get(q.workcode) as SqlRow | undefined;
+      if (r) return this.mapWeaverUserMappingRow(r);
+    }
+    if (q.loginId) {
+      const r = this.db.prepare('SELECT * FROM weaver_oa_user_mappings WHERE lower(e9_login_id) = lower(?) AND active = 1 LIMIT 1').get(q.loginId) as SqlRow | undefined;
+      if (r) return this.mapWeaverUserMappingRow(r);
+    }
+    return null;
+  }
+
+  public upsertWeaverUserMapping(
+    input: Omit<WeaverUserMapping, 'updatedBy' | 'updatedAt'>,
+    updatedBy: string
+  ): WeaverUserMapping {
+    const updatedAt = nowTimestamp();
+    this.upsertConflict(
+      'weaver_oa_user_mappings',
+      ['haflow_user_id', 'e9_user_id', 'e9_workcode', 'e9_login_id', 'e9_user_name', 'department_name', 'active', 'updated_by', 'updated_at'],
+      [
+        input.haflowUserId.trim(),
+        input.e9UserId.trim(),
+        (input.e9Workcode || '').trim(),
+        (input.e9LoginId || '').trim(),
+        (input.e9UserName || '').trim(),
+        (input.departmentName || '').trim(),
+        input.active ? 1 : 0,
+        updatedBy,
+        updatedAt,
+      ],
+      'haflow_user_id'
+    );
+    const saved = this.db.prepare('SELECT * FROM weaver_oa_user_mappings WHERE haflow_user_id = ?').get(input.haflowUserId.trim()) as SqlRow;
+    return this.mapWeaverUserMappingRow(saved);
+  }
+
+  public deleteWeaverUserMapping(haflowUserId: string): boolean {
+    const info = this.db.prepare('DELETE FROM weaver_oa_user_mappings WHERE haflow_user_id = ?').run(haflowUserId.trim());
+    return Number(info.changes || 0) > 0;
+  }
+
+  private mapWeaverFieldMappingRow(r: SqlRow): WeaverFieldMappingProfile {
+    const safeJson = <T>(raw: unknown, fallback: T): T => {
+      try {
+        return JSON.parse(String(raw || '')) as T;
+      } catch {
+        return fallback;
+      }
+    };
+    const fk = String(r.form_kind || 'generic');
+    const formKind: WeaverFieldMappingProfile['formKind'] =
+      fk === 'employee_expense' || fk === 'expense_payment' ? fk : 'generic';
+    return {
+      workflowId: String(r.workflow_id),
+      workflowName: String(r.workflow_name || ''),
+      processCode: String(r.process_code || ''),
+      formKind,
+      fieldMap: safeJson<Record<string, string>>(r.field_map_json, {}),
+      detailTables: safeJson<Record<string, string>>(r.detail_tables_json, {}),
+      attachmentFieldIds: safeJson<string[]>(r.attachment_field_ids_json, []),
+      remarkFieldId: String(r.remark_field_id || 'remark'),
+      updatedBy: String(r.updated_by || 'system'),
+      updatedAt: String(r.updated_at || nowTimestamp()),
+    };
+  }
+
+  public listWeaverFieldMappings(): WeaverFieldMappingProfile[] {
+    const rows = this.db.prepare('SELECT * FROM weaver_oa_field_mappings ORDER BY updated_at DESC').all() as SqlRow[];
+    return rows.map((r) => this.mapWeaverFieldMappingRow(r));
+  }
+
+  public getWeaverFieldMapping(workflowId: string): WeaverFieldMappingProfile | null {
+    const r = this.db.prepare('SELECT * FROM weaver_oa_field_mappings WHERE workflow_id = ?').get(workflowId.trim()) as SqlRow | undefined;
+    return r ? this.mapWeaverFieldMappingRow(r) : null;
+  }
+
+  public upsertWeaverFieldMapping(
+    input: Omit<WeaverFieldMappingProfile, 'updatedBy' | 'updatedAt'>,
+    updatedBy: string
+  ): WeaverFieldMappingProfile {
+    const updatedAt = nowTimestamp();
+    this.upsertConflict(
+      'weaver_oa_field_mappings',
+      ['workflow_id', 'workflow_name', 'process_code', 'form_kind', 'field_map_json', 'detail_tables_json', 'attachment_field_ids_json', 'remark_field_id', 'updated_by', 'updated_at'],
+      [
+        input.workflowId.trim(),
+        (input.workflowName || '').trim(),
+        (input.processCode || '').trim(),
+        input.formKind,
+        JSON.stringify(input.fieldMap || {}),
+        JSON.stringify(input.detailTables || {}),
+        JSON.stringify(Array.isArray(input.attachmentFieldIds) ? input.attachmentFieldIds : []),
+        (input.remarkFieldId || 'remark').trim() || 'remark',
+        updatedBy,
+        updatedAt,
+      ],
+      'workflow_id'
+    );
+    return this.getWeaverFieldMapping(input.workflowId.trim())!;
+  }
+
+  public deleteWeaverFieldMapping(workflowId: string): boolean {
+    const info = this.db.prepare('DELETE FROM weaver_oa_field_mappings WHERE workflow_id = ?').run(workflowId.trim());
+    return Number(info.changes || 0) > 0;
+  }
+
+  /**
+   * Atomically records a webhook/SSO replay nonce. Returns false if the nonce was already seen and unexpired.
+   */
+  public consumeWeaverWebhookNonce(nonceHash: string, sourceCode = 'weaver-oa', ttlMs = 10 * 60 * 1000): boolean {
+    const nowMs = Date.now();
+    this.db.prepare('DELETE FROM weaver_webhook_nonces WHERE expires_at_ms <= ?').run(nowMs);
+    const info = this.db.prepare(
+      'INSERT OR IGNORE INTO weaver_webhook_nonces (nonce_hash, source_code, expires_at_ms, created_at) VALUES (?, ?, ?, ?)'
+    ).run(nonceHash, sourceCode, nowMs + Math.max(60_000, ttlMs), nowTimestamp());
+    return Number(info.changes || 0) > 0;
   }
 
   // ---- Leader Personal Approval Agent Persistence ----

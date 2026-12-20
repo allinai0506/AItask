@@ -139,4 +139,9 @@ PR #1 审核发现的 2 处失实表述，逐条对照代码验证后修正：
 
 升级 `deploy/e9-lite/e9-ecode-snippet.js` 与 `deploy/e9-lite/e9-mock-host.html` 支持在同一抽屉内切换「审批预审」（`/embed/approval-card`）与「合规审查」（`/embed/docstudio`），自动推断文书场景推送 `haflow:doc-context` 并兼容 `haflow:fill-opinion / haflow:fill-review-opinion` 回填；升级 `extensions/haflow-bs-copilot/` 新增「免登打开合规审查」按钮（签发 `embed_docstudio` 短期票据）；新增 `tests/browser/e9_embed_e2e.spec.ts` 覆盖双卡握手、回填与 ROI 台账端到端回归，并同步 `docs/E9_EMBED_INTEGRATION_GUIDE.md`。
 
+## [2026-12-20] update | 完成泛微 E9 全面审计 P0/P1/P2 对接闭环升级
+
+落地迁移 `db/migrations/032_weaver_e9_integration_state.sql`（`weaver_oa_auth_state` AES-256-GCM 加密状态、`weaver_oa_user_mappings`、`weaver_oa_field_mappings`、`weaver_webhook_nonces` 及 `send_spk_header`/`strict_user_mapping` 配置开关）；升级 `deploy/e9-lite/e9-ecode-snippet.js` 与 `e9-field-probe.js`（接入官方 `window.WfForm` API、SPA 路由变化自动刷新、明细表/附件透传及 `WfForm`/富文本意见回填）；升级 `server/connectors/weaverOaService.ts`（解除 30 字段截断、解析 `workflowDetailTableInfos` 与附件引用、单飞 `regist` 锁、加密持久化、附件权限探测/安全代理下载、已办/办结/我发起/抄送/流转意见/组织人员同步、人工确认受控提退接口及 HMAC 入站 SSO 换票桥接 `/api/auth/weaver-sso/exchange`）；统一 `ConnectorManager` 复用 E9 原生 RSA 鉴权并为 `WeaverOaAdapter` 补齐 ±5 分钟防重放窗口；新增两张真实表单确定性校验规则 `server/agents/weaverE9FormRules.ts` 与前端 `WeaverOaConfigPanel.tsx` 映射/探测/流转意见管理面板；同步 `.env.example`、`README.md`、`docs/DEPLOYMENT.md`（新增可选 `WEAVER_AUTH_STATE_KEY`、`WEAVER_SSO_SHARED_SECRET`），并新增 `tests/weaver_e9_audit_upgrades.test.ts` 验证。
+
+
 

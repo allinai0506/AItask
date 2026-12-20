@@ -1,16 +1,13 @@
 /**
  * HAFlow × 泛微 OA E9 原位审批副驾挂载脚本（Ecode / 流程自定义代码块模板）
  *
- * 使用方式：
- *   1. 将下方 HAFLOW_BASE_URL 改为您的 HAFlow 服务地址（例如 https://haflow.corp.internal）。
- *   2. 在 HAFlow 服务端配置环境变量：HAFLOW_EMBED_ALLOWED_ORIGINS=https://oa.corp.internal
- *   3. 将本脚本粘贴至泛微 E9「Ecode 开发平台」或指定流程表单的自定义代码块中保存生效。
- *   4. 按实际表单字段 DOM 选择器微调 SELECTORS（默认已兼容常见 E9 requestname / remark 字段）。
- *
- * 安全说明：
- *   - 零外部依赖、零 innerHTML 拼接、零硬编码密钥。
- *   - 仅与配置的 HAFlow 精确 origin 通信，严格校验 event.origin 与 event.source。
- *   - 回填意见仅写入泛微原生审批意见框并触发 input/change 事件，最终提交仍由审批人在泛微内点击。
+ * v2 升级要点：
+ *   1. 优先接入泛微官方 window.WfForm API（getBaseInfo / getFieldValue / getDetailAllRowIndexStr / changeFieldValue），
+ *      DOM 选择器仅作为无 WfForm 时的只读兜底，并显式上报 contextSource，绝不伪造可信 workflowId/requestId。
+ *   2. 支持 E9 React SPA 无刷新切换单据（hashchange / popstate / pushState / replaceState / URL 轮询守卫）。
+ *   3. 支持显式 FIELD_MAP（真实 fieldXXXX -> 业务语义字段）与明细表（detail_1/detail_2）采集、附件元数据透传。
+ *   4. 意见回填支持 WfForm.changeFieldValue -> 原生 textarea -> 富文本 contenteditable -> 剪贴板兜底。
+ *   5. 仅做只读预审辅助与意见草稿回填，严禁自动触发提交/同意/退回/付款等写操作。
  */
 (function () {
   'use strict';
@@ -24,8 +21,27 @@
     AMOUNT_UNIT: 'yuan', // 'yuan' | 'wan'
     // 可选：由企业门户/E9 后端提供的异步票据函数，入参为 purpose（'embed_approval_card' | 'embed_docstudio'），返回一次性 ticket 字符串
     EMBED_TICKET_PROVIDER: null,
+    // 可选：针对具体流程配置的真实泛微 E9 字段 ID 映射（可用 e9-field-probe.js 导出）
+    FIELD_MAP: {
+      // title: 'field10001',
+      // applicant: 'field10002',
+      // department: 'field10003',
+      // amount: 'field10004',
+      // paymentType: 'field10005',
+      // hasContract: 'field10006',
+      // contractAmountYuan: 'field10007',
+      // paymentRatio: 'field10008',
+      // content: 'field10009',
+      // oaStatus: 'field10010',
+      // ownerName: 'field10011',
+      // remarkFieldId: 'remark',
+      // attachmentFieldIds: ['field10020', 'field10021'],
+      // detailTables: { expenseLines: 'detail_1', invoiceLines: 'detail_2' },
+    },
     SELECTORS: {
       requestIdInput: 'input[name="requestid"], #requestid',
+      workflowIdInput: 'input[name="workflowid"], #workflowid',
+      nodeIdInput: 'input[name="nodeid"], #nodeid',
       title: '#requestname, input[name="requestname"], .wea-req-workflow-title',
       processName: '.wea-req-workflow-name, .workflow-name, #workflowname',
       applicant: '[data-field="applicant"], .req-creator, #creatername',
@@ -33,6 +49,7 @@
       amount: '[data-field="amount"], input[name*="amount"], input[name*="je"], input[data-role="amount"]',
       content: '[data-field="content"], .req-form-body, #maindata, .wea-req-form-content',
       remarkTextarea: 'textarea[name="remark"], #remark, textarea.wea-req-remark-textarea',
+      remarkRichText: '.wea-req-remark [contenteditable="true"], .edui-body-container[contenteditable="true"], .cke_editable[contenteditable="true"]',
     },
   };
 
@@ -55,6 +72,9 @@
   var isOpen = Boolean(CONFIG.AUTO_OPEN);
   var activeTab = CONFIG.DEFAULT_TAB === 'docstudio' ? 'docstudio' : 'approval';
   var frameReady = false;
+  var lastObservedHref = window.location.href;
+  var lastContextSignature = '';
+  var routeDebounceTimer = null;
 
   function queryFirst(selectorList) {
     if (!selectorList) return null;
@@ -69,6 +89,120 @@
     if (!el) return '';
     if (typeof el.value === 'string' && el.value.trim()) return el.value.trim();
     return (el.textContent || '').trim();
+  }
+
+  function readQueryParam(name) {
+    try {
+      var searchVal = new URLSearchParams(window.location.search).get(name);
+      if (searchVal) return searchVal;
+      var hash = window.location.hash || '';
+      var qIdx = hash.indexOf('?');
+      if (qIdx >= 0) {
+        return new URLSearchParams(hash.slice(qIdx + 1)).get(name) || '';
+      }
+      return '';
+    } catch (_err) {
+      return '';
+    }
+  }
+
+  function getWfForm() {
+    return window.WfForm && typeof window.WfForm === 'object' ? window.WfForm : null;
+  }
+
+  function safeWfBaseInfo() {
+    var wf = getWfForm();
+    if (!wf || typeof wf.getBaseInfo !== 'function') return null;
+    try {
+      var info = wf.getBaseInfo();
+      return info && typeof info === 'object' ? info : null;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function safeWfFieldValue(fieldId) {
+    var wf = getWfForm();
+    if (!wf || !fieldId || typeof wf.getFieldValue !== 'function') return '';
+    try {
+      var val = wf.getFieldValue(String(fieldId));
+      return val === null || val === undefined ? '' : String(val).trim();
+    } catch (_err) {
+      return '';
+    }
+  }
+
+  function safeWfFieldShowValue(fieldId) {
+    var wf = getWfForm();
+    if (!wf || !fieldId) return '';
+    if (typeof wf.getBrowserShowName === 'function') {
+      try {
+        var shown = wf.getBrowserShowName(String(fieldId));
+        if (shown !== null && shown !== undefined && String(shown).trim() !== '') {
+          return String(shown).trim();
+        }
+      } catch (_err) {
+        // fallback to raw field value
+      }
+    }
+    return safeWfFieldValue(fieldId);
+  }
+
+  function extractDetailTableRows(tableMark, maxRows) {
+    var wf = getWfForm();
+    if (!wf || !tableMark || typeof wf.getDetailAllRowIndexStr !== 'function') return [];
+    var limit = Math.max(1, Math.min(50, maxRows || 30));
+    try {
+      var idxStr = String(wf.getDetailAllRowIndexStr(tableMark) || '').trim();
+      if (!idxStr) return [];
+      var rowIndices = idxStr.split(',').filter(Boolean).slice(0, limit);
+      var rows = [];
+      var allFieldIds = [];
+      if (typeof wf.getDetailAllRowFieldIds === 'function') {
+        try {
+          allFieldIds = wf.getDetailAllRowFieldIds(tableMark) || [];
+        } catch (_e1) {
+          allFieldIds = [];
+        }
+      }
+      for (var i = 0; i < rowIndices.length; i += 1) {
+        var rIdx = rowIndices[i];
+        var rowData = { rowIndex: rIdx };
+        for (var j = 0; j < allFieldIds.length; j += 1) {
+          var fid = String(allFieldIds[j]);
+          var key = fid + '_' + rIdx;
+          var val = safeWfFieldShowValue(key);
+          if (val !== '') rowData[fid] = val;
+        }
+        rows.push(rowData);
+      }
+      return rows;
+    } catch (_err) {
+      return [];
+    }
+  }
+
+  function extractAttachmentRefsFromFieldIds(fieldIds) {
+    if (!Array.isArray(fieldIds) || fieldIds.length === 0) return [];
+    var refs = [];
+    for (var i = 0; i < fieldIds.length; i += 1) {
+      var fid = String(fieldIds[i] || '').trim();
+      if (!fid) continue;
+      var raw = safeWfFieldValue(fid);
+      if (!raw) continue;
+      // 泛微 E9 附件字段常见格式为逗号分隔的 docid / imagefileid 数字 ID
+      var ids = raw.split(/[\s,;]+/).filter(function (part) {
+        return /^[A-Za-z0-9_-]{1,64}$/.test(part);
+      });
+      for (var k = 0; k < ids.length; k += 1) {
+        refs.push({
+          fieldId: fid,
+          fileId: ids[k],
+          source: 'wfform_field',
+        });
+      }
+    }
+    return refs;
   }
 
   function parseAmount(rawText) {
@@ -101,41 +235,101 @@
     };
   }
 
-  function readQueryParam(name) {
-    try {
-      return new URLSearchParams(window.location.search).get(name) || '';
-    } catch (_err) {
-      return '';
+  function extractMappedField(mapKey, selectorKey) {
+    var fieldId = CONFIG.FIELD_MAP && CONFIG.FIELD_MAP[mapKey];
+    if (fieldId) {
+      var wfVal = safeWfFieldShowValue(fieldId);
+      if (wfVal !== '') return wfVal;
     }
+    if (selectorKey && CONFIG.SELECTORS[selectorKey]) {
+      return readElementText(queryFirst(CONFIG.SELECTORS[selectorKey]));
+    }
+    return '';
   }
 
   function extractApprovalContext() {
+    var baseInfo = safeWfBaseInfo();
+    var contextSource = baseInfo ? 'wfform' : 'dom_fallback';
+
     var requestId =
+      (baseInfo && baseInfo.requestid !== undefined ? String(baseInfo.requestid).trim() : '') ||
       readQueryParam('requestid') ||
-      readElementText(queryFirst(CONFIG.SELECTORS.requestIdInput)) ||
-      'E9-' + Date.now();
-    var title = readElementText(queryFirst(CONFIG.SELECTORS.title)) || document.title || '泛微 E9 审批单';
-    var processName = readElementText(queryFirst(CONFIG.SELECTORS.processName)) || '泛微 E9 流程审批';
-    var applicant = readElementText(queryFirst(CONFIG.SELECTORS.applicant));
-    var department = readElementText(queryFirst(CONFIG.SELECTORS.department));
-    var parsedAmount = parseAmount(readElementText(queryFirst(CONFIG.SELECTORS.amount)));
-    var rawContent = readElementText(queryFirst(CONFIG.SELECTORS.content));
+      readElementText(queryFirst(CONFIG.SELECTORS.requestIdInput));
+
+    var processId =
+      (baseInfo && baseInfo.workflowid !== undefined ? String(baseInfo.workflowid).trim() : '') ||
+      readQueryParam('workflowid') ||
+      readElementText(queryFirst(CONFIG.SELECTORS.workflowIdInput));
+
+    var nodeId =
+      (baseInfo && baseInfo.nodeid !== undefined ? String(baseInfo.nodeid).trim() : '') ||
+      readQueryParam('nodeid') ||
+      readElementText(queryFirst(CONFIG.SELECTORS.nodeIdInput));
+
+    var title = extractMappedField('title', 'title') || document.title || '泛微 E9 审批单';
+    var processName = extractMappedField('processName', 'processName') || '';
+    var applicant = extractMappedField('applicant', 'applicant');
+    var department = extractMappedField('department', 'department');
+    var parsedAmount = parseAmount(extractMappedField('amount', 'amount'));
+    var rawContent = extractMappedField('content', 'content');
     var content = rawContent.length > 6000 ? rawContent.slice(0, 6000) : rawContent;
+
+    var oaStatus = extractMappedField('oaStatus');
+    var ownerName = extractMappedField('ownerName');
+    var paymentType = extractMappedField('paymentType');
+    var hasContractRaw = extractMappedField('hasContract');
+    var contractAmountRaw = extractMappedField('contractAmountYuan');
+    var paymentRatioRaw = extractMappedField('paymentRatio');
+
+    var attachmentRefs = extractAttachmentRefsFromFieldIds(CONFIG.FIELD_MAP.attachmentFieldIds);
+    var detailTables = {};
+    if (CONFIG.FIELD_MAP && CONFIG.FIELD_MAP.detailTables && typeof CONFIG.FIELD_MAP.detailTables === 'object') {
+      Object.keys(CONFIG.FIELD_MAP.detailTables).forEach(function (alias) {
+        var tableMark = CONFIG.FIELD_MAP.detailTables[alias];
+        var rows = extractDetailTableRows(tableMark, 30);
+        if (rows.length > 0) detailTables[alias] = rows;
+      });
+    }
 
     var payload = {
       sourceSystem: 'weaver_oa_e9',
-      externalId: requestId,
+      contextSource: contextSource,
+      externalId: requestId || '',
       title: title,
-      processName: processName,
+      processName: processName || '未识别流程名称',
       content: content,
+      returnUrl: window.location.href,
     };
+    if (!requestId) payload.unverifiedReason = '未读取到可信 requestid，请核对 WfForm.getBaseInfo() 或 URL 参数';
+    if (processId) payload.processId = processId;
+    if (nodeId) payload.nodeId = nodeId;
+    if (baseInfo && baseInfo.isbill !== undefined) payload.isBill = String(baseInfo.isbill);
+    if (baseInfo && baseInfo.formid !== undefined) payload.formId = String(baseInfo.formid);
     if (applicant) payload.applicant = applicant;
     if (department) payload.department = department;
+    if (oaStatus) payload.oaStatus = oaStatus;
+    if (ownerName) payload.ownerName = ownerName;
+    if (paymentType) payload.paymentType = paymentType;
+    if (hasContractRaw) payload.hasContract = /^(1|true|是|yes|有)$/i.test(hasContractRaw);
+    if (contractAmountRaw) {
+      var contractParsed = parseAmount(contractAmountRaw);
+      if (typeof contractParsed.amountYuan === 'number') payload.contractAmountYuan = contractParsed.amountYuan;
+    }
+    if (paymentRatioRaw) {
+      var ratioNum = Number(String(paymentRatioRaw).replace(/%/g, '').trim());
+      if (Number.isFinite(ratioNum)) payload.paymentRatio = ratioNum;
+    }
     if (typeof parsedAmount.amountYuan === 'number' && Number.isFinite(parsedAmount.amountYuan)) {
       payload.amountYuan = parsedAmount.amountYuan;
     }
     if (typeof parsedAmount.amountWan === 'number' && Number.isFinite(parsedAmount.amountWan)) {
       payload.amountWan = parsedAmount.amountWan;
+    }
+    if (attachmentRefs.length > 0) {
+      payload.attachmentRefs = attachmentRefs;
+    }
+    if (Object.keys(detailTables).length > 0) {
+      payload.detailTables = detailTables;
     }
     return payload;
   }
@@ -173,6 +367,41 @@
     }
     textarea.dispatchEvent(new Event('input', { bubbles: true }));
     textarea.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  function fillOpinionIntoHost(opinion) {
+    // 1. 优先尝试泛微官方 WfForm.changeFieldValue（需配置 FIELD_MAP.remarkFieldId）
+    var wf = getWfForm();
+    var remarkFieldId = CONFIG.FIELD_MAP && CONFIG.FIELD_MAP.remarkFieldId;
+    if (wf && remarkFieldId && typeof wf.changeFieldValue === 'function') {
+      try {
+        wf.changeFieldValue(String(remarkFieldId), { value: opinion });
+        return { ok: true, method: 'wfform' };
+      } catch (_err) {
+        // fallback below
+      }
+    }
+    // 2. 原生 textarea
+    var textarea = queryFirst(CONFIG.SELECTORS.remarkTextarea);
+    if (textarea && textarea.tagName && textarea.tagName.toLowerCase() === 'textarea') {
+      setNativeTextareaValue(textarea, opinion);
+      textarea.focus();
+      return { ok: true, method: 'textarea' };
+    }
+    // 3. 富文本编辑器（使用 textContent 安全写入，零 innerHTML）
+    var richEditor = queryFirst(CONFIG.SELECTORS.remarkRichText);
+    if (richEditor) {
+      richEditor.focus();
+      try {
+        richEditor.textContent = opinion;
+        richEditor.dispatchEvent(new Event('input', { bubbles: true }));
+        richEditor.dispatchEvent(new Event('change', { bubbles: true }));
+        return { ok: true, method: 'richtext' };
+      } catch (_err) {
+        // fallback to clipboard
+      }
+    }
+    return { ok: false, method: 'none' };
   }
 
   function showToast(message, isWarning) {
@@ -334,19 +563,50 @@
   drawer.appendChild(tabBar);
   drawer.appendChild(iframe);
 
-  function pushContext() {
+  function pushContext(force) {
     if (!iframe.contentWindow) return;
-    if (activeTab === 'docstudio') {
-      iframe.contentWindow.postMessage(
-        { type: 'haflow:doc-context', payload: extractDocContext() },
-        haflowOrigin
-      );
-      return;
-    }
+    var payload = activeTab === 'docstudio' ? extractDocContext() : extractApprovalContext();
+    var signature = JSON.stringify(payload);
+    if (!force && signature === lastContextSignature) return;
+    lastContextSignature = signature;
     iframe.contentWindow.postMessage(
-      { type: 'haflow:approval-context', payload: extractApprovalContext() },
+      {
+        type: activeTab === 'docstudio' ? 'haflow:doc-context' : 'haflow:approval-context',
+        payload: payload,
+      },
       haflowOrigin
     );
+  }
+
+  function scheduleRouteRefresh() {
+    if (routeDebounceTimer) window.clearTimeout(routeDebounceTimer);
+    routeDebounceTimer = window.setTimeout(function () {
+      if (frameReady) {
+        pushContext(false);
+      }
+    }, 350);
+  }
+
+  function onLocationMaybeChanged() {
+    if (window.location.href === lastObservedHref) return;
+    lastObservedHref = window.location.href;
+    lastContextSignature = '';
+    scheduleRouteRefresh();
+  }
+
+  function installSpaRouteWatchers() {
+    window.addEventListener('hashchange', onLocationMaybeChanged);
+    window.addEventListener('popstate', onLocationMaybeChanged);
+    ['pushState', 'replaceState'].forEach(function (methodName) {
+      var orig = window.history && window.history[methodName];
+      if (typeof orig !== 'function') return;
+      window.history[methodName] = function () {
+        var ret = orig.apply(this, arguments);
+        onLocationMaybeChanged();
+        return ret;
+      };
+    });
+    window.setInterval(onLocationMaybeChanged, 1200);
   }
 
   function switchTab(nextTab) {
@@ -354,6 +614,7 @@
     if (normalized === activeTab) return;
     activeTab = normalized;
     frameReady = false;
+    lastContextSignature = '';
     paintTabs();
     iframe.src = buildEmbedUrl(activeTab);
   }
@@ -365,7 +626,7 @@
     isOpen = Boolean(nextOpen);
     drawer.style.transform = isOpen ? 'translateX(0)' : 'translateX(100%)';
     if (isOpen && frameReady) {
-      pushContext();
+      pushContext(true);
     }
   }
 
@@ -376,7 +637,7 @@
     setDrawerOpen(false);
   });
   syncBtn.addEventListener('click', function () {
-    pushContext();
+    pushContext(true);
     showToast('已重新同步当前单据到 HAFlow 副驾', false);
   });
 
@@ -409,15 +670,15 @@
           .catch(function (err) {
             console.warn('[HAFlow E9 Copilot] 获取免登票据失败：', err);
           })
-          .finally(pushContext);
+          .finally(function () { pushContext(true); });
         return;
       }
-      pushContext();
+      pushContext(true);
       return;
     }
 
     if (data.type === 'haflow:request-refresh') {
-      pushContext();
+      pushContext(true);
       return;
     }
 
@@ -434,14 +695,12 @@
         showToast('未收到可回填的意见文本', true);
         return;
       }
-      var target = queryFirst(CONFIG.SELECTORS.remarkTextarea);
-      if (target) {
-        setNativeTextareaValue(target, opinion);
-        target.focus();
+      var result = fillOpinionIntoHost(opinion);
+      if (result.ok) {
         showToast(
-          data.type === 'haflow:fill-review-opinion'
-            ? '已将合规审查意见回填到泛微签批栏，请核对后提交'
-            : '已将建议意见回填到泛微签批栏，请核对后提交',
+          (data.type === 'haflow:fill-review-opinion'
+            ? '已将合规审查意见回填到泛微签批栏（'
+            : '已将建议意见回填到泛微签批栏（') + result.method + '），请核对后提交',
           false
         );
       } else {
@@ -457,6 +716,7 @@
     if (!document.body) return;
     document.body.appendChild(toggleBtn);
     document.body.appendChild(drawer);
+    installSpaRouteWatchers();
   }
 
   if (document.readyState === 'loading') {
@@ -469,6 +729,14 @@
     open: function (tab) { setDrawerOpen(true, tab); },
     close: function () { setDrawerOpen(false); },
     switchTab: switchTab,
-    pushContext: pushContext,
+    pushContext: function () { pushContext(true); },
+    extractContext: extractApprovalContext,
+    updateFieldMap: function (nextMap) {
+      if (nextMap && typeof nextMap === 'object') {
+        CONFIG.FIELD_MAP = Object.assign({}, CONFIG.FIELD_MAP, nextMap);
+        lastContextSignature = '';
+        if (frameReady) pushContext(true);
+      }
+    },
   };
 })();

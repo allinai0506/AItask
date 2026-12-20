@@ -2049,6 +2049,8 @@ export interface WeaverOaConfig {
   rsaEncoding: WeaverRsaEncoding;
   tokenTtlSeconds: number;
   skipSession: boolean;
+  sendSpkHeader?: boolean;
+  strictUserMapping?: boolean;
   autoIngestTodos: boolean;
   autoAnalyzeOnSync: boolean;
   updatedBy: string;
@@ -2062,6 +2064,13 @@ export interface WeaverOaEnvStatus {
   preRegisteredKeyPairConfigured: boolean;
   customCpkConfigured: boolean;
   webhookSecretConfigured: boolean;
+  ssoSharedSecretConfigured?: boolean;
+  authStateKeyMode?: 'env_key' | 'ephemeral_key';
+  authStatePersisted?: boolean;
+  spkHeaderEnabled?: boolean;
+  strictUserMappingEnabled?: boolean;
+  defaultUserFallbackWarning?: boolean;
+  mappedUserCount?: number;
   tokenCached: boolean;
   tokenExpiresAt: string | null;
   restApiReady: boolean;
@@ -2077,6 +2086,7 @@ export interface WeaverOaConfigResponse {
   };
   envStatus: WeaverOaEnvStatus;
   webhookCallbackPath: string;
+  ssoExchangePath?: string;
 }
 
 export interface WeaverOaTestResult {
@@ -2092,19 +2102,143 @@ export interface WeaverOaTestResult {
   message: string;
 }
 
+export interface WeaverWorkflowFieldValue {
+  fieldName: string;
+  fieldLabel?: string;
+  fieldValue: string;
+  fieldType?: string;
+}
+
+export interface WeaverWorkflowDetailTableRow {
+  recordOrder: number;
+  fields: WeaverWorkflowFieldValue[];
+}
+
+export interface WeaverWorkflowDetailTable {
+  tableIndex: number;
+  tableName: string;
+  rows: WeaverWorkflowDetailTableRow[];
+}
+
+export interface WeaverWorkflowAttachmentRef {
+  fileId: string;
+  docId?: string;
+  fileName?: string;
+  fieldName: string;
+  fieldLabel?: string;
+  source: 'main_table' | 'detail_table';
+  tableName?: string;
+  rowIndex?: number;
+}
+
 export interface WeaverWorkflowItem {
   requestId: string;
   requestName: string;
   workflowId?: string;
   workflowName?: string;
   status?: string;
+  currentNodeId?: string;
   currentNodeName?: string;
   creatorId?: string;
   creatorName?: string;
   createTime?: string;
   lastOperateTime?: string;
   requestLevel?: string;
-  mainTableFields?: Array<{ fieldName: string; fieldLabel?: string; fieldValue: string }>;
+  mainTableFields?: WeaverWorkflowFieldValue[];
+  detailTables?: WeaverWorkflowDetailTable[];
+  attachments?: WeaverWorkflowAttachmentRef[];
+}
+
+export type WeaverWorkflowListCategory = 'todo' | 'handled' | 'done' | 'my' | 'forwarded';
+
+export interface WeaverWorkflowRequestLog {
+  logId?: string;
+  nodeId?: string;
+  nodeName?: string;
+  operatorId?: string;
+  operatorName?: string;
+  operatorDept?: string;
+  operateType?: string;
+  operateTime?: string;
+  remark?: string;
+  receivedPersons?: string;
+}
+
+export interface WeaverWorkflowLogsResult {
+  ok: boolean;
+  mode: 'live_http' | 'external_env_required' | 'url_blocked' | 'disabled' | 'remote_error';
+  httpStatus?: number;
+  latencyMs: number;
+  missingItems?: string[];
+  logs: WeaverWorkflowRequestLog[];
+  message: string;
+}
+
+export interface WeaverAttachmentProbeItem {
+  fileId: string;
+  status: 'accessible' | 'missing' | 'unverified';
+  httpStatus?: number;
+  contentType?: string;
+  contentLength?: number;
+  fileName?: string;
+  reason?: string;
+  proxyPath?: string;
+}
+
+export interface WeaverAttachmentProbeResult {
+  ok: boolean;
+  mode: 'live_http' | 'external_env_required' | 'url_blocked' | 'disabled' | 'remote_error';
+  latencyMs: number;
+  missingItems?: string[];
+  items: WeaverAttachmentProbeItem[];
+  message: string;
+}
+
+export interface WeaverUserMapping {
+  haflowUserId: string;
+  e9UserId: string;
+  e9Workcode: string;
+  e9LoginId: string;
+  e9UserName: string;
+  departmentName: string;
+  active: boolean;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface WeaverFieldMappingProfile {
+  workflowId: string;
+  workflowName: string;
+  processCode: string;
+  formKind: 'employee_expense' | 'expense_payment' | 'generic';
+  fieldMap: Record<string, string>;
+  detailTables: Record<string, string>;
+  attachmentFieldIds: string[];
+  remarkFieldId: string;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface WeaverOrgUserRecord {
+  e9UserId: string;
+  workcode?: string;
+  loginId?: string;
+  name: string;
+  departmentName?: string;
+  email?: string;
+  mobile?: string;
+  status?: string;
+}
+
+export interface WeaverOrgSyncResult {
+  ok: boolean;
+  mode: 'live_http' | 'external_env_required' | 'url_blocked' | 'disabled' | 'remote_error';
+  httpStatus?: number;
+  latencyMs: number;
+  missingItems?: string[];
+  users: WeaverOrgUserRecord[];
+  matchedMappingCount: number;
+  message: string;
 }
 
 export interface WeaverWorkflowDetailResult {
@@ -2123,6 +2257,7 @@ export interface WeaverTodoPullResult {
   mode: 'live_http' | 'external_env_required' | 'url_blocked' | 'disabled' | 'remote_error';
   httpStatus?: number;
   latencyMs: number;
+  category?: WeaverWorkflowListCategory;
   missingItems?: string[];
   totalSize?: number;
   items: WeaverWorkflowItem[];

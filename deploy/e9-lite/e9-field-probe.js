@@ -150,7 +150,34 @@
     }
   }
 
+  var wfBase = null;
+  var wfDetailSummary = [];
+  if (window.WfForm && typeof window.WfForm === 'object') {
+    try {
+      wfBase = typeof window.WfForm.getBaseInfo === 'function' ? window.WfForm.getBaseInfo() : null;
+    } catch (_err) {
+      wfBase = null;
+    }
+    if (typeof window.WfForm.getDetailAllRowIndexStr === 'function') {
+      ['detail_1', 'detail_2', 'detail_3', 'detail_4'].forEach(function (mark) {
+        try {
+          var rowStr = String(window.WfForm.getDetailAllRowIndexStr(mark) || '').trim();
+          if (rowStr) {
+            wfDetailSummary.push({ 明细表: mark, 行索引: rowStr });
+          }
+        } catch (_err) {
+          // ignore unavailable detail table marks
+        }
+      });
+    }
+  }
+
   console.group('[HAFlow] 泛微 OA E9 表单字段只读诊断报告');
+  console.log('检测到 window.WfForm：', Boolean(window.WfForm), wfBase || '未返回 baseInfo');
+  if (wfDetailSummary.length > 0) {
+    console.log('检测到明细表行索引：');
+    console.table(wfDetailSummary);
+  }
   console.log('检测到帧数量：', docs.length, docs.map(function (x) { return x.label; }));
   console.table(summaryRows);
   if (customFieldRows.length > 0) {

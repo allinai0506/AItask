@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   Approval, RiskAlert, Signal, Source, TransactionRecord, WorkflowDefinition, WorkflowEdge,
   WorkflowNode, WorkflowRun, WorkflowRunNodeLog,
@@ -11,6 +12,7 @@ import { AdapterCredentialCheck, OutboundDispatchPayload, WebhookVerificationRes
 import { executeFieldMapping, TransactionManager } from './mappingAndTransaction';
 import { evaluateOutboundUrlPolicy, OutboundUrlPolicyResult } from './urlPolicy';
 import { evaluateConditionConfig, validateWorkflowDefinition } from './workflowValidator';
+import type { WeaverOaService } from './weaverOaService';
 
 export class WebhookSignatureError extends Error {
   public readonly statusCode = 401;
@@ -53,14 +55,20 @@ const ENV_ENDPOINT_MAP: Record<string, string> = {
 
 export class ConnectorManager {
   private readonly fetchImpl: typeof fetch;
+  private weaverOaService?: WeaverOaService;
   constructor(
     private readonly db: HAFlowDatabase,
     private readonly fieldCollection: FieldCollectionSkill,
     private readonly txManager: TransactionManager,
     private readonly security: SecurityService,
-    options?: { fetchImpl?: typeof fetch }
+    options?: { fetchImpl?: typeof fetch; weaverOaService?: WeaverOaService }
   ) {
     this.fetchImpl = options?.fetchImpl || globalThis.fetch.bind(globalThis);
+    this.weaverOaService = options?.weaverOaService;
+  }
+
+  public attachWeaverOaService(service: WeaverOaService): void {
+    this.weaverOaService = service;
   }
 
   public getDiagnostics(allowlistOverride?: string[]): ConnectorDiagnosticItem[] {
@@ -107,6 +115,21 @@ export class ConnectorManager {
         entityType: 'Source', entityId: source.id, action: `${source.name} Webhook 验签失败`, result: '拒绝', detail: `${reason}（算法：${sigCheck.algorithm}）`,
       });
       throw new WebhookSignatureError(reason, sigCheck.algorithm);
+    }
+
+    if (adapter.code === 'weaver-oa' && sigCheck.mode === 'verified') {
+      const rawSig = params.headers?.['x-weaver-signature'];
+      const rawTs = params.headers?.['x-weaver-timestamp'];
+      const sigStr = Array.isArray(rawSig) ? rawSig[0] : rawSig;
+      const tsStr = Array.isArray(rawTs) ? rawTs[0] : rawTs;
+      if (sigStr && tsStr) {
+        const nonceHash = crypto.createHash('sha256').update(`wh:weaver:${tsStr}:${sigStr.toLowerCase()}`, 'utf8').digest('hex');
+        if (!this.db.consumeWeaverWebhookNonce(nonceHash, 'weaver-oa', 10 * 60 * 1000)) {
+          const reason = '检测到重复投递的泛微 OA Webhook 签名请求（防重放拦截）';
+          this.recordConnectorRun(source, '失败', 0, Date.now() - started, reason);
+          throw new WebhookSignatureError(reason, sigCheck.algorithm);
+        }
+      }
     }
 
     const mapping = executeFieldMapping(params.payload, source.fieldMappings);
@@ -173,8 +196,36 @@ export class ConnectorManager {
       actorId: params.actorId, actorName: params.actorName,
       action: async () => {
         if (params.simulateFailure) throw new Error(`模拟目标系统 ${source.name} 返回 503 Service Unavailable`);
-        const req = adapter.buildOutboundRequest(outboundPayload, source);
-        const credCheck = adapter.checkCredentials(source);
+        let req = adapter.buildOutboundRequest(outboundPayload, source);
+        let credCheck = adapter.checkCredentials(source);
+        // Unify Weaver OA outbound dispatch onto native E9 RSA auth when configured
+        if (adapter.code === 'weaver-oa' && this.weaverOaService) {
+          const wRt = this.weaverOaService.resolveRuntime();
+          if (wRt.envStatus.restApiReady && wRt.config.enabled) {
+            const authRes = await this.weaverOaService.buildAuthenticatedHeaders({ haflowUserId: params.actorId });
+            if (authRes.ok && authRes.headers && authRes.apiBaseUrl) {
+              req = {
+                ...req,
+                url: req.url && /^https?:\/\//i.test(req.url) && !req.url.includes('placeholder') ? req.url : `${authRes.apiBaseUrl}/api/workflow/paService/receiveNotice`,
+                headers: {
+                  ...authRes.headers,
+                  'Content-Type': 'application/json',
+                  'Idempotency-Key': outboundPayload.idempotencyKey,
+                },
+                protocolUsed: 'REST API',
+                authSchemeUsed: 'Weaver Ecology 9 RSA (regist/applytoken/userid)',
+              };
+              credCheck = {
+                ready: true,
+                productionVerified: true,
+                missingEnvVars: [],
+                hasWebhookSecret: wRt.envStatus.webhookSecretConfigured,
+                authScheme: req.authSchemeUsed,
+                detail: '已使用泛微 E9 原生 RSA 动态鉴权头统一发送',
+              };
+            }
+          }
+        }
         const urlPolicy = evaluateOutboundUrlPolicy(req.url, params.allowlistOverride);
         const base = {
           connectorId: source.id, connectorCode: adapter.code, connectorName: source.name,

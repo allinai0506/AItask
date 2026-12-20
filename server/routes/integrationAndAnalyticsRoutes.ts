@@ -29,6 +29,10 @@ import {
 } from '../connectors/mappingAndTransaction';
 import { TencentMeetingService } from '../connectors/tencentMeetingService';
 import { WeaverOaService } from '../connectors/weaverOaService';
+import {
+  evaluateEmployeeExpenseRules,
+  evaluateExpensePaymentRules,
+} from '../agents/weaverE9FormRules';
 import { evaluateOutboundUrlPolicy } from '../connectors/urlPolicy';
 import { HAFlowDatabase, ProductionResetForbiddenError } from '../db/database';
 import { nowTimestamp } from '../db/seedBootstrap';
@@ -391,6 +395,237 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
       actorName: req.auth!.user.name,
     });
     res.status(result.ok ? 200 : result.mode === 'external_env_required' ? 503 : 400).json(result);
+  }));
+
+  router.post('/connectors/weaver-oa/workflows', security.requireAuth, wrap(async (req, res) => {
+    if (
+      !security.hasPermission(req.auth!, 'connector:read') &&
+      !security.hasPermission(req.auth!, 'connector:manage') &&
+      !security.hasPermission(req.auth!, 'org:manage') &&
+      !security.hasPermission(req.auth!, 'signal:write')
+    ) {
+      security.denyWithAudit(res, req.auth!, {
+        entityType: 'Source', entityId: 'src-weaver-oa',
+        action: '越权查询泛微 E9 流程列表被拦截',
+        detail: `${req.auth!.user.name} 无权查询泛微 E9 流程列表。`,
+        message: '权限不足：当前角色无权查询泛微 OA 流程列表',
+      });
+      return;
+    }
+    const rawCat = String(req.body?.category || 'todo').trim();
+    const category = (['todo', 'handled', 'done', 'my', 'forwarded'].includes(rawCat) ? rawCat : 'todo') as
+      'todo' | 'handled' | 'done' | 'my' | 'forwarded';
+    const result = await weaverOaService.pullWorkflowListByCategory({
+      category,
+      userId: typeof req.body?.userId === 'string' ? req.body.userId.trim() : undefined,
+      pageNo: req.body?.pageNo !== undefined ? Number(req.body.pageNo) : undefined,
+      pageSize: req.body?.pageSize !== undefined ? Number(req.body.pageSize) : undefined,
+      workflowId: typeof req.body?.workflowId === 'string' ? req.body.workflowId.trim() : undefined,
+      ingestToInbox: false,
+      actorId: req.auth!.user.id,
+      actorName: req.auth!.user.name,
+    });
+    res.status(result.ok ? 200 : result.mode === 'external_env_required' ? 503 : 400).json(result);
+  }));
+
+  router.post('/connectors/weaver-oa/workflow-logs', security.requireAuth, wrap(async (req, res) => {
+    if (
+      !security.hasPermission(req.auth!, 'connector:read') &&
+      !security.hasPermission(req.auth!, 'connector:manage') &&
+      !security.hasPermission(req.auth!, 'org:manage') &&
+      !security.hasPermission(req.auth!, 'signal:write')
+    ) {
+      security.denyWithAudit(res, req.auth!, {
+        entityType: 'Source', entityId: 'src-weaver-oa',
+        action: '越权查询泛微 E9 流转意见被拦截',
+        detail: `${req.auth!.user.name} 无权查询泛微 E9 流转意见。`,
+        message: '权限不足：当前角色无权查询泛微 OA 流转意见',
+      });
+      return;
+    }
+    const result = await weaverOaService.getWorkflowRequestLogs({
+      requestId: typeof req.body?.requestId === 'string' ? req.body.requestId : String(req.body?.requestId ?? ''),
+      userId: typeof req.body?.userId === 'string' ? req.body.userId.trim() : undefined,
+      actorId: req.auth!.user.id,
+      actorName: req.auth!.user.name,
+    });
+    res.status(result.ok ? 200 : result.mode === 'external_env_required' ? 503 : 400).json(result);
+  }));
+
+  router.post('/connectors/weaver-oa/attachments/probe', security.requireAuth, wrap(async (req, res) => {
+    const fileIds = Array.isArray(req.body?.fileIds)
+      ? req.body.fileIds.map((x: unknown) => String(x || '').trim()).filter(Boolean)
+      : [];
+    const result = await weaverOaService.probeAttachments({
+      fileIds,
+      userId: typeof req.body?.userId === 'string' ? req.body.userId.trim() : undefined,
+      actorId: req.auth!.user.id,
+      actorName: req.auth!.user.name,
+    });
+    res.status(result.ok ? 200 : result.mode === 'external_env_required' ? 503 : 400).json(result);
+  }));
+
+  router.get('/connectors/weaver-oa/attachments/:fileId/download', security.requireAuth, wrap(async (req, res) => {
+    const result = await weaverOaService.downloadAttachment({
+      fileId: req.params.fileId,
+      userId: typeof req.query?.userId === 'string' ? req.query.userId.trim() : undefined,
+      actorId: req.auth!.user.id,
+      actorName: req.auth!.user.name,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, mode: result.mode, error: result.message });
+      return;
+    }
+    res.setHeader('Content-Type', result.contentType || 'application/octet-stream');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', 'sandbox');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(result.fileName)}`);
+    res.send(result.body);
+  }));
+
+  router.post('/connectors/weaver-oa/org-users', security.requireAuth, wrap(async (req, res) => {
+    if (!requireConnectorOrOrgManage(
+      req, res, '越权同步泛微 E9 组织人员被拦截',
+      `${req.auth!.user.name} 无权同步泛微 E9 组织人员。`,
+      '权限不足：仅系统管理员或集成管理员可同步泛微 E9 组织人员'
+    )) return;
+    const result = await weaverOaService.syncOrgUsers({
+      pageNo: req.body?.pageNo !== undefined ? Number(req.body.pageNo) : undefined,
+      pageSize: req.body?.pageSize !== undefined ? Number(req.body.pageSize) : undefined,
+      userId: typeof req.body?.userId === 'string' ? req.body.userId.trim() : undefined,
+      actorId: req.auth!.user.id,
+      actorName: req.auth!.user.name,
+    });
+    res.status(result.ok ? 200 : result.mode === 'external_env_required' ? 503 : 400).json(result);
+  }));
+
+  router.post('/connectors/weaver-oa/workflow-action', security.requireAuth, wrap(async (req, res) => {
+    if (!requireConnectorOrOrgManage(
+      req, res, '越权调用泛微 E9 流程提交/退回被拦截',
+      `${req.auth!.user.name} 无权调用泛微 E9 流程受控写操作。`,
+      '权限不足：仅授权管理员可执行受控的泛微流程提交或退回操作'
+    )) return;
+    const b = (req.body || {}) as Record<string, unknown>;
+    const action = b.action === 'reject' ? 'reject' : 'submit';
+    const result = await weaverOaService.executeControlledWorkflowAction({
+      action,
+      requestId: typeof b.requestId === 'string' ? b.requestId : String(b.requestId ?? ''),
+      remark: typeof b.remark === 'string' ? b.remark : '',
+      humanConfirmed: b.humanConfirmed === true,
+      userId: typeof b.userId === 'string' ? b.userId.trim() : undefined,
+      actorId: req.auth!.user.id,
+      actorName: req.auth!.user.name,
+    });
+    res.status(result.ok ? 200 : result.mode === 'external_env_required' ? 503 : 400).json(result);
+  }));
+
+  router.get('/connectors/weaver-oa/user-mappings', security.requireAuth, (_req, res) => {
+    res.json({ items: db.listWeaverUserMappings() });
+  });
+
+  router.put('/connectors/weaver-oa/user-mappings', security.requireAuth, wrap((req, res) => {
+    if (!requireConnectorOrOrgManage(
+      req, res, '越权修改泛微 E9 用户映射被拦截',
+      `${req.auth!.user.name} 无权修改泛微 E9 用户映射。`,
+      '权限不足：仅系统管理员或集成管理员可维护泛微 E9 用户映射'
+    )) return;
+    const b = (req.body || {}) as Record<string, unknown>;
+    const haflowUserId = String(b.haflowUserId || '').trim();
+    const e9UserId = String(b.e9UserId || '').trim();
+    if (!haflowUserId || !e9UserId) {
+      res.status(400).json({ error: 'haflowUserId 与 e9UserId 为必填项' });
+      return;
+    }
+    const saved = db.upsertWeaverUserMapping({
+      haflowUserId,
+      e9UserId,
+      e9Workcode: String(b.e9Workcode || '').trim(),
+      e9LoginId: String(b.e9LoginId || '').trim(),
+      e9UserName: String(b.e9UserName || '').trim(),
+      departmentName: String(b.departmentName || '').trim(),
+      active: b.active !== false,
+    }, req.auth!.user.id);
+    security.recordAudit({
+      actorType: 'human', actorId: req.auth!.user.id, actorName: req.auth!.user.name,
+      category: '权限变更', entityType: 'Source', entityId: 'src-weaver-oa',
+      action: '保存泛微 E9 用户身份映射', result: '成功',
+      detail: `haflowUserId=${saved.haflowUserId} <-> e9UserId=${saved.e9UserId} (workcode=${saved.e9Workcode || '-'})`,
+    });
+    res.json({ item: saved, items: db.listWeaverUserMappings() });
+  }));
+
+  router.delete('/connectors/weaver-oa/user-mappings/:haflowUserId', security.requireAuth, wrap((req, res) => {
+    if (!requireConnectorOrOrgManage(
+      req, res, '越权删除泛微 E9 用户映射被拦截',
+      `${req.auth!.user.name} 无权删除泛微 E9 用户映射。`,
+      '权限不足：仅系统管理员或集成管理员可删除泛微 E9 用户映射'
+    )) return;
+    const deleted = db.deleteWeaverUserMapping(req.params.haflowUserId);
+    res.json({ deleted, items: db.listWeaverUserMappings() });
+  }));
+
+  router.get('/connectors/weaver-oa/field-mappings', security.requireAuth, (_req, res) => {
+    res.json({ items: db.listWeaverFieldMappings() });
+  });
+
+  router.put('/connectors/weaver-oa/field-mappings', security.requireAuth, wrap((req, res) => {
+    if (!requireConnectorOrOrgManage(
+      req, res, '越权修改泛微 E9 字段映射被拦截',
+      `${req.auth!.user.name} 无权修改泛微 E9 字段映射。`,
+      '权限不足：仅系统管理员或集成管理员可维护泛微 E9 字段映射'
+    )) return;
+    const b = (req.body || {}) as Record<string, unknown>;
+    const workflowId = String(b.workflowId || '').trim();
+    if (!workflowId || !/^[A-Za-z0-9_-]{1,64}$/.test(workflowId)) {
+      res.status(400).json({ error: '请输入合法的泛微 workflowId' });
+      return;
+    }
+    const fk = String(b.formKind || 'generic');
+    const formKind = fk === 'employee_expense' || fk === 'expense_payment' ? fk : 'generic';
+    const cleanStringRecord = (raw: unknown): Record<string, string> => {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+        const ck = String(k || '').trim();
+        const cv = String(v || '').trim();
+        if (ck && cv) out[ck] = cv;
+      }
+      return out;
+    };
+    const saved = db.upsertWeaverFieldMapping({
+      workflowId,
+      workflowName: String(b.workflowName || '').trim(),
+      processCode: String(b.processCode || '').trim(),
+      formKind,
+      fieldMap: cleanStringRecord(b.fieldMap),
+      detailTables: cleanStringRecord(b.detailTables),
+      attachmentFieldIds: Array.isArray(b.attachmentFieldIds)
+        ? b.attachmentFieldIds.map((x) => String(x || '').trim()).filter(Boolean)
+        : [],
+      remarkFieldId: String(b.remarkFieldId || 'remark').trim() || 'remark',
+    }, req.auth!.user.id);
+    res.json({ item: saved, items: db.listWeaverFieldMappings() });
+  }));
+
+  router.delete('/connectors/weaver-oa/field-mappings/:workflowId', security.requireAuth, wrap((req, res) => {
+    if (!requireConnectorOrOrgManage(
+      req, res, '越权删除泛微 E9 字段映射被拦截',
+      `${req.auth!.user.name} 无权删除泛微 E9 字段映射。`,
+      '权限不足：仅系统管理员或集成管理员可删除泛微 E9 字段映射'
+    )) return;
+    const deleted = db.deleteWeaverFieldMapping(req.params.workflowId);
+    res.json({ deleted, items: db.listWeaverFieldMappings() });
+  }));
+
+  router.post('/connectors/weaver-oa/validate-form-rules', security.requireAuth, wrap((req, res) => {
+    const b = (req.body || {}) as Record<string, unknown>;
+    const formKind = b.formKind === 'employee_expense' ? 'employee_expense' : 'expense_payment';
+    const payload = (b.payload && typeof b.payload === 'object' ? b.payload : b) as Record<string, unknown>;
+    const report = formKind === 'employee_expense'
+      ? evaluateEmployeeExpenseRules(payload)
+      : evaluateExpensePaymentRules(payload);
+    res.json(report);
   }));
 
   router.post('/connectors/:id/test-mapping', security.requireAuth, security.requirePermission('connector:manage'), wrap((req, res) => {

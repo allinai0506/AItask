@@ -353,10 +353,18 @@ export class WeaverOaAdapter implements EnterpriseConnectorAdapter {
     if (!token) return missingSecretResult(this.webhookSecretEnvVar, alg);
     const sig = readHeader(ctx.headers, 'x-weaver-signature'), ts = readHeader(ctx.headers, 'x-weaver-timestamp');
     if (!sig || !ts) return reject(alg, '泛微 OA 回调缺少 X-Weaver-Signature 或 X-Weaver-Timestamp');
+    const tsNum = Number(ts);
+    const tsMs = tsNum > 1e12 ? tsNum : tsNum * 1000;
+    if (!Number.isFinite(tsMs) || Math.abs(Date.now() - tsMs) > 5 * 60 * 1000) {
+      return reject(alg, '泛微 OA Webhook 时间戳超出 ±5 分钟有效窗口，疑似重放请求');
+    }
     return safeEqualString(sig.toLowerCase(), hmac(token, `${ts}:${ctx.rawBody}`).toLowerCase()) ? verified(alg, '泛微 OA Webhook 验签通过') : reject(alg, '泛微 OA Webhook 签名不匹配');
   }
   public extractExternalPrimaryKey(p: Record<string, unknown>, m: Record<string, unknown>) {
-    const k = m.sourceExternalId || p.requestId || p.workflowRequestId;
+    const dataObj = p.data && typeof p.data === 'object' && !Array.isArray(p.data) ? (p.data as Record<string, unknown>) : null;
+    const flowId = p.flowid || p.flowId;
+    const syscode = p.syscode || p.sysCode;
+    const k = m.sourceExternalId || p.requestId || p.requestid || p.workflowRequestId || dataObj?.requestId || dataObj?.requestid || (syscode && flowId ? `${String(syscode)}:${String(flowId)}` : flowId);
     return k ? String(k) : null;
   }
   public buildOutboundRequest(req: OutboundDispatchPayload, source: Source): OutboundHttpRequest {
