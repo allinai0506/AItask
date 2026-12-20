@@ -2345,6 +2345,55 @@ export interface PersonalApprovalBatchDecideResult {
   }>;
 }
 
+export type EmbedPreReviewFeedbackAction = 'adopted_direct' | 'adopted_edited' | 'ignored';
 
+export interface EmbedPreReviewLedgerEntry {
+  id: string;
+  userId: string;
+  sourceSystem: string;
+  externalId: string;
+  title: string;
+  processType: string;
+  amountWan: number | null;
+  decision: PersonalApprovalDecision;
+  confidence: number;
+  riskFlags: string[];
+  matchedRuleIds: string[];
+  knowledgeRefsCount: number;
+  suggestedNote: string;
+  reason: string;
+  feedbackAction: EmbedPreReviewFeedbackAction | null;
+  finalOpinion: string | null;
+  feedbackAt: string | null;
+  distilledRuleId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
 
+export interface EmbedPreReviewRoiStats {
+  scope: 'self' | 'enterprise';
+  totalCount: number;
+  highRiskCount: number;
+  mustReviewCount: number;
+  suggestRejectCount: number;
+  suggestApproveCount: number;
+  adoptedDirectCount: number;
+  adoptedEditedCount: number;
+  ignoredCount: number;
+  pendingFeedbackCount: number;
+  feedbackCount: number;
+  adoptionRate: number;
+  distilledCount: number;
+  directAdoptMinutes: number;
+  editedAdoptMinutes: number;
+  estimatedMinutesSaved: number;
+  formulaLabel: string;
+  bySource: Array<{ sourceSystem: string; count: number }>;
+}
 
+export interface EmbedPreReviewLedgerResponse {
+  scope: 'self' | 'enterprise';
+  canViewEnterprise: boolean;
+  stats: EmbedPreReviewRoiStats;
+  entries: EmbedPreReviewLedgerEntry[];
+}

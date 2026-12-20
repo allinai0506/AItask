@@ -14,7 +14,8 @@ import {
   AbacPolicy, AbacPolicyConditions, AccessReviewCampaign, AccessReviewDecision, AccessReviewItem,
   AccessReviewItemType, AccessReviewScopeType, Agent, AgentDistilledRule, Approval, AuditEvent,
   AuditIntegrityStatus, ConfidentialityLevel, ConnectorDomainSyncPolicies, DelegatedSubAdmin,
-  DelegationScopeType, DeliverableReviewReport, Department, DerivedAccessSummary, EmploymentType, Evidence, Execution, ExecutionStepInvocation,
+  DelegationScopeType, DeliverableReviewReport, Department, DerivedAccessSummary, EmbedPreReviewFeedbackAction,
+  EmbedPreReviewLedgerEntry, EmploymentType, Evidence, Execution, ExecutionStepInvocation,
   ExtensionConfigKey, JmlCleanupResult, MetricDefinition, Organization, PermissionChangeRequest, PermissionChangeRequestType,
   PermissionChangeRiskLevel, PermissionChangeStatus, PermissionDelegation, PersonalApprovalDecision,
   PersonalApprovalProfile, PersonalApprovalRule, PersonalApprovalRuleConditions, PersonalApprovalRuleOrigin,
@@ -1907,6 +1908,146 @@ export class HAFlowDatabase {
       });
     }
     return map;
+  }
+
+  // ---- Embed Pre-Review Ledger & Feedback ----
+
+  private mapEmbedPreReviewLedgerRow(r: SqlRow): EmbedPreReviewLedgerEntry {
+    const rawDecision = String(r.decision || 'must_review');
+    const decision: PersonalApprovalDecision =
+      rawDecision === 'suggest_approve' || rawDecision === 'suggest_reject' ? rawDecision : 'must_review';
+    const rawAction = r.feedback_action ? String(r.feedback_action) : '';
+    const feedbackAction: EmbedPreReviewFeedbackAction | null =
+      rawAction === 'adopted_direct' || rawAction === 'adopted_edited' || rawAction === 'ignored'
+        ? rawAction
+        : null;
+    const parsedFlags = parseJson<unknown>(r.risk_flags_json, []);
+    const parsedRules = parseJson<unknown>(r.matched_rule_ids_json, []);
+    return {
+      id: String(r.id),
+      userId: String(r.user_id),
+      sourceSystem: String(r.source_system || '泛微OA'),
+      externalId: String(r.external_id || ''),
+      title: String(r.title || ''),
+      processType: String(r.process_type || ''),
+      amountWan: r.amount !== null && r.amount !== undefined ? Number(r.amount) : null,
+      decision,
+      confidence: Number(r.confidence) || 0,
+      riskFlags: Array.isArray(parsedFlags) ? parsedFlags.map(String) : [],
+      matchedRuleIds: Array.isArray(parsedRules) ? parsedRules.map(String) : [],
+      knowledgeRefsCount: Number(r.knowledge_refs_count) || 0,
+      suggestedNote: String(r.suggested_note || ''),
+      reason: String(r.reason || ''),
+      feedbackAction,
+      finalOpinion: r.final_opinion !== null && r.final_opinion !== undefined ? String(r.final_opinion) : null,
+      feedbackAt: r.feedback_at ? String(r.feedback_at) : null,
+      distilledRuleId: r.distilled_rule_id ? String(r.distilled_rule_id) : null,
+      createdAt: String(r.created_at || ''),
+      updatedAt: String(r.updated_at || ''),
+    };
+  }
+
+  public insertEmbedPreReviewLedger(entry: EmbedPreReviewLedgerEntry): EmbedPreReviewLedgerEntry {
+    this.db
+      .prepare(
+        `INSERT INTO embed_prereview_ledger (
+           id, user_id, source_system, external_id, title, process_type, amount,
+           decision, confidence, risk_flags_json, matched_rule_ids_json, knowledge_refs_count,
+           suggested_note, reason, feedback_action, final_opinion, feedback_at, distilled_rule_id,
+           created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        entry.id,
+        entry.userId,
+        entry.sourceSystem,
+        entry.externalId,
+        entry.title,
+        entry.processType,
+        entry.amountWan,
+        entry.decision,
+        entry.confidence,
+        JSON.stringify(entry.riskFlags || []),
+        JSON.stringify(entry.matchedRuleIds || []),
+        entry.knowledgeRefsCount,
+        entry.suggestedNote,
+        entry.reason,
+        entry.feedbackAction,
+        entry.finalOpinion,
+        entry.feedbackAt,
+        entry.distilledRuleId,
+        entry.createdAt,
+        entry.updatedAt
+      );
+    return entry;
+  }
+
+  public getEmbedPreReviewLedgerById(id: string): EmbedPreReviewLedgerEntry | null {
+    const row = this.db.prepare('SELECT * FROM embed_prereview_ledger WHERE id = ?').get(id) as SqlRow | undefined;
+    return row ? this.mapEmbedPreReviewLedgerRow(row) : null;
+  }
+
+  public updateEmbedPreReviewFeedback(params: {
+    id: string;
+    feedbackAction: EmbedPreReviewFeedbackAction;
+    finalOpinion: string | null;
+    feedbackAt: string;
+    updatedAt: string;
+  }): EmbedPreReviewLedgerEntry | null {
+    this.db
+      .prepare(
+        `UPDATE embed_prereview_ledger
+         SET feedback_action = ?, final_opinion = ?, feedback_at = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(params.feedbackAction, params.finalOpinion, params.feedbackAt, params.updatedAt, params.id);
+    return this.getEmbedPreReviewLedgerById(params.id);
+  }
+
+  public markEmbedPreReviewDistilled(params: {
+    id: string;
+    ruleId: string;
+    updatedAt: string;
+  }): EmbedPreReviewLedgerEntry | null {
+    this.db
+      .prepare(
+        `UPDATE embed_prereview_ledger
+         SET distilled_rule_id = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(params.ruleId, params.updatedAt, params.id);
+    return this.getEmbedPreReviewLedgerById(params.id);
+  }
+
+  public listEmbedPreReviewLedger(opts: {
+    userId?: string;
+    decision?: PersonalApprovalDecision;
+    feedbackAction?: EmbedPreReviewFeedbackAction | 'pending';
+    limit?: number;
+  } = {}): EmbedPreReviewLedgerEntry[] {
+    const clauses: string[] = [];
+    const args: SqlVal[] = [];
+    if (opts.userId) {
+      clauses.push('user_id = ?');
+      args.push(opts.userId);
+    }
+    if (opts.decision) {
+      clauses.push('decision = ?');
+      args.push(opts.decision);
+    }
+    if (opts.feedbackAction === 'pending') {
+      clauses.push('feedback_action IS NULL');
+    } else if (opts.feedbackAction) {
+      clauses.push('feedback_action = ?');
+      args.push(opts.feedbackAction);
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const limit = Math.min(2000, Math.max(1, Math.floor(opts.limit ?? 200)));
+    args.push(limit);
+    const rows = this.db
+      .prepare(`SELECT * FROM embed_prereview_ledger ${whereSql} ORDER BY created_at DESC, id DESC LIMIT ?`)
+      .all(...args) as SqlRow[];
+    return rows.map((r) => this.mapEmbedPreReviewLedgerRow(r));
   }
 
   // ---- Project Members & Users ----

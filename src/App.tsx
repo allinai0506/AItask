@@ -13,10 +13,16 @@ const LazyEmbedApprovalCardView = lazy(() =>
   import('./components/embed/EmbedApprovalCardView').then((m) => ({ default: m.EmbedApprovalCardView }))
 );
 
-function isEmbedApprovalCardRoute(): boolean {
-  if (typeof window === 'undefined') return false;
+const LazyEmbedDocStudioCardView = lazy(() =>
+  import('./components/embed/EmbedDocStudioCardView').then((m) => ({ default: m.EmbedDocStudioCardView }))
+);
+
+function resolveEmbedRoute(): 'approval-card' | 'docstudio' | null {
+  if (typeof window === 'undefined') return null;
   const p = window.location.pathname.replace(/\/+$/, '');
-  return p === '/embed/approval-card';
+  if (p === '/embed/approval-card') return 'approval-card';
+  if (p === '/embed/docstudio') return 'docstudio';
+  return null;
 }
 
 const VALID_NAV_MODULES: ReadonlySet<NavModule> = new Set(
@@ -77,7 +83,8 @@ const KeepAliveModuleSlot = memo(function KeepAliveModuleSlot({
 });
 
 export default function App() {
-  if (isEmbedApprovalCardRoute()) {
+  const embedRoute = resolveEmbedRoute();
+  if (embedRoute === 'approval-card') {
     return (
       <Suspense
         fallback={
@@ -87,6 +94,19 @@ export default function App() {
         }
       >
         <LazyEmbedApprovalCardView />
+      </Suspense>
+    );
+  }
+  if (embedRoute === 'docstudio') {
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-dvh bg-[#F4F7FB] flex items-center justify-center p-4 text-[13px] text-[#697D9B]">
+            正在加载合规审查卡片...
+          </div>
+        }
+      >
+        <LazyEmbedDocStudioCardView />
       </Suspense>
     );
   }

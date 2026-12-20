@@ -18,6 +18,7 @@ import {
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiRequestError, apiRequest, setMemoryAuthToken } from '../../services/apiClient';
 import type {
+  EmbedPreReviewFeedbackAction,
   PersonalApprovalDecision,
   PersonalApprovalPreReviewItem,
   Priority,
@@ -52,6 +53,7 @@ interface KnowledgeRefItem {
 }
 
 interface EmbedPreReviewResponse {
+  ledgerId?: string;
   item: PersonalApprovalPreReviewItem;
   profile: {
     agentName: string;
@@ -187,6 +189,7 @@ export function EmbedApprovalCardView() {
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [result, setResult] = useState<EmbedPreReviewResponse | null>(null);
   const [opinionDraft, setOpinionDraft] = useState('');
+  const [reportedAction, setReportedAction] = useState<EmbedPreReviewFeedbackAction | null>(null);
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'info' | 'warning'; text: string } | null>(null);
   const [trustedParentOrigin, setTrustedParentOrigin] = useState<string | null>(initialQuery.parentOrigin);
   const lastReviewedKeyRef = useRef<string>('');
@@ -258,6 +261,7 @@ export function EmbedApprovalCardView() {
         });
         setResult(res);
         setOpinionDraft(res.item.suggestedNote || '');
+        setReportedAction(null);
         if (useAi) {
           showNotice(res.aiMessage, res.aiStatus === 'completed' ? 'success' : 'warning');
         }
@@ -477,12 +481,39 @@ export function EmbedApprovalCardView() {
     lastReviewedKeyRef.current = '';
   };
 
+  const reportLedgerFeedback = useCallback(
+    async (action: EmbedPreReviewFeedbackAction, finalOpinion?: string) => {
+      const ledgerId = result?.ledgerId;
+      if (!ledgerId) return;
+      try {
+        await apiRequest(`/approval-agent/embed-ledger/${encodeURIComponent(ledgerId)}/feedback`, {
+          method: 'POST',
+          skipCache: true,
+          body: {
+            action,
+            finalOpinion: finalOpinion !== undefined ? finalOpinion : null,
+          },
+        });
+        setReportedAction(action);
+      } catch {
+        // Best-effort telemetry: never block the approver's OA backfill flow
+      }
+    },
+    [result?.ledgerId]
+  );
+
+  const classifyAdoptionAction = (finalText: string): EmbedPreReviewFeedbackAction => {
+    const initialSuggested = (result?.item.suggestedNote || '').trim();
+    return finalText.trim() === initialSuggested ? 'adopted_direct' : 'adopted_edited';
+  };
+
   const handleCopyOpinion = async () => {
     const text = opinionDraft.trim();
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
       showNotice('已复制建议审批意见', 'success');
+      void reportLedgerFeedback(classifyAdoptionAction(text), text);
     } catch {
       showNotice('浏览器未授予剪贴板权限，请手动全选复制', 'warning');
     }
@@ -501,6 +532,7 @@ export function EmbedApprovalCardView() {
           type: 'haflow:fill-opinion',
           version: '1.0',
           payload: {
+            ledgerId: result?.ledgerId || undefined,
             externalId: context.externalId || result?.item.targetId || '',
             decision: result?.item.decision || 'must_review',
             opinion: text,
@@ -511,9 +543,16 @@ export function EmbedApprovalCardView() {
         targetOrigin
       );
       showNotice('已发送回填指令至宿主 OA 页面，请核对后点击提交', 'success');
+      void reportLedgerFeedback(classifyAdoptionAction(text), text);
     } else {
       void handleCopyOpinion();
     }
+  };
+
+  const handleIgnoreSuggestion = async () => {
+    if (!result?.ledgerId) return;
+    await reportLedgerFeedback('ignored', opinionDraft.trim() || undefined);
+    showNotice('已记录为「忽略本次建议」，将用于评估规则命中率', 'info');
   };
 
   const decisionMeta = result ? DECISION_META[result.item.decision] : null;
@@ -856,7 +895,32 @@ export function EmbedApprovalCardView() {
                           <Copy className="w-3.5 h-3.5" />
                         </button>
                       )}
+                      {result.ledgerId && (
+                        <button
+                          type="button"
+                          onClick={() => void handleIgnoreSuggestion()}
+                          className={btnSecondary}
+                          title="忽略本次建议并计入台账统计"
+                        >
+                          忽略
+                        </button>
+                      )}
                     </div>
+                    {reportedAction && (
+                      <div className="text-[11px] text-[#465B78] flex items-center justify-between pt-0.5">
+                        <span>
+                          已记录采纳反馈：
+                          <strong className="text-[#0D306F]">
+                            {reportedAction === 'adopted_direct'
+                              ? '直接采纳'
+                              : reportedAction === 'adopted_edited'
+                                ? '改写后采纳'
+                                : '已忽略'}
+                          </strong>
+                        </span>
+                        {result.ledgerId && <span className="text-[#697D9B] font-mono text-[10.5px]">{result.ledgerId}</span>}
+                      </div>
+                    )}
                   </div>
                 </div>
               )}

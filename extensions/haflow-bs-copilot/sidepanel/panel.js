@@ -37,6 +37,8 @@
   let lastDehydrated = null;
   let lastRemarkTarget = null; // { frameId, framePath, selector }
   let lastSourceSystem = '泛微OA';
+  let lastLedgerId = null;
+  let lastSuggestedNote = '';
 
   const DECISION_LABELS = {
     suggest_approve: '建议通过',
@@ -214,6 +216,18 @@
     }
 
     apOpinionEl.value = item.suggestedNote || '';
+    lastLedgerId = data.ledgerId || null;
+    lastSuggestedNote = String(item.suggestedNote || '').trim();
+  }
+
+  function reportCopilotFeedback(finalOpinion) {
+    if (!lastLedgerId) return;
+    const trimmed = String(finalOpinion || '').trim();
+    const action = trimmed === lastSuggestedNote ? 'adopted_direct' : 'adopted_edited';
+    void apiCall(`/approval-agent/embed-ledger/${encodeURIComponent(lastLedgerId)}/feedback`, {
+      method: 'POST',
+      body: { action, finalOpinion: trimmed || null },
+    }).catch(() => {});
   }
 
   // ---- Connection & One-Time Ticket Exchange ----
@@ -278,7 +292,30 @@
       if (chrome.tabs?.create) {
         await chrome.tabs.create({ url: url.toString() });
       }
-      setStatus(connStatusEl, '已签发 60 秒单次免登票据并打开副驾卡片');
+      setStatus(connStatusEl, '已签发 60 秒单次免登票据并打开审批副驾卡片');
+    } catch (err) {
+      setStatus(connStatusEl, `打开失败：${err.message}`, true);
+    }
+  });
+
+  document.getElementById('btnOpenEmbedDocStudio').addEventListener('click', async () => {
+    try {
+      const cfg = await getConfig();
+      const ticketRes = await apiCall('/auth/embed-ticket', {
+        method: 'POST',
+        body: {
+          purpose: 'embed_docstudio',
+          externalId: apExternalIdEl.value.trim() || undefined,
+        },
+      });
+      const url = new URL(`${cfg.base}${ticketRes.embedUrlPath || '/embed/docstudio'}`);
+      url.searchParams.set('ticket', ticketRes.ticket);
+      if (apTitleEl.value.trim()) url.searchParams.set('title', apTitleEl.value.trim());
+      if (apContentEl.value.trim()) url.searchParams.set('sourceText', apContentEl.value.trim().slice(0, 1200));
+      if (chrome.tabs?.create) {
+        await chrome.tabs.create({ url: url.toString() });
+      }
+      setStatus(connStatusEl, '已签发 60 秒单次免登票据并打开合规审查卡片');
     } catch (err) {
       setStatus(connStatusEl, `打开失败：${err.message}`, true);
     }
@@ -339,6 +376,7 @@
     try {
       await navigator.clipboard.writeText(opinion);
       setStatus(apStatusEl, '已复制建议审批意见');
+      reportCopilotFeedback(opinion);
     } catch {
       setStatus(apStatusEl, '剪贴板不可用，请手动复制', true);
     }
@@ -354,6 +392,7 @@
       try {
         await navigator.clipboard.writeText(opinion);
         setStatus(apStatusEl, '未自动定位到原生意见框，已将意见复制到剪贴板');
+        reportCopilotFeedback(opinion);
       } catch {
         setStatus(apStatusEl, '未自动定位到原生意见框，请手动复制', true);
       }
@@ -369,6 +408,7 @@
       });
       if (resp && resp.ok) {
         setStatus(apStatusEl, `已安全回填至 ${lastRemarkTarget.framePath} → ${lastRemarkTarget.selector}，请核对后提交`);
+        reportCopilotFeedback(opinion);
       } else {
         setStatus(apStatusEl, `回填被拦截或未成功：${resp?.error || '目标输入框不可写'}`, true);
       }

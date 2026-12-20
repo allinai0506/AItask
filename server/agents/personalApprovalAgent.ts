@@ -2,9 +2,10 @@ import crypto from 'node:crypto';
 import { Schema, Type } from '@google/genai';
 import {
   ApprovalFieldOperator, ApprovalFieldPredicate, ApprovalFieldType, ApprovalRuleTier,
-  ApprovalSystemCatalogEntry, ApprovalTargetKind, PersonalApprovalBatchDecideItemInput,
-  PersonalApprovalBatchDecideResult, PersonalApprovalDecision, PersonalApprovalDryRunResult,
-  PersonalApprovalPreReviewItem, PersonalApprovalPreReviewResponse,
+  ApprovalSystemCatalogEntry, ApprovalTargetKind, EmbedPreReviewFeedbackAction,
+  EmbedPreReviewLedgerEntry, EmbedPreReviewLedgerResponse, EmbedPreReviewRoiStats,
+  PersonalApprovalBatchDecideItemInput, PersonalApprovalBatchDecideResult, PersonalApprovalDecision,
+  PersonalApprovalDryRunResult, PersonalApprovalPreReviewItem, PersonalApprovalPreReviewResponse,
   PersonalApprovalProfile, PersonalApprovalRule, PersonalApprovalRuleConditions,
   PersonalApprovalRuleDraft, Priority, WorkItem, WorkItemStatus,
 } from '../../src/types/domain';
@@ -1104,6 +1105,7 @@ export class PersonalApprovalAgentService {
       suggestedClause: string;
     }>
   ): Promise<{
+    ledgerId: string;
     item: PersonalApprovalPreReviewItem;
     profile: Pick<PersonalApprovalProfile, 'agentName' | 'enabled' | 'autoApproveMaxAmountWan' | 'requireEvidenceForAcceptance'>;
     matchedKnowledgeRefs: Array<{
@@ -1389,7 +1391,33 @@ export class PersonalApprovalAgentService {
       }
     }
 
+    const ledgerId = `epl-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+    const ledgerTs = nowTimestamp();
+    this.db.insertEmbedPreReviewLedger({
+      id: ledgerId,
+      userId: auth.user.id,
+      sourceSystem: item.sourceSystem,
+      externalId,
+      title: item.title.slice(0, 200),
+      processType: String(item.processName || input.formName || '').trim().slice(0, 100),
+      amountWan: item.extractedAmountWan,
+      decision: item.decision,
+      confidence: item.confidence,
+      riskFlags: item.riskFlags || [],
+      matchedRuleIds: item.matchedRuleId ? [item.matchedRuleId] : [],
+      knowledgeRefsCount: (knowledgeRefs || []).length,
+      suggestedNote: String(item.suggestedNote || '').slice(0, 1000),
+      reason: String(item.reason || '').slice(0, 1000),
+      feedbackAction: null,
+      finalOpinion: null,
+      feedbackAt: null,
+      distilledRuleId: null,
+      createdAt: ledgerTs,
+      updatedAt: ledgerTs,
+    });
+
     return {
+      ledgerId,
       item,
       profile: {
         agentName: profile.agentName,
@@ -1401,6 +1429,193 @@ export class PersonalApprovalAgentService {
       aiStatus,
       aiMessage,
       llmConfigured,
+    };
+  }
+
+  public recordEmbedFeedback(
+    auth: AuthContext,
+    ledgerId: string,
+    input: { action: string; finalOpinion?: string | null }
+  ): EmbedPreReviewLedgerEntry {
+    const existing = this.db.getEmbedPreReviewLedgerById(ledgerId);
+    if (!existing) {
+      throw new Error('NOT_FOUND:未找到指定的外部预审台账记录');
+    }
+    if (existing.userId !== auth.user.id) {
+      throw new Error('权限不足：仅可提交本人名下预审台账的采纳反馈');
+    }
+    const action = String(input.action || '').trim();
+    if (action !== 'adopted_direct' && action !== 'adopted_edited' && action !== 'ignored') {
+      throw new Error('反馈类型必须为 adopted_direct、adopted_edited 或 ignored');
+    }
+    const finalOpinionRaw = input.finalOpinion !== undefined && input.finalOpinion !== null
+      ? String(input.finalOpinion).trim().slice(0, 1000)
+      : null;
+    const finalOpinion = finalOpinionRaw ? finalOpinionRaw : null;
+    const ts = nowTimestamp();
+    const updated = this.db.updateEmbedPreReviewFeedback({
+      id: ledgerId,
+      feedbackAction: action,
+      finalOpinion,
+      feedbackAt: ts,
+      updatedAt: ts,
+    });
+    if (!updated) {
+      throw new Error('NOT_FOUND:预审台账更新失败');
+    }
+    this.auditApproval(
+      auth,
+      'System',
+      ledgerId,
+      '记录外部预审采纳反馈',
+      `${auth.user.name} 对外部预审台账 ${ledgerId}（${existing.externalId}）反馈：${action}。`
+    );
+    return updated;
+  }
+
+  public getEmbedLedgerAndStats(
+    auth: AuthContext,
+    opts: {
+      scope?: 'self' | 'enterprise';
+      decision?: PersonalApprovalDecision;
+      feedbackAction?: EmbedPreReviewFeedbackAction | 'pending';
+      limit?: number;
+    } = {}
+  ): EmbedPreReviewLedgerResponse {
+    const canViewEnterprise = this.security.resolveEffectiveDataAccess(auth).isEnterprise;
+    const requestedScope = opts.scope === 'enterprise' ? 'enterprise' : 'self';
+    if (requestedScope === 'enterprise' && !canViewEnterprise) {
+      throw new Error('权限不足：仅企业全局视角角色可查看全企业预审 ROI 汇总');
+    }
+    const scope: 'self' | 'enterprise' = requestedScope;
+    const userIdFilter = scope === 'enterprise' ? undefined : auth.user.id;
+
+    // Aggregate ROI stats across all records in scope (up to 2000 recent entries)
+    const allInScope = this.db.listEmbedPreReviewLedger({ userId: userIdFilter, limit: 2000 });
+    const filtered = this.db.listEmbedPreReviewLedger({
+      userId: userIdFilter,
+      decision: opts.decision,
+      feedbackAction: opts.feedbackAction,
+      limit: Math.min(500, Math.max(1, Math.floor(opts.limit ?? 100))),
+    });
+
+    const directAdoptMinutes = 3;
+    const editedAdoptMinutes = 1.5;
+    let highRiskCount = 0;
+    let mustReviewCount = 0;
+    let suggestRejectCount = 0;
+    let suggestApproveCount = 0;
+    let adoptedDirectCount = 0;
+    let adoptedEditedCount = 0;
+    let ignoredCount = 0;
+    let distilledCount = 0;
+    const sourceMap = new Map<string, number>();
+
+    for (const row of allInScope) {
+      if (row.decision === 'must_review') mustReviewCount += 1;
+      else if (row.decision === 'suggest_reject') suggestRejectCount += 1;
+      else suggestApproveCount += 1;
+      if (row.decision === 'must_review' || row.decision === 'suggest_reject' || row.riskFlags.length > 0) {
+        highRiskCount += 1;
+      }
+      if (row.feedbackAction === 'adopted_direct') adoptedDirectCount += 1;
+      else if (row.feedbackAction === 'adopted_edited') adoptedEditedCount += 1;
+      else if (row.feedbackAction === 'ignored') ignoredCount += 1;
+      if (row.distilledRuleId) distilledCount += 1;
+      sourceMap.set(row.sourceSystem, (sourceMap.get(row.sourceSystem) || 0) + 1);
+    }
+
+    const feedbackCount = adoptedDirectCount + adoptedEditedCount + ignoredCount;
+    const pendingFeedbackCount = Math.max(0, allInScope.length - feedbackCount);
+    const adoptionRate =
+      feedbackCount > 0 ? Number((((adoptedDirectCount + adoptedEditedCount) / feedbackCount) * 100).toFixed(1)) : 0;
+    const estimatedMinutesSaved = Number(
+      (adoptedDirectCount * directAdoptMinutes + adoptedEditedCount * editedAdoptMinutes).toFixed(1)
+    );
+
+    const stats: EmbedPreReviewRoiStats = {
+      scope,
+      totalCount: allInScope.length,
+      highRiskCount,
+      mustReviewCount,
+      suggestRejectCount,
+      suggestApproveCount,
+      adoptedDirectCount,
+      adoptedEditedCount,
+      ignoredCount,
+      pendingFeedbackCount,
+      feedbackCount,
+      adoptionRate,
+      distilledCount,
+      directAdoptMinutes,
+      editedAdoptMinutes,
+      estimatedMinutesSaved,
+      formulaLabel: `估算公式：直接采纳 × ${directAdoptMinutes} 分钟 + 改写采纳 × ${editedAdoptMinutes} 分钟（仅基于真实台账记录计算，供 ROI 参考）`,
+      bySource: Array.from(sourceMap.entries())
+        .map(([sourceSystem, count]) => ({ sourceSystem, count }))
+        .sort((a, b) => b.count - a.count),
+    };
+
+    return {
+      scope,
+      canViewEnterprise,
+      stats,
+      entries: filtered,
+    };
+  }
+
+  public distillRuleFromEmbedLedger(
+    auth: AuthContext,
+    ledgerId: string,
+    input: {
+      name?: string;
+      description?: string;
+      priority?: number;
+      decision?: PersonalApprovalDecision;
+      conditions?: PersonalApprovalRuleConditions;
+      suggestedNote?: string;
+    }
+  ): { rule: PersonalApprovalRule; entry: EmbedPreReviewLedgerEntry } {
+    const existing = this.db.getEmbedPreReviewLedgerById(ledgerId);
+    if (!existing) {
+      throw new Error('NOT_FOUND:未找到指定的外部预审台账记录');
+    }
+    if (existing.userId !== auth.user.id) {
+      throw new Error('权限不足：仅可从本人名下的预审台账沉淀规则');
+    }
+
+    const defaultNote = (existing.finalOpinion || existing.suggestedNote || '').trim().slice(0, 200);
+    const defaultName = `${existing.sourceSystem} · ${existing.processType || existing.title}`.slice(0, 72);
+    const rawConditions: PersonalApprovalRuleConditions = input.conditions && Object.keys(input.conditions).length > 0
+      ? input.conditions
+      : {
+          sourceSystems: [existing.sourceSystem],
+          ...(existing.processType ? { keywords: [existing.processType.slice(0, 20)] } : {}),
+        };
+
+    const rule = this.createRule(auth, {
+      name: String(input.name || defaultName).trim().slice(0, 80),
+      description: String(
+        input.description ??
+          `沉淀自副驾预审台账 ${existing.id}（外部单号：${existing.externalId || '未标注'}）`
+      ).trim().slice(0, 300),
+      enabled: true,
+      priority: input.priority !== undefined ? Number(input.priority) : 25,
+      decision: input.decision && VALID_DECISIONS.has(input.decision) ? input.decision : existing.decision,
+      conditions: rawConditions,
+      suggestedNote: String(input.suggestedNote ?? defaultNote).trim().slice(0, 200),
+      sourceOrigin: 'distilled',
+    });
+
+    const updated = this.db.markEmbedPreReviewDistilled({
+      id: ledgerId,
+      ruleId: rule.id,
+      updatedAt: nowTimestamp(),
+    });
+
+    return {
+      rule,
+      entry: updated || { ...existing, distilledRuleId: rule.id },
     };
   }
 

@@ -43,9 +43,11 @@ Evidence:
 - **024（Phase 2 Complete）**：分级子管理员（`delegated_sub_admins`）、资源级 ACL（`resource_access_rules`）、结构化 ABAC（`abac_policies`）、双人复核治理设置与变更单（`rbac_governance_settings`、`permission_change_requests`）、季度权限复核计划与条目（`access_review_campaigns`、`access_review_items`）
 - **025（Phase 3 P1）**：兼职部门与汇报线与内外协（`users.secondary_department_ids_json / direct_manager_id / employment_type`）、角色定向部门覆盖（`user_roles.scope_department_ids_json`）、角色/权限互斥规则（`sod_conflict_rules`）
 - **026（Phase 3 P2）**：Agent OBO 密级上限与开关（`agents.max_confidentiality_level / enforce_caller_obo`）、知识文档密级（`knowledge_documents.confidentiality_level`）
+- **031（嵌入预审台账）**：`embed_prereview_ledger` 记录每次外部/嵌入审批副驾预审快照、采纳反馈（`adopted_direct / adopted_edited / ignored`）、最终意见与沉淀规则关联（见 [[personal-approval-agent]]）
 
 Evidence:
 - `db/migrations/001` ~ `db/migrations/026_enterprise_rbac_phase3_p2.sql`
+- `db/migrations/031_embed_prereview_ledger.sql`
 - `tests/enterprise_rbac_phase1.test.ts` ~ `tests/enterprise_rbac_phase3_p2.test.ts`
 
 ## 需要知道的结构性事实

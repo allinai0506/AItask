@@ -66,4 +66,16 @@ Evidence:
 - `server/routes/docStudioRoutes.ts#checkScoped`、`POST /doc-studio/reviews/:id/create-todo`
 - `tests/doc_studio.test.ts`
 
+## 去壳原位合规审查卡片（`/embed/docstudio`，FACT）
+
+面向泛微 OA E9 等老系统表单页签/抽屉，新增去壳轻路由 `src/components/embed/EmbedDocStudioCardView.tsx`（挂载于 `/embed/docstudio`，沿用 `HAFLOW_EMBED_ALLOWED_ORIGINS` `frame-ancestors` 隔离与 `pack-knowledge` 门禁）：
+- **免登与握手**：`server/security/embedTicketService.ts#EmbedTicketService` 支持 `purpose: 'embed_docstudio'`，返回 `embedUrlPath: '/embed/docstudio'`；卡片启动即剥离 `?ticket=` 并换票，支持受信任 `haflow:doc-context` 推送与 `haflow:fill-review-opinion` 回填。
+- **确定性速查（无密钥可用）**：`POST /api/doc-studio/embed-quick-check` 调用 `server/docstudio/docStudioService.ts#runQuickRuleCheck`，仅基于启用中审查规则关键词评分与 `detectMentionedProfiles` 别名避坑提醒输出风险等级，不伪造 AI 结论。
+- **深度 AI 审查**：复用 `POST /api/doc-studio/reviews/run` 与 `PATCH /api/doc-studio/reviews/:id/findings/:findingId` 处置回填，未配置大模型密钥严格返回 `503 LLM_NOT_CONFIGURED`。
+
+Evidence:
+- `server/docstudio/docStudioService.ts#runQuickRuleCheck`
+- `src/components/embed/EmbedDocStudioCardView.tsx`
+- `tests/embed_approval_card.test.ts`
+
 相关页面：[[knowledge-hub]]、[[seven-elements-gate]]、[[work-item-lifecycle]]、[[goal-agent-and-skills]]

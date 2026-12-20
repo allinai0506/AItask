@@ -76,6 +76,12 @@ Evidence:
 - **嵌入来源安全策略**：`server/security/embedPolicy.ts#resolveEmbedSecurityPolicy` 解析 `HAFLOW_EMBED_ALLOWED_ORIGINS`（拒绝 `*` 通配符与非法协议，默认仅 `'self'`），并在 `/embed` 与 `/embed/*` 路由上限定下发 `Content-Security-Policy: frame-ancestors ...`，不影响主站 `/` 嵌入兼容性。
 - **去壳轻路由与 E9 挂载模板**：`src/components/embed/EmbedApprovalCardView.tsx` 挂载于 `/embed/approval-card`（不加载 `AppShell` 与主工作台），配合 `deploy/e9-lite/e9-ecode-snippet.js` 与 `deploy/e9-lite/e9-mock-host.html` 通过严格校验 `event.origin` 的 `postMessage` 协议完成握手（`haflow:embed-ready`）、单据推送（`haflow:approval-context`）与意见一键回填（`haflow:fill-opinion`）。
 - **一次性免登票据与伴生插件 v1.5.0（阶段 3）**：`server/security/embedTicketService.ts#EmbedTicketService` 提供 60 秒单次原子核销票据（`POST /api/auth/embed-ticket` 与 `POST /api/auth/embed-exchange`，SHA-256 索引、绑定 `purpose` 与可选 `targetOrigin`）；`/embed/approval-card` 支持 `?ticket=`（立即剥离地址栏）与 `haflow:auth-ticket` 免登换票；`extensions/haflow-bs-copilot/` 升级至 `v1.5.0` 新增「智能审批副驾」页签并保留全部 M4 多帧脱水与 HITL 能力。详细集成规范见 `docs/E9_EMBED_INTEGRATION_GUIDE.md`。
+- **预审台账与采纳反馈闭环（ROI 看板）**：迁移 `031_embed_prereview_ledger.sql` 建立 `embed_prereview_ledger` 表，`evaluateExternalItem` 每次落库并返回 `ledgerId`；`POST /api/approval-agent/embed-ledger/:id/feedback` 记录 `adopted_direct / adopted_edited / ignored` 与 `finalOpinion`（严格归属本人，越权 403 + 审计）；`GET /api/approval-agent/embed-ledger` 聚合真实 ROI 指标（高风险拦截、采纳率及透明启发式公式 `直接采纳 × 3 分钟 + 改写采纳 × 1.5 分钟`，非企业视角禁查 `?scope=enterprise`）；`POST /api/approval-agent/embed-ledger/:id/distill-rule` 支持在 `src/components/modules/EmbedPreReviewLedgerPanel.tsx` 一键沉淀 `distilled` 个人规则。
+
+Evidence:
+- `db/migrations/031_embed_prereview_ledger.sql`
+- `server/agents/personalApprovalAgent.ts#recordEmbedFeedback / getEmbedLedgerAndStats / distillRuleFromEmbedLedger`
+- `src/components/modules/EmbedPreReviewLedgerPanel.tsx`
 
 相关页面：[[work-item-lifecycle]]、[[agent-execution]]、[[connectors-integrations]]、[[auth-rbac-audit]]
 

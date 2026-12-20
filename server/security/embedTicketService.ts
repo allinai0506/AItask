@@ -4,7 +4,7 @@ import type { HAFlowDatabase } from '../db/database';
 import type { AuthContext, PermissionAction, SecurityService } from './auditAndRbac';
 import { type EmbedSecurityPolicy, isEmbedOriginAllowed } from './embedPolicy';
 
-export type EmbedTicketPurpose = 'embed_approval_card' | 'copilot_sidepanel';
+export type EmbedTicketPurpose = 'embed_approval_card' | 'embed_docstudio' | 'copilot_sidepanel';
 
 export const EMBED_TICKET_TTL_MS = 60 * 1000;
 export const MAX_PENDING_EMBED_TICKETS = 5000;
@@ -18,7 +18,7 @@ interface PendingEmbedTicketEntry {
   expiresAtMs: number;
 }
 
-const VALID_PURPOSES = new Set<EmbedTicketPurpose>(['embed_approval_card', 'copilot_sidepanel']);
+const VALID_PURPOSES = new Set<EmbedTicketPurpose>(['embed_approval_card', 'embed_docstudio', 'copilot_sidepanel']);
 
 function hashTicket(rawTicket: string): string {
   return crypto.createHash('sha256').update(rawTicket).digest('hex');
@@ -109,7 +109,7 @@ export class EmbedTicketService {
         ok: false,
         status: 400,
         code: 'INVALID_PURPOSE',
-        error: '票据用途（purpose）仅支持 embed_approval_card 或 copilot_sidepanel',
+        error: '票据用途（purpose）仅支持 embed_approval_card、embed_docstudio 或 copilot_sidepanel',
       };
     }
 
@@ -166,7 +166,7 @@ export class EmbedTicketService {
       expiresInSeconds: Math.floor(EMBED_TICKET_TTL_MS / 1000),
       purpose: rawPurpose,
       targetOrigin: boundOrigin,
-      embedUrlPath: '/embed/approval-card',
+      embedUrlPath: rawPurpose === 'embed_docstudio' ? '/embed/docstudio' : '/embed/approval-card',
     };
   }
 

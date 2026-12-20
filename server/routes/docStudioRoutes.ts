@@ -49,6 +49,29 @@ export function createDocStudioRouter(params: {
     res.json({ reviews: docStudio.listReviews(resolveUserScope(req), { scenario }) });
   }));
 
+  router.post('/doc-studio/embed-quick-check', auth, canRead, wrap(async (req, res) => {
+    const scope = resolveUserScope(req);
+    const scenario = String(req.body?.scenario || '采购合同').trim() as KnowledgeRuleScenario;
+    if (!VALID_RULE_SCENARIOS.includes(scenario)) {
+      res.status(400).json({ error: `审查场景必须为：${VALID_RULE_SCENARIOS.join(' / ')}` });
+      return;
+    }
+    let fileName = String(req.body?.fileName || '').trim();
+    let sourceText = String(req.body?.sourceText || '').trim();
+    if (req.body?.fileBase64 && fileName) {
+      const parsed = await parseUploadedDocument({ fileName, fileBase64: String(req.body.fileBase64) });
+      fileName = parsed.fileName;
+      sourceText = parsed.text;
+    }
+    if (!sourceText || sourceText.length < 10) {
+      res.status(400).json({ error: '请上传合同/标书文档（.docx/.pdf/.txt），或粘贴至少 10 字正文条款' });
+      return;
+    }
+    const title = String(req.body?.title || '').trim() || (fileName ? fileName.replace(/\.[^.]+$/, '') : `${scenario}快速审查`);
+    const result = docStudio.runQuickRuleCheck({ title: title.slice(0, 160), scenario, sourceText: sourceText.slice(0, 12000), scope });
+    res.json(result);
+  }));
+
   router.post('/doc-studio/reviews/run', auth, canWrite, wrap(async (req, res) => {
     const scope = resolveUserScope(req);
     const scenario = String(req.body?.scenario || '采购合同').trim() as KnowledgeRuleScenario;

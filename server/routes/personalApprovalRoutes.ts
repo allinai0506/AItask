@@ -1,5 +1,6 @@
 import express, { Router } from 'express';
 import {
+  EmbedPreReviewFeedbackAction,
   PersonalApprovalBatchDecideItemInput,
   PersonalApprovalDecision,
   PersonalApprovalRuleConditions,
@@ -214,6 +215,95 @@ export function createPersonalApprovalRouter(deps: {
       });
       res.json(result);
     } catch (err) { handleRouteError(err, res); }
+  });
+
+  router.get('/approval-agent/embed-ledger', security.requireAuth, (req, res) => {
+    try {
+      const rawScope = String(req.query?.scope || 'self').trim();
+      const scope: 'self' | 'enterprise' = rawScope === 'enterprise' ? 'enterprise' : 'self';
+      const rawDecision = String(req.query?.decision || '').trim();
+      const decision: PersonalApprovalDecision | undefined =
+        rawDecision === 'suggest_approve' || rawDecision === 'suggest_reject' || rawDecision === 'must_review'
+          ? rawDecision
+          : undefined;
+      const rawFb = String(req.query?.feedbackAction || '').trim();
+      const feedbackAction: EmbedPreReviewFeedbackAction | 'pending' | undefined =
+        rawFb === 'adopted_direct' || rawFb === 'adopted_edited' || rawFb === 'ignored' || rawFb === 'pending'
+          ? rawFb
+          : undefined;
+      const limit = req.query?.limit !== undefined ? Number(req.query.limit) : undefined;
+      res.json(approvalAgent.getEmbedLedgerAndStats(req.auth!, { scope, decision, feedbackAction, limit }));
+    } catch (err) {
+      if (err instanceof Error && /权限不足/.test(err.message)) {
+        security.denyWithAudit(res, req.auth!, {
+          entityType: 'System',
+          entityId: 'embed_prereview_ledger',
+          action: '越权访问全企业预审 ROI 汇总被拦截',
+          detail: `${req.auth!.user.name} 尝试访问全企业预审 ROI 汇总，服务端返回 403。`,
+          message: err.message,
+        });
+        return;
+      }
+      handleRouteError(err, res);
+    }
+  });
+
+  router.post('/approval-agent/embed-ledger/:id/feedback', security.requireAuth, (req, res) => {
+    try {
+      const b = req.body || {};
+      const entry = approvalAgent.recordEmbedFeedback(req.auth!, req.params.id, {
+        action: String(b.action || ''),
+        finalOpinion: typeof b.finalOpinion === 'string' ? b.finalOpinion : null,
+      });
+      res.json({ entry });
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('NOT_FOUND:')) {
+        res.status(404).json({ error: err.message.slice('NOT_FOUND:'.length) });
+        return;
+      }
+      if (err instanceof Error && /权限不足/.test(err.message)) {
+        security.denyWithAudit(res, req.auth!, {
+          entityType: 'System',
+          entityId: req.params.id,
+          action: '越权提交他人预审台账反馈被拦截',
+          detail: `${req.auth!.user.name} 尝试修改他人预审台账 ${req.params.id} 反馈，服务端返回 403。`,
+          message: err.message,
+        });
+        return;
+      }
+      handleRouteError(err, res);
+    }
+  });
+
+  router.post('/approval-agent/embed-ledger/:id/distill-rule', security.requireAuth, (req, res) => {
+    try {
+      const b = req.body || {};
+      const result = approvalAgent.distillRuleFromEmbedLedger(req.auth!, req.params.id, {
+        name: typeof b.name === 'string' ? b.name : undefined,
+        description: typeof b.description === 'string' ? b.description : undefined,
+        priority: b.priority !== undefined ? Number(b.priority) : undefined,
+        decision: typeof b.decision === 'string' ? (b.decision as PersonalApprovalDecision) : undefined,
+        conditions: b.conditions && typeof b.conditions === 'object' ? (b.conditions as PersonalApprovalRuleConditions) : undefined,
+        suggestedNote: typeof b.suggestedNote === 'string' ? b.suggestedNote : undefined,
+      });
+      res.status(201).json(result);
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('NOT_FOUND:')) {
+        res.status(404).json({ error: err.message.slice('NOT_FOUND:'.length) });
+        return;
+      }
+      if (err instanceof Error && /权限不足/.test(err.message)) {
+        security.denyWithAudit(res, req.auth!, {
+          entityType: 'System',
+          entityId: req.params.id,
+          action: '越权从他人预审台账沉淀规则被拦截',
+          detail: `${req.auth!.user.name} 尝试从他人预审台账 ${req.params.id} 沉淀规则，服务端返回 403。`,
+          message: err.message,
+        });
+        return;
+      }
+      handleRouteError(err, res);
+    }
   });
 
   router.post('/approval-agent/distill-rule', security.requireAuth, (req, res) => {

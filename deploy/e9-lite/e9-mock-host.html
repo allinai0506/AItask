@@ -170,7 +170,7 @@
     <header class="oa-topbar">
       <div>
         <strong>泛微 Ecology 9 · 流程审批仿真宿主页</strong>
-        <span class="oa-topbar-sub">（仅用于本地联调 HAFlow /embed/approval-card 与 postMessage 双向通信）</span>
+        <span class="oa-topbar-sub">（用于本地联调 HAFlow 双卡嵌入：/embed/approval-card 与 /embed/docstudio）</span>
       </div>
       <div class="oa-topbar-sub" id="target-origin-label"></div>
     </header>
@@ -233,10 +233,14 @@
 
       <aside class="copilot-pane">
         <div class="copilot-header">
-          <span>HAFlow 原位审批副驾 (/embed/approval-card)</span>
+          <span id="frame-title">HAFlow 原位审批副驾 (/embed/approval-card)</span>
           <span id="frame-status">等待握手…</span>
         </div>
-        <iframe id="haflow-copilot-frame" class="copilot-frame" title="HAFlow 审批副驾"></iframe>
+        <div style="display:flex;gap:6px;padding:6px 10px;background:#e2e8f0;border-bottom:1px solid #cbd5e1;">
+          <button type="button" id="tab-approval" class="primary" style="flex:1;padding:5px 8px;font-size:12px;">审批预审卡</button>
+          <button type="button" id="tab-docstudio" class="ghost" style="flex:1;padding:5px 8px;font-size:12px;">合规审查卡</button>
+        </div>
+        <iframe id="haflow-copilot-frame" class="copilot-frame" title="HAFlow 嵌入副驾"></iframe>
       </aside>
     </main>
 
@@ -276,12 +280,38 @@
           logList.insertBefore(item, logList.firstChild);
         }
 
-        var embedSrc = haflowOrigin + '/embed/approval-card';
-        if (parentOrigin) {
-          embedSrc += '?parentOrigin=' + encodeURIComponent(parentOrigin);
+        var activeMode = 'approval';
+        var frameTitle = document.getElementById('frame-title');
+        var tabApprovalBtn = document.getElementById('tab-approval');
+        var tabDocBtn = document.getElementById('tab-docstudio');
+
+        function buildEmbedSrc(mode) {
+          var path = mode === 'docstudio' ? '/embed/docstudio' : '/embed/approval-card';
+          var url = haflowOrigin + path;
+          if (parentOrigin) url += '?parentOrigin=' + encodeURIComponent(parentOrigin);
+          return url;
         }
-        frame.src = embedSrc;
-        appendLog('已加载副驾 iframe：' + embedSrc);
+
+        function switchMode(mode) {
+          activeMode = mode === 'docstudio' ? 'docstudio' : 'approval';
+          tabApprovalBtn.className = activeMode === 'approval' ? 'primary' : 'ghost';
+          tabDocBtn.className = activeMode === 'docstudio' ? 'primary' : 'ghost';
+          frameTitle.textContent =
+            activeMode === 'docstudio'
+              ? 'HAFlow 合规审查卡片 (/embed/docstudio)'
+              : 'HAFlow 原位审批副驾 (/embed/approval-card)';
+          frameStatus.textContent = '等待握手…';
+          var src = buildEmbedSrc(activeMode);
+          frame.src = src;
+          appendLog('已切换 iframe 至：' + src);
+        }
+
+        tabApprovalBtn.addEventListener('click', function () { switchMode('approval'); });
+        tabDocBtn.addEventListener('click', function () { switchMode('docstudio'); });
+
+        var initialSrc = buildEmbedSrc(activeMode);
+        frame.src = initialSrc;
+        appendLog('已加载副驾 iframe：' + initialSrc);
 
         function readContext() {
           var amountRaw = Number(document.getElementById('f-amount').value);
@@ -303,6 +333,19 @@
         function pushContext() {
           if (!frame.contentWindow) return;
           var ctx = readContext();
+          if (activeMode === 'docstudio') {
+            var scenario = /招标/.test(ctx.processName)
+              ? '招标文件核查'
+              : /标书|投标/.test(ctx.processName)
+                ? '标书合规检查'
+                : '采购合同';
+            frame.contentWindow.postMessage(
+              { type: 'haflow:doc-context', payload: { title: ctx.title, scenario: scenario, sourceText: ctx.content } },
+              haflowOrigin
+            );
+            appendLog('已推送 haflow:doc-context：' + ctx.title);
+            return;
+          }
           frame.contentWindow.postMessage(
             { type: 'haflow:approval-context', payload: ctx },
             haflowOrigin
@@ -349,14 +392,14 @@
           } else if (data.type === 'haflow:request-refresh') {
             appendLog('收到 haflow:request-refresh，重新推送单据');
             pushContext();
-          } else if (data.type === 'haflow:fill-opinion') {
+          } else if (data.type === 'haflow:fill-opinion' || data.type === 'haflow:fill-review-opinion') {
             var opinion = data.payload && typeof data.payload.opinion === 'string'
               ? data.payload.opinion
               : '';
             var remarkEl = document.getElementById('f-remark');
             remarkEl.value = opinion;
             remarkEl.focus();
-            appendLog('收到 haflow:fill-opinion，已回填至原生签批框（' + opinion.length + ' 字）');
+            appendLog('收到 ' + data.type + '，已回填至原生签批框（' + opinion.length + ' 字）');
           }
         });
       })();

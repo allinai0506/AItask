@@ -79,6 +79,123 @@ export class DocStudioService {
     return matched.slice(0, 8);
   }
 
+  public runQuickRuleCheck(params: {
+    title: string;
+    scenario: KnowledgeRuleScenario;
+    sourceText: string;
+    scope: DeptScope;
+  }): {
+    title: string;
+    scenario: KnowledgeRuleScenario;
+    riskLevel: DocRiskLevel;
+    checkedRuleCount: number;
+    matchedRules: Array<{
+      id: string;
+      title: string;
+      scenario: KnowledgeRuleScenario;
+      severity: KnowledgeRuleSeverity;
+      policyRef: string;
+      checkCriteria: string;
+      suggestedClause: string;
+      matchedKeywords: string[];
+    }>;
+    matchedProfiles: DocMatchedProfileAlert[];
+    policyReferences: Array<{ id: string; title: string; version: string }>;
+    llmConfigured: boolean;
+    summary: string;
+  } {
+    const activeRules = this.knowledge
+      .listRules(params.scope, { includeInactive: false })
+      .filter((r) => r.status === '已启用' && (r.scenario === params.scenario || r.scenario === '通用文书'));
+
+    const textLower = `${params.title}\n${params.sourceText}`.toLowerCase();
+    const anchorWords = [
+      '合同', '采购', '付款', '预付', '定金', '尾款', '违约', '赔付', '免责', '责任', '担保',
+      '质保', '验收', '招投标', '投标', '中标', '资质', '报价', '税率', '发票', '预算', '印章',
+      '用印', '授权', '保密', '知识产权', '仲裁', '管辖', '工期', '延期', '比价', '分包', '转包',
+    ];
+
+    const matchedRules = activeRules
+      .map((rule) => {
+        const ruleLower = `${rule.title} ${rule.checkCriteria} ${rule.policyRef}`.toLowerCase();
+        const keywords = new Set<string>();
+        let score = 0;
+
+        for (const anchor of anchorWords) {
+          if (textLower.includes(anchor) && ruleLower.includes(anchor)) {
+            keywords.add(anchor);
+            score += 3;
+          }
+        }
+
+        const tokens = ruleLower
+          .split(/[\s,，。；;、/()（）【】[\]:：《》“”"'|]+/)
+          .map((t) => t.trim())
+          .filter((t) => t.length >= 2 && t.length <= 12);
+        for (const tk of tokens) {
+          if (textLower.includes(tk) && !keywords.has(tk)) {
+            keywords.add(tk);
+            score += tk.length >= 3 ? 2 : 1;
+          }
+        }
+
+        return { rule, score, matchedKeywords: Array.from(keywords).slice(0, 6) };
+      })
+      .filter((x) => x.score >= 2)
+      .sort((a, b) => {
+        const sevRank = (s: KnowledgeRuleSeverity) => (s === '红线必拦' ? 3 : s === '高风险提示' ? 2 : 1);
+        const diff = sevRank(b.rule.severity) - sevRank(a.rule.severity);
+        return diff !== 0 ? diff : b.score - a.score;
+      })
+      .slice(0, 8)
+      .map(({ rule, matchedKeywords }) => ({
+        id: rule.id,
+        title: rule.title,
+        scenario: rule.scenario,
+        severity: rule.severity,
+        policyRef: rule.policyRef,
+        checkCriteria: rule.checkCriteria,
+        suggestedClause: rule.suggestedClause,
+        matchedKeywords,
+      }));
+
+    const matchedProfiles = this.detectMentionedProfiles(`${params.title}\n${params.sourceText}`, params.scope);
+    const policyReferences = this.knowledge
+      .listDocuments(params.scope, { bucket: '制度与红线', includeObsolete: false })
+      .slice(0, 4)
+      .map((d) => ({ id: d.id, title: d.title, version: d.version }));
+
+    const hasRedline = matchedRules.some((r) => r.severity === '红线必拦');
+    const hasHighRisk = matchedRules.some((r) => r.severity === '高风险提示');
+    const hasPitfallProfile = matchedProfiles.some((p) => Boolean(p.pitfalls && p.pitfalls.trim()));
+
+    const riskLevel: DocRiskLevel = hasRedline
+      ? '高风险'
+      : hasHighRisk || hasPitfallProfile
+        ? '中风险'
+        : matchedRules.length > 0
+          ? '低风险'
+          : '合规通过';
+
+    const llmConfigured = this.llm.getStatus().configured;
+    const summary =
+      matchedRules.length === 0 && matchedProfiles.length === 0
+        ? `已对照 ${activeRules.length} 条现行审查规则与业务档案完成确定性速查，暂未命中关键词风险（仍建议人工核对或启用深度 AI 逐条审查）。`
+        : `已对照 ${activeRules.length} 条现行规则完成速查，命中 ${matchedRules.length} 条规则与 ${matchedProfiles.length} 项业务档案提醒。`;
+
+    return {
+      title: params.title,
+      scenario: params.scenario,
+      riskLevel,
+      checkedRuleCount: activeRules.length,
+      matchedRules,
+      matchedProfiles,
+      policyReferences,
+      llmConfigured,
+      summary,
+    };
+  }
+
   public async runComplianceReview(params: {
     title: string;
     scenario: KnowledgeRuleScenario;

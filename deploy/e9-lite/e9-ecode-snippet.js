@@ -18,8 +18,9 @@
   var CONFIG = {
     HAFLOW_BASE_URL: 'https://haflow.corp.internal',
     DRAWER_WIDTH: '440px',
+    DEFAULT_TAB: 'approval', // 'approval' | 'docstudio'
     AUTO_OPEN: false,
-    // 可选：由企业门户/E9 后端提供的异步票据函数，返回 POST /api/auth/embed-ticket 的一次性 ticket 字符串
+    // 可选：由企业门户/E9 后端提供的异步票据函数，入参为 purpose（'embed_approval_card' | 'embed_docstudio'），返回一次性 ticket 字符串
     EMBED_TICKET_PROVIDER: null,
     SELECTORS: {
       requestIdInput: 'input[name="requestid"], #requestid',
@@ -50,6 +51,7 @@
   window.__HAFLOW_E9_COPILOT_MOUNTED__ = true;
 
   var isOpen = Boolean(CONFIG.AUTO_OPEN);
+  var activeTab = CONFIG.DEFAULT_TAB === 'docstudio' ? 'docstudio' : 'approval';
   var frameReady = false;
 
   function queryFirst(selectorList) {
@@ -115,6 +117,30 @@
     if (department) payload.department = department;
     if (typeof amountWan === 'number' && Number.isFinite(amountWan)) payload.amountWan = amountWan;
     return payload;
+  }
+
+  function inferDocScenario(text) {
+    var s = String(text || '');
+    if (/招标/.test(s)) return '招标文件核查';
+    if (/标书|投标/.test(s)) return '标书合规检查';
+    if (/epc|施工|工程/i.test(s)) return 'EPC工程合同';
+    if (/销售|客户/.test(s)) return '销售合同';
+    if (/采购|合同|付款|供应商/.test(s)) return '采购合同';
+    return '通用文书';
+  }
+
+  function extractDocContext() {
+    var approval = extractApprovalContext();
+    return {
+      title: approval.title,
+      scenario: inferDocScenario(approval.processName + ' ' + approval.title),
+      sourceText: approval.content || approval.title,
+    };
+  }
+
+  function buildEmbedUrl(tab) {
+    var path = tab === 'docstudio' ? '/embed/docstudio' : '/embed/approval-card';
+    return haflowOrigin + path + '?parentOrigin=' + encodeURIComponent(window.location.origin);
   }
 
   function setNativeTextareaValue(textarea, value) {
@@ -233,32 +259,88 @@
   header.appendChild(headerTitle);
   header.appendChild(headerActions);
 
-  var embedUrl =
-    haflowOrigin +
-    '/embed/approval-card?parentOrigin=' +
-    encodeURIComponent(window.location.origin);
+  var tabBar = document.createElement('div');
+  tabBar.style.display = 'flex';
+  tabBar.style.gap = '6px';
+  tabBar.style.padding = '6px 12px';
+  tabBar.style.backgroundColor = '#f8fafc';
+  tabBar.style.borderBottom = '1px solid #e2e8f0';
+  tabBar.style.fontFamily = 'system-ui, -apple-system, sans-serif';
+
+  function makeTabBtn(label, tabKey) {
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = label;
+    btn.style.flex = '1';
+    btn.style.fontSize = '12px';
+    btn.style.fontWeight = '600';
+    btn.style.padding = '5px 8px';
+    btn.style.borderRadius = '6px';
+    btn.style.border = '1px solid #cbd5e1';
+    btn.style.cursor = 'pointer';
+    btn.addEventListener('click', function () {
+      switchTab(tabKey);
+    });
+    return btn;
+  }
+
+  var tabApprovalBtn = makeTabBtn('审批预审', 'approval');
+  var tabDocBtn = makeTabBtn('合规审查', 'docstudio');
+  tabBar.appendChild(tabApprovalBtn);
+  tabBar.appendChild(tabDocBtn);
+
+  function paintTabs() {
+    var isAp = activeTab === 'approval';
+    tabApprovalBtn.style.backgroundColor = isAp ? '#0d306f' : '#ffffff';
+    tabApprovalBtn.style.color = isAp ? '#ffffff' : '#334155';
+    tabApprovalBtn.style.borderColor = isAp ? '#0d306f' : '#cbd5e1';
+    tabDocBtn.style.backgroundColor = !isAp ? '#0d306f' : '#ffffff';
+    tabDocBtn.style.color = !isAp ? '#ffffff' : '#334155';
+    tabDocBtn.style.borderColor = !isAp ? '#0d306f' : '#cbd5e1';
+    headerTitle.textContent = isAp ? 'HAFlow · E9 审批预审副驾' : 'HAFlow · E9 合规审查副驾';
+  }
+  paintTabs();
 
   var iframe = document.createElement('iframe');
-  iframe.title = 'HAFlow 智能审批副驾卡片';
-  iframe.src = embedUrl;
+  iframe.title = 'HAFlow 泛微 E9 智能副驾卡片';
+  iframe.src = buildEmbedUrl(activeTab);
   iframe.style.flex = '1';
   iframe.style.width = '100%';
   iframe.style.border = '0';
   iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
 
   drawer.appendChild(header);
+  drawer.appendChild(tabBar);
   drawer.appendChild(iframe);
 
   function pushContext() {
     if (!iframe.contentWindow) return;
-    var context = extractApprovalContext();
+    if (activeTab === 'docstudio') {
+      iframe.contentWindow.postMessage(
+        { type: 'haflow:doc-context', payload: extractDocContext() },
+        haflowOrigin
+      );
+      return;
+    }
     iframe.contentWindow.postMessage(
-      { type: 'haflow:approval-context', payload: context },
+      { type: 'haflow:approval-context', payload: extractApprovalContext() },
       haflowOrigin
     );
   }
 
-  function setDrawerOpen(nextOpen) {
+  function switchTab(nextTab) {
+    var normalized = nextTab === 'docstudio' ? 'docstudio' : 'approval';
+    if (normalized === activeTab) return;
+    activeTab = normalized;
+    frameReady = false;
+    paintTabs();
+    iframe.src = buildEmbedUrl(activeTab);
+  }
+
+  function setDrawerOpen(nextOpen, targetTab) {
+    if (targetTab === 'approval' || targetTab === 'docstudio') {
+      switchTab(targetTab);
+    }
     isOpen = Boolean(nextOpen);
     drawer.style.transform = isOpen ? 'translateX(0)' : 'translateX(100%)';
     if (isOpen && frameReady) {
@@ -292,8 +374,9 @@
     if (data.type === 'haflow:embed-ready') {
       frameReady = true;
       if (typeof CONFIG.EMBED_TICKET_PROVIDER === 'function') {
+        var ticketPurpose = activeTab === 'docstudio' ? 'embed_docstudio' : 'embed_approval_card';
         Promise.resolve()
-          .then(function () { return CONFIG.EMBED_TICKET_PROVIDER(); })
+          .then(function () { return CONFIG.EMBED_TICKET_PROVIDER(ticketPurpose); })
           .then(function (ticket) {
             if (ticket && typeof ticket === 'string' && iframe.contentWindow) {
               iframe.contentWindow.postMessage(
@@ -322,19 +405,24 @@
       return;
     }
 
-    if (data.type === 'haflow:fill-opinion') {
+    if (data.type === 'haflow:fill-opinion' || data.type === 'haflow:fill-review-opinion') {
       var opinion = data.payload && typeof data.payload.opinion === 'string'
         ? data.payload.opinion.trim()
         : '';
       if (!opinion) {
-        showToast('未收到可回填的审批意见文本', true);
+        showToast('未收到可回填的意见文本', true);
         return;
       }
       var target = queryFirst(CONFIG.SELECTORS.remarkTextarea);
       if (target) {
         setNativeTextareaValue(target, opinion);
         target.focus();
-        showToast('已将建议意见回填到泛微签批栏，请核对后提交', false);
+        showToast(
+          data.type === 'haflow:fill-review-opinion'
+            ? '已将合规审查意见回填到泛微签批栏，请核对后提交'
+            : '已将建议意见回填到泛微签批栏，请核对后提交',
+          false
+        );
       } else {
         if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
           navigator.clipboard.writeText(opinion).catch(function () {});
@@ -357,8 +445,9 @@
   }
 
   window.HAFlowE9Copilot = {
-    open: function () { setDrawerOpen(true); },
+    open: function (tab) { setDrawerOpen(true, tab); },
     close: function () { setDrawerOpen(false); },
+    switchTab: switchTab,
     pushContext: pushContext,
   };
 })();

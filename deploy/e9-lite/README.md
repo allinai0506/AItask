@@ -17,13 +17,10 @@
 
 ```bash
 cd deploy/e9-lite
+cp .env.e9-lite.example .env
 mkdir -p data
 
-# 可选：通过环境变量或 .env 文件传入模型密钥与泛微 E9 网关地址
-# export GEMINI_API_KEY=...
-# export WEAVER_OA_URL=https://oa.corp.internal
-# export WEAVER_APP_ID=...
-
+# 编辑 .env 填入 HAFLOW_EMBED_ALLOWED_ORIGINS、模型密钥与泛微 E9 网关地址（留空也能先启动验证）
 docker compose up -d --build
 ```
 
@@ -72,6 +69,23 @@ HAFLOW_ENABLED_PACKS=e9-lite npm run dev
 2. **挂载 E9 Ecode 模板**：打开 [`./e9-ecode-snippet.js`](./e9-ecode-snippet.js)，修改顶部的 `HAFLOW_BASE_URL` 并按需微调表单字段 DOM 选择器，粘贴至泛微 E9 `Ecode` 或流程自定义代码块。
 3. **本地联调仿真**：使用 [`./e9-mock-host.html`](./e9-mock-host.html) 模拟泛微 E9 流程审批页与 `/embed/approval-card` 之间的 `postMessage` 握手、单据推送及意见一键回填。
 4. **外部单据预审接口**：`POST /api/approval-agent/embed-pre-review`（需登录认证；复用个人三层审批规则、企业 AI 治理硬护栏、启用 `pack-knowledge` 时的只读制度引用，以及可选 Fail-Closed AI 语义研判）。
+5. **原位合规审查轻路由**：启用 `pack-knowledge` 时，也可直接嵌入 **`/embed/docstudio`**（支持 `purpose: 'embed_docstudio'` 一次性免登票据、无大模型密钥可用的 `POST /api/doc-studio/embed-quick-check` 规则与业务档案速查，以及严格 Fail-Closed 的深度 AI 逐条审查）。
 
 > 完整协议字典、API 字段说明、CSP 白名单排查与 E9 字段适配指南见 [`../../docs/E9_EMBED_INTEGRATION_GUIDE.md`](../../docs/E9_EMBED_INTEGRATION_GUIDE.md)。
+
+## 五、客户试点交付工具包
+
+| 文件 | 用途 |
+| --- | --- |
+| [`./.env.e9-lite.example`](./.env.e9-lite.example) | 单容器生产环境变量模板（复制为 `.env` 后填写，不含真实密钥） |
+| [`./e9-field-probe.js`](./e9-field-probe.js) | 泛微 E9 页面只读字段排查脚本（F12 控制台生成 `CONFIG.SELECTORS`，屏蔽密码/UKey 字段） |
+| [`./l3-headless-pre-review-example.ts`](./l3-headless-pre-review-example.ts) | L3 无头协议集成模板（服务端调用预审 + 可选字段回写/IM 通知，默认安全预演） |
+| [`./PILOT_CHECKLIST.md`](./PILOT_CHECKLIST.md) | 泛微 E9 真实租户与大模型密钥联调验收清单（含回滚预案与签收表） |
+
+L3 无头模板快速试跑（默认 `--dry-run`，不外发）：
+```bash
+HAFLOW_URL=http://127.0.0.1:3000 HAFLOW_IDENTIFIER=shen.mz@xinghai.cn HAFLOW_PASSWORD='<密码>' \
+  npx tsx deploy/e9-lite/l3-headless-pre-review-example.ts --sample
+```
+
 

@@ -54,6 +54,9 @@ services:
       WEAVER_APP_ID: "${WEAVER_APP_ID:-}"
       WEAVER_TOKEN: "${WEAVER_TOKEN:-}"
       WEAVER_OA_DEFAULT_USER_ID: "${WEAVER_OA_DEFAULT_USER_ID:-}"
+      WEAVER_OA_SPK: "${WEAVER_OA_SPK:-}"
+      WEAVER_OA_SECRET: "${WEAVER_OA_SECRET:-}"
+      WEAVER_OA_CPK: "${WEAVER_OA_CPK:-}"
 
       # 可选：企业微信扫码免登与推送
       WECOM_CORP_ID: "${WECOM_CORP_ID:-}"

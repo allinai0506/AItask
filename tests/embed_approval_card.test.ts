@@ -349,4 +349,350 @@ describe('Phase 2: Weaver E9 Embedded Approval Card (/embed/approval-card)', () 
       }
     );
   });
+
+  it('6. Persists embed pre-review ledger rows, computes transparent ROI stats, isolates user ownership (403), and distills rules', async () => {
+    await withServer(
+      { enabledPacks: 'e9-lite', embedAllowedOrigins: 'https://oa.xinghai.internal' },
+      async (baseUrl, ctx) => {
+        const execToken = await loginAsExecutive(baseUrl);
+        const execHeaders = { Authorization: `Bearer ${execToken}`, 'Content-Type': 'application/json' };
+
+        // Login as a second non-enterprise user (MEMBER) to verify ownership isolation
+        const memberLogin = await fetch(`${baseUrl}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ identifier: 'lin.zy@xinghai.cn', password: DEMO_PASSWORD }),
+        });
+        assert.equal(memberLogin.status, 200);
+        const memberToken = ((await memberLogin.json()) as { token: string }).token;
+        const memberHeaders = { Authorization: `Bearer ${memberToken}`, 'Content-Type': 'application/json' };
+
+        // Unauthenticated ledger access -> 401
+        const unauthLedger = await fetch(`${baseUrl}/api/approval-agent/embed-ledger`);
+        assert.equal(unauthLedger.status, 401);
+
+        // Run 3 external pre-reviews as executive
+        const r1 = (await (
+          await fetch(`${baseUrl}/api/approval-agent/embed-pre-review`, {
+            method: 'POST',
+            headers: execHeaders,
+            body: JSON.stringify({
+              externalId: 'E9-ROI-1',
+              processName: '常规采购审批',
+              title: '办公耗材采购申请',
+              amountWan: 0.8,
+              evidenceCount: 2,
+            }),
+          })
+        ).json()) as { ledgerId?: string; item: { suggestedNote: string } };
+        const r2 = (await (
+          await fetch(`${baseUrl}/api/approval-agent/embed-pre-review`, {
+            method: 'POST',
+            headers: execHeaders,
+            body: JSON.stringify({
+              externalId: 'E9-ROI-2',
+              processName: '合同用印与大额付款审批',
+              title: '逆变器维保大额合同付款',
+              amountWan: 22.0,
+              evidenceCount: 1,
+            }),
+          })
+        ).json()) as { ledgerId?: string; item: { decision: string } };
+        const r3 = (await (
+          await fetch(`${baseUrl}/api/approval-agent/embed-pre-review`, {
+            method: 'POST',
+            headers: execHeaders,
+            body: JSON.stringify({
+              externalId: 'E9-ROI-3',
+              processName: '差旅报销审批',
+              title: '临时出差费用报销',
+              amountWan: 0.3,
+              evidenceCount: 1,
+            }),
+          })
+        ).json()) as { ledgerId?: string };
+
+        assert.ok(r1.ledgerId && r1.ledgerId.startsWith('epl-'));
+        assert.ok(r2.ledgerId && r2.ledgerId.startsWith('epl-'));
+        assert.ok(r3.ledgerId && r3.ledgerId.startsWith('epl-'));
+        assert.equal(r2.item.decision, 'must_review');
+
+        // Invalid feedback action -> 400
+        const badAction = await fetch(`${baseUrl}/api/approval-agent/embed-ledger/${r1.ledgerId}/feedback`, {
+          method: 'POST',
+          headers: execHeaders,
+          body: JSON.stringify({ action: 'magic_auto_sign' }),
+        });
+        assert.equal(badAction.status, 400);
+
+        // Non-existent ledger -> 404
+        const missingFb = await fetch(`${baseUrl}/api/approval-agent/embed-ledger/epl-missing/feedback`, {
+          method: 'POST',
+          headers: execHeaders,
+          body: JSON.stringify({ action: 'ignored' }),
+        });
+        assert.equal(missingFb.status, 404);
+
+        // Cross-user feedback / distill / enterprise scope must be denied with 403
+        const crossFb = await fetch(`${baseUrl}/api/approval-agent/embed-ledger/${r1.ledgerId}/feedback`, {
+          method: 'POST',
+          headers: memberHeaders,
+          body: JSON.stringify({ action: 'adopted_direct' }),
+        });
+        assert.equal(crossFb.status, 403);
+
+        const crossDistill = await fetch(`${baseUrl}/api/approval-agent/embed-ledger/${r2.ledgerId}/distill-rule`, {
+          method: 'POST',
+          headers: memberHeaders,
+          body: JSON.stringify({ name: '越权沉淀' }),
+        });
+        assert.equal(crossDistill.status, 403);
+
+        const crossEnterprise = await fetch(`${baseUrl}/api/approval-agent/embed-ledger?scope=enterprise`, {
+          headers: memberHeaders,
+        });
+        assert.equal(crossEnterprise.status, 403);
+
+        // Record direct, edited, and ignored feedback as owner
+        assert.equal(
+          (
+            await fetch(`${baseUrl}/api/approval-agent/embed-ledger/${r1.ledgerId}/feedback`, {
+              method: 'POST',
+              headers: execHeaders,
+              body: JSON.stringify({ action: 'adopted_direct', finalOpinion: r1.item.suggestedNote }),
+            })
+          ).status,
+          200
+        );
+        assert.equal(
+          (
+            await fetch(`${baseUrl}/api/approval-agent/embed-ledger/${r2.ledgerId}/feedback`, {
+              method: 'POST',
+              headers: execHeaders,
+              body: JSON.stringify({ action: 'adopted_edited', finalOpinion: '请补齐三方比价单后再提交付款会签' }),
+            })
+          ).status,
+          200
+        );
+        assert.equal(
+          (
+            await fetch(`${baseUrl}/api/approval-agent/embed-ledger/${r3.ledgerId}/feedback`, {
+              method: 'POST',
+              headers: execHeaders,
+              body: JSON.stringify({ action: 'ignored' }),
+            })
+          ).status,
+          200
+        );
+
+        // Verify ROI stats math (direct*3 + edited*1.5 = 4.5 min, adoptionRate = 2/3 = 66.7%)
+        const ledgerRes = await fetch(`${baseUrl}/api/approval-agent/embed-ledger`, { headers: execHeaders });
+        assert.equal(ledgerRes.status, 200);
+        const ledgerData = (await ledgerRes.json()) as {
+          canViewEnterprise: boolean;
+          stats: {
+            totalCount: number;
+            adoptedDirectCount: number;
+            adoptedEditedCount: number;
+            ignoredCount: number;
+            feedbackCount: number;
+            adoptionRate: number;
+            estimatedMinutesSaved: number;
+            highRiskCount: number;
+            distilledCount: number;
+            formulaLabel: string;
+          };
+          entries: Array<{ id: string; feedbackAction: string | null; finalOpinion: string | null }>;
+        };
+        assert.equal(ledgerData.canViewEnterprise, true);
+        assert.equal(ledgerData.stats.totalCount, 3);
+        assert.equal(ledgerData.stats.adoptedDirectCount, 1);
+        assert.equal(ledgerData.stats.adoptedEditedCount, 1);
+        assert.equal(ledgerData.stats.ignoredCount, 1);
+        assert.equal(ledgerData.stats.feedbackCount, 3);
+        assert.equal(ledgerData.stats.adoptionRate, 66.7);
+        assert.equal(ledgerData.stats.estimatedMinutesSaved, 4.5);
+        assert.ok(ledgerData.stats.highRiskCount >= 1);
+        assert.ok(ledgerData.stats.formulaLabel.includes('3 分钟'));
+
+        // Distill rule from edited entry r2
+        const distillRes = await fetch(`${baseUrl}/api/approval-agent/embed-ledger/${r2.ledgerId}/distill-rule`, {
+          method: 'POST',
+          headers: execHeaders,
+          body: JSON.stringify({
+            name: 'E9 维保合同付款必查比价单',
+            priority: 20,
+            decision: 'must_review',
+            conditions: { sourceSystems: ['泛微OA'], keywords: ['维保', '比价'] },
+            suggestedNote: '请补齐三方比价单后再提交付款会签',
+          }),
+        });
+        assert.equal(distillRes.status, 201);
+        const distilled = (await distillRes.json()) as {
+          rule: { id: string; sourceOrigin: string; name: string };
+          entry: { id: string; distilledRuleId: string | null };
+        };
+        assert.equal(distilled.rule.sourceOrigin, 'distilled');
+        assert.equal(distilled.entry.distilledRuleId, distilled.rule.id);
+
+        // Confirm distilledCount increments and member cannot see executive's rows
+        const afterExec = (await (
+          await fetch(`${baseUrl}/api/approval-agent/embed-ledger`, { headers: execHeaders })
+        ).json()) as { stats: { distilledCount: number } };
+        assert.equal(afterExec.stats.distilledCount, 1);
+
+        const memberSelf = (await (
+          await fetch(`${baseUrl}/api/approval-agent/embed-ledger`, { headers: memberHeaders })
+        ).json()) as { canViewEnterprise: boolean; stats: { totalCount: number } };
+        assert.equal(memberSelf.canViewEnterprise, false);
+        assert.equal(memberSelf.stats.totalCount, 0);
+
+        const auditText = JSON.stringify(ctx.db.getAuditLogs());
+        assert.ok(auditText.includes('记录外部预审采纳反馈'));
+        assert.ok(auditText.includes('越权提交他人预审台账反馈被拦截'));
+      }
+    );
+  });
+
+  it('7. Supports /embed/docstudio CSP isolation, embed_docstudio SSO ticket, deterministic quick-check, and honest AI Fail-Closed', async () => {
+    await withServer(
+      { enabledPacks: 'e9-lite', embedAllowedOrigins: 'https://oa.xinghai.internal' },
+      async (baseUrl, ctx) => {
+        ctx.app.get('/embed/docstudio', (_req, res) => {
+          res.type('html').send('<!doctype html><title>Embed DocStudio</title>');
+        });
+
+        // /embed/docstudio carries scoped CSP frame-ancestors
+        const pageRes = await fetch(`${baseUrl}/embed/docstudio`);
+        assert.equal(pageRes.status, 200);
+        assert.equal(
+          pageRes.headers.get('content-security-policy'),
+          `frame-ancestors 'self' https://oa.xinghai.internal`
+        );
+
+        // Unauthenticated quick-check -> 401
+        const unauthRes = await fetch(`${baseUrl}/api/doc-studio/embed-quick-check`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ scenario: '采购合同', sourceText: '测试合同正文条款至少十个字' }),
+        });
+        assert.equal(unauthRes.status, 401);
+
+        const token = await loginAsExecutive(baseUrl);
+        const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+
+        // Issue & exchange embed_docstudio ticket -> returns /embed/docstudio path
+        const mintRes = await fetch(`${baseUrl}/api/auth/embed-ticket`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ purpose: 'embed_docstudio', targetOrigin: 'https://oa.xinghai.internal' }),
+        });
+        assert.equal(mintRes.status, 201);
+        const minted = (await mintRes.json()) as { ticket: string; embedUrlPath: string; purpose: string };
+        assert.equal(minted.embedUrlPath, '/embed/docstudio');
+        assert.equal(minted.purpose, 'embed_docstudio');
+
+        const exRes = await fetch(`${baseUrl}/api/auth/embed-exchange`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://oa.xinghai.internal' },
+          body: JSON.stringify({ ticket: minted.ticket, purpose: 'embed_docstudio' }),
+        });
+        assert.equal(exRes.status, 200);
+        const exToken = ((await exRes.json()) as { token: string }).token;
+        const exHeaders = { Authorization: `Bearer ${exToken}`, 'Content-Type': 'application/json' };
+
+        // Seed active rule + business profile with alias/pitfalls
+        assert.equal(
+          (
+            await fetch(`${baseUrl}/api/knowledge/rules`, {
+              method: 'POST',
+              headers: exHeaders,
+              body: JSON.stringify({
+                title: '预付款比例超 30% 及免责条款必拦',
+                scenario: '采购合同',
+                severity: '红线必拦',
+                policyRef: '《采购合同红线指引》第 2.1 条',
+                checkCriteria: '合同预付款不得超过 30%，且严禁免除乙方延期交付违约责任。',
+                suggestedClause: '请将预付款调整为 ≤30%，并明确延期违约金标准。',
+                status: '已启用',
+              }),
+            })
+          ).status,
+          201
+        );
+        assert.equal(
+          (
+            await fetch(`${baseUrl}/api/knowledge/profiles`, {
+              method: 'POST',
+              headers: exHeaders,
+              body: JSON.stringify({
+                kind: '供应商',
+                name: '星辰动力设备有限公司',
+                aliases: ['星辰动力'],
+                pitfalls: '历史项目曾出现延期交付争议，需补充履约保函。',
+              }),
+            })
+          ).status,
+          201
+        );
+
+        // Quick-check matches redline rule & business profile alias deterministically
+        const qcRes = await fetch(`${baseUrl}/api/doc-studio/embed-quick-check`, {
+          method: 'POST',
+          headers: exHeaders,
+          body: JSON.stringify({
+            title: '星辰动力设备采购补充协议',
+            scenario: '采购合同',
+            sourceText: '甲方支付 50% 预付款给星辰动力，且乙方不承担延期交付违约责任。',
+          }),
+        });
+        assert.equal(qcRes.status, 200);
+        const qc = (await qcRes.json()) as {
+          riskLevel: string;
+          matchedRules: Array<{ title: string }>;
+          matchedProfiles: Array<{ name: string; matchedAlias: string }>;
+          llmConfigured: boolean;
+        };
+        assert.equal(qc.riskLevel, '高风险');
+        assert.ok(qc.matchedRules.some((r) => r.title.includes('预付款比例')));
+        assert.ok(qc.matchedProfiles.some((p) => p.matchedAlias === '星辰动力'));
+
+        // Short text -> 400
+        const shortRes = await fetch(`${baseUrl}/api/doc-studio/embed-quick-check`, {
+          method: 'POST',
+          headers: exHeaders,
+          body: JSON.stringify({ scenario: '采购合同', sourceText: '过短' }),
+        });
+        assert.equal(shortRes.status, 400);
+
+        // Full AI review stays strictly Fail-Closed (503) when no LLM key is configured
+        if (!process.env.GEMINI_API_KEY && !process.env.LLM_API_KEY) {
+          const aiRes = await fetch(`${baseUrl}/api/doc-studio/reviews/run`, {
+            method: 'POST',
+            headers: exHeaders,
+            body: JSON.stringify({
+              title: '星辰动力合同',
+              scenario: '采购合同',
+              sourceText: '甲方应于签订后支付 50% 预付款给星辰动力，且乙方免除延期交付违约责任。',
+            }),
+          });
+          assert.equal(aiRes.status, 503);
+        }
+      }
+    );
+
+    // Gated behind pack-knowledge
+    await withServer({ enabledPacks: 'approval-only' }, async (baseUrl) => {
+      const token = await loginAsExecutive(baseUrl);
+      const res = await fetch(`${baseUrl}/api/doc-studio/embed-quick-check`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scenario: '采购合同', sourceText: '测试合同条款至少十个字以上内容。' }),
+      });
+      assert.equal(res.status, 404);
+      const body = (await res.json()) as { code?: string; pack?: string };
+      assert.equal(body.code, 'CAPABILITY_PACK_DISABLED');
+      assert.equal(body.pack, 'pack-knowledge');
+    });
+  });
 });

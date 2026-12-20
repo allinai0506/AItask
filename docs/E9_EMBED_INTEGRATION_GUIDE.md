@@ -33,6 +33,10 @@
 | `src/App.tsx` | `isEmbedApprovalCardRoute()` 命中 `/embed/approval-card` 时直接懒加载 `EmbedApprovalCardView`，不预加载主工作台 chunk 或业务 API |
 | `deploy/e9-lite/e9-ecode-snippet.js` | 零依赖、无 `innerHTML` 的泛微 E9 `Ecode` / 流程自定义代码块挂载模板 |
 | `deploy/e9-lite/e9-mock-host.html` | 独立泛微 E9 审批表单仿真宿主页，用于本地联调 `postMessage` 握手、推送与意见回填 |
+| `deploy/e9-lite/.env.e9-lite.example` | E9 Lite 单容器部署环境变量模板（与 `docker-compose.yml` 1:1 对齐，零硬编码密钥） |
+| `deploy/e9-lite/e9-field-probe.js` | 泛微 E9 页面只读字段排查脚本（F12 控制台生成 `CONFIG.SELECTORS`，屏蔽密码/UKey 字段） |
+| `deploy/e9-lite/l3-headless-pre-review-example.ts` | L3 无头协议集成模板（服务端预审 + 可选泛微字段回写 / IM Webhook 通知，默认安全预演） |
+| `deploy/e9-lite/PILOT_CHECKLIST.md` | 泛微 E9 真实租户与大模型密钥试点联调验收清单（含回滚方案与签收表） |
 | `tests/embed_approval_card.test.ts` | 覆盖嵌入白名单解析、CSP 路由隔离、单据预审、制度引用、Fail-Closed AI 与 `pack-approval` 门禁的自动化测试 |
 
 ---
@@ -278,4 +282,15 @@ sequenceDiagram
   - **`POST /api/auth/embed-exchange`**（公开接口，`Cache-Control: no-store`）：原子核销票据（校验前即删除，严防重放），校验有效期、`purpose`、绑定来源 `Origin` 及账号活跃状态后签发正式内存 Bearer Token 与 `HttpOnly` 会话 Cookie，返回 `authMethod: 'embed_ticket'`。
   - **去壳卡片免登接入**：`/embed/approval-card` 支持 URL `?ticket=<ticket>`（启动时立刻用 `history.replaceState` 剥离地址栏票据再发起换票）与受信任宿主 `postMessage` `{ type: 'haflow:auth-ticket', payload: { ticket } }`。`deploy/e9-lite/e9-ecode-snippet.js` 已预留 `CONFIG.EMBED_TICKET_PROVIDER` 异步回调钩子。
   - **浏览器伴生插件升级（`extensions/haflow-bs-copilot/` v1.5.0）**：新增默认 **「智能审批副驾」** 页签（一键跨帧提取当前老 OA 单据 → 调 `/api/approval-agent/embed-pre-review` 展示结论、风险标签与制度引用 → 可选「深度 AI 研判」 → 安全回填至当前页面原生意见框，沿用密码/UKey 硬屏蔽与 HITL 拦截），同时保留原 **「跨帧脱水与 HITL」** 页签，并支持一次性票据「换票登录」与「免登打开副驾卡片」。
+- **第 2 项（已完成）：预审台账与采纳反馈闭环（ROI 看板）**
+  - **持久化台账（`db/migrations/031_embed_prereview_ledger.sql`）**：每次调用 `POST /api/approval-agent/embed-pre-review` 自动写入 `embed_prereview_ledger` 表并返回 `ledgerId`（记录来源系统、外部单号、判定结论、金额、风险标签、制度引用数与建议意见）。
+  - **采纳反馈回传（`POST /api/approval-agent/embed-ledger/:id/feedback`）**：`/embed/approval-card` 与伴生插件 `v1.5.0` 在回填/复制时自动比对最终意见与初始建议，区分 `adopted_direct`（直接采纳）、`adopted_edited`（改写后采纳）与 `ignored`（忽略）；服务端强制归属校验（越权返回 `403` 并写只追加审计）。
+  - **ROI 聚合与一键沉淀规则**：`GET /api/approval-agent/embed-ledger`（默认仅限本人；企业全局视角角色可切 `?scope=enterprise`）输出高风险拦截数、采纳率及透明公式估算工时（`直接采纳 × 3 分钟 + 改写采纳 × 1.5 分钟`）；`POST /api/approval-agent/embed-ledger/:id/distill-rule` 支持在「我的审批代理 → 副驾预审台账与 ROI」页签一键将改写意见沉淀为 `sourceOrigin: 'distilled'` 个人规则。
+- **第 3 项（已完成）：去壳原位合规审查卡片 `/embed/docstudio`**
+  - **独立去壳路由（`src/components/embed/EmbedDocStudioCardView.tsx`）**：挂载于 `/embed/docstudio`（受 `HAFLOW_EMBED_ALLOWED_ORIGINS` `frame-ancestors` 严格限定与 `pack-knowledge` 门禁控制），支持 `?ticket=` / `haflow:auth-ticket` 免登换票（`purpose: 'embed_docstudio'`）、`haflow:doc-context` 推送与 `haflow:fill-review-opinion` 回填。
+  - **双轨核查机制**：`POST /api/doc-studio/embed-quick-check` 提供无大模型依赖的确定性规则与业务档案别名踩坑速查（支持粘贴条款或 `.docx/.pdf/.txt` 附件上传）；「深度 AI 审查」复用 `POST /api/doc-studio/reviews/run`（未配置大模型密钥时严格 `503 LLM_NOT_CONFIGURED`），支持逐条「采纳改写 / 忽略说明」处置并一键回填汇总意见至宿主 OA。
+- **第 4 项（已完成）：双卡协同嵌入升级与端到端回归**
+  - **泛微 E9 统一双卡抽屉（`deploy/e9-lite/e9-ecode-snippet.js`）**：同一侧边抽屉支持「审批预审」（`/embed/approval-card`）与「合规审查」（`/embed/docstudio`）一键切换；`CONFIG.EMBED_TICKET_PROVIDER(purpose)` 按当前页签传入 `embed_approval_card` 或 `embed_docstudio`；自动推断场景推送 `haflow:doc-context` 并同时接收 `haflow:fill-opinion` 与 `haflow:fill-review-opinion` 回填至泛微意见框。
+  - **仿真宿主页与伴生插件联动**：`deploy/e9-lite/e9-mock-host.html` 新增双卡切换联调页签；`extensions/haflow-bs-copilot/` 新增「免登打开合规审查」按钮（签发 60 秒 `embed_docstudio` 单次票据并带入页面提取的正文摘要）。
+  - **Playwright 端到端回归套件（`tests/browser/e9_embed_e2e.spec.ts`）**：自动验证 E9 仿真宿主页握手 → 审批预审与改写意见回填 → 合规速查卡回填 → `副驾预审台账与 ROI` 真实落库闭环，全程零控制台与异常状态码报错。
 

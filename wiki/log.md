@@ -127,5 +127,16 @@ PR #1 审核发现的 2 处失实表述，逐条对照代码验证后修正：
 
 新增详版集成与协议说明书 `docs/E9_EMBED_INTEGRATION_GUIDE.md`（并在 `README.md`、`docs/DEPLOYMENT.md`、`deploy/e9-lite/README.md` 建立索引）；落地 `server/security/embedTicketService.ts` 与 `POST /api/auth/embed-ticket` / `POST /api/auth/embed-exchange`（SHA-256 索引、60 秒有效、单次原子核销、`purpose` 与 `targetOrigin` 绑定、`Cache-Control: no-store`、审计日志不泄露明文票据）；升级 `EmbedApprovalCardView.tsx` 支持 `?ticket=`（立即从地址栏剥离）与受信任 `haflow:auth-ticket` 免登换票，`deploy/e9-lite/e9-ecode-snippet.js` 新增可选 `EMBED_TICKET_PROVIDER` 钩子；升级 `extensions/haflow-bs-copilot/` 至 `v1.5.0` 新增「智能审批副驾」页签并保留全部 M4 多帧脱水与 HITL 能力；扩展 `tests/embed_approval_card.test.ts` 覆盖阶段 3 票据安全不变量并同步 `docs/ARCHITECTURE.md`、`wiki/api-surface.md` 与 `wiki/personal-approval-agent.md`。
 
+## [2026-12-19] update | 落地外部预审台账、采纳反馈闭环与 ROI 看板
+
+新增迁移 `db/migrations/031_embed_prereview_ledger.sql`（`embed_prereview_ledger` 表），`PersonalApprovalAgentService.evaluateExternalItem` 每次落库并返回 `ledgerId`；新增 `GET /api/approval-agent/embed-ledger`（含透明启发式工时估算公式与企业视角权限门禁）、`POST /api/approval-agent/embed-ledger/:id/feedback`（`adopted_direct / adopted_edited / ignored`，强制归属本人 403 + 审计）及 `POST /api/approval-agent/embed-ledger/:id/distill-rule`（一键沉淀 `distilled` 个人规则）；打通 `EmbedApprovalCardView.tsx` 与 `extensions/haflow-bs-copilot/sidepanel/panel.js` 反馈回传，并在 `PersonalApprovalAgentView.tsx` 新增「副驾预审台账与 ROI」页签（`EmbedPreReviewLedgerPanel.tsx`）；同步更新 `docs/E9_EMBED_INTEGRATION_GUIDE.md`、`wiki/personal-approval-agent.md`、`wiki/api-surface.md`、`wiki/data-model.md` 并扩展 `tests/embed_approval_card.test.ts` 用例 6。
+
+## [2026-12-19] update | 落地去壳原位合规审查卡片 `/embed/docstudio`
+
+新增去壳轻路由组件 `src/components/embed/EmbedDocStudioCardView.tsx`（挂载于 `/embed/docstudio`，沿用 `frame-ancestors` CSP 隔离与 `pack-knowledge` 门禁）；扩展 `EmbedTicketService` 支持 `purpose: 'embed_docstudio'`；新增无大模型依赖的确定性规则与业务档案别名速查 `DocStudioService.runQuickRuleCheck` 与 `POST /api/doc-studio/embed-quick-check`，同时复用严格 Fail-Closed（`503 LLM_NOT_CONFIGURED`）的 `POST /api/doc-studio/reviews/run` 深度 AI 逐条审查、条款处置及意见回填；扩展 `tests/embed_approval_card.test.ts` 用例 7 并同步 `docs/E9_EMBED_INTEGRATION_GUIDE.md`、`deploy/e9-lite/README.md`、`wiki/doc-studio.md` 与 `wiki/api-surface.md`。
+
+## [2026-12-19] update | 升级泛微 E9 双卡协同抽屉、伴生插件联动与 E2E 回归套件
+
+升级 `deploy/e9-lite/e9-ecode-snippet.js` 与 `deploy/e9-lite/e9-mock-host.html` 支持在同一抽屉内切换「审批预审」（`/embed/approval-card`）与「合规审查」（`/embed/docstudio`），自动推断文书场景推送 `haflow:doc-context` 并兼容 `haflow:fill-opinion / haflow:fill-review-opinion` 回填；升级 `extensions/haflow-bs-copilot/` 新增「免登打开合规审查」按钮（签发 `embed_docstudio` 短期票据）；新增 `tests/browser/e9_embed_e2e.spec.ts` 覆盖双卡握手、回填与 ROI 台账端到端回归，并同步 `docs/E9_EMBED_INTEGRATION_GUIDE.md`。
 
 
