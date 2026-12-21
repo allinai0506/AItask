@@ -2331,6 +2331,20 @@ export class PersonalApprovalAgentService {
             });
             continue;
           }
+          if (!fenceRes.logId) {
+            this.electronicFence.recordDelegatedExecution({
+              grantId, grantorUserId: auth.user.id, targetKind: kind, targetId, decision,
+              amountWan: effectiveAmountWan, confidence: item.confidence ?? null,
+              evidenceCount: effectiveEvidenceCount, fenceLogId: null,
+              executionStatus: 'blocked_fence', note: '缺少持久化电子围栏决策日志 ID，Fail-Closed 拒绝执行泛微 E9 回写',
+            });
+            results.push({
+              targetKey, targetKind: kind, targetId, decision, executionStatus: 'blocked_fence',
+              ok: false, grantId, fenceLogId: null, fenceOutcome: 'deny',
+              reason: '安全门禁拦截：缺少持久化电子围栏决策日志 ID，已拒绝执行泛微 E9 回写',
+            });
+            continue;
+          }
           const oaRes = await this.weaverOaService.executeControlledWorkflowAction({
             action: approved ? 'submit' : 'reject',
             requestId: targetId,
@@ -2339,7 +2353,7 @@ export class PersonalApprovalAgentService {
             delegation: {
               delegatedApproved: true,
               grantId,
-              fenceLogId: fenceRes.logId || 'unknown',
+              fenceLogId: fenceRes.logId,
               grantorUserId: auth.user.id,
             },
             actorId: auth.user.id,

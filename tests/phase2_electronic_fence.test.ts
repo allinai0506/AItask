@@ -293,3 +293,120 @@ test('Phase 2: Weaver E9 delegated approval enforces fail-closed without creds a
     appCtx.db.close();
   }
 });
+
+test('Phase 2: Weaver E9 delegated_auto executes real mock submitRequest and audits as agent with grantId & fenceLogId', async () => {
+  const prevAllowlist = process.env.CONNECTOR_INTRANET_ALLOWLIST;
+  process.env.CONNECTOR_INTRANET_ALLOWLIST = 'mock-e9.local';
+  const calls: Array<{ url: string; body: string }> = [];
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const body = typeof init?.body === 'string' ? init.body : '';
+    calls.push({ url, body });
+    if (url.includes('/api/ec/dev/auth/regist')) {
+      return new Response(
+        JSON.stringify({ code: '0', status: true, spk: 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA', secrit: 'mock-secret' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('/api/ec/dev/auth/applytoken')) {
+      return new Response(
+        JSON.stringify({ code: '0', status: true, token: 'mock-e9-token', remain: 1800 }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('/api/workflow/paService/submitRequest')) {
+      return new Response(
+        JSON.stringify({ code: 'SUCCESS', status: true, msg: 'ok' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ error: 'unexpected url' }), { status: 404 });
+  };
+
+  const cryptoMod = await import('node:crypto');
+  const { publicKey } = cryptoMod.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const rawSpk = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+
+  const fetchWithValidKey: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.includes('/api/ec/dev/auth/regist')) {
+      const body = typeof init?.body === 'string' ? init.body : '';
+      calls.push({ url, body });
+      return new Response(
+        JSON.stringify({ code: '0', status: true, spk: rawSpk, secrit: 'mock-secret' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return mockFetch(input, init);
+  };
+
+  const appCtx = createHAFlowApp({
+    dbPath: makeTempDbPath('haflow-p2-e9-live'),
+    fetchImpl: fetchWithValidKey,
+  });
+  try {
+    const execAuth = loginTestUser(appCtx, 'usr-shen');
+    appCtx.weaverOaService.saveConfig(
+      {
+        enabled: true,
+        apiBaseUrl: 'https://mock-e9.local',
+        appId: 'HAFlow-E9-TEST',
+        defaultUserId: '10086',
+        strictUserMapping: false,
+      },
+      execAuth.user.id,
+      execAuth.user.name
+    );
+
+    appCtx.approvalAgent.updateProfile(execAuth, {
+      enabled: true,
+      autonomyMode: 'delegated_auto',
+      autoApproveMaxAmountWan: 5,
+    });
+    const grant = appCtx.electronicFence.createGrant(execAuth, {
+      grantName: '泛微 E9 实盘回写代理授权',
+      allowedTargetKinds: ['weaver_e9_workflow'],
+      allowedSystemKeys: ['weaver_e9'],
+      allowedProcessCodes: ['wf_expense_pay_e9'],
+      allowedDecisions: ['approve'],
+      maxAmountWan: 3,
+      validUntil: futureIso(24),
+    });
+
+    const res = await appCtx.approvalAgent.executeDelegatedApprovals(execAuth, {
+      grantId: grant.id,
+      items: [
+        {
+          targetKind: 'weaver_e9_workflow',
+          targetId: '20260807',
+          systemKey: 'weaver_e9',
+          processCode: 'wf_expense_pay_e9',
+          decision: 'approve',
+          amountWan: 1.5,
+          confidence: 0.96,
+          evidenceCount: 2,
+          evidenceRefs: ['HT-2026-01', 'FP-2026-09'],
+          note: '证据齐全，授权代理自动通过',
+        },
+      ],
+    });
+    assert.equal(res.executedCount, 1);
+    assert.equal(res.results[0].executionStatus, 'executed');
+    assert.equal(res.results[0].ok, true);
+
+    const submitCall = calls.find((c) => c.url.includes('/api/workflow/paService/submitRequest'));
+    assert.ok(submitCall, 'Expected submitRequest HTTP call to mock E9');
+    assert.ok(submitCall.body.includes('requestId=20260807'));
+
+    const audit = appCtx.db.getAuditLogs().find((l) => l.action === '授权代理提交泛微 E9 流程');
+    assert.ok(audit, 'Expected agent audit entry for Weaver E9 submitRequest');
+    assert.equal(audit.actorType, 'agent');
+    assert.equal(audit.result, '成功');
+    assert.ok(audit.detail.includes(`grantId=${grant.id}`));
+    assert.ok(audit.detail.includes(`fenceLogId=${res.results[0].fenceLogId}`));
+  } finally {
+    if (prevAllowlist === undefined) delete process.env.CONNECTOR_INTRANET_ALLOWLIST;
+    else process.env.CONNECTOR_INTRANET_ALLOWLIST = prevAllowlist;
+    appCtx.db.close();
+  }
+});

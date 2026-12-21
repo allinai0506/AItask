@@ -1195,7 +1195,7 @@ describe('Property-Based Bug Regression Suite (fast-check)', () => {
         (yuan, symbol) => {
           const formatted = yuan.toLocaleString('en-US');
           const extracted = extractAmountInWan(`报销费用 ${symbol}${formatted} 请审核`);
-          const expected = Math.round((yuan / 10000) * 1000) / 1000;
+          const expected = Math.round((yuan / 10000) * 10000) / 10000;
           assert.equal(extracted, expected);
         }
       ),

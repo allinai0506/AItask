@@ -44,17 +44,25 @@ const LazyAiBaseM1Panel = lazy(() => import('./AiBaseM1Panel').then((m) => ({ de
 const LazyAiBaseM2Panel = lazy(() => import('./AiBaseM2Panel').then((m) => ({ default: m.AiBaseM2Panel })));
 const LazyAiBaseM3Panel = lazy(() => import('./AiBaseM3Panel').then((m) => ({ default: m.AiBaseM3Panel })));
 const LazyAiBaseM4Panel = lazy(() => import('./AiBaseM4Panel').then((m) => ({ default: m.AiBaseM4Panel })));
+const LazyDelegationGrantsPanel = lazy(() => import('./DelegationGrantsPanel').then((m) => ({ default: m.DelegationGrantsPanel })));
+const LazyEnterpriseOntologyPanel = lazy(() => import('./EnterpriseOntologyPanel').then((m) => ({ default: m.EnterpriseOntologyPanel })));
+const LazySkillEvolutionPanel = lazy(() => import('./SkillEvolutionPanel').then((m) => ({ default: m.SkillEvolutionPanel })));
+const LazyDeliveryAcceptancePanel = lazy(() => import('./DeliveryAcceptancePanel').then((m) => ({ default: m.DeliveryAcceptancePanel })));
 
 type PrimaryDomain = 'overview' | 'ai' | 'integrations' | 'organization';
 type AiSubTab =
   | 'skills'
+  | 'skill_evolution'
   | 'governance'
+  | 'delegation_fence'
+  | 'enterprise_ontology'
   | 'ai_base_m1'
   | 'ai_base_m2'
   | 'ai_base_m3'
   | 'ai_base_m4'
   | 'agent_dispatch'
-  | 'agent_rules';
+  | 'agent_rules'
+  | 'delivery_acceptance';
 
 interface LiveDbStatus {
   dbPath?: string;
@@ -145,11 +153,16 @@ export function SystemAdminConsoleView() {
   }, [domain, integrationsTabEnabled]);
 
   useEffect(() => {
-    const isAgentTab = aiTab === 'skills' || aiTab === 'agent_dispatch' || aiTab === 'agent_rules';
-    const isAiBaseTab = aiTab.startsWith('ai_base_');
+    const isAgentTab =
+      aiTab === 'skills' ||
+      aiTab === 'skill_evolution' ||
+      aiTab === 'agent_dispatch' ||
+      aiTab === 'agent_rules';
+    const isAiBaseTab = aiTab.startsWith('ai_base_') || aiTab === 'enterprise_ontology';
     if (isAgentTab && !agentsPackEnabled) setAiTab('governance');
     else if (isAiBaseTab && !aiBasePackEnabled) setAiTab(agentsPackEnabled ? 'skills' : 'governance');
-  }, [aiTab, agentsPackEnabled, aiBasePackEnabled]);
+    else if (aiTab === 'delegation_fence' && !approvalPackEnabled) setAiTab('governance');
+  }, [aiTab, agentsPackEnabled, aiBasePackEnabled, approvalPackEnabled]);
 
   const initOv = peekApiCache<PlatformAdminOverview>('/admin/platform/overview');
   const initSk = agentsPackEnabled
@@ -406,17 +419,25 @@ export function SystemAdminConsoleView() {
             className="bg-[#F4F7FB] px-5 py-2.5 flex flex-wrap items-center gap-1.5"
           >
             {agentsPackEnabled && (
-              <SubTabButton active={aiTab === 'skills'} label="企业技能工厂" count={catalog.length} onClick={() => setAiTab('skills')} />
+              <>
+                <SubTabButton active={aiTab === 'skills'} label="企业技能工厂" count={catalog.length} onClick={() => setAiTab('skills')} />
+                <SubTabButton active={aiTab === 'skill_evolution'} label="技能评估与进化" onClick={() => setAiTab('skill_evolution')} />
+              </>
             )}
             <SubTabButton active={aiTab === 'governance'} label="AI 治理底线" onClick={() => setAiTab('governance')} />
+            {approvalPackEnabled && (
+              <SubTabButton active={aiTab === 'delegation_fence'} label="授权代理与电子围栏" onClick={() => setAiTab('delegation_fence')} />
+            )}
             {aiBasePackEnabled && (
               <>
+                <SubTabButton active={aiTab === 'enterprise_ontology'} label="企业本体编辑器" onClick={() => setAiTab('enterprise_ontology')} />
                 <SubTabButton active={aiTab === 'ai_base_m1'} label="AI 底座与端侧赋能 (M1)" onClick={() => setAiTab('ai_base_m1')} />
                 <SubTabButton active={aiTab === 'ai_base_m2'} label="计算沙箱与语义/C-S 试点 (M2)" onClick={() => setAiTab('ai_base_m2')} />
                 <SubTabButton active={aiTab === 'ai_base_m3'} label="多租户与可观测/交付 (M3)" onClick={() => setAiTab('ai_base_m3')} />
                 <SubTabButton active={aiTab === 'ai_base_m4'} label="老系统适配器与受控壳 (M4)" onClick={() => setAiTab('ai_base_m4')} />
               </>
             )}
+            <SubTabButton active={aiTab === 'delivery_acceptance'} label="交付验收清单" onClick={() => setAiTab('delivery_acceptance')} />
             {agentsPackEnabled && (
               <>
                 <span aria-hidden="true" className="h-4 w-px bg-[#CBD8EA] mx-1 hidden sm:inline-block" />
@@ -540,15 +561,28 @@ export function SystemAdminConsoleView() {
                   环境变量 <code className="font-mono text-[11.5px] bg-[#F4F7FB] border border-[#DCE5F2] px-1.5 py-0.5 rounded">HAFLOW_ENABLED_PACKS={capabilities.profileId === 'full' ? 'full' : capabilities.profileId === 'custom' ? capabilities.enabledPacks.join(',') : capabilities.profileId}</code>
                 </div>
               </div>
-              <span
-                className={`text-xs font-semibold px-2 py-0.5 rounded border ${
-                  capabilities.isLite
-                    ? 'bg-[#EEF4FB] border-[#C7D9F1] text-[#174A8D]'
-                    : 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]'
-                }`}
-              >
-                {capabilities.isLite ? '按需裁剪模式（未启用模块已在服务端 404 门禁拦截）' : '全量模块已启用'}
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`text-xs font-semibold px-2 py-0.5 rounded border ${
+                    capabilities.isLite
+                      ? 'bg-[#EEF4FB] border-[#C7D9F1] text-[#174A8D]'
+                      : 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]'
+                  }`}
+                >
+                  {capabilities.isLite ? '按需裁剪模式（未启用模块已在服务端 404 门禁拦截）' : '全量模块已启用'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDomain('ai');
+                    setAiTab('delivery_acceptance');
+                  }}
+                  className={btnSecondary}
+                >
+                  查看交付分层与验收清单
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
             {capabilities.unknownTokens.length > 0 && (
               <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800">
@@ -1107,6 +1141,46 @@ export function SystemAdminConsoleView() {
       {domain === 'ai' && aiTab === 'ai_base_m4' && aiBasePackEnabled && (
         <Suspense fallback={<div className="p-6 text-sm text-[#465B78]">加载 M4 老系统适配器与受控桌面浏览器壳控制台...</div>}>
           <LazyAiBaseM4Panel
+            canManage={canManage}
+            onSuccess={(text) => setNotice({ type: 'success', text })}
+            onError={(err) => setNotice({ type: 'error', text: err instanceof Error ? err.message : '操作失败' })}
+          />
+        </Suspense>
+      )}
+
+      {domain === 'ai' && aiTab === 'delegation_fence' && approvalPackEnabled && (
+        <Suspense fallback={<div className="p-6 text-sm text-[#465B78]">加载授权代理与电子围栏管理台...</div>}>
+          <LazyDelegationGrantsPanel
+            canManage={canManage}
+            onSuccess={(text) => setNotice({ type: 'success', text })}
+            onError={(err) => setNotice({ type: 'error', text: err instanceof Error ? err.message : '操作失败' })}
+          />
+        </Suspense>
+      )}
+
+      {domain === 'ai' && aiTab === 'enterprise_ontology' && aiBasePackEnabled && (
+        <Suspense fallback={<div className="p-6 text-sm text-[#465B78]">加载轻量企业本体编辑器...</div>}>
+          <LazyEnterpriseOntologyPanel
+            canManage={canManage}
+            onSuccess={(text) => setNotice({ type: 'success', text })}
+            onError={(err) => setNotice({ type: 'error', text: err instanceof Error ? err.message : '操作失败' })}
+          />
+        </Suspense>
+      )}
+
+      {domain === 'ai' && aiTab === 'skill_evolution' && agentsPackEnabled && (
+        <Suspense fallback={<div className="p-6 text-sm text-[#465B78]">加载技能评估与进化工作台...</div>}>
+          <LazySkillEvolutionPanel
+            canManage={canManage}
+            onSuccess={(text) => setNotice({ type: 'success', text })}
+            onError={(err) => setNotice({ type: 'error', text: err instanceof Error ? err.message : '操作失败' })}
+          />
+        </Suspense>
+      )}
+
+      {domain === 'ai' && aiTab === 'delivery_acceptance' && (
+        <Suspense fallback={<div className="p-6 text-sm text-[#465B78]">加载交付验收签收清单...</div>}>
+          <LazyDeliveryAcceptancePanel
             canManage={canManage}
             onSuccess={(text) => setNotice({ type: 'success', text })}
             onError={(err) => setNotice({ type: 'error', text: err instanceof Error ? err.message : '操作失败' })}
