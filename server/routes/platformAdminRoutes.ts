@@ -2,6 +2,7 @@ import express, { Router } from 'express';
 import { EnterpriseSkillRegistry } from '../agents/enterpriseSkills';
 import { ConnectorActionService } from '../platform/connectorActionService';
 import { PlatformAdminService } from '../platform/platformAdminService';
+import { SkillEvolutionService } from '../platform/skillEvolutionService';
 import { SecurityService } from '../security/auditAndRbac';
 import { auditHuman, resolveUserScope, wrap } from './integrationAndAnalyticsRoutes';
 
@@ -10,8 +11,9 @@ export function createPlatformAdminRouter(params: {
   platformAdmin: PlatformAdminService;
   skills: EnterpriseSkillRegistry;
   connectorActions: ConnectorActionService;
+  skillEvolution?: SkillEvolutionService;
 }): Router {
-  const { security, platformAdmin, skills, connectorActions } = params;
+  const { security, platformAdmin, skills, connectorActions, skillEvolution } = params;
   const router = express.Router();
   const auth = security.requireAuth;
   const orgAdmin = security.requirePermission('org:manage');
@@ -47,6 +49,12 @@ export function createPlatformAdminRouter(params: {
       departmentId: b.departmentId ?? null, version: typeof b.version === 'string' ? b.version : 'v1.0',
       actorName: req.auth!.user.name,
     });
+    if (skillEvolution) {
+      skillEvolution.snapshotCustomSkill(created.id, {
+        changeSummary: typeof b.changeSummary === 'string' && b.changeSummary.trim() ? b.changeSummary.trim() : `初始创建版本 ${created.version}`,
+        actorName: req.auth!.user.name,
+      });
+    }
     auditHuman(security, req, '权限变更', 'System', created.id, '新建自定义企业业务技能',
       `${req.auth!.user.name} 在技能工厂创建技能「${created.displayName}」(${created.skillName}，模式：${created.executionMode}，风险等级：${created.riskLevel})`);
     res.status(201).json(created);
@@ -63,6 +71,12 @@ export function createPlatformAdminRouter(params: {
       instructions: b.instructions, outputRequirements: b.outputRequirements, allowedRoleCodes: b.allowedRoleCodes,
       departmentId: b.departmentId, version: b.version, actorName: req.auth!.user.name,
     });
+    if (skillEvolution) {
+      skillEvolution.snapshotCustomSkill(updated.id, {
+        changeSummary: typeof b.changeSummary === 'string' && b.changeSummary.trim() ? b.changeSummary.trim() : `更新技能配置（版本 ${updated.version}）`,
+        actorName: req.auth!.user.name,
+      });
+    }
     auditHuman(security, req, '权限变更', 'System', updated.id, '更新自定义企业业务技能配置',
       `${req.auth!.user.name} 更新技能「${updated.displayName}」(${updated.skillName}，启用状态：${updated.enabled ? '已启用' : '已停用'})`);
     res.json(updated);
@@ -93,7 +107,7 @@ export function createPlatformAdminRouter(params: {
         isExternalContractor: req.auth!.user.employmentType === 'external',
         authContext: req.auth!,
       },
-      { bypassDisabledCheck: true }
+      { bypassDisabledCheck: true, channel: 'skill_factory_test' }
     );
     const durationMs = Math.max(1, Date.now() - started);
     auditHuman(security, req, 'Agent执行', 'System', skillName, '技能工厂沙箱试运行',
@@ -236,6 +250,173 @@ export function createPlatformAdminRouter(params: {
       `${req.auth!.user.name} 联调模板「${result.displayName}」(${result.slug}，模式：${result.mode}，耗时 ${result.latencyMs}ms)：${result.message.slice(0, 140)}`,
       result.delivered ? '成功' : '拒绝');
     res.json(result);
+  }));
+
+  // ---- Phase 4: Skill Version Snapshots, Rollback, Evals, Historical Replay & Feedback Traces ----
+  const requireSkillEvolution = (res: express.Response): SkillEvolutionService | null => {
+    if (!skillEvolution) {
+      res.status(503).json({ error: '技能评估与进化服务未初始化' });
+      return null;
+    }
+    return skillEvolution;
+  };
+
+  router.get('/admin/platform/skills/:id/versions', auth, wrap((req, res) => {
+    const evo = requireSkillEvolution(res);
+    if (!evo) return;
+    res.json({ items: evo.listSkillVersions(req.params.id) });
+  }));
+
+  router.post('/admin/platform/skills/:id/versions/snapshot', auth, orgAdmin, wrap((req, res) => {
+    const evo = requireSkillEvolution(res);
+    if (!evo) return;
+    const b = req.body || {};
+    const snapshot = evo.snapshotCustomSkill(req.params.id, {
+      versionOverride: typeof b.version === 'string' ? b.version : undefined,
+      changeSummary: typeof b.changeSummary === 'string' ? b.changeSummary : undefined,
+      markActive: b.markActive !== undefined ? Boolean(b.markActive) : true,
+      actorName: req.auth!.user.name,
+    });
+    auditHuman(security, req, '权限变更', 'System', snapshot.id, '手动创建技能版本快照',
+      `${req.auth!.user.name} 为技能 ${snapshot.skillName} 创建快照 ${snapshot.version}（${snapshot.changeSummary}）`);
+    res.status(201).json(snapshot);
+  }));
+
+  router.post('/admin/platform/skills/:id/versions/:versionId/rollback', auth, orgAdmin, wrap((req, res) => {
+    const evo = requireSkillEvolution(res);
+    if (!evo) return;
+    const result = evo.rollbackSkillToVersion(req.auth!, req.params.id, req.params.versionId);
+    res.json(result);
+  }));
+
+  router.get('/admin/platform/skill-evals/overview', auth, wrap((req, res) => {
+    const evo = requireSkillEvolution(res);
+    if (!evo) return;
+    const skillName = typeof req.query.skillName === 'string' && req.query.skillName.trim() ? req.query.skillName.trim() : undefined;
+    res.json(evo.getEvolutionOverview(req.auth!, skillName));
+  }));
+
+  router.get('/admin/platform/skill-evals/cases', auth, wrap((req, res) => {
+    const evo = requireSkillEvolution(res);
+    if (!evo) return;
+    const skillName = typeof req.query.skillName === 'string' && req.query.skillName.trim() ? req.query.skillName.trim() : undefined;
+    res.json({ items: evo.listEvalCases(skillName) });
+  }));
+
+  router.post('/admin/platform/skill-evals/cases', auth, orgAdmin, wrap((req, res) => {
+    const evo = requireSkillEvolution(res);
+    if (!evo) return;
+    const b = req.body || {};
+    const created = evo.createEvalCase(req.auth!, {
+      skillName: String(b.skillName || ''),
+      title: String(b.title || ''),
+      description: typeof b.description === 'string' ? b.description : undefined,
+      input: b.input && typeof b.input === 'object' ? (b.input as Record<string, unknown>) : {},
+      expectedStatus: b.expectedStatus === 'failed' ? 'failed' : 'succeeded',
+      expectedKeywords: Array.isArray(b.expectedKeywords) ? b.expectedKeywords : [],
+      forbiddenKeywords: Array.isArray(b.forbiddenKeywords) ? b.forbiddenKeywords : [],
+      minEvidenceCount: b.minEvidenceCount !== undefined ? Number(b.minEvidenceCount) : 0,
+      sourceOrigin: b.sourceOrigin,
+      sourceTraceId: typeof b.sourceTraceId === 'string' ? b.sourceTraceId : null,
+      enabled: b.enabled !== undefined ? Boolean(b.enabled) : true,
+    });
+    res.status(201).json(created);
+  }));
+
+  router.patch('/admin/platform/skill-evals/cases/:id', auth, orgAdmin, wrap((req, res) => {
+    const evo = requireSkillEvolution(res);
+    if (!evo) return;
+    const b = req.body || {};
+    const updated = evo.updateEvalCase(req.auth!, req.params.id, {
+      title: b.title,
+      description: b.description,
+      input: b.input && typeof b.input === 'object' ? (b.input as Record<string, unknown>) : undefined,
+      expectedStatus: b.expectedStatus,
+      expectedKeywords: b.expectedKeywords,
+      forbiddenKeywords: b.forbiddenKeywords,
+      minEvidenceCount: b.minEvidenceCount,
+      enabled: b.enabled,
+    });
+    res.json(updated);
+  }));
+
+  router.delete('/admin/platform/skill-evals/cases/:id', auth, orgAdmin, wrap((req, res) => {
+    const evo = requireSkillEvolution(res);
+    if (!evo) return;
+    res.json(evo.deleteEvalCase(req.auth!, req.params.id));
+  }));
+
+  router.post('/admin/platform/skill-evals/run', auth, orgAdmin, wrap(async (req, res) => {
+    const evo = requireSkillEvolution(res);
+    if (!evo) return;
+    const b = req.body || {};
+    const run = await evo.runEvalSuite(req.auth!, {
+      skillName: String(b.skillName || ''),
+      caseIds: Array.isArray(b.caseIds) ? b.caseIds.map(String) : undefined,
+      baselineRunId: typeof b.baselineRunId === 'string' && b.baselineRunId.trim() ? b.baselineRunId.trim() : undefined,
+      minPassRate: b.minPassRate !== undefined ? Number(b.minPassRate) : undefined,
+    });
+    res.json(run);
+  }));
+
+  router.get('/admin/platform/skill-evals/runs', auth, wrap((req, res) => {
+    const evo = requireSkillEvolution(res);
+    if (!evo) return;
+    const skillName = typeof req.query.skillName === 'string' && req.query.skillName.trim() ? req.query.skillName.trim() : undefined;
+    const limit = req.query.limit !== undefined ? Number(req.query.limit) : 30;
+    res.json({ items: evo.listEvalRuns(skillName, limit) });
+  }));
+
+  router.post('/admin/platform/skill-evals/replay', auth, orgAdmin, wrap(async (req, res) => {
+    const evo = requireSkillEvolution(res);
+    if (!evo) return;
+    const b = req.body || {};
+    const run = await evo.replayHistoricalTraces(req.auth!, {
+      skillName: String(b.skillName || ''),
+      traceIds: Array.isArray(b.traceIds) ? b.traceIds.map(String) : undefined,
+      limit: b.limit !== undefined ? Number(b.limit) : undefined,
+      minPassRate: b.minPassRate !== undefined ? Number(b.minPassRate) : undefined,
+    });
+    res.json(run);
+  }));
+
+  router.get('/admin/platform/skill-traces', auth, wrap((req, res) => {
+    const evo = requireSkillEvolution(res);
+    if (!evo) return;
+    const skillName = typeof req.query.skillName === 'string' && req.query.skillName.trim() ? req.query.skillName.trim() : undefined;
+    const status = req.query.status === 'succeeded' || req.query.status === 'failed' ? req.query.status : undefined;
+    const feedbackLabel =
+      req.query.feedbackLabel === 'helpful' || req.query.feedbackLabel === 'unhelpful' || req.query.feedbackLabel === 'corrected'
+        ? req.query.feedbackLabel
+        : undefined;
+    const limit = req.query.limit !== undefined ? Number(req.query.limit) : 50;
+    res.json({ items: evo.listTraces(req.auth!, { skillName, status, feedbackLabel, limit }) });
+  }));
+
+  router.post('/admin/platform/skill-traces/:id/feedback', auth, wrap((req, res) => {
+    const evo = requireSkillEvolution(res);
+    if (!evo) return;
+    const b = req.body || {};
+    const updated = evo.recordTraceFeedback(req.auth!, req.params.id, {
+      label: b.label,
+      note: typeof b.note === 'string' ? b.note : undefined,
+    });
+    res.json(updated);
+  }));
+
+  router.post('/admin/platform/skill-traces/:id/promote-eval', auth, orgAdmin, wrap((req, res) => {
+    const evo = requireSkillEvolution(res);
+    if (!evo) return;
+    const b = req.body || {};
+    const created = evo.promoteTraceToEvalCase(req.auth!, req.params.id, {
+      title: typeof b.title === 'string' ? b.title : undefined,
+      description: typeof b.description === 'string' ? b.description : undefined,
+      expectedStatus: b.expectedStatus === 'failed' || b.expectedStatus === 'succeeded' ? b.expectedStatus : undefined,
+      expectedKeywords: Array.isArray(b.expectedKeywords) ? b.expectedKeywords : undefined,
+      forbiddenKeywords: Array.isArray(b.forbiddenKeywords) ? b.forbiddenKeywords : undefined,
+      minEvidenceCount: b.minEvidenceCount !== undefined ? Number(b.minEvidenceCount) : undefined,
+    });
+    res.status(201).json(created);
   }));
 
   return router;

@@ -2930,5 +2930,181 @@ export interface OntologyTraversalResult {
   instanceLinks: OntologyObjectLink[];
 }
 
+// ---- Phase 4: Skill Evaluation, Historical Replay & Continuous Evolution ----
+export type SkillVersionStatus = 'active' | 'draft' | 'archived';
+export type SkillEvalExpectedStatus = 'succeeded' | 'failed';
+export type SkillEvalSourceOrigin = 'manual' | 'replay' | 'feedback';
+export type SkillEvalRunMode = 'eval_suite' | 'historical_replay' | 'candidate_compare';
+export type SkillTraceFeedbackLabel = 'helpful' | 'unhelpful' | 'corrected';
+
+export interface SkillVersionSnapshotData {
+  id: string;
+  slug: string;
+  skillName: string;
+  displayName: string;
+  category: EnterpriseCustomSkill['category'];
+  description: string;
+  executionMode: CustomSkillExecutionMode;
+  riskLevel: 'standard' | 'high';
+  requiresHumanApproval: boolean;
+  enabled: boolean;
+  inputFields: CustomSkillInputField[];
+  boundBuckets: KnowledgeBucket[];
+  boundRuleScenarios: KnowledgeRuleScenario[];
+  boundProfileKinds: KnowledgeProfileKind[];
+  boundTemplateId: string | null;
+  boundActionTemplateIds: string[];
+  boundMcpToolIds: string[];
+  includeLedgerContext: boolean;
+  instructions: string;
+  outputRequirements: string;
+  allowedRoleCodes: string[];
+  departmentId: string | null;
+  version: string;
+}
+
+export interface SkillVersionSnapshot {
+  id: string;
+  skillId: string;
+  skillName: string;
+  version: string;
+  snapshot: SkillVersionSnapshotData;
+  changeSummary: string;
+  status: SkillVersionStatus;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface SkillEvalCase {
+  id: string;
+  skillName: string;
+  title: string;
+  description: string;
+  input: Record<string, unknown>;
+  expectedStatus: SkillEvalExpectedStatus;
+  expectedKeywords: string[];
+  forbiddenKeywords: string[];
+  minEvidenceCount: number;
+  sourceOrigin: SkillEvalSourceOrigin;
+  sourceTraceId: string | null;
+  enabled: boolean;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SkillEvalCaseResult {
+  caseId: string;
+  title: string;
+  sourceOrigin: SkillEvalSourceOrigin | 'trace';
+  passed: boolean;
+  expectedStatus: SkillEvalExpectedStatus;
+  actualStatus: 'succeeded' | 'failed';
+  expectedKeywords: string[];
+  missingKeywords: string[];
+  forbiddenKeywords: string[];
+  hitForbiddenKeywords: string[];
+  minEvidenceCount: number;
+  actualEvidenceCount: number;
+  durationMs: number;
+  summary: string;
+  baselinePassed?: boolean | null;
+  baselineStatus?: 'succeeded' | 'failed' | null;
+  baselineEvidenceCount?: number | null;
+  changeType?: 'unchanged' | 'regression' | 'improvement' | 'new';
+  evidenceDelta?: number | null;
+  reasons: string[];
+}
+
+export interface SkillEvalComparisonSummary {
+  baselineRunId: string | null;
+  baselineVersion: string | null;
+  passRateDelta: number | null;
+  avgEvidenceDelta: number | null;
+  avgDurationDeltaMs: number | null;
+  regressionCaseIds: string[];
+  improvementCaseIds: string[];
+}
+
+export interface SkillEvalRunRecord {
+  id: string;
+  skillName: string;
+  skillVersion: string;
+  runMode: SkillEvalRunMode;
+  baselineRunId: string | null;
+  totalCases: number;
+  passedCases: number;
+  failedCases: number;
+  passRate: number;
+  avgDurationMs: number;
+  avgEvidenceCount: number;
+  regressionCount: number;
+  improvementCount: number;
+  minPassRate: number;
+  passedGate: boolean;
+  summary: SkillEvalComparisonSummary;
+  caseResults: SkillEvalCaseResult[];
+  actorId: string;
+  actorName: string;
+  createdAt: string;
+}
+
+export interface SkillExecutionTraceRecord {
+  id: string;
+  skillName: string;
+  skillVersion: string;
+  channel: string;
+  actorId: string;
+  actorName: string;
+  roleCode: string;
+  input: Record<string, unknown>;
+  status: 'succeeded' | 'failed';
+  summary: string;
+  evidenceCount: number;
+  durationMs: number;
+  feedbackLabel: SkillTraceFeedbackLabel | null;
+  feedbackNote: string;
+  feedbackBy: string | null;
+  feedbackAt: string | null;
+  createdAt: string;
+}
+
+export interface SkillEvolutionRecommendation {
+  skillName: string;
+  severity: 'high' | 'medium' | 'low';
+  code: 'missing_eval_cases' | 'gate_failed' | 'unhelpful_feedback' | 'regressions_detected';
+  title: string;
+  detail: string;
+  suggestedAction: string;
+}
+
+export interface SkillEvolutionOverview {
+  skillName: string | null;
+  versionCount: number;
+  evalCaseCount: number;
+  enabledEvalCaseCount: number;
+  evalRunCount: number;
+  latestRun: {
+    id: string;
+    skillName: string;
+    skillVersion: string;
+    runMode: SkillEvalRunMode;
+    passRate: number;
+    passedGate: boolean;
+    regressionCount: number;
+    createdAt: string;
+  } | null;
+  traceCount: number;
+  feedbackCounts: {
+    helpful: number;
+    unhelpful: number;
+    corrected: number;
+    unlabeled: number;
+  };
+  pendingPromotionTraceCount: number;
+  recommendations: SkillEvolutionRecommendation[];
+}
+
+
 
 

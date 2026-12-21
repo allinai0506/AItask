@@ -42,8 +42,23 @@ const failResult = (summary: string, data: Record<string, unknown>): EnterpriseS
   status: 'failed', summary, evidenceCount: 0, evidenceRefs: [], data,
 });
 
+export type SkillExecutionTraceHook = (trace: {
+  skillName: string;
+  skillVersion: string;
+  channel: string;
+  actorId: string;
+  actorName: string;
+  roleCode: string;
+  input: Record<string, unknown>;
+  status: 'succeeded' | 'failed';
+  summary: string;
+  evidenceCount: number;
+  durationMs: number;
+}) => void;
+
 export class EnterpriseSkillRegistry {
   private mcpBridge?: McpBridgeService;
+  private traceHook?: SkillExecutionTraceHook;
 
   constructor(
     private readonly db: HAFlowDatabase,
@@ -58,6 +73,10 @@ export class EnterpriseSkillRegistry {
 
   public attachMcpBridge(mcpBridge: McpBridgeService) {
     this.mcpBridge = mcpBridge;
+  }
+
+  public setTraceRecorder(hook: SkillExecutionTraceHook | undefined) {
+    this.traceHook = hook;
   }
 
   public evaluateSkillPolicy(skill: EnterpriseSkillInfo, roleCode?: string): { allowed: boolean; reason?: string; ruleCode?: 'global_kill_switch' | 'skill_disabled' | 'skill_role_scope' | 'governance_role_allowlist' } {
@@ -159,7 +178,38 @@ export class EnterpriseSkillRegistry {
     return { liveConnectors, unconfiguredConnectors, boundaryNote };
   }
 
-  public async executeSkill(skillName: string, input: Record<string, unknown>, scope: EnterpriseSkillScope, options?: { bypassDisabledCheck?: boolean }): Promise<EnterpriseSkillResult> {
+  public async executeSkill(
+    skillName: string,
+    input: Record<string, unknown>,
+    scope: EnterpriseSkillScope,
+    options?: { bypassDisabledCheck?: boolean; channel?: string; skipTrace?: boolean }
+  ): Promise<EnterpriseSkillResult> {
+    const started = Date.now();
+    const result = await this.executeSkillInner(skillName, input, scope, options);
+    if (this.traceHook && !options?.skipTrace) {
+      try {
+        const meta = this.getSkillMeta(skillName, { includeDisabled: true });
+        this.traceHook({
+          skillName,
+          skillVersion: meta?.version || (meta?.source === 'builtin' ? 'builtin' : 'v1.0'),
+          channel: options?.channel || 'runtime',
+          actorId: scope.actorId || 'system',
+          actorName: scope.actorName || 'system',
+          roleCode: scope.roleCode || 'MEMBER',
+          input: input && typeof input === 'object' ? input : {},
+          status: result.status,
+          summary: result.summary,
+          evidenceCount: result.evidenceCount,
+          durationMs: Math.max(1, Date.now() - started),
+        });
+      } catch {
+        // Trace persistence must never break skill execution
+      }
+    }
+    return result;
+  }
+
+  private async executeSkillInner(skillName: string, input: Record<string, unknown>, scope: EnterpriseSkillScope, options?: { bypassDisabledCheck?: boolean }): Promise<EnterpriseSkillResult> {
     const effectiveMaxConf: ConfidentialityLevel = scope.maxConfidentialityLevel || 'public';
     const deptScope = {
       isEnterpriseScope: scope.isEnterpriseScope,
