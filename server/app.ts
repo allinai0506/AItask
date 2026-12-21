@@ -50,6 +50,7 @@ import { KnowledgeHubService } from './knowledge/knowledgeService';
 import { HotReadResponseCache } from './http/responseCache';
 import { defaultLLMClient, EnterpriseLLMClient } from './llm/llmClient';
 import { ConnectorActionService } from './platform/connectorActionService';
+import { DeliveryAcceptanceService } from './platform/deliveryAcceptanceService';
 import { PlatformAdminService } from './platform/platformAdminService';
 import { SkillEvolutionService } from './platform/skillEvolutionService';
 import { AiGatewayService } from './aibase/aiGatewayService';
@@ -251,6 +252,14 @@ export function createHAFlowApp(options?: {
   enterpriseSkills.attachMcpBridge(mcpBridge);
   const skillEvolution = new SkillEvolutionService(db, platformAdmin, enterpriseSkills, security);
   enterpriseSkills.setTraceRecorder((trace) => skillEvolution.recordTrace(trace));
+  const deliveryAcceptance = new DeliveryAcceptanceService(
+    db,
+    security,
+    capabilities,
+    embedPolicy,
+    llm,
+    weaverOaService
+  );
   const capabilityBus = new UnifiedCapabilityBus(enterpriseSkills, security);
   const electronicFence = new UnifiedElectronicFence(db, platformAdmin, enterpriseSkills, security);
   capabilityBus.attachMcpBridge(mcpBridge);
@@ -3053,7 +3062,7 @@ export function createHAFlowApp(options?: {
   if (hasPack('pack-agents')) {
     api.use(createGoalAgentRouter({ security, skills: enterpriseSkills, goalAgent }));
   }
-  api.use(createPlatformAdminRouter({ security, platformAdmin, skills: enterpriseSkills, connectorActions, skillEvolution }));
+  api.use(createPlatformAdminRouter({ security, platformAdmin, skills: enterpriseSkills, connectorActions, skillEvolution, deliveryAcceptance }));
   if (hasPack('pack-approval')) {
     api.use(
       createPersonalApprovalRouter({
@@ -3090,7 +3099,7 @@ export function createHAFlowApp(options?: {
   return {
     app, db, llm, security, fieldCollection, schedulingSkill, discoveryEngine, runtime, riskMonitor,
     connectorManager, workflowEngine, txManager, analytics, knowledge, docStudio, weaverOaService, connectorActions,
-    platformAdmin, skillEvolution, enterpriseSkills, capabilityBus, electronicFence, goalAgent, approvalAgent, aiGateway, bsCopilot, mcpBridge,
+    platformAdmin, skillEvolution, deliveryAcceptance, enterpriseSkills, capabilityBus, electronicFence, goalAgent, approvalAgent, aiGateway, bsCopilot, mcpBridge,
     pythonSandbox, semanticLayer, enterpriseOntology, hybridRag, csDesktopAgent, multiTenantRebac, telemetryAndGate, recoveryReport, embedPolicy, embedTickets,
   };
 }

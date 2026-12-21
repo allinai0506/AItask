@@ -1372,6 +1372,7 @@ export interface SystemCapabilitiesPayload {
     rejectedTokens: string[];
     frameAncestorsDirective: string;
   };
+  delivery?: DeliveryPositioningMeta;
 }
 
 export type KnowledgeProfileKind = '客户' | '供应商' | '项目' | '合同' | '公司家底';
@@ -3104,6 +3105,119 @@ export interface SkillEvolutionOverview {
   pendingPromotionTraceCount: number;
   recommendations: SkillEvolutionRecommendation[];
 }
+
+// ---- Phase 5: Standardized Customer Delivery & Acceptance Readiness ----
+export type DeliveryTier = 'scenario_copilot' | 'ai_hub' | 'full_suite' | 'custom';
+export type DeliveryCheckCategory = 'deployment' | 'security' | 'fusion_loop' | 'external_env' | 'governance';
+export type DeliveryCheckVerificationMode = 'auto' | 'manual' | 'external';
+export type DeliveryCheckStatus =
+  | 'pending'
+  | 'passed'
+  | 'external_env_required'
+  | 'failed'
+  | 'not_applicable';
+
+export interface DeliveryPositioningMeta {
+  tier: DeliveryTier;
+  positioning: string;
+  recommendedFor: string;
+  aiHubComplete: boolean;
+  upgradeTargetProfile: string | null;
+}
+
+export interface DeliveryProfileCatalogItem {
+  profileId: string;
+  profileLabel: string;
+  tier: DeliveryTier;
+  positioning: string;
+  recommendedFor: string;
+  enabledPacks: CapabilityPackId[];
+  disabledPacks: CapabilityPackId[];
+  defaultModule: NavModule;
+  aiHubComplete: boolean;
+  upgradeTargetProfile: string | null;
+  highlights: string[];
+  limitations: string[];
+  active: boolean;
+}
+
+export interface DeliveryReadinessProbeItem {
+  key: string;
+  label: string;
+  status: DeliveryCheckStatus;
+  detail: string;
+  requiresExternalEnv: boolean;
+  requiredPacks: CapabilityPackId[];
+}
+
+export interface DeliveryReadinessReport {
+  checkedAt: string;
+  profileId: string;
+  profileLabel: string;
+  tier: DeliveryTier;
+  aiHubComplete: boolean;
+  upgradeTargetProfile: string | null;
+  positioningGapWarning: string | null;
+  readyForPilot: boolean;
+  readyForProduction: boolean;
+  summary: {
+    totalProbes: number;
+    passedCount: number;
+    externalEnvRequiredCount: number;
+    pendingCount: number;
+    failedCount: number;
+    notApplicableCount: number;
+  };
+  metrics: {
+    latestMigration: string | null;
+    customSkillCount: number;
+    skillVersionCount: number;
+    skillEvalCaseCount: number;
+    skillEvalRunCount: number;
+    skillTraceCount: number;
+    ontologyObjectCount: number;
+    ontologyRelationCount: number;
+    delegationGrantCount: number;
+    fenceLogCount: number;
+  };
+  probes: DeliveryReadinessProbeItem[];
+}
+
+export interface DeliveryAcceptanceCheckItem {
+  checkKey: string;
+  phase: string;
+  title: string;
+  category: DeliveryCheckCategory;
+  description: string;
+  requiredPacks: CapabilityPackId[];
+  requiresExternalEnv: boolean;
+  verificationMode: DeliveryCheckVerificationMode;
+  status: DeliveryCheckStatus;
+  autoStatus: DeliveryCheckStatus | null;
+  evidenceSummary: string;
+  ownerName: string;
+  signedAt: string | null;
+  note: string;
+  updatedAt: string | null;
+}
+
+export interface DeliveryAcceptanceReport {
+  generatedAt: string;
+  activeProfile: DeliveryProfileCatalogItem;
+  readiness: DeliveryReadinessReport;
+  checklistSummary: {
+    total: number;
+    passed: number;
+    externalEnvRequired: number;
+    pending: number;
+    failed: number;
+    notApplicable: number;
+  };
+  checklist: DeliveryAcceptanceCheckItem[];
+  honestBoundaries: string[];
+  markdownSummary: string;
+}
+
 
 
 

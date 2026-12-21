@@ -1,6 +1,7 @@
 import express, { Router } from 'express';
 import { EnterpriseSkillRegistry } from '../agents/enterpriseSkills';
 import { ConnectorActionService } from '../platform/connectorActionService';
+import { DeliveryAcceptanceService } from '../platform/deliveryAcceptanceService';
 import { PlatformAdminService } from '../platform/platformAdminService';
 import { SkillEvolutionService } from '../platform/skillEvolutionService';
 import { SecurityService } from '../security/auditAndRbac';
@@ -12,8 +13,9 @@ export function createPlatformAdminRouter(params: {
   skills: EnterpriseSkillRegistry;
   connectorActions: ConnectorActionService;
   skillEvolution?: SkillEvolutionService;
+  deliveryAcceptance?: DeliveryAcceptanceService;
 }): Router {
-  const { security, platformAdmin, skills, connectorActions, skillEvolution } = params;
+  const { security, platformAdmin, skills, connectorActions, skillEvolution, deliveryAcceptance } = params;
   const router = express.Router();
   const auth = security.requireAuth;
   const orgAdmin = security.requirePermission('org:manage');
@@ -417,6 +419,55 @@ export function createPlatformAdminRouter(params: {
       minEvidenceCount: b.minEvidenceCount !== undefined ? Number(b.minEvidenceCount) : undefined,
     });
     res.status(201).json(created);
+  }));
+
+  // ---- Phase 5: Standardized Customer Delivery & Acceptance Readiness ----
+  const requireDelivery = (res: express.Response): DeliveryAcceptanceService | null => {
+    if (!deliveryAcceptance) {
+      res.status(503).json({ error: '客户交付与验收就绪服务未初始化' });
+      return null;
+    }
+    return deliveryAcceptance;
+  };
+
+  router.get('/admin/platform/delivery/catalog', auth, wrap((_req, res) => {
+    const svc = requireDelivery(res);
+    if (!svc) return;
+    res.json({
+      activeProfile: svc.getActiveProfileSummary(),
+      profiles: svc.getDeliveryCatalog(),
+    });
+  }));
+
+  router.get('/admin/platform/delivery/readiness', auth, wrap((_req, res) => {
+    const svc = requireDelivery(res);
+    if (!svc) return;
+    res.json(svc.evaluateReadiness());
+  }));
+
+  router.get('/admin/platform/delivery/checklist', auth, wrap((_req, res) => {
+    const svc = requireDelivery(res);
+    if (!svc) return;
+    res.json({ items: svc.getChecklist() });
+  }));
+
+  router.patch('/admin/platform/delivery/checklist/:checkKey', auth, orgAdmin, wrap((req, res) => {
+    const svc = requireDelivery(res);
+    if (!svc) return;
+    const b = req.body || {};
+    const updated = svc.updateChecklistSignOff(req.auth!, req.params.checkKey, {
+      status: b.status,
+      evidenceSummary: typeof b.evidenceSummary === 'string' ? b.evidenceSummary : undefined,
+      ownerName: typeof b.ownerName === 'string' ? b.ownerName : undefined,
+      note: typeof b.note === 'string' ? b.note : undefined,
+    });
+    res.json(updated);
+  }));
+
+  router.get('/admin/platform/delivery/report', auth, wrap((_req, res) => {
+    const svc = requireDelivery(res);
+    if (!svc) return;
+    res.json(svc.exportAcceptanceReport());
   }));
 
   return router;
