@@ -1,0 +1,1694 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>HAFlow × 泛微 E9 零侵入智能中枢集成方案</title>
+<style>
+  :root {
+    --ink: #0F2340;
+    --ink-soft: #3D5270;
+    --muted: #647996;
+    --blue: #1D56A8;
+    --blue-dark: #143D7A;
+    --blue-tint: #EEF4FC;
+    --teal: #0F766E;
+    --teal-tint: #ECFDF5;
+    --amber: #B45309;
+    --amber-tint: #FFFBEB;
+    --red: #B91C1C;
+    --red-tint: #FEF2F2;
+    --line: #DCE5F2;
+    --surface: #FFFFFF;
+    --bg: #0B1628;
+    --slide-bg: #F7F9FC;
+    --shadow: 0 24px 64px rgba(5, 15, 34, 0.42);
+    --radius: 12px;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Top subtle deck bar */
+  .deck-chrome {
+    position: fixed;
+    top: 0; left: 0; right: 0;
+    height: 44px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 20px;
+    background: rgba(11, 22, 40, 0.92);
+    border-bottom: 1px solid rgba(255,255,255,0.08);
+    color: #CBD5E1;
+    font-size: 12px;
+    z-index: 50;
+    backdrop-filter: blur(8px);
+  }
+  .chrome-left { display: flex; align-items: center; gap: 12px; }
+  .brand-mark {
+    display: inline-flex; align-items: center; gap: 6px;
+    color: #fff; font-weight: 700; letter-spacing: 0.02em; font-size: 13px;
+  }
+  .brand-dot {
+    width: 9px; height: 9px; border-radius: 3px; background: #3B82F6; display: inline-block;
+  }
+  .chrome-actions { display: flex; align-items: center; gap: 6px; }
+  .chrome-btn {
+    border: 1px solid rgba(255,255,255,0.14);
+    background: rgba(255,255,255,0.06);
+    color: #E2E8F0;
+    padding: 4px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  .chrome-btn:hover { background: rgba(255,255,255,0.14); border-color: rgba(255,255,255,0.28); }
+  .chrome-btn.active { background: var(--blue); border-color: var(--blue); color: #fff; }
+  .progress-track {
+    position: fixed; top: 44px; left: 0; right: 0; height: 3px;
+    background: rgba(255,255,255,0.08); z-index: 50;
+  }
+  .progress-bar {
+    height: 100%; background: linear-gradient(90deg, #3B82F6, #14B8A6);
+    width: 0%; transition: width 0.25s ease;
+  }
+
+  /* Viewport stage */
+  .stage {
+    position: fixed;
+    top: 47px; bottom: 52px; left: 0; right: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 18px 24px;
+  }
+
+  .slide {
+    display: none;
+    width: min(1240px, calc((100vh - 135px) * 16 / 9), 100%);
+    aspect-ratio: 16 / 9;
+    background: var(--slide-bg);
+    border-radius: 14px;
+    box-shadow: var(--shadow);
+    padding: 36px 46px 32px;
+    position: relative;
+    overflow: hidden;
+    flex-direction: column;
+  }
+  .slide.active { display: flex; }
+
+  .slide.hero {
+    background: linear-gradient(135deg, #0D1F3C 0%, #15376B 58%, #0E4D5D 100%);
+    color: #fff;
+    padding: 44px 52px;
+  }
+  .slide.section-dark {
+    background: linear-gradient(140deg, #0F2340 0%, #16335E 100%);
+    color: #fff;
+  }
+
+  /* Header inside content slides */
+  .s-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    margin-bottom: 18px;
+    gap: 16px;
+    flex-shrink: 0;
+  }
+  .s-kicker {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.09em;
+    color: var(--blue);
+    margin-bottom: 4px;
+  }
+  .hero .s-kicker, .section-dark .s-kicker { color: #7DD3FC; }
+  .s-title {
+    font-size: 26px;
+    font-weight: 800;
+    line-height: 1.22;
+    letter-spacing: -0.015em;
+    color: var(--ink);
+  }
+  .hero .s-title, .section-dark .s-title { color: #fff; }
+  .s-sub {
+    font-size: 13px;
+    color: var(--muted);
+    margin-top: 4px;
+    line-height: 1.45;
+  }
+  .hero .s-sub, .section-dark .s-sub { color: #CBD5E1; }
+
+  .s-num {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    padding-top: 4px;
+    flex-shrink: 0;
+  }
+
+  .s-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .s-foot {
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+  .hero .s-foot, .section-dark .s-foot {
+    border-top-color: rgba(255,255,255,0.14);
+    color: #94A3B8;
+  }
+
+  /* Grid helpers */
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; min-height: 0; flex: 1; }
+  .grid-2-wide { display: grid; grid-template-columns: 1.45fr 1fr; gap: 18px; min-height: 0; flex: 1; }
+  .grid-2-side { display: grid; grid-template-columns: 1fr 1.35fr; gap: 18px; min-height: 0; flex: 1; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; min-height: 0; }
+  .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; min-height: 0; }
+
+  /* Cards */
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 15px 17px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    min-height: 0;
+  }
+  .card.blue { background: var(--blue-tint); border-color: #C7DBF6; }
+  .card.teal { background: var(--teal-tint); border-color: #A7F3D0; }
+  .card.amber { background: var(--amber-tint); border-color: #FDE68A; }
+  .card.red { background: var(--red-tint); border-color: #FECACA; }
+  .card.dark { background: rgba(255,255,255,0.07); border-color: rgba(255,255,255,0.16); color: #F1F5F9; }
+  .card h3 { font-size: 14.5px; font-weight: 700; color: var(--ink); line-height: 1.3; }
+  .card.dark h3 { color: #fff; }
+  .card p, .card li { font-size: 12.2px; color: var(--ink-soft); line-height: 1.52; }
+  .card.dark p, .card.dark li { color: #CBD5E1; }
+  .card ul { padding-left: 16px; display: flex; flex-direction: column; gap: 4px; }
+
+  .stat-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  .stat {
+    background: rgba(255,255,255,0.08);
+    border: 1px solid rgba(255,255,255,0.16);
+    border-radius: 10px;
+    padding: 12px 14px;
+  }
+  .stat.light { background: #fff; border-color: var(--line); }
+  .stat .val { font-size: 26px; font-weight: 800; line-height: 1.1; color: #7DD3FC; }
+  .stat.light .val { color: var(--blue); }
+  .stat .lbl { font-size: 11.5px; color: #CBD5E1; margin-top: 4px; }
+  .stat.light .lbl { color: var(--muted); }
+
+  /* Subtle label */
+  .tag {
+    display: inline-block;
+    padding: 2px 7px;
+    border-radius: 4px;
+    font-size: 10.5px;
+    font-weight: 700;
+    background: var(--blue-tint);
+    color: var(--blue);
+    vertical-align: middle;
+  }
+  .tag.green { background: #DCFCE7; color: #166534; }
+  .tag.amber { background: #FEF3C7; color: #92400E; }
+  .tag.red { background: #FEE2E2; color: #991B1B; }
+  .tag.slate { background: #E2E8F0; color: #334155; }
+  .tag.dark { background: rgba(125,211,252,0.18); color: #BAE6FD; }
+
+  /* Image frame */
+  .shot {
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    position: relative;
+  }
+  .shot-bar {
+    height: 24px;
+    background: #EDF2F8;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 9px;
+    font-size: 10.5px;
+    color: #475569;
+    flex-shrink: 0;
+  }
+  .shot-dots { display: inline-flex; gap: 4px; margin-right: 6px; }
+  .shot-dots i { width: 7px; height: 7px; border-radius: 50%; background: #CBD5E1; display: inline-block; }
+  .shot-img-wrap {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #F8FAFC;
+    overflow: hidden;
+    position: relative;
+    cursor: zoom-in;
+  }
+  .shot-img-wrap img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+  }
+  .shot-cap {
+    padding: 5px 9px;
+    font-size: 10.5px;
+    color: var(--muted);
+    background: #fff;
+    border-top: 1px solid var(--line);
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  /* Overlay composite (real E9 form + real HAFlow embed card) */
+  .composite-stage {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    background: #E8EEF7;
+    border: 1px solid #C5D4E8;
+    border-radius: 10px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .composite-viewport {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    background: #F4F6FA;
+    overflow: hidden;
+  }
+  .composite-e9 {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    object-fit: cover;
+    object-position: top left;
+    cursor: zoom-in;
+  }
+  .composite-drawer {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    bottom: 8px;
+    width: 280px;
+    background: #fff;
+    border: 1px solid #B8CCE8;
+    border-radius: 10px;
+    box-shadow: -8px 10px 28px rgba(15, 35, 64, 0.24);
+    overflow: hidden;
+    transition: transform 0.28s ease, opacity 0.25s ease;
+    cursor: zoom-in;
+  }
+  .composite-drawer.hidden {
+    transform: translateX(110%);
+    opacity: 0;
+    pointer-events: none;
+  }
+  .composite-drawer img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    object-position: top center;
+    background: #fff;
+    display: block;
+  }
+  .mode-switch {
+    display: inline-flex;
+    background: #E2E8F0;
+    padding: 3px;
+    border-radius: 8px;
+    gap: 2px;
+  }
+  .mode-btn {
+    border: 0;
+    background: transparent;
+    padding: 5px 12px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #475569;
+    cursor: pointer;
+  }
+  .mode-btn.active { background: #fff; color: var(--blue); box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+
+  /* Tabs for 4-tier matrix */
+  .tier-tabs { display: flex; gap: 8px; flex-shrink: 0; }
+  .tier-tab {
+    flex: 1;
+    border: 1px solid var(--line);
+    background: #fff;
+    border-radius: 9px;
+    padding: 9px 12px;
+    text-align: left;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .tier-tab:hover { border-color: #93B4E2; }
+  .tier-tab.active { background: var(--blue); border-color: var(--blue); color: #fff; }
+  .tier-tab .t-code { font-size: 10.5px; font-weight: 800; opacity: 0.8; }
+  .tier-tab .t-name { font-size: 13px; font-weight: 700; margin-top: 2px; }
+  .tier-panel { display: none; flex: 1; min-height: 0; }
+  .tier-panel.active { display: grid; grid-template-columns: 1.15fr 1fr; gap: 16px; }
+
+  /* Compact table */
+  table.clean {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11.8px;
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  table.clean th, table.clean td {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--line);
+    text-align: left;
+    vertical-align: top;
+    line-height: 1.42;
+  }
+  table.clean th { background: #EEF3FA; font-weight: 700; color: var(--ink); }
+  table.clean tr:last-child td { border-bottom: 0; }
+
+  /* Q&A block */
+  .qa-list { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; flex: 1; min-height: 0; }
+  .qa-item {
+    background: #fff;
+    border: 1px solid var(--line);
+    border-left: 4px solid var(--blue);
+    border-radius: 9px;
+    padding: 13px 15px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .qa-item.teal { border-left-color: var(--teal); }
+  .qa-item.amber { border-left-color: var(--amber); }
+  .qa-item.red { border-left-color: var(--red); }
+  .qa-q { font-size: 13px; font-weight: 800; color: var(--ink); line-height: 1.35; }
+  .qa-a { font-size: 12px; color: var(--ink-soft); line-height: 1.5; }
+  .qa-proof { font-size: 11px; color: var(--muted); margin-top: auto; padding-top: 4px; border-top: 1px dashed var(--line); }
+
+  /* Architecture flow blocks */
+  .arch-layer {
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 10px 14px;
+    display: grid;
+    grid-template-columns: 138px 1fr;
+    gap: 12px;
+    align-items: center;
+  }
+  .arch-layer-title { font-size: 12px; font-weight: 800; color: var(--blue); }
+  .arch-layer-sub { font-size: 10.5px; color: var(--muted); margin-top: 2px; }
+  .arch-items { display: flex; flex-wrap: wrap; gap: 7px; }
+  .arch-box {
+    background: #F4F7FC;
+    border: 1px solid #D4E0F0;
+    border-radius: 6px;
+    padding: 5px 9px;
+    font-size: 11.4px;
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .arch-box.plan { background: #FFFBEB; border-color: #FCD34D; color: #92400E; }
+
+  /* Bottom navigation bar */
+  .deck-nav {
+    position: fixed;
+    bottom: 0; left: 0; right: 0;
+    height: 52px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    background: rgba(11, 22, 40, 0.94);
+    border-top: 1px solid rgba(255,255,255,0.08);
+    color: #E2E8F0;
+    z-index: 50;
+  }
+  .nav-btn {
+    border: 1px solid rgba(255,255,255,0.18);
+    background: rgba(255,255,255,0.07);
+    color: #fff;
+    padding: 6px 16px;
+    border-radius: 7px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .nav-btn:hover:not(:disabled) { background: rgba(255,255,255,0.16); }
+  .nav-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+  .nav-counter { font-size: 12.5px; min-width: 72px; text-align: center; font-variant-numeric: tabular-nums; color: #CBD5E1; }
+
+  /* Speaker notes drawer */
+  .notes-drawer {
+    position: fixed;
+    left: 50%;
+    bottom: 60px;
+    transform: translateX(-50%);
+    width: min(920px, calc(100vw - 40px));
+    background: #102038;
+    border: 1px solid rgba(125,211,252,0.3);
+    border-radius: 10px;
+    padding: 12px 18px;
+    color: #E2E8F0;
+    font-size: 12.5px;
+    line-height: 1.55;
+    box-shadow: 0 18px 40px rgba(0,0,0,0.45);
+    display: none;
+    z-index: 60;
+  }
+  .notes-drawer.open { display: block; }
+  .notes-drawer strong { color: #7DD3FC; margin-right: 6px; }
+
+  /* Overview grid modal */
+  .overview-modal {
+    position: fixed; inset: 0;
+    background: rgba(7, 15, 29, 0.94);
+    z-index: 80;
+    display: none;
+    flex-direction: column;
+    padding: 24px 32px;
+    overflow-y: auto;
+  }
+  .overview-modal.open { display: flex; }
+  .overview-head { display: flex; justify-content: space-between; align-items: center; color: #fff; margin-bottom: 18px; }
+  .overview-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 12px;
+  }
+  .ov-card {
+    background: #142642;
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 9px;
+    padding: 12px 14px;
+    color: #E2E8F0;
+    cursor: pointer;
+    text-align: left;
+  }
+  .ov-card:hover { border-color: #60A5FA; background: #1B3358; }
+  .ov-card.current { border-color: #38BDF8; box-shadow: 0 0 0 2px rgba(56,189,248,0.28); }
+  .ov-num { font-size: 11px; color: #7DD3FC; font-weight: 700; }
+  .ov-title { font-size: 13px; font-weight: 700; margin-top: 4px; line-height: 1.35; }
+
+  /* Lightbox */
+  .lightbox {
+    position: fixed; inset: 0;
+    background: rgba(5, 11, 22, 0.92);
+    z-index: 100;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+    padding: 28px;
+    cursor: zoom-out;
+  }
+  .lightbox.open { display: flex; }
+  .lightbox img {
+    max-width: 94vw;
+    max-height: 82vh;
+    border-radius: 8px;
+    background: #fff;
+    box-shadow: 0 20px 60px rgba(0,0,0,0.6);
+  }
+  .lightbox-cap { color: #E2E8F0; margin-top: 12px; font-size: 13px; text-align: center; max-width: 820px; }
+
+  /* Print styles: 1 landscape slide per page */
+  @media print {
+    @page { size: landscape; margin: 0; }
+    html, body { background: #fff; height: auto; overflow: visible; }
+    .deck-chrome, .progress-track, .deck-nav, .notes-drawer, .overview-modal, .lightbox { display: none !important; }
+    .stage { position: static; padding: 0; display: block; }
+    .slide {
+      display: flex !important;
+      width: 297mm;
+      height: 167mm;
+      aspect-ratio: auto;
+      border-radius: 0;
+      box-shadow: none;
+      page-break-after: always;
+      break-after: page;
+    }
+    .composite-drawer.hidden { transform: none !important; opacity: 1 !important; }
+    .tier-panel { display: none !important; }
+    .tier-panel.active { display: grid !important; }
+  }
+</style>
+</head>
+<body>
+
+<div class="deck-chrome">
+  <div class="chrome-left">
+    <span class="brand-mark"><span class="brand-dot"></span>HAFlow × 泛微 E9</span>
+    <span style="color:#64748B;">|</span>
+    <span>零侵入智能中枢集成方案（18 页交互演示）</span>
+  </div>
+  <div class="chrome-actions">
+    <button class="chrome-btn" id="btnOverview" title="快捷键 G">目录总览 (G)</button>
+    <button class="chrome-btn" id="btnNotes" title="快捷键 N">演讲备注 (N)</button>
+    <button class="chrome-btn" id="btnFull" title="快捷键 F">全屏 (F)</button>
+    <button class="chrome-btn" id="btnPrint">导出 PDF</button>
+  </div>
+</div>
+<div class="progress-track"><div class="progress-bar" id="progressBar"></div></div>
+
+<div class="stage" id="stage">
+
+  <!-- SLIDE 1: COVER -->
+  <section class="slide hero active" data-title="封面：HAFlow × 泛微 E9 零侵入智能中枢" data-note="开场强调核心定位：不改泛微 E9 源码与业务表，不替换现有审批流，只在其旁挂载一个受控、可审计、可 10 秒回滚的智能中枢。所有泛微表单配图均来自公开演示截图，无客户隐私。">
+    <div style="display:flex; justify-content:space-between; align-items:center;">
+      <span class="tag dark">SOLUTION DECK · 2026</span>
+      <span style="font-size:12px; color:#94A3B8;">品牌：HAFlow · 非侵入式企业任务与审批中枢</span>
+    </div>
+    <div style="flex:1; display:grid; grid-template-columns:1.15fr 1fr; gap:36px; align-items:center;">
+      <div style="display:flex; flex-direction:column; gap:18px;">
+        <div style="font-size:40px; font-weight:800; line-height:1.18; letter-spacing:-0.02em;">
+          不改泛微 E9 一行源码<br>
+          给老 OA 装上 <span style="color:#7DD3FC;">智能中枢</span>
+        </div>
+        <p style="font-size:15.5px; color:#CBD5E1; line-height:1.65; max-width:540px;">
+          面向管理层提供<strong>跨系统审批副驾与合规预审</strong>，面向员工提供<strong>智能表单核查与发起辅助</strong>。支持浏览器插件、受控浏览器、Ecode 嵌入式双卡与无头 API 四级零侵入接入。
+        </p>
+        <div class="stat-row" style="margin-top:6px;">
+          <div class="stat"><div class="val">0</div><div class="lbl">E9 源码/表结构改动</div></div>
+          <div class="stat"><div class="val">4 层</div><div class="lbl">零侵入接入形态</div></div>
+          <div class="stat"><div class="val">10 秒</div><div class="lbl">Ecode 应急开关回滚</div></div>
+          <div class="stat"><div class="val">6 项</div><div class="lbl">向导绿灯自检门禁</div></div>
+        </div>
+      </div>
+      <div class="composite-stage" style="height:370px; border-color:rgba(125,211,252,0.35); box-shadow:0 20px 50px rgba(0,0,0,0.4);">
+        <div class="shot-bar" style="background:#0F2544; color:#CBD5E1; border-bottom-color:rgba(255,255,255,0.12);">
+          <span><span class="shot-dots"><i></i><i></i><i></i></span>真实泛微 E9 差旅报销单 + HAFlow 实时预审卡</span>
+          <span style="color:#7DD3FC;">叠加示意</span>
+        </div>
+        <div class="composite-viewport">
+          <img class="composite-e9" src="./presentation-assets/weaver-e9/e9-travel-expense.png" alt="泛微 E9 差旅费用报销真实演示表单" data-cap="底图：公开泛微 E9 官方演示表单「差旅费用报销」（维森集团 / 杨文元，非客户隐私）；右侧叠加：HAFlow 本地实时捕获的 /embed/approval-card 组件。">
+          <div class="composite-drawer" style="width:228px;">
+            <img src="./presentation-assets/haflow/haflow-approval-card.png" alt="HAFlow 审批副驾卡片" data-cap="HAFlow /embed/approval-card 本地实时渲染截图（匹配单据标题：差旅费用报销-杨文元-2018-11-29）。">
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="s-foot">
+      <span>汇报对象：企业管理层 · 泛微实施团队 · IT 开发团队</span>
+      <span>按 → / Space 翻页 · 点击任意截图放大 · G 打开目录</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 2: WHY E9 NEEDS A HUB -->
+  <section class="slide" data-title="为什么企业现有泛微 E9 需要外挂智能中枢？" data-note="痛点聚焦三个真实角色：管理层看不完附件明细、员工填单怕退回、IT不敢动核心 E9 补丁与表结构。展示真实泛微 E9 典型表单，让在场熟悉泛微的人一眼产生共鸣。">
+    <div class="s-head">
+      <div>
+        <div class="s-kicker">01 · 背景与痛点</div>
+        <div class="s-title">泛微 E9 流程很稳，但“判断力”仍全靠人脑硬扛</div>
+        <div class="s-sub">点击下方任意一张真实泛微 E9 公开表单截图，可放大核对主子表、附件、预算与签字意见的经典结构。</div>
+      </div>
+      <div class="s-num">02 / 18</div>
+    </div>
+    <div class="s-body">
+      <div class="grid-3" style="flex:0 0 auto;">
+        <div class="card red">
+          <h3>管理层：审批凭经验，风险藏附件</h3>
+          <p>日均几十上百张单据，金额、历史付款、预算占用、合同红线条款分散在明细页签和 PDF 附件里，忙时只能点“同意”。</p>
+        </div>
+        <div class="card amber">
+          <h3>员工：填单易踩坑，反复被退回</h3>
+          <p>不知道最新报销制度是否已废止、缺哪份佐证材料、合同预付款比例有没有越红线，提交后卡在审批链来回退回。</p>
+        </div>
+        <div class="card blue">
+          <h3>IT / 实施：不敢动 E9，二开难升级</h3>
+          <p>泛微 E9 补丁（KB/SP）与老流程众多，改 JSP、改业务表或硬写 Action 会带来升级冲突和验收压力。</p>
+        </div>
+      </div>
+      <div class="grid-3" style="flex:1; min-height:0;">
+        <div class="shot">
+          <div class="shot-bar"><span>真实 E9 · 差旅费用报销（多页签明细）</span><span class="tag slate">公开演示</span></div>
+          <div class="shot-img-wrap"><img src="./presentation-assets/weaver-e9/e9-travel-expense.png" alt="泛微E9差旅费用报销" data-cap="真实泛微 E9 公开演示：差旅费用报销（维森集团 / 杨文元）。含事前申请关联、币种汇率、7 个明细页签与预算信息。"></div>
+        </div>
+        <div class="shot">
+          <div class="shot-bar"><span>真实 E9 · 合同申请（附件与预算科目）</span><span class="tag slate">官网公开</span></div>
+          <div class="shot-img-wrap"><img src="./presentation-assets/weaver-e9/e9-contract-apply.jpg" alt="泛微E9合同申请" data-cap="泛微官网公开截图：合同申请（上海泛微网络 / 总裁办）。含合同相对方、预付金额、多文件附件与合同明细预算。"></div>
+        </div>
+        <div class="shot">
+          <div class="shot-bar"><span>真实 E9 · 付款申请（经典网格+历史付款）</span><span class="tag slate">社区教学</span></div>
+          <div class="shot-img-wrap"><img src="./presentation-assets/weaver-e9/e9-payment-grid.png" alt="泛微E9付款申请" data-cap="社区公开教学截图：付款申请流程（测试001）。典型 E9 网格布局、红感叹号必填、内嵌历史付款查询表。"></div>
+        </div>
+      </div>
+    </div>
+    <div class="s-foot">
+      <span>核心诉求：保留 E9 作为权威流程底座，在外侧补齐「只读预审、规则核验、知识依据与意见草稿」能力</span>
+      <span>来源见 docs/presentation-assets/weaver-e9/SOURCES.md</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 3: INTERACTIVE BEFORE/AFTER -->
+  <section class="slide" data-title="零侵入核心体验：切换对比原版 E9 vs 挂载 HAFlow" data-note="这一页专门做交互对比！点击右上角开关可以在「原版泛微 E9」与「挂载 HAFlow 审批副驾」之间实时切换。强调绝不自动代点同意/退回/提交/付款。">
+    <div class="s-head">
+      <div>
+        <div class="s-kicker">02 · 方案总览（可交互对比）</div>
+        <div class="s-title">不替换 E9 表单，只在右侧多一位“只读审批副驾”</div>
+        <div class="s-sub">切换右侧按钮，直观对比纯泛微 E9 界面与挂载 HAFlow 真实嵌入卡片后的效果。</div>
+      </div>
+      <div style="display:flex; align-items:center; gap:12px;">
+        <div class="mode-switch" id="heroToggle">
+          <button class="mode-btn" data-mode="before">原版泛微 E9</button>
+          <button class="mode-btn active" data-mode="after">挂载 HAFlow 副驾</button>
+        </div>
+        <div class="s-num">03 / 18</div>
+      </div>
+    </div>
+    <div class="s-body">
+      <div class="grid-2-wide">
+        <div class="composite-stage">
+          <div class="shot-bar">
+            <span><span class="shot-dots"><i></i><i></i><i></i></span>oa.enterprise.internal / spa/workflow/static4form/index.html</span>
+            <span id="overlayStatusLabel" class="tag green">已叠加 HAFlow /embed/approval-card</span>
+          </div>
+          <div class="composite-viewport">
+            <img class="composite-e9" src="./presentation-assets/weaver-e9/e9-travel-expense.png" alt="泛微E9差旅费用报销" data-cap="真实公开泛微 E9 表单底图（维森集团 / 杨文元）。HAFlow 不修改表单本身任何 DOM 结构与提交流转逻辑。">
+            <div class="composite-drawer" id="demoDrawer">
+              <img src="./presentation-assets/haflow/haflow-approval-card.png" alt="HAFlow 审批副驾卡片" data-cap="HAFlow 真实 /embed/approval-card 渲染结果：规则引擎命中、风险提示、可编辑审批意见草稿与一键复制。">
+            </div>
+          </div>
+          <div class="shot-cap">
+            <span>真实泛微 E9 公开演示表单 + HAFlow 实卡叠加示意（非伪造 E9 表单）</span>
+            <span>点击底图或卡片均可放大查看</span>
+          </div>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:11px; min-height:0;">
+          <div class="card blue">
+            <h3>只读辅助原则（HITL 人工拍板）</h3>
+            <ul>
+              <li>HAFlow 仅读取字段与附件摘要，<strong>生成结论、依据与意见草稿</strong></li>
+              <li>绝不自动点击 E9 的「同意 / 退回 / 提交 / 付款」按钮</li>
+              <li>意见草稿经审批人确认后，一键回填到 E9 签字意见框</li>
+            </ul>
+          </div>
+          <div class="card teal">
+            <h3>三档清晰分流，减少盲审</h3>
+            <ul>
+              <li><strong>建议通过</strong>：命中个人规则 + 无附件/预算红线</li>
+              <li><strong>建议退回</strong>：缺关键发票/合同佐证，自动拟定退回理由</li>
+              <li><strong>必须亲审</strong>：大额、PO 紧急、敏感词或规则冲突</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>“零侵入”边界诚实说明</h3>
+            <ul>
+              <li><strong>L1-A 浏览器插件</strong>：真正零改 E9、零改后端</li>
+              <li><strong>L2 Ecode 双卡</strong>：不改 E9 源码/表结构，但需 IT 完成最小配置放行（AppID / 白名单 / 粘贴脚本）</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="s-foot">
+      <span>说明：当前叠加图为「公开 E9 演示截图 + HAFlow 本地实卡」合成示意，客户实单联调需在真实 E9 租户验证。</span>
+      <span>HAFlow · 只做增强，不接管控制权</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 4: FULL ARCHITECTURE STACK -->
+  <section class="slide" data-title="完整技术架构全景（已实现 vs 按需演进蓝图）" data-note="这一页正面补齐之前遗漏的全部技术栈：包括浏览器插件 v1.5.0、Electron 受控浏览器壳、Ecode 双卡微前端、无头 API、能力包裁剪、知识库与 DocStudio、企业安全与审计链。并诚实标黄按需演进蓝图。">
+    <div class="s-head">
+      <div>
+        <div class="s-kicker">03 · 完整技术架构</div>
+        <div class="s-title">不是一个悬浮窗，而是一套完整可裁剪的企业级架构</div>
+        <div class="s-sub">蓝色为当前仓库<strong>已实现并测试验证</strong>能力；黄色为<strong>按需演进蓝图</strong>（不在现网宣称已上线）。</div>
+      </div>
+      <div class="s-num">04 / 18</div>
+    </div>
+    <div class="s-body" style="justify-content:space-between; gap:10px;">
+      <div class="arch-layer">
+        <div><div class="arch-layer-title">L1–L3 零侵入接入层</div><div class="arch-layer-sub">4 级渐进挂载</div></div>
+        <div class="arch-items">
+          <div class="arch-box">L1-A Chrome/Edge MV3 插件 v1.5.0</div>
+          <div class="arch-box">L1-B Electron 双 WebContentsView 受控浏览器</div>
+          <div class="arch-box">L2 Ecode 抽屉（/embed/approval-card）</div>
+          <div class="arch-box">L2 合同审查卡（/embed/docstudio）</div>
+          <div class="arch-box">L3 无头 API（embed-pre-review）</div>
+          <div class="arch-box">EM7 / 企微窄屏 ≤640px 自适应</div>
+        </div>
+      </div>
+      <div class="arch-layer">
+        <div><div class="arch-layer-title">能力包与交付形态</div><div class="arch-layer-sub">按需启停</div></div>
+        <div class="arch-items">
+          <div class="arch-box">HAFLOW_ENABLED_PACKS=e9-lite</div>
+          <div class="arch-box">approval-only（纯审批）</div>
+          <div class="arch-box">knowledge-only（纯知识合规）</div>
+          <div class="arch-box">full（全量企业中枢）</div>
+          <div class="arch-box">deploy/e9-lite 独立交付包</div>
+          <div class="arch-box">4 步傻瓜式接入向导</div>
+        </div>
+      </div>
+      <div class="arch-layer">
+        <div><div class="arch-layer-title">智能决策与业务中枢</div><div class="arch-layer-sub">规则优先 + LLM 可选</div></div>
+        <div class="arch-items">
+          <div class="arch-box">3 档个人审批规则 + 确定性 E9 校验</div>
+          <div class="arch-box">知识库（现行有效/已废止 + 别名表）</div>
+          <div class="arch-box">DocStudio 合规审查与规则提炼</div>
+          <div class="arch-box">七要素建单门禁 + ROI 预审台账</div>
+          <div class="arch-box">全量版：DAG / 自主智能体 / 7 类风险雷达</div>
+          <div class="arch-box">8 厂商连接器 / 低代码工作流 / 跨系统事务</div>
+        </div>
+      </div>
+      <div class="arch-layer">
+        <div><div class="arch-layer-title">安全、权限与审计底座</div><div class="arch-layer-sub">Fail-Closed 严禁伪造</div></div>
+        <div class="arch-items">
+          <div class="arch-box">Bearer Token 唯一身份源</div>
+          <div class="arch-box">6 维度 RBAC / SoD 职责分离 / JIT</div>
+          <div class="arch-box">OBO 用户代签 + 60s 一次性 embedTicket</div>
+          <div class="arch-box">泛微 E9 RSA 加密鉴权</div>
+          <div class="arch-box">防截屏动态水印</div>
+          <div class="arch-box">SQLite WAL + 只追加 SHA-256 哈希审计链</div>
+        </div>
+      </div>
+      <div class="arch-layer" style="background:#FFFDF5; border-color:#FDE68A;">
+        <div><div class="arch-layer-title" style="color:#B45309;">按需演进蓝图</div><div class="arch-layer-sub">未纳入现网默认依赖</div></div>
+        <div class="arch-items">
+          <div class="arch-box plan">PaddleOCR-VL / Docling / Qdrant（超大规模版面检索）</div>
+          <div class="arch-box plan">E2B Firecracker 沙盒执行</div>
+          <div class="arch-box plan">UFO² C/S 桌面客户端自动化</div>
+          <div class="arch-box plan">Cube Core 语义指标层 / Bifrost AI 网关</div>
+        </div>
+      </div>
+      <div style="font-size:11.5px; color:var(--muted); display:flex; justify-content:space-between;">
+        <span>技术栈：Node.js 22 · Express · 原生 node:sqlite · React 19 · TypeScript · Tailwind</span>
+        <span>无大模型密钥时严格返回 503 LLM_NOT_CONFIGURED，确定性规则仍可独立运行</span>
+      </div>
+    </div>
+    <div class="s-foot">
+      <span>架构事实来源：仓库 server/、extensions/haflow-bs-copilot/、desktop/haflow-controlled-browser/、deploy/e9-lite/</span>
+      <span>诚实边界：计划项明确标注为「按需演进蓝图」</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 5: 4-TIER ZERO-INTRUSION MATRIX (INTERACTIVE) -->
+  <section class="slide" data-title="四级零侵入接入矩阵（含浏览器插件与受控浏览器）" data-note="用户特别点名了浏览器插件和受控浏览器等完整方案，这里做成可点击切换的 4 个选项卡，详细交代 L1-A MV3 插件 v1.5.0、L1-B Electron 受控浏览器、L2 Ecode 嵌入式双卡、L3 无头 API。">
+    <div class="s-head">
+      <div>
+        <div class="s-kicker">04 · 四级接入矩阵（点击切换）</div>
+        <div class="s-title">从“当天试用”到“全集团固化”，四档接入按需选择</div>
+        <div class="s-sub">不同 IT 成熟度与安全合规等级的客户，无需一刀切，可从 L1-A 零改版起步再平滑升级。</div>
+      </div>
+      <div class="s-num">05 / 18</div>
+    </div>
+    <div class="s-body">
+      <div class="tier-tabs" id="tierTabs">
+        <button class="tier-tab active" data-tier="l1a"><div class="t-code">L1-A · 当天可用</div><div class="t-name">浏览器插件 (MV3 v1.5.0)</div></button>
+        <button class="tier-tab" data-tier="l1b"><div class="t-code">L1-B · 强管控终端</div><div class="t-name">Electron 受控浏览器</div></button>
+        <button class="tier-tab" data-tier="l2"><div class="t-code">L2 · 全员免装</div><div class="t-name">Ecode 嵌入式双卡</div></button>
+        <button class="tier-tab" data-tier="l3"><div class="t-code">L3 · 流程引擎联动</div><div class="t-name">无头 API 预审</div></button>
+      </div>
+
+      <div class="tier-panel active" data-tier="l1a">
+        <div class="card">
+          <h3>Chrome / Edge MV3 浏览器副驾插件（v1.5.0）</h3>
+          <span class="tag green" style="align-self:flex-start;">真正 0 改泛微 · 支持 AD/GPO 静默分发</span>
+          <ul>
+            <li><strong>全帧 iframe 脱水采集</strong>：通过 <code>pageAgentDehydrator.js</code> 穿透多层嵌套 iframe，提取可见表单文本与结构。</li>
+            <li><strong>多厂商自动指纹识别</strong>：原生识别泛微 E9 / E10、金蝶、用友、帆软等 B/S 页面，无需针对每个页面写硬编码。</li>
+            <li><strong>隐私字段硬脱敏</strong>：采集端自动屏蔽密码框、UKey、Token 等敏感输入。</li>
+            <li><strong>HITL 写操作硬拦截</strong>：严禁插件自动点击提交/审批/付款类写操作按钮。</li>
+            <li><strong>安全会话管理</strong>：仅使用 <code>chrome.storage.session</code>，结合 60 秒一次性 Ticket 换登，不落盘长效明文密钥。</li>
+          </ul>
+        </div>
+        <div class="shot">
+          <div class="shot-bar"><span>真实代码模块：extensions/haflow-bs-copilot/</span><span class="tag">已实现</span></div>
+          <div class="shot-img-wrap" style="padding:18px; align-items:stretch; flex-direction:column; gap:10px; background:#0F1E33; color:#E2E8F0; font-family:ui-monospace,monospace; font-size:11.5px; cursor:default;">
+            <div style="color:#7DD3FC; font-weight:700;">// extensions/haflow-bs-copilot/manifest.json (v1.5.0)</div>
+            <div>├─ content/pageAgentDehydrator.js <span style="color:#94A3B8;">// 全帧 DOM 脱水 + 脱敏</span></div>
+            <div>├─ sidepanel/panel.html &amp; panel.js <span style="color:#94A3B8;">// 原生浏览器侧栏副驾</span></div>
+            <div>├─ README_GPO_DEPLOYMENT.md <span style="color:#94A3B8;">// 企业 AD/GPO 静默下发</span></div>
+            <div style="margin-top:8px; padding:10px; background:rgba(56,189,248,0.1); border:1px solid rgba(56,189,248,0.3); border-radius:6px; font-family:sans-serif; font-size:12px;">
+              <strong>最适合场景：</strong>试点验证、跨部门快装、IT 暂未开放泛微后端权限时，高管和财务团队当天装上插件即可在真实 E9 表单旁看到预审结果。
+            </div>
+            <div style="margin-top:4px; font-family:sans-serif; font-size:11.5px; color:#94A3B8;">边界提示：依赖当前浏览器已登录态；移动端不支持桌面扩展。</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="tier-panel" data-tier="l1b">
+        <div class="card">
+          <h3>Electron 双 WebContentsView 受控浏览器</h3>
+          <span class="tag" style="align-self:flex-start;">desktop/haflow-controlled-browser/ · 独立桌面壳</span>
+          <ul>
+            <li><strong>双视图硬隔离</strong>：左侧承载原汁原味的泛微 E9/内网业务系统，右侧承载 HAFlow 智能中枢侧栏，互不污染全局 JS。</li>
+            <li><strong>适合无法安装插件的管控环境</strong>：金融、国企或高敏内网终端禁止员工自行安装 Chrome 扩展时，统一发放签名桌面壳即可。</li>
+            <li><strong>统一安全策略</strong>：可集中配置允许访问的域名白名单、会话隔离与防误操作策略。</li>
+            <li><strong>无需改动泛微任何代码</strong>：同样属于客户端侧零侵入形态，不触碰 E9 应用服务器与数据库。</li>
+          </ul>
+        </div>
+        <div class="card blue" style="justify-content:center; gap:14px;">
+          <h3>受控浏览器双视窗示意</h3>
+          <div style="display:grid; grid-template-columns:1.45fr 1fr; gap:8px; background:#0F2544; padding:10px; border-radius:9px; border:1px solid #334E73;">
+            <div style="background:#fff; border-radius:6px; overflow:hidden;">
+              <div style="background:#EDF2F8; font-size:10px; padding:3px 7px; color:#475569;">WebContentsView A · 泛微 E9 内网</div>
+              <img src="./presentation-assets/weaver-e9/e9-contract-apply.jpg" style="width:100%; height:180px; object-fit:cover; object-position:top;" alt="E9">
+            </div>
+            <div style="background:#fff; border-radius:6px; overflow:hidden;">
+              <div style="background:#1D56A8; font-size:10px; padding:3px 7px; color:#fff;">WebContentsView B · HAFlow</div>
+              <img src="./presentation-assets/haflow/haflow-docstudio.png" style="width:100%; height:180px; object-fit:cover; object-position:top;" alt="DocStudio">
+            </div>
+          </div>
+          <p style="font-size:11.5px; color:var(--ink-soft);">左窗为泛微官网公开合同申请表单，右窗为 HAFlow 本地实时合同合规审查卡。</p>
+        </div>
+      </div>
+
+      <div class="tier-panel" data-tier="l2">
+        <div class="card">
+          <h3>Ecode 原位嵌入式双卡（PC + EM7 移动端）</h3>
+          <span class="tag" style="align-self:flex-start;">员工免装插件 · 全集团一致体验</span>
+          <ul>
+            <li><strong>审批卡</strong>（<code>/embed/approval-card</code>）：自动读取 <code>WfForm</code> 主子表/附件并调用预审引擎，支持可编辑审批意见一键回填。</li>
+            <li><strong>合规审查卡</strong>（<code>/embed/docstudio</code>）：员工发起合同/标书前粘贴或上传正文，即刻核对现行制度红线。</li>
+            <li><strong>灰度与应急回滚</strong>：支持按 <code>workflowId</code> 与人员白名单灰度；顶部 <code>CONFIG.ENABLED=false</code> 10 秒全站隐藏。</li>
+            <li><strong>EM7 / 企微窄屏适配</strong>：窗口宽度 ≤640px 自动切换为底部抽屉布局。</li>
+          </ul>
+        </div>
+        <div class="shot">
+          <div class="shot-bar"><span>真实 E9 e-code 开发平台（免改源码挂载入口）</span><span class="tag slate">社区公开</span></div>
+          <div class="shot-img-wrap"><img src="./presentation-assets/weaver-e9/e9-ecode-register.png" alt="泛微E9 e-code register.js" data-cap="真实泛微 E9 e-code 开发平台截图：通过 register.js 按 workflowId/fieldId/detailId 注册无侵入式扩展脚本。"></div>
+        </div>
+      </div>
+
+      <div class="tier-panel" data-tier="l3">
+        <div class="card">
+          <h3>无头 API 预审接口（后端服务直连）</h3>
+          <span class="tag" style="align-self:flex-start;">POST /api/approval-agent/embed-pre-review</span>
+          <ul>
+            <li><strong>不依赖任何 UI 嵌入</strong>：泛微自定义 Action / ESB / 第三方门户或企业微信卡片可直接调用预审接口。</li>
+            <li><strong>自动补全与表单回退</strong>：支持按 <code>workflowId</code> 匹配字段模板，流程「另存新版本」后自动按 <code>formId + isBill</code> 回退匹配。</li>
+            <li><strong>附件权限诚实探测</strong>：支持 <code>HEAD</code> 与 <code>405/501 → GET Range 0-0</code> 回退探测，带 <code>f_weaver_belongto_userid</code> 校验真实权限。</li>
+            <li><strong>参考代码已交付</strong>：见 <code>deploy/e9-lite/l3-headless-pre-review-example.ts</code>。</li>
+          </ul>
+        </div>
+        <div class="shot">
+          <div class="shot-bar"><span>真实 E9 流程图（仅旁路读，不改流转条件）</span><span class="tag slate">社区公开</span></div>
+          <div class="shot-img-wrap"><img src="./presentation-assets/weaver-e9/e9-workflow-graph.png" alt="泛微E9流程图" data-cap="真实泛微 E9 流程路径图：发起 → 部门经理 → 总经理 → 商务 → 归档。L3 无头模式可在节点前做只读风险预检，不强改原有流转。"></div>
+        </div>
+      </div>
+    </div>
+    <div class="s-foot">
+      <span>建议落地路径：第 1 周用 L1-A 浏览器插件试点 → 第 2–3 周用 L2 Ecode 灰度扩面 → 关键大额流程按需加挂 L3 API</span>
+      <span>切换顶部卡片查看全部 4 种接入方式</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 6: MANAGER SCENARIO -->
+  <section class="slide" data-title="场景一：管理层审批副驾与 ROI 台账" data-note="展示 HAFlow 真实的「我的审批代理」与「副驾预审台账与 ROI」。强调管理层最看重的两个指标：高风险拦截和真实采纳率，而不是虚高的 AI 炫技数字。">
+    <div class="s-head">
+      <div>
+        <div class="s-kicker">05 · 核心场景一：帮领导审批</div>
+        <div class="s-title">三档自动分流 + 审批意见草稿 + 真实采纳 ROI 台账</div>
+        <div class="s-sub">右图均为 HAFlow 本地运行界面实时截图；台账已实测记录了来自泛微 OA 的预审单据。</div>
+      </div>
+      <div class="s-num">06 / 18</div>
+    </div>
+    <div class="s-body">
+      <div class="grid-2">
+        <div class="shot">
+          <div class="shot-bar"><span>HAFlow · 我的审批代理（三档预审队列）</span><span class="tag green">本地实测截图</span></div>
+          <div class="shot-img-wrap"><img src="./presentation-assets/haflow/haflow-approval-agent.png" alt="我的审批代理" data-cap="HAFlow 实时截图：我的审批代理。按个人规则库将跨系统待办归类为「建议通过 / 建议退回 / 必须亲审」，并显示命中的规则依据。"></div>
+          <div class="shot-cap"><span>展示每笔待办的「必须亲审/建议退回/建议通过」命中理由</span><span>一键沉淀新规则</span></div>
+        </div>
+        <div class="shot">
+          <div class="shot-bar"><span>HAFlow · 副驾预审台账与 ROI 追踪</span><span class="tag green">本地实测截图</span></div>
+          <div class="shot-img-wrap"><img src="./presentation-assets/haflow/haflow-roi-ledger.png" alt="副驾预审台账与 ROI" data-cap="HAFlow 实时截图：副驾预审台账与 ROI。真实记录来源（泛微OA）、预审结论、直接/改写采纳率与预估节省工时。"></div>
+          <div class="shot-cap"><span>仅基于真实台账记录计算采纳率与节省工时</span><span>支持全企业汇总</span></div>
+        </div>
+      </div>
+      <div class="grid-3" style="flex:0 0 auto;">
+        <div class="card"><h3>规则优先 · 零幻觉底线</h3><p>常规单据直接命中确定性规则与 E9 表单校验，不依赖大模型也能秒出建议；复杂条款再按需触发深度 AI 研判。</p></div>
+        <div class="card"><h3>意见草稿 · 人确认后回填</h3><p>支持审批人直接编辑预审意见，确认无误后一键复制或回填至泛微 E9 签字意见栏，最终点击仍由人完成。</p></div>
+        <div class="card"><h3>习惯越用越准</h3><p>每次“直接采纳 / 改写采纳 / 忽略”均回流台账，管理员可将高频纠偏动作一键「沉淀为规则」。</p></div>
+      </div>
+    </div>
+    <div class="s-foot">
+      <span>ROI 核算口径透明：直接采纳 × 3 分钟 + 改写采纳 × 1.5 分钟（仅基于真实台账，供试点复盘参考）</span>
+      <span>HAFlow 个人审批代理</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 7: EMPLOYEE SCENARIO -->
+  <section class="slide" data-title="场景二：员工提交工作流前的合规审查与制度检索" data-note="正面回应用户提到的「也能帮助员工提交工作流」。左边放真实的泛微 E9 合同申请表与制造业开模申请表，右边放 HAFlow 真实的 /embed/docstudio（已实测命中红线！）和知识库（现行有效/已废止）。">
+    <div class="s-head">
+      <div>
+        <div class="s-kicker">06 · 核心场景二：帮员工提单</div>
+        <div class="s-title">提交前自检条款红线与材料齐套，大幅降低退回返工</div>
+        <div class="s-sub">左图：真实泛微 E9 合同/开模申请表单；右图：HAFlow 嵌入式合规审查实测命中「预付款上限硬约束」红线。</div>
+      </div>
+      <div class="s-num">07 / 18</div>
+    </div>
+    <div class="s-body">
+      <div class="grid-2-side">
+        <div style="display:flex; flex-direction:column; gap:10px; min-height:0;">
+          <div class="shot" style="flex:1;">
+            <div class="shot-bar"><span>真实 E9 · 合同申请（官网公开）</span><span class="tag slate">公开演示</span></div>
+            <div class="shot-img-wrap"><img src="./presentation-assets/weaver-e9/e9-contract-apply.jpg" alt="合同申请" data-cap="泛微官网公开合同申请表单：员工在提交预付金额与合同附件前，可在侧栏唤起 HAFlow 合规审查卡。"></div>
+          </div>
+          <div class="shot" style="flex:1;">
+            <div class="shot-bar"><span>真实 E9 · 开模申请（制造场景）</span><span class="tag slate">社区公开</span></div>
+            <div class="shot-img-wrap"><img src="./presentation-assets/weaver-e9/e9-mold-apply.jpg" alt="开模申请" data-cap="真实泛微 E9 制造业「开模申请」表单：供应商报价单、总价与日期等关键要素同样适用填单前规则自检。"></div>
+          </div>
+        </div>
+        <div style="display:grid; grid-template-columns:0.88fr 1.12fr; gap:12px; min-height:0;">
+          <div class="shot">
+            <div class="shot-bar"><span>/embed/docstudio（红线实测）</span><span class="tag red">高风险</span></div>
+            <div class="shot-img-wrap"><img src="./presentation-assets/haflow/haflow-docstudio.png" alt="DocStudio 红线命中" data-cap="HAFlow 实时截图：嵌入态合同合规审查卡命中《企业合同法务审查红线与付款底线管理办法（2026版）》第一条，给出修改建议条款。"></div>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:10px; min-height:0;">
+            <div class="shot" style="flex:1;">
+              <div class="shot-bar"><span>HAFlow · 企业知识与规则库</span><span class="tag green">现行/废止</span></div>
+              <div class="shot-img-wrap"><img src="./presentation-assets/haflow/haflow-knowledge.png" alt="企业知识库" data-cap="HAFlow 实时截图：区分「现行有效」与「已废止（2023旧版）」制度文档，防止引用过期制度导致误判。"></div>
+            </div>
+            <div class="card blue" style="padding:11px 13px;">
+              <h3>对员工提交工作流的实事求是边界</h3>
+              <p><strong>已支持：</strong>提交前材料/红线核查、依据现行制度与公司档案卡辅助起草、七要素缺失拦截。<br><strong>不夸大承诺：</strong>暂不宣称自动替员工代填并一键提交任意复杂多明细表 E9 流程。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="s-foot">
+      <span>员工端核心价值：把「被财务/法务退回 3 次」变成「提交前 10 秒改完一次过」</span>
+      <span>支持 .docx / .pdf / .txt 附件审查</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 8: FULL WORKBENCH & CONNECTORS -->
+  <section class="slide" data-title="可独立可轻量：HAFlow 完整企业工作台与连接器中心" data-note="客户如果未来不只接泛微 E9，还可以平滑打开全量版能力包（钉钉、飞书、企业微信、金蝶、SAP、腾讯会议、项目管理、经营复盘）。">
+    <div class="s-head">
+      <div>
+        <div class="s-kicker">07 · 平台扩展性</div>
+        <div class="s-title">今天可只跑 e9-lite 轻量包，明天可扩展为全企业智能中枢</div>
+        <div class="s-sub">通过 <code>HAFLOW_ENABLED_PACKS</code> 按需裁剪：一期聚焦泛微 E9 审批，二期无缝串联 ERP/IM/会议。</div>
+      </div>
+      <div class="s-num">08 / 18</div>
+    </div>
+    <div class="s-body">
+      <div class="grid-2">
+        <div class="shot">
+          <div class="shot-bar"><span>HAFlow · 今日工作台（待办与在管项目）</span><span class="tag green">本地实测截图</span></div>
+          <div class="shot-img-wrap"><img src="./presentation-assets/haflow/haflow-home.png" alt="今日工作台" data-cap="HAFlow 实时截图：统一聚合待我审批、红灯督办、会议纪要与项目进展，提供「优先必办 / 常规待办」分级视图。"></div>
+          <div class="shot-cap"><span>全量版可汇聚跨系统待办与异常督办</span><span>Ctrl+K 全局检索</span></div>
+        </div>
+        <div class="shot">
+          <div class="shot-bar"><span>HAFlow · 连接器与集成中心（8 厂商适配）</span><span class="tag green">本地实测截图</span></div>
+          <div class="shot-img-wrap"><img src="./presentation-assets/haflow/haflow-connectors.png" alt="连接器中心" data-cap="HAFlow 实时截图：内置泛微 OA、腾讯会议、钉钉、飞书、金蝶、SAP 等 8 厂商连接器框架；无凭据时诚实标注「待配置外部凭据」。"></div>
+          <div class="shot-cap"><span>严守 Fail-Closed：未配置外部凭据绝不伪造成功</span><span>含动态防截屏水印</span></div>
+        </div>
+      </div>
+      <div class="grid-4" style="flex:0 0 auto;">
+        <div class="card"><h3>e9-lite</h3><p>极简独立包，只开泛微 E9 审批副驾与最小配置项，最适合一期快速试点。</p></div>
+        <div class="card"><h3>approval-only</h3><p>聚焦审批代理、规则库与预审台账，屏蔽项目与任务管理复杂度。</p></div>
+        <div class="card"><h3>knowledge-only</h3><p>聚焦知识库、制度废止管理与 DocStudio 合规文书审查起草。</p></div>
+        <div class="card blue"><h3>full</h3><p>解锁 DAG 执行、风险雷达、跨系统事务、8 连接器与经营复盘看板。</p></div>
+      </div>
+    </div>
+    <div class="s-foot">
+      <span>注意：金蝶与泛微 OA 当前为认证 HTTP 网关（非原生 JDBC / 非桌面 RPA）；未实测外部凭据项均明确标注。</span>
+      <span>部署清单见 deploy/e9-lite/docker-compose.yml</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 9: 4-STEP FOOLPROOF WIZARD -->
+  <section class="slide" data-title="傻瓜式 4 步接入向导：无泛微背景也能完成配对" data-note="展示本轮重构的「泛微 E9 接入向导」真实截图！左边是第 1 步 6 项绿灯体检，右边是真实泛微 E9 后端引擎对照。突出：点选识别字段、一键拉取人员匹配、一键生成给 IT 的放行说明。">
+    <div class="s-head">
+      <div>
+        <div class="s-kicker">08 · 实施极简体验</div>
+        <div class="s-title">4 步傻瓜式接入向导，把“接口对接”变成“填空 + 亮绿灯”</div>
+        <div class="s-sub">不懂 OA 协议与代码也能按 4 步完成自检；右上角还内置「离线示例试跑」无需真实泛微权限即可预览效果。</div>
+      </div>
+      <div class="s-num">09 / 18</div>
+    </div>
+    <div class="s-body">
+      <div class="grid-2-wide">
+        <div class="shot">
+          <div class="shot-bar"><span>HAFlow · 泛微 E9 接入向导（第 1 步 · 6 项绿灯体检）</span><span class="tag green">本地实测截图</span></div>
+          <div class="shot-img-wrap"><img src="./presentation-assets/haflow/haflow-weaver-wizard-1.png" alt="4步向导 Step 1" data-cap="HAFlow 实时截图：6 项就绪度体检卡（OA网址与授权码、连接握手、嵌入白名单、人员配对、表单字段、密钥持久化）。"></div>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:10px; min-height:0;">
+          <div class="shot" style="flex:1;">
+            <div class="shot-bar"><span>对照：真实泛微 E9 后端引擎应用中心</span><span class="tag slate">社区公开</span></div>
+            <div class="shot-img-wrap"><img src="./presentation-assets/weaver-e9/e9-backend-engine.png" alt="泛微E9后端引擎" data-cap="真实泛微 E9 后端引擎应用中心「路径设置」界面：传统实施需人工查 ID 写接口，HAFlow 向导把这些步骤可视化收口。"></div>
+          </div>
+          <div class="card">
+            <h3>4 步标准动作（平均配通耗时大幅压缩）</h3>
+            <ul>
+              <li><strong>第 1 步 · 连上泛微</strong>：填网址与 AppID → 自动测通握手与白名单</li>
+              <li><strong>第 2 步 · 同步人员</strong>：拉取泛微部门/工号 → 自动配对账号</li>
+              <li><strong>第 3 步 · 选流程与字段</strong>：读真单自动推荐 + JSON/CSV 导入</li>
+              <li><strong>第 4 步 · 装进泛微</strong>：复制专属脚本 + 一键转发 IT 放行清单</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="s-foot">
+      <span>支持「一键体检」实时定位缺口，杜绝黑盒报错；未配置 WEAVER_AUTH_STATE_KEY 时明确黄灯提醒密钥持久化。</span>
+      <span>对应代码：server/connectors/weaverE9SetupAssistant.ts</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 10: VETERAN HARDENING -->
+  <section class="slide" data-title="老实施与老开发视角的硬核加固（全部已落地并过测）" data-note="展示第 3 步与第 4 步真实截图！重点列出刚才收尾落地的 6 项泛微老手必查加固：formId+isBill 自动回退、版本克隆、JSON/CSV 导入、HEAD 405/501->GET Range 附件探测、10 秒开关回滚与灰度、EM7 窄屏适配、SSO 票据桥接示例。">
+    <div class="s-head">
+      <div>
+        <div class="s-kicker">09 · 泛微老兵级加固</div>
+        <div class="s-title">把泛微 E9 最容易翻车的 6 个坑，提前封死在产品里</div>
+        <div class="s-sub">以下能力均已通过自动化单测验证，左为向导第 3 步真实截图，右为第 4 步真实截图。</div>
+      </div>
+      <div class="s-num">10 / 18</div>
+    </div>
+    <div class="s-body">
+      <div class="grid-2">
+        <div class="shot">
+          <div class="shot-bar"><span>向导第 3 步 · formId/isBill 回退 + 导入 + 字段映射</span><span class="tag green">本地实测截图</span></div>
+          <div class="shot-img-wrap"><img src="./presentation-assets/haflow/haflow-weaver-wizard-3.png" alt="向导第3步" data-cap="真实截图：支持填写 formId/isBill（流程另存新版本后自动回退匹配）、批量导入 JSON/CSV 字段清单、行内克隆到新版本。"></div>
+        </div>
+        <div class="shot">
+          <div class="shot-bar"><span>向导第 4 步 · 灰度 + EM7 + SSO 桥接 + 10 秒回滚</span><span class="tag green">本地实测截图</span></div>
+          <div class="shot-img-wrap"><img src="./presentation-assets/haflow/haflow-weaver-wizard-4.png" alt="向导第4步" data-cap="真实截图：含灰名单、EM7 移动端≤640px 抽屉开关、SSO 免登换票接口配置、10 秒应急回滚说明与 IT 放行清单。"></div>
+        </div>
+      </div>
+      <div class="grid-3" style="flex:0 0 auto;">
+        <div class="card"><h3>版本升级不断链</h3><p>新增 <code>form_id / is_bill / cloned_from_workflow_id</code>，E9「另存为新版本」导致 <code>workflowId</code> 变了也能自动回退匹配。</p></div>
+        <div class="card"><h3>附件探测不误报</h3><p><code>HEAD 405/501</code> 自动降级 <code>GET Range: bytes=0-0</code> 并携带映射用户 ID；3xx/HTML 登录页严判 <code>unverified</code>。</p></div>
+        <div class="card"><h3>上线安全可撤回</h3><p>顶部 <code>CONFIG.ENABLED=false</code> 10 秒隐藏；按流程/人员灰度；敏感字段（密码/UKey/Token）自动剔除不入库。</p></div>
+      </div>
+    </div>
+    <div class="s-foot">
+      <span>配套文档：deploy/e9-lite/e9-sso-ticket-bridge.jsp.example · E9_EM7_AND_NGINX_GUIDE.md</span>
+      <span>测试覆盖：tests/weaver_e9_veteran_hardening.test.ts</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 11: SECURITY & COMPLIANCE -->
+  <section class="slide" data-title="安全、权限与审计：金融/制造/集团客户过审清单" data-note="重点强调企业安全部门最关心的 6 件事：身份只认服务端 Bearer Token、RBAC/SoD/OBO、60s 一次性 embedTicket、零硬编码密钥、动态防截屏水印、只追加 SHA-256 哈希审计链。">
+    <div class="s-head">
+      <div>
+        <div class="s-kicker">10 · 安全与治理体系</div>
+        <div class="s-title">把每一次预审建议与权限边界，关进可验证的安全笼子</div>
+        <div class="s-sub">严格遵循 Fail-Closed 原则：宁可明确提示「待配置 / 未验证」，也绝不放行越权请求或伪造成功。</div>
+      </div>
+      <div class="s-num">11 / 18</div>
+    </div>
+    <div class="s-body">
+      <div class="grid-3" style="flex:1;">
+        <div class="card">
+          <span class="tag" style="align-self:flex-start;">身份与鉴权</span>
+          <h3>唯一服务端身份源</h3>
+          <p>严格从服务端 Bearer Token 解析身份，忽略伪造的 <code>X-User-Id / X-Role / body.actorId</code>。跨端嵌入采用 <strong>60 秒一次性 <code>embedTicket</code></strong> 换登，避免 URL 泄露长期凭证。</p>
+        </div>
+        <div class="card">
+          <span class="tag" style="align-self:flex-start;">权限与隔离</span>
+          <h3>6 维 RBAC · SoD · OBO</h3>
+          <p>支持角色与数据密级双重隔离、职责分离（SoD）与即时提权（JIT）。访问泛微时按映射的真实员工身份（OBO）调用，绝不用 <code>sysadmin</code> 越权代查。</p>
+        </div>
+        <div class="card">
+          <span class="tag" style="align-self:flex-start;">防泄漏</span>
+          <h3>动态水印 + 脱敏采集</h3>
+          <p>管理与知识库视图内置动态用户水印（见第 8/9 页截图可见实效）。插件端与表单扫描器自动剔除密码、UKey、Token 等敏感字段。</p>
+        </div>
+        <div class="card">
+          <span class="tag green" style="align-self:flex-start;">不可篡改审计</span>
+          <h3>只追加 SHA-256 哈希链</h3>
+          <p>底层 SQLite 触发器（<code>007_audit_security_append_only.sql</code>）数据库级禁止对 <code>audit_logs</code> 执行 UPDATE/DELETE，留存完整可追溯证据链。</p>
+        </div>
+        <div class="card">
+          <span class="tag green" style="align-self:flex-start;">执行安全</span>
+          <h3>无 eval / 白名单工具</h3>
+          <p>条件解析走安全 AST 解析器（禁 <code>eval/new Function</code>）；Ecode 注入脚本执行严格 JSON 与 URL 协议校验（防 XSS/<code>javascript:</code>）。</p>
+        </div>
+        <div class="card">
+          <span class="tag amber" style="align-self:flex-start;">诚实边界</span>
+          <h3>不碰泛微核心数据库</h3>
+          <p>所有预审台账、规则与审计记录独立存储在 HAFlow 侧 SQLite WAL（支持在线热备与恢复），<strong>零写入</strong>泛微业务表，零污染生产账套。</p>
+        </div>
+      </div>
+    </div>
+    <div class="s-foot">
+      <span>SSO 桥接示例（JSP）：环境变量读取共享密钥，HMAC-SHA256 签名，仅返回 60s 一次性票据</span>
+      <span>生产环境禁用演示账号与普通重置删审计操作</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 12: DELIVERY & ROADMAP -->
+  <section class="slide" data-title="交付物清单与 3 阶段试点落地节奏" data-note="给决策者一张非常落地的时间表：1 天插件试点，1–2 周 Ecode 灰度，第 3–4 周验收扩面。右边诚实列出必须去客户真实 E9 环境验证的 5 个事项。">
+    <div class="s-head">
+      <div>
+        <div class="s-kicker">11 · 实施与交付</div>
+        <div class="s-title">小步快跑：1 天试点验证，2–4 周完成灰度扩面</div>
+        <div class="s-sub">交付包 <code>deploy/e9-lite/</code> 已内置 9 份完整资产，含 Compose、Ecode 脚本、离线沙盒与运维手册。</div>
+      </div>
+      <div class="s-num">12 / 18</div>
+    </div>
+    <div class="s-body">
+      <div class="grid-3" style="flex:0 0 auto;">
+        <div class="card blue">
+          <span class="tag" style="align-self:flex-start;">阶段 1 · 第 1 天</span>
+          <h3>零改版体验试点（L1-A / 沙盒）</h3>
+          <ul>
+            <li>导入 <code>e9-lite</code> 容器或使用试点实例</li>
+            <li>高管/财务装 MV3 插件或跑离线沙盒</li>
+            <li>挑 1–2 条高频痛点流程（如差旅/合同）核验规则效果</li>
+          </ul>
+        </div>
+        <div class="card teal">
+          <span class="tag green" style="align-self:flex-start;">阶段 2 · 第 1–2 周</span>
+          <h3>Ecode 灰度挂接（L2）</h3>
+          <ul>
+            <li>IT 按一键放行清单登记 AppID 与白名单</li>
+            <li>粘贴专属 Ecode 脚本，限定试点 <code>workflowId</code> 与人员</li>
+            <li>配置 EM7 窄屏适配与 Nginx HTTPS 反向代理</li>
+          </ul>
+        </div>
+        <div class="card">
+          <span class="tag slate" style="align-self:flex-start;">阶段 3 · 第 3–4 周</span>
+          <h3>ROI 复盘与集团扩面</h3>
+          <ul>
+            <li>查看副驾台账的直接采纳率与退回拦截率</li>
+            <li>沉淀业务规则，按需升级至 <code>full</code> 全量包</li>
+            <li>对大额付款/合同评估是否叠加 L3 无头 API</li>
+          </ul>
+        </div>
+      </div>
+      <div class="grid-2" style="flex:1; min-height:0;">
+        <div class="card">
+          <h3>deploy/e9-lite/ 现成交付资产（9 份）</h3>
+          <table class="clean">
+            <thead><tr><th>文件</th><th>用途</th></tr></thead>
+            <tbody>
+              <tr><td><code>docker-compose.yml</code></td><td>e9-lite 轻量独立部署编排</td></tr>
+              <tr><td><code>e9-ecode-snippet.js</code></td><td>含灰度/EM7/10 秒回滚的挂载脚本</td></tr>
+              <tr><td><code>e9-sso-ticket-bridge.jsp.example</code></td><td>免登换票服务端 JSP 参考实现</td></tr>
+              <tr><td><code>e9-field-probe.js</code> / <code>e9-mock-host.html</code></td><td>字段探测与离线本地验证沙盒</td></tr>
+              <tr><td><code>E9_EM7_AND_NGINX_GUIDE.md</code></td><td>EM7/Nginx/回滚/版本升级运维指南</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="card amber">
+          <h3>仍需「客户真实 E9 租户」实测的 5 项清单</h3>
+          <ul>
+            <li>特定泛微 E9 KB/SP 补丁版本下 OpenAPI 字段返回格式差异</li>
+            <li><code>FileDownload</code> 与 DOC 接口在目标租户的真实鉴权行为</li>
+            <li>客户现场真实 <code>workflowId / formId / fieldXXXX</code> 映射</li>
+            <li>EM7 / 企业微信 WebView 内 iframe 的 CSP 放行策略</li>
+            <li>真实门户单点登录（SSO）与 JSP 桥接端到端握手</li>
+          </ul>
+          <p style="margin-top:auto; font-weight:700; color:#92400E;">凡依赖真实客户凭据的项，验收表一律诚实标注为「外部环境待验证」。</p>
+        </div>
+      </div>
+    </div>
+    <div class="s-foot">
+      <span>不画大饼：把哪些已完成、哪些待客户环境实测，第一天就摊在桌面上</span>
+      <span>PILOT_CHECKLIST.md 支持逐项打勾验收</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 13: SECTION DIVIDER FOR 4-PERSPECTIVE CHALLENGE -->
+  <section class="slide section-dark" data-title="四维尖锐质疑与答辩（总览）" data-note="接下来 4 页专门回应用户要求：分别站在产品、泛微实施经理、泛微开发人员、客户 4 个视角，自己先把自己问倒，再给出有证据、有边界的实话回答。">
+    <div class="s-kicker">12 · 方案自审与答辩</div>
+    <div style="flex:1; display:flex; flex-direction:column; justify-content:center; gap:26px;">
+      <div class="s-title" style="font-size:34px;">好的方案不怕被质疑：<br>从 4 个最挑剔的视角，提前把坑问透</div>
+      <div class="grid-4">
+        <div class="card dark">
+          <div style="font-size:24px; font-weight:800; color:#7DD3FC;">01</div>
+          <h3>产品维度质疑</h3>
+          <p>这是真刚需还是伪需求？多点一下会不会更烦？AI 幻觉谁背锅？</p>
+        </div>
+        <div class="card dark">
+          <div style="font-size:24px; font-weight:800; color:#5EEAD4;">02</div>
+          <h3>泛微实施经理质疑</h3>
+          <p>凭什么说“零侵入”？EM7 怎么办？客户不会找字段怎么办？怎么回滚？</p>
+        </div>
+        <div class="card dark">
+          <div style="font-size:24px; font-weight:800; color:#FCD34D;">03</div>
+          <h3>泛微开发人员质疑</h3>
+          <p>版本另存 ID 变了？附件下载 405？Ecode 污染 React？跨域 Cookie 呢？</p>
+        </div>
+        <div class="card dark">
+          <div style="font-size:24px; font-weight:800; color:#FCA5A5;">04</div>
+          <h3>客户视角深度追问</h3>
+          <p>花钱买它到底省了谁的命？泛微自己也在做 AI，为什么还要买 HAFlow？</p>
+        </div>
+      </div>
+    </div>
+    <div class="s-foot">
+      <span>不回避短板 · 用已落地机制与诚实边界回答每一问</span>
+      <span>下一页：产品维度质疑</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 14: QA 1 - PRODUCT -->
+  <section class="slide" data-title="质疑与回答 ①：产品维度" data-note="产品视角最容易被挑战的 4 个问题：多一个卡片是不是打扰、AI 幻觉责任归属、为什么不自动审批、泛微老版本用户习惯怎么迁就。">
+    <div class="s-head">
+      <div>
+        <div class="s-kicker">13 · 质疑与回答 ①</div>
+        <div class="s-title">产品维度：是“真减负副驾”，还是“多一个弹窗噪音”？</div>
+        <div class="s-sub">聚焦用户心智、误报代价、幻觉责任与留存价值四个产品拷问。</div>
+      </div>
+      <div class="s-num">14 / 18</div>
+    </div>
+    <div class="s-body">
+      <div class="qa-list">
+        <div class="qa-item">
+          <div class="qa-q">Q1：领导本来就在 E9 点一下「同意」，加个侧栏卡片是不是反而变慢了？</div>
+          <div class="qa-a">A：对「一看就没问题的小单」确实不该打扰——因此卡片默认收起/克制呈现，只在<strong>有风险、缺附件或命中红线</strong>时高亮提醒；对需要核对 20 页合同和历史付款的大单，省去翻附件、查制度的时间远大于看一眼摘要卡片。</div>
+          <div class="qa-proof">证据：三档分流 + 副驾预审台账量化直接/改写采纳率。</div>
+        </div>
+        <div class="qa-item">
+          <div class="qa-q">Q2：AI 判断错了放过一笔违规报销，这个责任谁来背？</div>
+          <div class="qa-a">A：HAFlow 坚持<strong>「规则优先 + 人工拍板（HITL）」</strong>。能用确定性规则校验的（金额、红线比例、废止制度）绝不交给大模型猜；且严禁自动代点「同意 / 付款」，审批责任与审计日志始终落在本人账号名下。</div>
+          <div class="qa-proof">证据：无 LLM 密钥时返回 503，确定性规则照常运行；所有结论附命中依据。</div>
+        </div>
+        <div class="qa-item">
+          <div class="qa-q">Q3：你们说“帮员工提单”，为什么不直接一句话自动生成并提交 E9 流程？</div>
+          <div class="qa-a">A：企业 E9 流程动辄数十个浏览框（部门/项目/预算科目/合同关联）与多明细表联动，强行全自动代填提交极易因字段校验或脏数据造成事故。一期诚实定位在<strong>提交前合规核查 + 附件查漏 + 草稿起草</strong>，先把退回率打下来。</div>
+          <div class="qa-proof">证据：七要素门禁 + DocStudio 红线核查，杜绝静默补默认值。</div>
+        </div>
+        <div class="qa-item">
+          <div class="qa-q">Q4：试点两周后新鲜感没了，怎么证明员工和领导还在用？</div>
+          <div class="qa-a">A：不靠“登录活跃度”自嗨，直接看<strong>副驾预审台账与 ROI</strong>：累计预审单数、拦截高风险单数、直接采纳率、改写采纳率与新沉淀规则数。数据不好看，马上复盘规则，而不是强推全员使用。</div>
+          <div class="qa-proof">证据：第 6 页实测台账截图（可直接查看每条反馈状态与来源）。</div>
+        </div>
+      </div>
+    </div>
+    <div class="s-foot">
+      <span>产品底线：不制造无效提醒、不替人做越权决策、不承诺未成熟的全自动提单</span>
+      <span>HAFlow 产品评审自问</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 15: QA 2 - WEAVER IMPLEMENTATION -->
+  <section class="slide" data-title="质疑与回答 ②：泛微实施经理维度" data-note="实施经理最怕三件事：背锅说零侵入结果还要找 IT 折腾两周、项目上线挂了没办法 1 分钟撤回、客户现场版本老旧/移动端不兼容。这一页逐条正面回应。">
+    <div class="s-head">
+      <div>
+        <div class="s-kicker">14 · 质疑与回答 ②</div>
+        <div class="s-title">泛微实施经理维度：上线风险、交付人天与回滚保障</div>
+        <div class="s-sub">真正上过泛微项目现场的人，最关心的永远是「怎么少加班、不背锅、随时能撤」。</div>
+      </div>
+      <div class="s-num">15 / 18</div>
+    </div>
+    <div class="s-body">
+      <div class="qa-list">
+        <div class="qa-item teal">
+          <div class="qa-q">Q1：别忽悠我说“零配置”，L2 模式是不是还是得找泛微 IT 改半天？</div>
+          <div class="qa-a">A：实话实说：<strong>L1-A 浏览器插件</strong>才真正零改泛微；<strong>L2 Ecode 模式</strong>是「零改源码与业务表 + 最小配置放行」——需 IT 配合登记 AppID、放行白名单与粘贴脚本。为此向导内置了<strong>「一键复制给 IT 的放行说明」</strong>，把沟通成本压到最低。</div>
+          <div class="qa-proof">证据：第 10 页向导第 4 步右侧已自带预填充放行清单。</div>
+        </div>
+        <div class="qa-item teal">
+          <div class="qa-q">Q2：万一上线当天把领导的审批单页弄白屏了怎么办？</div>
+          <div class="qa-a">A：三重保险：① 上线前先走<strong>灰度开关</strong>，仅对指定 <code>workflowId</code> 与指定测试人员显示；② 脚本异常全部局部捕获，不阻断原生表单；③ 顶部 <code>CONFIG.ENABLED=false</code> 保存即可 <strong>10 秒全站隐藏</strong>，无需重启泛微。</div>
+          <div class="qa-proof">证据：deploy/e9-lite/e9-ecode-snippet.js + E9_EM7_AND_NGINX_GUIDE.md。</div>
+        </div>
+        <div class="qa-item teal">
+          <div class="qa-q">Q3：业务部门不懂 field12345 这种字段 ID，实施人员会不会天天帮他们配表？</div>
+          <div class="qa-a">A：提供三条傻瓜路径：① 从待办里<strong>挑一张真实单据</strong>一键读字段并智能推荐映射；② 用第 4 步「点选识别 / 扫描全表字段」点输入框自动复制编号；③ 支持 JSON/CSV 批量导入导出，复制模板给新客户复用。</div>
+          <div class="qa-proof">证据：第 10 页向导第 3 步实测界面截图。</div>
+        </div>
+        <div class="qa-item teal">
+          <div class="qa-q">Q4：领导一半时间都在手机 EM7 / 企业微信里审批，PC 插件岂不是白做了？</div>
+          <div class="qa-a">A：完全正确！所以不能只推 PC 插件——L2 Ecode 脚本已支持 <strong>EM7/窄屏（≤640px）底部抽屉自适应</strong>，且 L3 无头 API 可对接企业微信审批消息通知。不过客户现场 EM7 WebView 的 iframe CSP 放行仍需实测确认。</div>
+          <div class="qa-proof">证据：向导第 4 步内置 EM7 开关 + 第 12 页「待真实租户实测清单」。</div>
+        </div>
+      </div>
+    </div>
+    <div class="s-foot">
+      <span>实施原则：先灰度后全量，先 L1-A 试点后 L2 扩面，随时具备 10 秒撤回退路</span>
+      <span>HAFlow 实施经理自问</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 16: QA 3 - WEAVER DEVELOPER -->
+  <section class="slide" data-title="质疑与回答 ③：泛微开发人员维度" data-note="老泛微开发一眼会问的硬核问题：WfForm 跨版本差异、流程另存新版本 workflowId 变化、附件下载接口 405 与鉴权、XSS/CSRF/免登票据。">
+    <div class="s-head">
+      <div>
+        <div class="s-kicker">15 · 质疑与回答 ③</div>
+        <div class="s-title">泛微开发人员维度：接口坑、版本漂移与安全细节</div>
+        <div class="s-sub">每一个坑都是泛微 E9 二开现场踩出来的真实问题，均已在代码层给出明确处理。</div>
+      </div>
+      <div class="s-num">16 / 18</div>
+    </div>
+    <div class="s-body">
+      <div class="qa-list">
+        <div class="qa-item amber">
+          <div class="qa-q">Q1：泛微流程一改版「另存为新版本」，workflowId 就变了，你们的字段映射不就全废了？</div>
+          <div class="qa-a">A：已加 <code>form_id / is_bill / cloned_from_workflow_id</code>（迁移 033）。<code>embed-pre-review</code> 优先按 <code>workflowId</code> 匹配，未命中时自动从请求体或实时拉取的 <code>getWorkflowRequest</code> 中解析 <code>formid/isbill</code> 回退匹配，同时后台支持行内「克隆到新版本」。</div>
+          <div class="qa-proof">证据：tests/weaver_e9_veteran_hardening.test.ts 实测通过（matchedBy: form_id_fallback）。</div>
+        </div>
+        <div class="qa-item amber">
+          <div class="qa-q">Q2：很多 E9 网关拦截 HEAD 请求或返回登录 HTML，附件探测会不会误报“已核验”？</div>
+          <div class="qa-a">A：绝不会。<code>probeAttachments</code> 在 <code>HEAD</code> 遇到 405/501 时自动降级为 <code>GET Range: bytes=0-0</code>（不拉全量文件、立即取消流），携带映射用户 <code>f_weaver_belongto_userid</code>，且将 3xx、401/403 与 <code>text/html</code> 严格归类为 <code>unverified</code>。</div>
+          <div class="qa-proof">证据：server/connectors/weaverOaService.ts + 自动化单测覆盖。</div>
+        </div>
+        <div class="qa-item amber">
+          <div class="qa-q">Q3：Ecode 往表单页注入 JS 和 iframe，会不会和 E9 自带 React/AntD 冲突或引入 XSS？</div>
+          <div class="qa-a">A：隔离在独立 shadow/iframe 容器内，不覆写 E9 核心组件原型；所有动态注入参数经过安全 JSON 转义（<code>&lt;</code>、<code>&gt;</code>、<code>\u2028/\u2029</code>），SSO URL 严格限定相对路径或 <code>http(s):</code> 协议，并拒绝在脚本里放长效明文密钥。</div>
+          <div class="qa-proof">证据：weaverE9SetupAssistant.ts 安全转义与协议白名单测试已通过。</div>
+        </div>
+        <div class="qa-item amber">
+          <div class="qa-q">Q4：泛微表单内嵌你们页面，用户总不能再输一遍账号密码吧？SSO 怎么保证不伪造？</div>
+          <div class="qa-a">A：提供服务端 JSP 桥接参考：由泛微端用 <code>HrmUserVarify.getUser</code> 取真实登录人，再用环境变量中的共享密钥做 HMAC-SHA256 签名，仅向前端返回 <strong>60 秒单次有效 <code>embedTicket</code></strong>。HAFlow 绝不信任前端自报的 userId。</div>
+          <div class="qa-proof">证据：deploy/e9-lite/e9-sso-ticket-bridge.jsp.example（零硬编码密钥）。</div>
+        </div>
+      </div>
+    </div>
+    <div class="s-foot">
+      <span>开发口径坦诚：未在客户真实 KB/SP 补丁环境跑通前，不保证 100% 兼容所有魔改表单与自定义控件</span>
+      <span>HAFlow 泛微研发视角自问</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 17: QA 4 - CUSTOMER PERSPECTIVE -->
+  <section class="slide" data-title="质疑与回答 ④：客户维度（他们真正需要什么？）" data-note="这一页专门回答用户的第 4 个问题：补充一个客户的维度和角度，探讨他们需要什么样的产品，才能真正提升 E9 的智能化程度。不吹功能，直接讲采购与决策逻辑。">
+    <div class="s-head">
+      <div>
+        <div class="s-kicker">16 · 质疑与回答 ④</div>
+        <div class="s-title">客户视角：真正提升 E9 智能化，需要的是这 5 样东西</div>
+        <div class="s-sub">企业不是缺一个“会聊天的框”，而是缺一套能扛住制度变化、守住内控底线、又不需要大动干戈的能力层。</div>
+      </div>
+      <div class="s-num">17 / 18</div>
+    </div>
+    <div class="s-body">
+      <div class="grid-2-side">
+        <div style="display:flex; flex-direction:column; gap:10px; min-height:0;">
+          <div class="qa-item red">
+            <div class="qa-q">客户问：泛微自己也在推 AI，为什么我们还要再接一个 HAFlow？</div>
+            <div class="qa-a">A：因为企业往往不止一套系统——审批在泛微 E9，账务在金蝶/SAP，合同与会议在企微/飞书/腾讯会议。<strong>HAFlow 是跨系统的独立智能中枢与治理层</strong>：不绑死单一 OA 厂商升级节奏（未来从 E9 升 E10 或换 OA，规则库与知识资产仍在自己手里），且支持私有化、低成本轻量包与可审计回滚。</div>
+          </div>
+          <div class="card blue" style="flex:1;">
+            <h3>什么样的产品，才能真正提升 E9 的智能化？</h3>
+            <ul>
+              <li><strong>懂“我们公司的规矩”</strong>：不是通用大模型聊天，而是区分现行/废止制度、认识本公司简称别名与历史踩坑案例。</li>
+              <li><strong>能算清“账”和“红线”</strong>：金额、预付款比例、发票/保函齐套等硬指标必须走确定性规则，不能靠概率猜。</li>
+              <li><strong>敢让法务和内审看日志</strong>：谁看了哪张单、为什么建议放行、人有没有改写、底层有没有篡改，全链路可查。</li>
+              <li><strong>不拖累老系统运维</strong>：能用插件试、能灰度、能 10 秒关，不把几百条跑了五年的 E9 流程拖下水。</li>
+              <li><strong>能算得出投入产出</strong>：试点期就能拿出拦截风险单数、采纳率、退回率变化，而不是只有演示 PPT。</li>
+            </ul>
+          </div>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:10px; min-height:0;">
+          <div class="card" style="flex:1;">
+            <h3>客户真实买单矩阵（角色收益对照）</h3>
+            <table class="clean">
+              <thead><tr><th>角色</th><th>最怕什么</th><th>HAFlow 交付的确定价值</th></tr></thead>
+              <tbody>
+                <tr><td><strong>董事长 / CEO</strong></td><td>忙中签字漏掉大额风险或红线漏洞</td><td>三档分流聚焦亲审单，每笔高风险附依据</td></tr>
+                <tr><td><strong>财务 / 法务总监</strong></td><td>员工引用废止制度、缺保函/发票硬闯</td><td>前置红线拦截，提交前先挡掉低级错误</td></tr>
+                <tr><td><strong>普通员工</strong></td><td>填单反复被退回、找不到最新标准</td><td>侧栏对照现行制度速查，一次提交通过</td></tr>
+                <tr><td><strong>CIO / IT 负责人</strong></td><td>改 E9 源码背锅、数据外泄、AI 失控</td><td>4 层零侵入、私有化/SQLite 隔离、10 秒回滚、哈希审计</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="shot" style="flex:1;">
+            <div class="shot-bar"><span>真实 E9 建模台账对照：HAFlow 知识/规则可跨表单复用</span><span class="tag slate">社区公开</span></div>
+            <div class="shot-img-wrap"><img src="./presentation-assets/weaver-e9/e9-mode-card.png" alt="泛微E9建模卡片" data-cap="真实泛微 E9 建模卡片（备品商机）：企业大量台账、合同与历史报价沉淀在 E9 中，外挂中枢可避免规则与知识锁死在单一流程里。"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="s-foot">
+      <span>结论：客户要的不是「替我聊天」，而是「帮我把好关、少退回、不改老 OA、算得清 ROI」</span>
+      <span>HAFlow 客户价值洞察</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 18: CLOSING / NEXT STEP -->
+  <section class="slide hero" data-title="总结与建议的下一步" data-note="收尾简洁有力：给出零风险的 3 步试点行动建议，让客户当场就可以拍板启动验证。">
+    <div style="display:flex; justify-content:space-between; align-items:center;">
+      <span class="tag dark">NEXT STEP · 试点启动建议</span>
+      <span class="s-num" style="color:#94A3B8;">18 / 18</span>
+    </div>
+    <div style="flex:1; display:flex; flex-direction:column; justify-content:center; gap:26px;">
+      <div>
+        <div class="s-title" style="font-size:36px; line-height:1.25;">
+          用 <span style="color:#7DD3FC;">最低风险</span> 验证真价值：<br>
+          不改泛微 E9，先让 1–2 条高频流程跑起来
+        </div>
+        <p class="s-sub" style="font-size:15px; margin-top:10px; max-width:740px;">
+          建议优先选择 <strong>差旅费用报销</strong> 与 <strong>合同/付款申请</strong> 两条最有体感的高频流程，按下面三步在 2 周内拿回真实 ROI 数据。
+        </p>
+      </div>
+      <div class="grid-3">
+        <div class="card dark">
+          <div style="color:#7DD3FC; font-weight:800; font-size:13px;">STEP 1 · 本周</div>
+          <h3>选定 2 条流程 + 10 份现行制度</h3>
+          <p>用 HAFlow <code>e9-lite</code> 轻量包导入现行 redline 制度与 5–10 条个人审批规则，先用离线沙盒走通预览。</p>
+        </div>
+        <div class="card dark">
+          <div style="color:#5EEAD4; font-weight:800; font-size:13px;">STEP 2 · 第 1 周</div>
+          <h3>零侵入试点（L1-A 插件 / L2 灰度）</h3>
+          <p>先让 3–5 位审批人与财务装上 MV3 浏览器插件体验，或由 IT 按放行清单将 Ecode 脚本仅对测试单与白名单开放。</p>
+        </div>
+        <div class="card dark">
+          <div style="color:#FCD34D; font-weight:800; font-size:13px;">STEP 3 · 第 2 周</div>
+          <h3>用真实台账数据决定是否扩面</h3>
+          <p>打开「副驾预审台账与 ROI」，核对真实采纳率、高风险拦截数与员工退回率变化——达标再扩面，不达标随时 10 秒关闭。</p>
+        </div>
+      </div>
+    </div>
+    <div class="s-foot">
+      <span>HAFlow × 泛微 E9 零侵入智能中枢集成方案</span>
+      <span>本演示文稿支持「导出 PDF」与点击截图放大 · 全部 E9 表单均为公开演示图</span>
+    </div>
+  </section>
+
+</div>
+
+<div class="deck-nav">
+  <button class="nav-btn" id="btnPrev">← 上一页</button>
+  <span class="nav-counter" id="counter">1 / 18</span>
+  <button class="nav-btn" id="btnNext">下一页 →</button>
+</div>
+
+<div class="notes-drawer" id="notesDrawer"></div>
+
+<div class="overview-modal" id="overviewModal">
+  <div class="overview-head">
+    <h2 style="font-size:18px;">方案目录总览（共 18 页 · 点击跳转）</h2>
+    <button class="chrome-btn" id="btnCloseOverview">关闭 (Esc)</button>
+  </div>
+  <div class="overview-grid" id="overviewGrid"></div>
+</div>
+
+<div class="lightbox" id="lightbox">
+  <img id="lightboxImg" src="" alt="放大预览">
+  <div class="lightbox-cap" id="lightboxCap"></div>
+</div>
+
+<script>
+  (function () {
+    const slides = Array.from(document.querySelectorAll('.slide'));
+    const total = slides.length;
+    let current = 0;
+
+    const counter = document.getElementById('counter');
+    const progressBar = document.getElementById('progressBar');
+    const btnPrev = document.getElementById('btnPrev');
+    const btnNext = document.getElementById('btnNext');
+    const notesDrawer = document.getElementById('notesDrawer');
+    const btnNotes = document.getElementById('btnNotes');
+    const btnOverview = document.getElementById('btnOverview');
+    const overviewModal = document.getElementById('overviewModal');
+    const overviewGrid = document.getElementById('overviewGrid');
+    const btnCloseOverview = document.getElementById('btnCloseOverview');
+    const btnFull = document.getElementById('btnFull');
+    const btnPrint = document.getElementById('btnPrint');
+    const lightbox = document.getElementById('lightbox');
+    const lightboxImg = document.getElementById('lightboxImg');
+    const lightboxCap = document.getElementById('lightboxCap');
+
+    // Build overview cards safely via DOM APIs (no innerHTML with untrusted data)
+    slides.forEach((s, idx) => {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'ov-card';
+      const num = document.createElement('div');
+      num.className = 'ov-num';
+      num.textContent = String(idx + 1).padStart(2, '0') + ' / ' + total;
+      const title = document.createElement('div');
+      title.className = 'ov-title';
+      title.textContent = s.getAttribute('data-title') || ('Slide ' + (idx + 1));
+      card.appendChild(num);
+      card.appendChild(title);
+      card.addEventListener('click', () => {
+        showSlide(idx);
+        overviewModal.classList.remove('open');
+      });
+      overviewGrid.appendChild(card);
+    });
+
+    function showSlide(index) {
+      current = Math.max(0, Math.min(total - 1, index));
+      slides.forEach((s, i) => s.classList.toggle('active', i === current));
+      counter.textContent = (current + 1) + ' / ' + total;
+      progressBar.style.width = (((current + 1) / total) * 100).toFixed(2) + '%';
+      btnPrev.disabled = current === 0;
+      btnNext.disabled = current === total - 1;
+      const note = slides[current].getAttribute('data-note') || '本页无额外备注。';
+      notesDrawer.textContent = '';
+      const strong = document.createElement('strong');
+      strong.textContent = '演讲备注：';
+      notesDrawer.appendChild(strong);
+      notesDrawer.appendChild(document.createTextNode(note));
+      Array.from(overviewGrid.children).forEach((el, i) => el.classList.toggle('current', i === current));
+      try { history.replaceState(null, '', '#slide-' + (current + 1)); } catch (_) {}
+    }
+
+    btnPrev.addEventListener('click', () => showSlide(current - 1));
+    btnNext.addEventListener('click', () => showSlide(current + 1));
+    btnNotes.addEventListener('click', () => {
+      const open = notesDrawer.classList.toggle('open');
+      btnNotes.classList.toggle('active', open);
+    });
+    btnOverview.addEventListener('click', () => overviewModal.classList.add('open'));
+    btnCloseOverview.addEventListener('click', () => overviewModal.classList.remove('open'));
+    btnPrint.addEventListener('click', () => window.print());
+    btnFull.addEventListener('click', () => {
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen && document.documentElement.requestFullscreen().catch(() => {});
+      } else {
+        document.exitFullscreen && document.exitFullscreen().catch(() => {});
+      }
+    });
+
+    // Slide 3 Before / After interactive toggle
+    const heroToggle = document.getElementById('heroToggle');
+    const demoDrawer = document.getElementById('demoDrawer');
+    const overlayStatusLabel = document.getElementById('overlayStatusLabel');
+    if (heroToggle && demoDrawer) {
+      heroToggle.querySelectorAll('.mode-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const mode = btn.getAttribute('data-mode');
+          heroToggle.querySelectorAll('.mode-btn').forEach(b => b.classList.toggle('active', b === btn));
+          if (mode === 'before') {
+            demoDrawer.classList.add('hidden');
+            overlayStatusLabel.textContent = '纯原版泛微 E9（未挂载）';
+            overlayStatusLabel.className = 'tag slate';
+          } else {
+            demoDrawer.classList.remove('hidden');
+            overlayStatusLabel.textContent = '已叠加 HAFlow /embed/approval-card';
+            overlayStatusLabel.className = 'tag green';
+          }
+        });
+      });
+    }
+
+    // Slide 5 4-tier interactive tabs
+    const tierTabs = document.getElementById('tierTabs');
+    if (tierTabs) {
+      tierTabs.querySelectorAll('.tier-tab').forEach(tab => {
+        tab.addEventListener('click', () => {
+          const id = tab.getAttribute('data-tier');
+          tierTabs.querySelectorAll('.tier-tab').forEach(t => t.classList.toggle('active', t === tab));
+          document.querySelectorAll('.tier-panel').forEach(p => p.classList.toggle('active', p.getAttribute('data-tier') === id));
+        });
+      });
+    }
+
+    // Image lightbox zoom
+    document.querySelectorAll('.shot-img-wrap img, .composite-e9, .composite-drawer img').forEach(img => {
+      img.addEventListener('click', (e) => {
+        e.stopPropagation();
+        lightboxImg.src = img.getAttribute('src') || '';
+        lightboxCap.textContent = img.getAttribute('data-cap') || img.getAttribute('alt') || '';
+        lightbox.classList.add('open');
+      });
+    });
+    lightbox.addEventListener('click', () => lightbox.classList.remove('open'));
+
+    // Keyboard shortcuts
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        lightbox.classList.remove('open');
+        overviewModal.classList.remove('open');
+        return;
+      }
+      if (overviewModal.classList.contains('open') || lightbox.classList.contains('open')) return;
+      if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
+        e.preventDefault();
+        showSlide(current + 1);
+      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+        e.preventDefault();
+        showSlide(current - 1);
+      } else if (e.key === 'g' || e.key === 'G') {
+        overviewModal.classList.toggle('open');
+      } else if (e.key === 'n' || e.key === 'N') {
+        const open = notesDrawer.classList.toggle('open');
+        btnNotes.classList.toggle('active', open);
+      } else if (e.key === 'f' || e.key === 'F') {
+        btnFull.click();
+      } else if (e.key === 'Home') {
+        showSlide(0);
+      } else if (e.key === 'End') {
+        showSlide(total - 1);
+      }
+    });
+
+    // Touch swipe support
+    let touchStartX = null;
+    document.addEventListener('touchstart', (e) => { touchStartX = e.changedTouches[0].clientX; }, { passive: true });
+    document.addEventListener('touchend', (e) => {
+      if (touchStartX === null) return;
+      const dx = e.changedTouches[0].clientX - touchStartX;
+      if (Math.abs(dx) > 50) showSlide(dx < 0 ? current + 1 : current - 1);
+      touchStartX = null;
+    }, { passive: true });
+
+    // Load initial hash and listen for hashchange (browser Back/Forward)
+    function applyHash() {
+      const hashMatch = /^#slide-(\d+)$/.exec(location.hash || '');
+      showSlide(hashMatch ? parseInt(hashMatch[1], 10) - 1 : 0);
+    }
+    window.addEventListener('hashchange', applyHash);
+    applyHash();
+  })();
+</script>
+</body>
+</html>

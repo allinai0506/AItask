@@ -41,7 +41,7 @@ export interface UpsertCustomSkillInput {
   executionMode: CustomSkillExecutionMode; riskLevel?: 'standard' | 'high'; requiresHumanApproval?: boolean;
   enabled?: boolean; inputFields?: CustomSkillInputField[]; boundBuckets?: KnowledgeBucket[];
   boundRuleScenarios?: KnowledgeRuleScenario[]; boundProfileKinds?: KnowledgeProfileKind[];
-  boundTemplateId?: string | null; boundActionTemplateIds?: string[]; includeLedgerContext?: boolean;
+  boundTemplateId?: string | null; boundActionTemplateIds?: string[]; boundMcpToolIds?: string[]; includeLedgerContext?: boolean;
   instructions?: string; outputRequirements?: string; allowedRoleCodes?: string[];
   departmentId?: string | null; version?: string; actorName: string;
 }
@@ -129,6 +129,7 @@ export class PlatformAdminService {
       String(input.version || 'v1.0').trim().slice(0, 20) || 'v1.0', input.actorName, ts, ts
     );
     if (this.connectorActions && Array.isArray(input.boundActionTemplateIds)) this.connectorActions.setSkillActionBindings(id, input.boundActionTemplateIds);
+    if (Array.isArray(input.boundMcpToolIds)) this.setSkillMcpBindings(id, input.boundMcpToolIds);
     return this.getCustomSkillById(id)!;
   }
 
@@ -163,6 +164,7 @@ export class PlatformAdminService {
       nowTimestamp(), id
     );
     if (this.connectorActions && patch.boundActionTemplateIds !== undefined) this.connectorActions.setSkillActionBindings(id, patch.boundActionTemplateIds);
+    if (patch.boundMcpToolIds !== undefined) this.setSkillMcpBindings(id, patch.boundMcpToolIds);
     return this.getCustomSkillById(id)!;
   }
 
@@ -170,8 +172,40 @@ export class PlatformAdminService {
     const ex = this.getCustomSkillById(id);
     if (!ex) throw httpErr('未找到指定自定义业务技能', 404);
     this.db.db.prepare('DELETE FROM custom_skill_action_bindings WHERE skill_id = ?').run(id);
+    this.db.db.prepare('DELETE FROM custom_skill_mcp_bindings WHERE skill_id = ?').run(id);
     this.db.db.prepare('DELETE FROM enterprise_custom_skills WHERE id = ?').run(id);
     return ex;
+  }
+
+  public getBoundMcpToolIdsForSkill(skillId: string): string[] {
+    try {
+      const rows = this.db.db
+        .prepare('SELECT mcp_tool_id FROM custom_skill_mcp_bindings WHERE skill_id = ? ORDER BY created_at ASC, mcp_tool_id ASC')
+        .all(skillId) as Array<{ mcp_tool_id: string }>;
+      return rows.map((r) => String(r.mcp_tool_id));
+    } catch {
+      return [];
+    }
+  }
+
+  public setSkillMcpBindings(skillId: string, mcpToolIds: string[]): string[] {
+    const cleanIds = Array.from(
+      new Set(
+        (Array.isArray(mcpToolIds) ? mcpToolIds : [])
+          .map((id) => String(id || '').trim())
+          .filter(Boolean)
+          .slice(0, 8)
+      )
+    );
+    const ts = nowTimestamp();
+    this.db.db.prepare('DELETE FROM custom_skill_mcp_bindings WHERE skill_id = ?').run(skillId);
+    const ins = this.db.db.prepare(
+      'INSERT OR IGNORE INTO custom_skill_mcp_bindings (skill_id, mcp_tool_id, created_at) VALUES (?, ?, ?)'
+    );
+    for (const mcpId of cleanIds) {
+      ins.run(skillId, mcpId, ts);
+    }
+    return cleanIds;
   }
 
   public recordCustomSkillRun(id: string): void {
@@ -591,6 +625,7 @@ export class PlatformAdminService {
       boundProfileKinds: safeJsonParse<KnowledgeProfileKind[]>(r.bound_profile_kinds_json, []),
       boundTemplateId: r.bound_template_id ? String(r.bound_template_id) : null,
       boundActionTemplateIds: this.connectorActions ? this.connectorActions.getBoundActionTemplateIdsForSkill(id) : [],
+      boundMcpToolIds: this.getBoundMcpToolIdsForSkill(id),
       includeLedgerContext: Number(r.include_ledger_context) === 1,
       instructions: String(r.instructions || ''), outputRequirements: String(r.output_requirements || ''),
       allowedRoleCodes: safeJsonParse<string[]>(r.allowed_role_codes_json, []),

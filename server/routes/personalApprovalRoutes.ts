@@ -1,6 +1,10 @@
 import express, { Router } from 'express';
 import {
+  ApprovalDelegationGrantStatus,
+  ApprovalTargetKind,
+  DelegatedApprovalActionDecision,
   EmbedPreReviewFeedbackAction,
+  FenceChannel,
   PaymentEvidenceInputItem,
   PaymentEvidenceStatus,
   PersonalApprovalBatchDecideItemInput,
@@ -8,6 +12,7 @@ import {
   PersonalApprovalRuleConditions,
 } from '../../src/types/domain';
 import { PersonalApprovalAgentService } from '../agents/personalApprovalAgent';
+import type { UnifiedElectronicFence } from '../agents/unifiedElectronicFence';
 import {
   evaluateEmployeeExpenseRules,
   evaluateExpensePaymentRules,
@@ -27,13 +32,14 @@ import { handleRouteError } from './integrationAndAnalyticsRoutes';
 export function createPersonalApprovalRouter(deps: {
   security: SecurityService;
   approvalAgent: PersonalApprovalAgentService;
+  electronicFence?: UnifiedElectronicFence;
   knowledge?: KnowledgeHubService;
   knowledgeEnabled?: boolean;
   db?: HAFlowDatabase;
   weaverOaService?: WeaverOaService;
 }): Router {
   const router = Router();
-  const { security, approvalAgent, knowledge, knowledgeEnabled, db, weaverOaService } = deps;
+  const { security, approvalAgent, electronicFence, knowledge, knowledgeEnabled, db, weaverOaService } = deps;
 
   const handleRuleOwnershipError = (err: unknown, req: express.Request, res: express.Response, verb: string) => {
     if (err instanceof Error && /权限不足/.test(err.message)) {
@@ -528,6 +534,99 @@ export function createPersonalApprovalRouter(deps: {
         priority: 25, enabled: true, sourceOrigin: 'distilled',
       }));
       res.status(201).json({ rule });
+    } catch (err) { handleRouteError(err, res); }
+  });
+
+  // ---- Phase 2: Formal Approval Delegation Grants & Unified Electronic Fence Logs ----
+  router.get('/approval-agent/delegation-grants', security.requireAuth, (req, res) => {
+    try {
+      if (!electronicFence) { res.status(503).json({ error: '电子围栏服务未就绪' }); return; }
+      const scope: 'self' | 'enterprise' = String(req.query?.scope || 'self') === 'enterprise' ? 'enterprise' : 'self';
+      const rawStatus = String(req.query?.status || '').trim();
+      const status: ApprovalDelegationGrantStatus | undefined =
+        rawStatus === 'active' || rawStatus === 'revoked' || rawStatus === 'expired' || rawStatus === 'suspended'
+          ? rawStatus
+          : undefined;
+      res.json({ grants: electronicFence.listGrants(req.auth!, { scope, status }) });
+    } catch (err) { handleRouteError(err, res); }
+  });
+
+  router.post('/approval-agent/delegation-grants', security.requireAuth, (req, res) => {
+    try {
+      if (!electronicFence) { res.status(503).json({ error: '电子围栏服务未就绪' }); return; }
+      const b = (req.body || {}) as Record<string, unknown>;
+      const grant = electronicFence.createGrant(req.auth!, {
+        grantName: String(b.grantName || ''),
+        agentId: typeof b.agentId === 'string' ? b.agentId : undefined,
+        allowedTargetKinds: (Array.isArray(b.allowedTargetKinds) ? b.allowedTargetKinds : []) as ApprovalTargetKind[],
+        allowedSystemKeys: Array.isArray(b.allowedSystemKeys) ? (b.allowedSystemKeys as string[]) : undefined,
+        allowedProcessCodes: Array.isArray(b.allowedProcessCodes) ? (b.allowedProcessCodes as string[]) : undefined,
+        allowedDecisions: Array.isArray(b.allowedDecisions) ? (b.allowedDecisions as DelegatedApprovalActionDecision[]) : undefined,
+        maxAmountWan: Number(b.maxAmountWan),
+        maxDailyActions: b.maxDailyActions !== undefined ? Number(b.maxDailyActions) : undefined,
+        maxDailyAmountWan: b.maxDailyAmountWan !== undefined ? Number(b.maxDailyAmountWan) : undefined,
+        requireEvidenceCount: b.requireEvidenceCount !== undefined ? Number(b.requireEvidenceCount) : undefined,
+        minConfidence: b.minConfidence !== undefined ? Number(b.minConfidence) : undefined,
+        requireZeroRiskFlags: b.requireZeroRiskFlags !== undefined ? Boolean(b.requireZeroRiskFlags) : true,
+        validFrom: typeof b.validFrom === 'string' ? b.validFrom : undefined,
+        validUntil: String(b.validUntil || ''),
+      });
+      res.status(201).json({ grant });
+    } catch (err) { handleRouteError(err, res); }
+  });
+
+  router.post('/approval-agent/delegation-grants/:id/revoke', security.requireAuth, (req, res) => {
+    try {
+      if (!electronicFence) { res.status(503).json({ error: '电子围栏服务未就绪' }); return; }
+      const grant = electronicFence.revokeGrant(
+        req.auth!,
+        req.params.id,
+        typeof req.body?.reason === 'string' ? req.body.reason : undefined
+      );
+      res.json({ grant });
+    } catch (err) { handleRouteError(err, res); }
+  });
+
+  router.post('/approval-agent/delegated-execute', security.requireAuth, async (req, res) => {
+    try {
+      const b = (req.body || {}) as Record<string, unknown>;
+      const result = await approvalAgent.executeDelegatedApprovals(req.auth!, {
+        grantId: String(b.grantId || ''),
+        items: (Array.isArray(b.items) ? b.items : []) as Parameters<
+          PersonalApprovalAgentService['executeDelegatedApprovals']
+        >[1]['items'],
+      });
+      res.json(result);
+    } catch (err) { handleRouteError(err, res); }
+  });
+
+  router.get('/approval-agent/delegated-executions', security.requireAuth, (req, res) => {
+    try {
+      if (!electronicFence) { res.status(503).json({ error: '电子围栏服务未就绪' }); return; }
+      const scope: 'self' | 'enterprise' = String(req.query?.scope || 'self') === 'enterprise' ? 'enterprise' : 'self';
+      const grantId = typeof req.query?.grantId === 'string' && req.query.grantId.trim() ? req.query.grantId.trim() : undefined;
+      const limit = req.query?.limit !== undefined ? Number(req.query.limit) : undefined;
+      res.json({ executions: electronicFence.getDelegatedExecutions(req.auth!, { scope, grantId, limit }) });
+    } catch (err) { handleRouteError(err, res); }
+  });
+
+  router.get('/approval-agent/fence-logs', security.requireAuth, (req, res) => {
+    try {
+      if (!electronicFence) { res.status(503).json({ error: '电子围栏服务未就绪' }); return; }
+      const scope: 'self' | 'enterprise' = String(req.query?.scope || 'self') === 'enterprise' ? 'enterprise' : 'self';
+      const grantId = typeof req.query?.grantId === 'string' && req.query.grantId.trim() ? req.query.grantId.trim() : undefined;
+      const rawCh = String(req.query?.channel || '').trim();
+      const channel: FenceChannel | undefined =
+        rawCh === 'capability_bus' ||
+        rawCh === 'delegated_approval' ||
+        rawCh === 'mcp_rpc' ||
+        rawCh === 'dag_runtime' ||
+        rawCh === 'goal_agent' ||
+        rawCh === 'weaver_e9'
+          ? rawCh
+          : undefined;
+      const limit = req.query?.limit !== undefined ? Number(req.query.limit) : undefined;
+      res.json({ logs: electronicFence.getRecentDecisionLogs(req.auth!, { scope, grantId, channel, limit }) });
     } catch (err) { handleRouteError(err, res); }
   });
 

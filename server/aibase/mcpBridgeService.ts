@@ -4,10 +4,15 @@ import { HAFlowDatabase } from '../db/database';
 import { nowTimestamp } from '../db/seedBootstrap';
 import { AuthContext, PermissionAction, SecurityService } from '../security/auditAndRbac';
 import { validateSevenElements } from '../skills/sevenElements';
+import type { UnifiedCapabilityBus } from '../agents/unifiedCapabilityBus';
+import { buildCapabilityContextFromAuth } from '../agents/capabilityContracts';
+import type { ConnectorActionService } from '../platform/connectorActionService';
+import type { WeaverOaService } from '../connectors/weaverOaService';
 import { AiGatewayService } from './aiGatewayService';
 import { BsCopilotService, HitlActionProposal } from './bsCopilotService';
 import { PythonSandboxService, SandboxTaskType } from './pythonSandboxService';
 import { SemanticLayerService } from './semanticLayerService';
+import type { EnterpriseOntologyService } from './enterpriseOntologyService';
 
 export type McpToolSourceType = 'haflow_hub' | 'builtin_connector' | 'openapi_import';
 export type McpToolAccessMode = 'read' | 'write';
@@ -19,6 +24,7 @@ export interface McpToolDefinition {
   description: string;
   sourceType: McpToolSourceType;
   connectorId?: string;
+  actionTemplateId?: string;
   httpMethod: string;
   endpointUrl: string;
   accessMode: McpToolAccessMode;
@@ -105,6 +111,7 @@ function mapToolRow(r: Record<string, unknown>): McpToolDefinition {
     description: String(r.description),
     sourceType: String(r.source_type) as McpToolSourceType,
     connectorId: r.connector_id ? String(r.connector_id) : undefined,
+    actionTemplateId: r.action_template_id ? String(r.action_template_id) : undefined,
     httpMethod: String(r.http_method || 'GET'),
     endpointUrl: String(r.endpoint_url || ''),
     accessMode: String(r.access_mode) === 'write' ? 'write' : 'read',
@@ -119,7 +126,11 @@ function mapToolRow(r: Record<string, unknown>): McpToolDefinition {
 
 export class McpBridgeService {
   private semanticLayer?: SemanticLayerService;
+  private enterpriseOntology?: EnterpriseOntologyService;
   private pythonSandbox?: PythonSandboxService;
+  private connectorActions?: ConnectorActionService;
+  private weaverOaService?: WeaverOaService;
+  private capabilityBus?: UnifiedCapabilityBus;
 
   constructor(
     private readonly db: HAFlowDatabase,
@@ -137,6 +148,23 @@ export class McpBridgeService {
     this.semanticLayer = services.semanticLayer;
     this.pythonSandbox = services.pythonSandbox;
     this.seedBuiltinTools();
+  }
+
+  public attachOntologyService(ontology: EnterpriseOntologyService) {
+    this.enterpriseOntology = ontology;
+    this.seedBuiltinTools();
+  }
+
+  public attachConnectorServices(services: {
+    connectorActions?: ConnectorActionService;
+    weaverOaService?: WeaverOaService;
+  }) {
+    this.connectorActions = services.connectorActions;
+    this.weaverOaService = services.weaverOaService;
+  }
+
+  public attachCapabilityBus(bus: UnifiedCapabilityBus) {
+    this.capabilityBus = bus;
   }
 
   private seedBuiltinTools() {
@@ -190,6 +218,25 @@ export class McpBridgeService {
             groupBy: { type: 'string', description: '可选分组维度，如 department_name / priority / project_name' },
           },
           required: ['metricKey'],
+        },
+      },
+      {
+        id: 'mcp-haflow-ontology-inspect',
+        name: 'haflow.ontology.inspect',
+        title: '企业本体对象与关系图查询 (Phase 3)',
+        description: '查询当前角色可见的轻量企业本体对象（合同/订单/供应商/发票/付款/项目/审批单）及其关系路径与实例关联，严格按密级与角色过滤。',
+        sourceType: 'haflow_hub',
+        httpMethod: 'GET',
+        endpointUrl: 'internal://haflow/m2/ontology/traverse',
+        accessMode: 'read',
+        requiredPermission: 'workitem:read',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            objectKey: { type: 'string', description: '可选起始对象标识，如 contract / payment / supplier；不传则返回全图快照' },
+            entityId: { type: 'string', description: '可选具体业务实例编号（如 HT-2026-018）' },
+            maxDepth: { type: 'number', description: '遍历跳数（1~3，默认 2）' },
+          },
         },
       },
       {
@@ -312,6 +359,30 @@ export class McpBridgeService {
     const tools = rows.map(mapToolRow);
     if (!auth) return tools;
     return tools.filter((t) => auth.permissions.includes(t.requiredPermission as PermissionAction));
+  }
+
+  public getToolById(toolId: string): McpToolDefinition | undefined {
+    this.seedBuiltinTools();
+    const row = this.db.db.prepare('SELECT * FROM mcp_tools WHERE id = ?').get(toolId) as Record<string, unknown> | undefined;
+    return row ? mapToolRow(row) : undefined;
+  }
+
+  public getToolByName(toolName: string, includeDisabled = false): McpToolDefinition | undefined {
+    this.seedBuiltinTools();
+    const row = includeDisabled
+      ? (this.db.db.prepare('SELECT * FROM mcp_tools WHERE name = ?').get(toolName) as Record<string, unknown> | undefined)
+      : (this.db.db.prepare('SELECT * FROM mcp_tools WHERE name = ? AND enabled = 1').get(toolName) as Record<string, unknown> | undefined);
+    return row ? mapToolRow(row) : undefined;
+  }
+
+  public linkToolToActionTemplate(toolId: string, actionTemplateId: string | null): McpToolDefinition | undefined {
+    const existing = this.getToolById(toolId);
+    if (!existing) return undefined;
+    const clean = actionTemplateId ? String(actionTemplateId).trim() : null;
+    this.db.db
+      .prepare('UPDATE mcp_tools SET action_template_id = ?, updated_at = ? WHERE id = ?')
+      .run(clean, nowTimestamp(), toolId);
+    return this.getToolById(toolId);
   }
 
   public importOpenApiSpec(
@@ -466,13 +537,43 @@ export class McpBridgeService {
   public async invokeTool(
     toolName: string,
     rawArgs: Record<string, unknown> | undefined,
-    auth: AuthContext
+    auth: AuthContext,
+    options?: { skipBusCheck?: boolean }
   ): Promise<McpInvokeResult> {
     this.seedBuiltinTools();
     this.aiGateway.enforceQuotaAndRateLimit(auth.user.id, 300);
 
     const row = this.db.db.prepare('SELECT * FROM mcp_tools WHERE name = ? AND enabled = 1').get(toolName) as Record<string, unknown> | undefined;
     if (!row) {
+      if (this.capabilityBus && !options?.skipBusCheck) {
+        const ctx = buildCapabilityContextFromAuth(auth, this.security, {
+          callerChannel: 'mcp_rpc',
+          skipBusRecursion: true,
+        });
+        const busRes = await this.capabilityBus.invoke(toolName, rawArgs || {}, ctx);
+        if (busRes.errorCode === 'CAPABILITY_NOT_FOUND') {
+          throw new Error(`未找到已启用的 MCP 工具：${toolName}`);
+        }
+        return {
+          toolName,
+          accessMode: 'read',
+          executed: busRes.status === 'succeeded',
+          intercepted: busRes.status === 'blocked_policy' || busRes.status === 'permission_denied',
+          requiresHumanConfirmation: busRes.requiresHumanConfirmation,
+          externalEnvRequired: busRes.externalEnvRequired,
+          strippedIdentityKeys: [],
+          injectedContext: {
+            tenantId: ctx.tenantId,
+            userId: ctx.actorId,
+            roleCode: ctx.roleCode,
+            departmentId: ctx.departmentId,
+            dataScope: ctx.isEnterpriseScope ? 'enterprise' : 'department',
+            maxConfidentialityLevel: ctx.maxConfidentialityLevel,
+          },
+          data: busRes.data,
+          message: busRes.summary,
+        };
+      }
       throw new Error(`未找到已启用的 MCP 工具：${toolName}`);
     }
     const tool = mapToolRow(row);
@@ -492,6 +593,28 @@ export class McpBridgeService {
       const err = new Error(`权限不足：调用 MCP 工具 ${tool.name} 需要 ${tool.requiredPermission} 权限`) as Error & { statusCode?: number };
       err.statusCode = 403;
       throw err;
+    }
+
+    // Enforce global kill-switch / governance role allowlist even when called directly via /ai-base/mcp
+    if (this.capabilityBus && !options?.skipBusCheck) {
+      const ctx = buildCapabilityContextFromAuth(auth, this.security, { callerChannel: 'mcp_rpc' });
+      const eligible = this.capabilityBus.getCapability(tool.name, ctx, { includeDisabled: false });
+      if (!eligible) {
+        this.security.recordAudit({
+          actorType: 'human',
+          actorId: auth.user.id,
+          actorName: auth.user.name,
+          category: 'Agent执行',
+          entityType: 'System',
+          entityId: tool.name,
+          action: 'AI治理策略拦截 MCP 调用',
+          result: '拒绝',
+          detail: `${auth.user.name}（${auth.role.code}）调用 MCP 工具 ${tool.name} 被统一治理策略拦截。`,
+        });
+        const err = new Error(`治理策略拦截：MCP 工具 ${tool.name} 已被停用或未向当前角色开放`) as Error & { statusCode?: number };
+        err.statusCode = 403;
+        throw err;
+      }
     }
 
     // Strip any caller/model-supplied identity/tenant/ACL overrides (immutable server injection!)
@@ -733,6 +856,36 @@ export class McpBridgeService {
       };
     }
 
+    if (tool.name === 'haflow.ontology.inspect' && this.enterpriseOntology) {
+      const objectKey = typeof sanitizedArgs.objectKey === 'string' && sanitizedArgs.objectKey.trim()
+        ? sanitizedArgs.objectKey.trim()
+        : undefined;
+      if (objectKey) {
+        const entityId = typeof sanitizedArgs.entityId === 'string' ? sanitizedArgs.entityId : undefined;
+        const maxDepth = sanitizedArgs.maxDepth !== undefined ? Number(sanitizedArgs.maxDepth) : 2;
+        const trav = this.enterpriseOntology.traverseObject(auth, { objectKey, entityId, maxDepth });
+        return {
+          toolName: tool.name,
+          accessMode: 'read',
+          executed: true,
+          strippedIdentityKeys,
+          injectedContext,
+          data: trav,
+          message: `已按密级与角色权限遍历本体对象「${objectKey}」，可达 ${trav.reachableObjects.length} 个对象、${trav.paths.length} 条关系路径、${trav.instanceLinks.length} 条实例关联`,
+        };
+      }
+      const snapshot = this.enterpriseOntology.getGraphSnapshot(auth);
+      return {
+        toolName: tool.name,
+        accessMode: 'read',
+        executed: true,
+        strippedIdentityKeys,
+        injectedContext,
+        data: snapshot,
+        message: `已返回当前角色可见的企业本体图谱（${snapshot.stats.objectCount} 个对象，${snapshot.stats.relationCount} 条关系）`,
+      };
+    }
+
     if (tool.name === 'haflow.sandbox.analyze' && this.pythonSandbox) {
       const taskType = String(sanitizedArgs.taskType || 'attribution') as SandboxTaskType;
       const payload =
@@ -754,10 +907,56 @@ export class McpBridgeService {
       };
     }
 
-    // External OpenAPI read tool: strict SSRF + honest Fail-Closed (never fake external connectivity!)
+    // External OpenAPI read tool: strict SSRF + delegate to ConnectorActionService / WeaverOaService (Fail-Closed!)
     const urlCheck = evaluateOutboundUrlPolicy(tool.endpointUrl);
     if (!urlCheck.allowed) {
       throw new Error(`外部 MCP 端点被出站安全策略阻断：${urlCheck.reason}`);
+    }
+
+    if (this.connectorActions) {
+      let targetTemplateId = tool.actionTemplateId || '';
+      if (!targetTemplateId && tool.connectorId) {
+        const candidates = this.connectorActions.listActionTemplates({
+          connectorId: tool.connectorId,
+          enabledOnly: true,
+          actionKind: 'read_query',
+        });
+        const toolPath = (() => {
+          try { return new URL(tool.endpointUrl).pathname; } catch { return ''; }
+        })();
+        const matched = candidates.find(
+          (tpl) => tpl.httpMethod === tool.httpMethod && toolPath && tpl.pathTemplate.split('?')[0] === toolPath
+        );
+        if (matched) targetTemplateId = matched.id;
+      }
+      if (targetTemplateId) {
+        const actionRes = await this.connectorActions.executeActionTemplate(
+          targetTemplateId,
+          sanitizedArgs,
+          { allowWriteExecution: false }
+        );
+        const isEnvPending = actionRes.mode === 'external_env_required';
+        return {
+          toolName: tool.name,
+          accessMode: 'read',
+          executed: actionRes.delivered,
+          intercepted: actionRes.mode === 'url_blocked' || actionRes.mode === 'approval_required',
+          requiresHumanConfirmation: actionRes.mode === 'approval_required',
+          externalEnvRequired: isEnvPending,
+          strippedIdentityKeys,
+          injectedContext,
+          data: {
+            actionTemplateId: actionRes.actionTemplateId,
+            mode: actionRes.mode,
+            httpStatus: actionRes.httpStatus,
+            latencyMs: actionRes.latencyMs,
+            extractedFields: actionRes.extractedFields,
+            missingEnvVars: actionRes.missingEnvVars,
+            reason: actionRes.delivered ? 'live_http' : actionRes.mode,
+          },
+          message: actionRes.message,
+        };
+      }
     }
 
     return {
@@ -770,9 +969,11 @@ export class McpBridgeService {
       data: {
         endpointUrl: tool.endpointUrl,
         httpMethod: tool.httpMethod,
+        connectorId: tool.connectorId || null,
+        actionTemplateId: tool.actionTemplateId || null,
         reason: 'external_env_required',
       },
-      message: `外部 OpenAPI 工具 ${tool.name} 已通过出站安全校验，但未配置对应外部企业凭据（Fail-Closed：external_env_required，未伪造调用成功）`,
+      message: `外部 OpenAPI 工具 ${tool.name} 已通过出站安全校验，但未绑定已配置凭据的连接器模板（Fail-Closed：external_env_required，未伪造调用成功）`,
     };
   }
 
@@ -796,12 +997,25 @@ export class McpBridgeService {
     }
 
     if (method === 'tools/list') {
-      const tools = this.listTools(auth, false).map((t) => ({
+      const mcpTools = this.listTools(auth, false).map((t) => ({
         name: t.name,
         description: `[${t.accessMode === 'write' ? '写操作-需HITL确认' : '只读'}] ${t.description}`,
         inputSchema: t.inputSchema,
       }));
-      return { jsonrpc: '2.0', id, result: { tools } };
+      if (this.capabilityBus) {
+        const ctx = buildCapabilityContextFromAuth(auth, this.security, { callerChannel: 'mcp_rpc' });
+        const mcpNames = new Set(mcpTools.map((t) => t.name));
+        const skillsAsTools = this.capabilityBus
+          .listCapabilities(ctx, { includeSources: ['builtin_skill', 'custom_skill'] })
+          .filter((c) => !mcpNames.has(c.name))
+          .map((c) => ({
+            name: c.name,
+            description: `[${c.accessMode === 'write' ? '写操作-需HITL确认' : '只读'}·技能] ${c.description}`,
+            inputSchema: c.inputSchema,
+          }));
+        return { jsonrpc: '2.0', id, result: { tools: [...mcpTools, ...skillsAsTools] } };
+      }
+      return { jsonrpc: '2.0', id, result: { tools: mcpTools } };
     }
 
     if (method === 'tools/call') {

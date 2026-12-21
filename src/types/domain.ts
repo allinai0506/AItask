@@ -1695,6 +1695,7 @@ export interface EnterpriseCustomSkill {
   boundProfileKinds: KnowledgeProfileKind[];
   boundTemplateId: string | null;
   boundActionTemplateIds: string[];
+  boundMcpToolIds?: string[];
   includeLedgerContext: boolean;
   instructions: string;
   outputRequirements: string;
@@ -2386,11 +2387,12 @@ export interface WeaverFormValidationReportView {
 
 // ---- Leader Personal Approval Agent ----
 export type PersonalApprovalDecision = 'suggest_approve' | 'suggest_reject' | 'must_review';
-export type PersonalApprovalAutonomyMode = 'suggest_only' | 'batch_confirm';
+export type PersonalApprovalAutonomyMode = 'suggest_only' | 'batch_confirm' | 'delegated_auto';
 export type ApprovalTargetKind =
   | 'work_acceptance'
   | 'agent_step'
   | 'workflow_approval'
+  | 'weaver_e9_workflow'
   | 'discovery'
   | 'standalone';
 export type PersonalApprovalRuleOrigin = 'default_template' | 'manual' | 'distilled' | 'ai_compiled';
@@ -2704,4 +2706,229 @@ export interface PaymentPreReviewResult {
     returnUrlNote: string | null;
   };
 }
+
+// ---- Phase 2: Unified Electronic Fence & Formal Approval Delegation Grants ----
+export type ApprovalDelegationGrantStatus = 'active' | 'revoked' | 'expired' | 'suspended';
+export type DelegatedApprovalActionDecision = 'approve' | 'reject';
+export type FenceOutcome = 'allow' | 'require_human' | 'deny';
+export type FenceChannel =
+  | 'capability_bus'
+  | 'delegated_approval'
+  | 'mcp_rpc'
+  | 'dag_runtime'
+  | 'goal_agent'
+  | 'weaver_e9';
+
+export interface ApprovalDelegationGrant {
+  id: string;
+  grantorUserId: string;
+  agentId: string;
+  grantName: string;
+  status: ApprovalDelegationGrantStatus;
+  allowedTargetKinds: ApprovalTargetKind[];
+  allowedSystemKeys: string[];
+  allowedProcessCodes: string[];
+  allowedDecisions: DelegatedApprovalActionDecision[];
+  maxAmountWan: number;
+  maxDailyActions: number;
+  maxDailyAmountWan: number;
+  requireEvidenceCount: number;
+  minConfidence: number;
+  requireZeroRiskFlags: boolean;
+  validFrom: string;
+  validUntil: string;
+  revokedAt: string | null;
+  revokedBy: string | null;
+  revokeReason: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FenceTriggeredRule {
+  ruleCode: string;
+  title: string;
+  effect: FenceOutcome;
+  detail: string;
+}
+
+export interface FenceEvaluationResult {
+  logId: string | null;
+  outcome: FenceOutcome;
+  riskLevel: 'standard' | 'high' | 'critical';
+  effectiveMaxAmountWan: number | null;
+  grantId: string | null;
+  reason: string;
+  triggeredRules: FenceTriggeredRule[];
+}
+
+export interface FenceDecisionLogEntry {
+  id: string;
+  channel: FenceChannel;
+  actorId: string;
+  actorName: string;
+  roleCode: string;
+  grantId: string | null;
+  actionName: string;
+  targetKind: string | null;
+  targetId: string | null;
+  amountWan: number | null;
+  outcome: FenceOutcome;
+  riskLevel: 'standard' | 'high' | 'critical';
+  triggeredRules: FenceTriggeredRule[];
+  evidenceRefs: string[];
+  reason: string;
+  createdAt: string;
+}
+
+export type DelegatedApprovalExecutionStatus =
+  | 'executed'
+  | 'external_env_required'
+  | 'blocked_fence'
+  | 'failed';
+
+export interface DelegatedApprovalExecutionRecord {
+  id: string;
+  grantId: string;
+  grantorUserId: string;
+  targetKind: ApprovalTargetKind;
+  targetId: string;
+  decision: DelegatedApprovalActionDecision;
+  amountWan: number | null;
+  confidence: number | null;
+  evidenceCount: number;
+  fenceLogId: string | null;
+  executionStatus: DelegatedApprovalExecutionStatus;
+  note: string;
+  detail: Record<string, unknown>;
+  executedAt: string;
+  executedDate: string;
+}
+
+export interface DelegatedApprovalRunItemResult {
+  targetKey: string;
+  targetKind: ApprovalTargetKind;
+  targetId: string;
+  decision: DelegatedApprovalActionDecision;
+  executionStatus: DelegatedApprovalExecutionStatus;
+  ok: boolean;
+  grantId: string | null;
+  fenceLogId: string | null;
+  fenceOutcome: FenceOutcome;
+  reason: string;
+  triggeredRules?: FenceTriggeredRule[];
+}
+
+export interface DelegatedApprovalRunResult {
+  grantId: string;
+  totalRequested: number;
+  executedCount: number;
+  externalEnvRequiredCount: number;
+  blockedFenceCount: number;
+  failedCount: number;
+  results: DelegatedApprovalRunItemResult[];
+}
+
+// ---- Phase 3: Lightweight Enterprise Ontology ----
+export type OntologyAttributeDataType = 'string' | 'number' | 'date' | 'boolean' | 'enum' | 'currency';
+export type OntologyCardinality = '1:1' | '1:N' | 'N:1' | 'N:M';
+export type OntologySourceBindingType = 'haflow_table' | 'weaver_e9_form' | 'connector_action' | 'mcp_tool';
+
+export interface OntologyAttributeDef {
+  key: string;
+  label: string;
+  dataType: OntologyAttributeDataType;
+  unit?: string;
+  required?: boolean;
+  piiMasked?: boolean;
+  description?: string;
+}
+
+export interface OntologySourceBinding {
+  systemKey: string;
+  sourceType: OntologySourceBindingType;
+  refKey: string;
+  label?: string;
+}
+
+export interface OntologyObjectType {
+  id: string;
+  objectKey: string;
+  displayName: string;
+  description: string;
+  category: string;
+  primaryKeyField: string;
+  attributes: OntologyAttributeDef[];
+  lifecycleStates: string[];
+  sourceBindings: OntologySourceBinding[];
+  confidentialityLevel: ConfidentialityLevel;
+  allowedRoleCodes: string[];
+  enabled: boolean;
+  isBuiltin: boolean;
+  version: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OntologyRelationDef {
+  id: string;
+  relationKey: string;
+  displayName: string;
+  fromObjectKey: string;
+  toObjectKey: string;
+  cardinality: OntologyCardinality;
+  description: string;
+  joinHint: string;
+  enabled: boolean;
+  isBuiltin: boolean;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OntologyObjectLink {
+  id: string;
+  relationKey: string;
+  fromObjectKey: string;
+  fromEntityId: string;
+  toObjectKey: string;
+  toEntityId: string;
+  sourceSystem: string;
+  confidentialityLevel: ConfidentialityLevel;
+  metadata: Record<string, unknown>;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface OntologyGraphSnapshot {
+  objects: OntologyObjectType[];
+  relations: OntologyRelationDef[];
+  stats: {
+    objectCount: number;
+    builtinObjectCount: number;
+    customObjectCount: number;
+    relationCount: number;
+    instanceLinkCount: number;
+  };
+}
+
+export interface OntologyTraversalResult {
+  rootObjectKey: string;
+  rootEntityId: string | null;
+  maxDepth: number;
+  reachableObjects: OntologyObjectType[];
+  paths: Array<{
+    depth: number;
+    fromObjectKey: string;
+    relationKey: string;
+    relationLabel: string;
+    toObjectKey: string;
+    cardinality: OntologyCardinality;
+    direction: 'outbound' | 'inbound';
+  }>;
+  instanceLinks: OntologyObjectLink[];
+}
+
+
 

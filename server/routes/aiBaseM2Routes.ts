@@ -11,6 +11,7 @@ import {
 import { HybridRagService, LayoutBlockInput } from '../aibase/hybridRagService';
 import { PythonSandboxService, SandboxDriverType, SandboxTaskType } from '../aibase/pythonSandboxService';
 import { SemanticAggregationType, SemanticLayerService } from '../aibase/semanticLayerService';
+import type { EnterpriseOntologyService } from '../aibase/enterpriseOntologyService';
 import { SecurityService } from '../security/auditAndRbac';
 import { handleRouteError } from './integrationAndAnalyticsRoutes';
 
@@ -44,10 +45,11 @@ export function createAiBaseM2Router(params: {
   aiGateway: AiGatewayService;
   pythonSandbox: PythonSandboxService;
   semanticLayer: SemanticLayerService;
+  enterpriseOntology?: EnterpriseOntologyService;
   hybridRag: HybridRagService;
   csDesktopAgent: CsDesktopAgentService;
 }): Router {
-  const { security, aiGateway, pythonSandbox, semanticLayer, hybridRag, csDesktopAgent } = params;
+  const { security, aiGateway, pythonSandbox, semanticLayer, enterpriseOntology, hybridRag, csDesktopAgent } = params;
   const router = express.Router();
   const auth = security.requireAuth;
 
@@ -147,6 +149,76 @@ export function createAiBaseM2Router(params: {
     } catch (err) {
       handleM2Error(err, res);
     }
+  });
+
+  // ---- Phase 3: Lightweight Enterprise Ontology ----
+  router.get('/ai-base/m2/ontology/graph', auth, (req, res) => {
+    try {
+      if (!enterpriseOntology) { res.status(503).json({ error: '企业本体服务未就绪' }); return; }
+      res.json(enterpriseOntology.getGraphSnapshot(req.auth!));
+    } catch (err) { handleM2Error(err, res); }
+  });
+
+  router.get('/ai-base/m2/ontology/objects', auth, (req, res) => {
+    try {
+      if (!enterpriseOntology) { res.status(503).json({ error: '企业本体服务未就绪' }); return; }
+      const includeDisabled = req.query.includeDisabled === 'true' && security.hasPermission(req.auth!, 'org:manage');
+      res.json({ objects: enterpriseOntology.listObjectTypes(req.auth!, { includeDisabled }) });
+    } catch (err) { handleM2Error(err, res); }
+  });
+
+  router.post('/ai-base/m2/ontology/objects', auth, security.requirePermission('org:manage'), (req, res) => {
+    try {
+      if (!enterpriseOntology) { res.status(503).json({ error: '企业本体服务未就绪' }); return; }
+      const obj = enterpriseOntology.upsertObjectType(req.auth!, req.body || {});
+      res.status(201).json({ object: obj });
+    } catch (err) { handleM2Error(err, res); }
+  });
+
+  router.delete('/ai-base/m2/ontology/objects/:objectKey', auth, security.requirePermission('org:manage'), (req, res) => {
+    try {
+      if (!enterpriseOntology) { res.status(503).json({ error: '企业本体服务未就绪' }); return; }
+      res.json(enterpriseOntology.deleteObjectType(req.auth!, req.params.objectKey));
+    } catch (err) { handleM2Error(err, res); }
+  });
+
+  router.post('/ai-base/m2/ontology/relations', auth, security.requirePermission('org:manage'), (req, res) => {
+    try {
+      if (!enterpriseOntology) { res.status(503).json({ error: '企业本体服务未就绪' }); return; }
+      const relation = enterpriseOntology.upsertRelation(req.auth!, req.body || {});
+      res.status(201).json({ relation });
+    } catch (err) { handleM2Error(err, res); }
+  });
+
+  router.delete('/ai-base/m2/ontology/relations/:relationKey', auth, security.requirePermission('org:manage'), (req, res) => {
+    try {
+      if (!enterpriseOntology) { res.status(503).json({ error: '企业本体服务未就绪' }); return; }
+      res.json(enterpriseOntology.deleteRelation(req.auth!, req.params.relationKey));
+    } catch (err) { handleM2Error(err, res); }
+  });
+
+  router.post('/ai-base/m2/ontology/links', auth, security.requirePermission('workitem:write'), (req, res) => {
+    try {
+      if (!enterpriseOntology) { res.status(503).json({ error: '企业本体服务未就绪' }); return; }
+      const link = enterpriseOntology.upsertObjectLink(req.auth!, req.body || {});
+      res.status(201).json({ link });
+    } catch (err) { handleM2Error(err, res); }
+  });
+
+  router.post('/ai-base/m2/ontology/traverse', auth, (req, res) => {
+    try {
+      if (!enterpriseOntology) { res.status(503).json({ error: '企业本体服务未就绪' }); return; }
+      const b = (req.body || {}) as Record<string, unknown>;
+      const objectKey = String(b.objectKey || '').trim();
+      if (!objectKey) { res.status(400).json({ error: '缺少必填参数 objectKey' }); return; }
+      res.json(
+        enterpriseOntology.traverseObject(req.auth!, {
+          objectKey,
+          entityId: typeof b.entityId === 'string' ? b.entityId : undefined,
+          maxDepth: b.maxDepth !== undefined ? Number(b.maxDepth) : undefined,
+        })
+      );
+    } catch (err) { handleM2Error(err, res); }
   });
 
   // ---- M2.3: Hybrid Document Retrieval (SHA-256 + BBox + Superseded Exclusion + Wide Table) ----

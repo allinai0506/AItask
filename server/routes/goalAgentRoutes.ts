@@ -74,6 +74,7 @@ export function createGoalAgentRouter(params: {
           isExternalContractor: obo.isExternalContractor,
           agentId: obo.agentId,
           agentName: obo.agentName,
+          authContext: req.auth!,
         },
         departmentId: requestedDept || (scope.isEnterpriseScope ? null : scope.userDepartmentId),
       });

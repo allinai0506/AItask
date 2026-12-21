@@ -1895,23 +1895,37 @@ export class WeaverOaService {
 
   /**
    * Human-confirmed-only controlled workflow action gateway.
-   * Strictly rejects autonomous execution without explicit humanConfirmed === true.
+   * Strictly rejects autonomous execution unless humanConfirmed === true
+   * OR backed by a formal UnifiedElectronicFence-verified delegation grant proof.
    */
   public async executeControlledWorkflowAction(params: {
     action: 'submit' | 'reject';
     requestId: string;
     remark: string;
     humanConfirmed: boolean;
+    delegation?: {
+      delegatedApproved: true;
+      grantId: string;
+      fenceLogId: string;
+      grantorUserId: string;
+    };
     userId?: string;
     actorId: string;
     actorName: string;
   }): Promise<WeaverApiCallResult> {
-    if (params.humanConfirmed !== true) {
+    const hasDelegationProof = Boolean(
+      params.delegation &&
+        params.delegation.delegatedApproved === true &&
+        params.delegation.grantId &&
+        params.delegation.fenceLogId &&
+        params.delegation.grantorUserId === params.actorId
+    );
+    if (params.humanConfirmed !== true && !hasDelegationProof) {
       return {
         ok: false,
         mode: 'remote_error',
         latencyMs: 1,
-        errorMessage: '安全门禁拦截：泛微 E9 提交/退回操作必须经人工显式确认（humanConfirmed=true），严禁自动执行',
+        errorMessage: '安全门禁拦截：泛微 E9 提交/退回操作必须经人工显式确认（humanConfirmed=true）或持有通过电子围栏核验的正式代理授权书，严禁无授权自动执行',
       };
     }
     const reqId = String(params.requestId || '').trim();
@@ -1937,16 +1951,27 @@ export class WeaverOaService {
       userId: params.userId,
       haflowUserId: params.actorId,
     });
+    const isDelegated = hasDelegationProof && params.humanConfirmed !== true;
     this.security.recordAudit({
-      actorType: 'human',
-      actorId: params.actorId,
-      actorName: params.actorName,
+      actorType: isDelegated ? 'agent' : 'human',
+      actorId: isDelegated ? `personal-approval-agent:${params.actorId}` : params.actorId,
+      actorName: isDelegated ? `授权审批代理（代 ${params.actorName}）` : params.actorName,
       category: '系统集成',
       entityType: 'Source',
       entityId: 'src-weaver-oa',
-      action: params.action === 'reject' ? '人工确认退回泛微 E9 流程' : '人工确认提交泛微 E9 流程',
+      action: isDelegated
+        ? params.action === 'reject'
+          ? '授权代理退回泛微 E9 流程'
+          : '授权代理提交泛微 E9 流程'
+        : params.action === 'reject'
+          ? '人工确认退回泛微 E9 流程'
+          : '人工确认提交泛微 E9 流程',
       result: res.ok ? '成功' : '失败',
-      detail: `requestId=${reqId}，mode=${res.mode}，${res.ok ? '已发送至泛微 E9' : res.errorMessage || '调用失败'}`,
+      detail: `requestId=${reqId}，mode=${res.mode}${
+        isDelegated && params.delegation
+          ? `，grantId=${params.delegation.grantId}，fenceLogId=${params.delegation.fenceLogId}`
+          : ''
+      }，${res.ok ? '已发送至泛微 E9' : res.errorMessage || '调用失败'}`,
     });
     return res;
   }

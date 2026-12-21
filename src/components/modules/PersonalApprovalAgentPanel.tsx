@@ -53,6 +53,7 @@ const KIND_LABELS: Record<ApprovalTargetKind, string> = {
   work_acceptance: '成果验收',
   agent_step: '高风险放行',
   workflow_approval: '跨系统流程',
+  weaver_e9_workflow: '泛微 E9 流程',
   discovery: '立项评估',
   standalone: '管理审批',
 };

@@ -2,7 +2,9 @@ import crypto from 'node:crypto';
 import { Schema, Type } from '@google/genai';
 import {
   ApprovalFieldOperator, ApprovalFieldPredicate, ApprovalFieldType, ApprovalRuleTier,
-  ApprovalSystemCatalogEntry, ApprovalTargetKind, EmbedPreReviewFeedbackAction,
+  ApprovalSystemCatalogEntry, ApprovalTargetKind,
+  DelegatedApprovalActionDecision, DelegatedApprovalRunItemResult, DelegatedApprovalRunResult,
+  EmbedPreReviewFeedbackAction,
   EmbedPreReviewLedgerEntry, EmbedPreReviewLedgerResponse, EmbedPreReviewRoiStats,
   PersonalApprovalBatchDecideItemInput, PersonalApprovalBatchDecideResult, PersonalApprovalDecision,
   PersonalApprovalDryRunResult, PersonalApprovalPreReviewItem, PersonalApprovalPreReviewResponse,
@@ -12,6 +14,7 @@ import {
   Priority, WorkItem, WorkItemStatus,
 } from '../../src/types/domain';
 import { WorkflowEngine } from '../connectors/connectorAndWorkflowEngine';
+import type { WeaverOaService } from '../connectors/weaverOaService';
 import { HAFlowDatabase } from '../db/database';
 import { nowTimestamp, todayIso } from '../db/seedBootstrap';
 import { EnterpriseLLMClient, LLMConfigurationError } from '../llm/llmClient';
@@ -27,6 +30,7 @@ import {
   VALID_FIELD_OPERATORS,
 } from './approvalProcessCatalog';
 import { ExecutionRuntimeAndMasterAgent } from './executionRuntime';
+import type { UnifiedElectronicFence } from './unifiedElectronicFence';
 
 const VALID_DECISIONS = new Set<PersonalApprovalDecision>(['suggest_approve', 'suggest_reject', 'must_review']);
 const VALID_KINDS = new Set<ApprovalTargetKind>(['work_acceptance', 'agent_step', 'workflow_approval', 'discovery', 'standalone']);
@@ -323,6 +327,8 @@ const LLM_PRE_REVIEW_SCHEMA: Schema = {
 
 export class PersonalApprovalAgentService {
   private readOnlyPreReviewCache = new Map<string, { mv: number; rv: number; today: string; value: PersonalApprovalPreReviewResponse }>();
+  private electronicFence?: UnifiedElectronicFence;
+  private weaverOaService?: WeaverOaService;
 
   constructor(
     private readonly db: HAFlowDatabase,
@@ -332,6 +338,14 @@ export class PersonalApprovalAgentService {
     private readonly workflowEngine: WorkflowEngine,
     private readonly platformAdmin?: PlatformAdminService
   ) {}
+
+  public attachElectronicFence(fence: UnifiedElectronicFence) {
+    this.electronicFence = fence;
+  }
+
+  public attachWeaverOaService(weaverOa: WeaverOaService) {
+    this.weaverOaService = weaverOa;
+  }
 
   private auditApproval(auth: AuthContext, entityType: 'System' | 'WorkItem', entityId: string, action: string, detail: string) {
     this.security.recordAudit({
@@ -375,7 +389,12 @@ export class PersonalApprovalAgentService {
       userId: auth.user.id,
       enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : current.enabled,
       agentName,
-      autonomyMode: patch.autonomyMode === 'suggest_only' || patch.autonomyMode === 'batch_confirm' ? patch.autonomyMode : current.autonomyMode,
+      autonomyMode:
+        patch.autonomyMode === 'suggest_only' ||
+        patch.autonomyMode === 'batch_confirm' ||
+        patch.autonomyMode === 'delegated_auto'
+          ? patch.autonomyMode
+          : current.autonomyMode,
       plainLanguagePreferences: patch.plainLanguagePreferences !== undefined ? String(patch.plainLanguagePreferences).trim().slice(0, 3000) : current.plainLanguagePreferences,
       fallbackDecision: patch.fallbackDecision && VALID_DECISIONS.has(patch.fallbackDecision) ? patch.fallbackDecision : current.fallbackDecision,
       autoApproveMaxAmountWan: Math.round(maxAmount * 100) / 100,
@@ -2033,5 +2052,356 @@ export class PersonalApprovalAgentService {
 
     const succeededCount = results.filter((r) => r.ok).length;
     return { action: params.action, totalRequested: results.length, succeededCount, failedCount: results.length - succeededCount, results };
+  }
+
+  /**
+   * Executes bounded, formally authorized delegated approvals strictly inside
+   * UnifiedElectronicFence (3-way amount ceiling, daily quotas, evidence grounding,
+   * confidence threshold, zero risk flags, time window, and owner match).
+   */
+  public async executeDelegatedApprovals(
+    auth: AuthContext,
+    params: {
+      grantId: string;
+      items: Array<{
+        targetKind: ApprovalTargetKind;
+        targetId: string;
+        decision: DelegatedApprovalActionDecision;
+        systemKey?: string;
+        processCode?: string;
+        amountWan?: number | null;
+        confidence?: number | null;
+        evidenceCount?: number;
+        evidenceRefs?: string[];
+        riskFlags?: string[];
+        note?: string;
+      }>;
+    }
+  ): Promise<DelegatedApprovalRunResult> {
+    if (!this.electronicFence) {
+      throw new Error('电子围栏服务未就绪，已按 Fail-Closed 拒绝执行授权代理审批');
+    }
+    const { profile } = this.getOrInitProfileAndRules(auth);
+    if (!profile.enabled) {
+      throw new Error('个人审批代理已停用，无法执行授权代理审批');
+    }
+    if (profile.autonomyMode !== 'delegated_auto') {
+      throw new Error(`当前审批代理模式为「${profile.autonomyMode}」，必须显式切换为「delegated_auto」后方可启用授权代理审批`);
+    }
+    const grantId = String(params.grantId || '').trim();
+    if (!grantId) {
+      throw new Error('缺少正式代理授权书编号 grantId，严禁无授权自主审批');
+    }
+    if (!Array.isArray(params.items) || params.items.length === 0) {
+      throw new Error('请至少提供 1 项待评估审批事项');
+    }
+    if (params.items.length > 50) {
+      throw new Error('单次授权代理审批最多处理 50 项');
+    }
+
+    const users = this.db.getUsers();
+    const projects = this.db.getProjects();
+    const workItemById = new Map(this.db.getWorkItems().map((w) => [w.id, w]));
+    const pendingApprovalsByTarget = new Map<string, ReturnType<HAFlowDatabase['getApprovals']>>();
+    for (const ap of this.db.getApprovals()) {
+      if (ap.status !== '待审批') continue;
+      let bucket = pendingApprovalsByTarget.get(ap.targetId);
+      if (!bucket) { bucket = []; pendingApprovalsByTarget.set(ap.targetId, bucket); }
+      bucket.push(ap);
+    }
+    let nextEvSeq = 500 + this.db.getEvidence().length;
+
+    const results: DelegatedApprovalRunItemResult[] = [];
+    for (const item of params.items) {
+      const kind = item.targetKind;
+      const targetId = String(item.targetId || '').trim();
+      const decision: DelegatedApprovalActionDecision = item.decision === 'reject' ? 'reject' : 'approve';
+      const approved = decision === 'approve';
+      const targetKey = `${kind}:${targetId}`;
+      const note =
+        String(item.note || '').trim() ||
+        (approved ? `${profile.defaultApproveNote}（授权代理 ${grantId}）` : `${profile.defaultRejectNote}（授权代理 ${grantId}）`);
+
+      // Derive authoritative amount & evidence count from DB when target is internal work item
+      let effectiveAmountWan: number | null =
+        item.amountWan !== undefined && item.amountWan !== null && Number.isFinite(Number(item.amountWan))
+          ? Number(item.amountWan)
+          : null;
+      let effectiveEvidenceCount = Math.max(0, Math.round(Number(item.evidenceCount ?? 0)));
+      const effectiveEvidenceRefs = Array.isArray(item.evidenceRefs) ? [...item.evidenceRefs] : [];
+      const riskFlags = Array.isArray(item.riskFlags) ? [...item.riskFlags] : [];
+      const wi = kind === 'work_acceptance' ? workItemById.get(targetId) : undefined;
+      if (wi) {
+        if (effectiveAmountWan === null) {
+          effectiveAmountWan = extractAmountInWan(`${wi.title} ${wi.objective} ${wi.acceptanceCriteria}`);
+        }
+        effectiveEvidenceCount = Math.max(effectiveEvidenceCount, (wi.evidenceIds || []).length);
+        if (effectiveEvidenceRefs.length === 0 && (wi.evidenceIds || []).length > 0) {
+          effectiveEvidenceRefs.push(...wi.evidenceIds.slice(0, 10));
+        }
+      }
+      const isFinancialTarget =
+        kind === 'weaver_e9_workflow' ||
+        (wi ? /合同|付款|支付|采购|预算|报价|发票|报销/.test(`${wi.title} ${wi.objective}`) : false);
+
+      const fenceRes = this.electronicFence.evaluate({
+        channel: 'delegated_approval',
+        actorId: auth.user.id,
+        actorName: auth.user.name,
+        roleCode: auth.role.code,
+        actionName: `delegated_approval.${kind}.${decision}`,
+        displayName: `授权代理${approved ? '通过' : '驳回'} (${kind})`,
+        riskLevel: kind === 'agent_step' ? 'critical' : kind === 'weaver_e9_workflow' ? 'high' : 'standard',
+        accessMode: 'write',
+        requiresExternalConnector: kind === 'weaver_e9_workflow',
+        grantId,
+        targetKind: kind,
+        targetId,
+        systemKey: item.systemKey || (kind === 'weaver_e9_workflow' ? 'weaver_e9' : 'haflow'),
+        processCode: item.processCode,
+        decision,
+        amountWan: effectiveAmountWan,
+        amountRequired: isFinancialTarget,
+        profileMaxAmountWan: profile.autoApproveMaxAmountWan,
+        evidenceCount: effectiveEvidenceCount,
+        evidenceRefs: effectiveEvidenceRefs,
+        confidence: item.confidence !== undefined && item.confidence !== null ? Number(item.confidence) : 0,
+        riskFlags,
+      });
+
+      if (fenceRes.outcome !== 'allow') {
+        this.electronicFence.recordDelegatedExecution({
+          grantId,
+          grantorUserId: auth.user.id,
+          targetKind: kind,
+          targetId,
+          decision,
+          amountWan: effectiveAmountWan,
+          confidence: item.confidence ?? null,
+          evidenceCount: effectiveEvidenceCount,
+          fenceLogId: fenceRes.logId,
+          executionStatus: 'blocked_fence',
+          note: fenceRes.reason,
+          detail: { outcome: fenceRes.outcome, triggeredRules: fenceRes.triggeredRules },
+        });
+        results.push({
+          targetKey,
+          targetKind: kind,
+          targetId,
+          decision,
+          executionStatus: 'blocked_fence',
+          ok: false,
+          grantId: fenceRes.grantId,
+          fenceLogId: fenceRes.logId,
+          fenceOutcome: fenceRes.outcome,
+          reason: fenceRes.reason,
+          triggeredRules: fenceRes.triggeredRules,
+        });
+        continue;
+      }
+
+      try {
+        if (kind === 'work_acceptance') {
+          if (!this.security.hasPermission(auth, 'workitem:accept')) {
+            throw new Error('权限不足：授权人本人缺少 workitem:accept 验收权限');
+          }
+          if (!wi) throw new Error('未找到对应工作事项');
+          if (!this.security.canAcceptWorkItem(auth, wi)) {
+            throw new Error('数据权限不足：授权人无权验收该部门或项目的工作事项');
+          }
+          if (wi.status !== '待验收') {
+            throw new Error(`当前状态为「${wi.status}」，已非待验收状态`);
+          }
+          const acceptCheck = validateSevenElements(wi, { users, projects });
+          if (!acceptCheck.valid) {
+            throw new Error(formatSevenElementsError(acceptCheck, '任务七要素不完整，拒绝流转'));
+          }
+          const newStatus: WorkItemStatus = approved ? '已完成' : '进行中';
+          this.runtime.assertStatusTransition(wi, newStatus);
+          const ts = nowTimestamp();
+          const evId = `EV-DA-${++nextEvSeq}`;
+          const updated: WorkItem = {
+            ...wi,
+            status: newStatus,
+            completedAt: approved ? todayIso() : undefined,
+            acceptanceNote: note,
+            acceptedBy: approved ? `${profile.agentName}（代 ${auth.user.name}）` : undefined,
+            acceptedAt: approved ? ts : undefined,
+            evidenceIds: [...wi.evidenceIds, evId],
+            lastUpdatedAt: ts,
+          };
+          const pendingAps = pendingApprovalsByTarget.get(wi.id) || [];
+          this.db.runInTransaction(() => {
+            this.db.upsertEvidence({
+              id: evId,
+              type: '验收记录',
+              title: approved ? `授权代理自动验收通过：${wi.id}` : `授权代理自动验收退回：${wi.id}`,
+              summary: `${note}｜授权书：${grantId}｜围栏凭证：${fenceRes.logId}`,
+              sourceSystem: 'HAFlow Agent',
+              sourceExternalId: `DELEGATED-${grantId}-${wi.id}`,
+              createdAt: ts,
+              createdBy: `${profile.agentName}（代 ${auth.user.name}）`,
+              relatedWorkItemId: wi.id,
+            });
+            this.db.upsertWorkItem(updated);
+            for (const ap of pendingAps) {
+              this.db.upsertApproval({
+                ...ap,
+                status: approved ? '已批准' : '已驳回',
+                decidedAt: ts,
+                comment: note,
+              });
+            }
+            this.security.recordAudit({
+              actorType: 'agent',
+              actorId: `personal-approval-agent:${auth.user.id}`,
+              actorName: `${profile.agentName}（代 ${auth.user.name}）`,
+              category: '审批验收',
+              entityType: 'WorkItem',
+              entityId: wi.id,
+              action: approved ? '授权代理自动验收通过' : '授权代理自动验收退回',
+              result: '成功',
+              detail: `grantId=${grantId}，fenceLogId=${fenceRes.logId}，任务「${wi.title}」，批示：${note}`,
+            });
+          });
+          workItemById.set(wi.id, updated);
+          pendingApprovalsByTarget.delete(wi.id);
+          this.electronicFence.recordDelegatedExecution({
+            grantId,
+            grantorUserId: auth.user.id,
+            targetKind: kind,
+            targetId,
+            decision,
+            amountWan: effectiveAmountWan,
+            confidence: item.confidence ?? null,
+            evidenceCount: effectiveEvidenceCount,
+            fenceLogId: fenceRes.logId,
+            executionStatus: 'executed',
+            note,
+            detail: { evidenceId: evId, newStatus },
+          });
+          results.push({
+            targetKey, targetKind: kind, targetId, decision, executionStatus: 'executed',
+            ok: true, grantId, fenceLogId: fenceRes.logId, fenceOutcome: 'allow',
+            reason: approved ? '已通过电子围栏并由授权代理完成验收通过' : '已通过电子围栏并由授权代理退回修改',
+          });
+        } else if (kind === 'workflow_approval') {
+          if (!this.security.hasPermission(auth, 'workflow:approve')) {
+            throw new Error('权限不足：授权人本人缺少 workflow:approve 流程审批权限');
+          }
+          await this.workflowEngine.resolveWorkflowApproval({
+            runId: targetId,
+            approved,
+            comment: `${note} [grantId=${grantId}, fenceLogId=${fenceRes.logId}]`,
+            actorId: auth.user.id,
+            actorName: `${profile.agentName}（代 ${auth.user.name}）`,
+            actorRoleCode: auth.role.code,
+          });
+          this.electronicFence.recordDelegatedExecution({
+            grantId,
+            grantorUserId: auth.user.id,
+            targetKind: kind,
+            targetId,
+            decision,
+            amountWan: effectiveAmountWan,
+            confidence: item.confidence ?? null,
+            evidenceCount: effectiveEvidenceCount,
+            fenceLogId: fenceRes.logId,
+            executionStatus: 'executed',
+            note,
+            detail: { workflowRunId: targetId },
+          });
+          results.push({
+            targetKey, targetKind: kind, targetId, decision, executionStatus: 'executed',
+            ok: true, grantId, fenceLogId: fenceRes.logId, fenceOutcome: 'allow',
+            reason: approved ? '已通过电子围栏并放行跨系统流程' : '已通过电子围栏并驳回跨系统流程',
+          });
+        } else if (kind === 'weaver_e9_workflow') {
+          if (!this.weaverOaService) {
+            this.electronicFence.recordDelegatedExecution({
+              grantId, grantorUserId: auth.user.id, targetKind: kind, targetId, decision,
+              amountWan: effectiveAmountWan, confidence: item.confidence ?? null,
+              evidenceCount: effectiveEvidenceCount, fenceLogId: fenceRes.logId,
+              executionStatus: 'external_env_required', note: '泛微 E9 连接器未挂载（external_env_required）',
+            });
+            results.push({
+              targetKey, targetKind: kind, targetId, decision, executionStatus: 'external_env_required',
+              ok: false, grantId, fenceLogId: fenceRes.logId, fenceOutcome: 'allow',
+              reason: '已通过电子围栏，但泛微 E9 连接器尚未配置（external_env_required，绝不伪造审批成功）',
+            });
+            continue;
+          }
+          const oaRes = await this.weaverOaService.executeControlledWorkflowAction({
+            action: approved ? 'submit' : 'reject',
+            requestId: targetId,
+            remark: note,
+            humanConfirmed: false,
+            delegation: {
+              delegatedApproved: true,
+              grantId,
+              fenceLogId: fenceRes.logId || 'unknown',
+              grantorUserId: auth.user.id,
+            },
+            actorId: auth.user.id,
+            actorName: auth.user.name,
+          });
+          if (oaRes.ok) {
+            this.electronicFence.recordDelegatedExecution({
+              grantId, grantorUserId: auth.user.id, targetKind: kind, targetId, decision,
+              amountWan: effectiveAmountWan, confidence: item.confidence ?? null,
+              evidenceCount: effectiveEvidenceCount, fenceLogId: fenceRes.logId,
+              executionStatus: 'executed', note,
+              detail: { mode: oaRes.mode, httpStatus: oaRes.httpStatus, latencyMs: oaRes.latencyMs },
+            });
+            results.push({
+              targetKey, targetKind: kind, targetId, decision, executionStatus: 'executed',
+              ok: true, grantId, fenceLogId: fenceRes.logId, fenceOutcome: 'allow',
+              reason: `已通过电子围栏并实时回写泛微 E9（${approved ? '提交通过' : '退回'}，HTTP ${oaRes.httpStatus || 200}）`,
+            });
+          } else {
+            const isEnvMissing = oaRes.mode === 'external_env_required';
+            const execStatus = isEnvMissing ? 'external_env_required' : 'failed';
+            const reason = oaRes.errorMessage || (isEnvMissing ? '泛微 E9 外部凭据未配置（external_env_required）' : '泛微 E9 回写失败');
+            this.electronicFence.recordDelegatedExecution({
+              grantId, grantorUserId: auth.user.id, targetKind: kind, targetId, decision,
+              amountWan: effectiveAmountWan, confidence: item.confidence ?? null,
+              evidenceCount: effectiveEvidenceCount, fenceLogId: fenceRes.logId,
+              executionStatus: execStatus, note: reason,
+              detail: { mode: oaRes.mode, httpStatus: oaRes.httpStatus },
+            });
+            results.push({
+              targetKey, targetKind: kind, targetId, decision, executionStatus: execStatus,
+              ok: false, grantId, fenceLogId: fenceRes.logId, fenceOutcome: 'allow',
+              reason,
+            });
+          }
+        } else {
+          throw new Error(`事项类型「${kind}」暂不支持授权代理自动执行`);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.electronicFence.recordDelegatedExecution({
+          grantId, grantorUserId: auth.user.id, targetKind: kind, targetId, decision,
+          amountWan: effectiveAmountWan, confidence: item.confidence ?? null,
+          evidenceCount: effectiveEvidenceCount, fenceLogId: fenceRes.logId,
+          executionStatus: 'failed', note: msg,
+        });
+        results.push({
+          targetKey, targetKind: kind, targetId, decision, executionStatus: 'failed',
+          ok: false, grantId, fenceLogId: fenceRes.logId, fenceOutcome: 'allow',
+          reason: msg,
+        });
+      }
+    }
+
+    return {
+      grantId,
+      totalRequested: results.length,
+      executedCount: results.filter((r) => r.executionStatus === 'executed').length,
+      externalEnvRequiredCount: results.filter((r) => r.executionStatus === 'external_env_required').length,
+      blockedFenceCount: results.filter((r) => r.executionStatus === 'blocked_fence').length,
+      failedCount: results.filter((r) => r.executionStatus === 'failed').length,
+      results,
+    };
   }
 }

@@ -9,6 +9,8 @@ import { EnterpriseLLMClient } from '../llm/llmClient';
 import { ConnectorActionService } from '../platform/connectorActionService';
 import { PlatformAdminService } from '../platform/platformAdminService';
 import { CONFIDENTIALITY_RANK, PermissionAction, SecurityService } from '../security/auditAndRbac';
+import type { McpBridgeService } from '../aibase/mcpBridgeService';
+import type { AuthContext } from '../security/auditAndRbac';
 import { SandboxedToolExecutor } from './toolExecutor';
 
 export interface EnterpriseSkillScope {
@@ -22,6 +24,7 @@ export interface EnterpriseSkillScope {
   isExternalContractor?: boolean;
   agentId?: string;
   agentName?: string;
+  authContext?: AuthContext;
 }
 export interface EnterpriseSkillResult {
   status: 'succeeded' | 'failed'; summary: string; evidenceCount: number; evidenceRefs: string[]; data: Record<string, unknown>;
@@ -40,6 +43,8 @@ const failResult = (summary: string, data: Record<string, unknown>): EnterpriseS
 });
 
 export class EnterpriseSkillRegistry {
+  private mcpBridge?: McpBridgeService;
+
   constructor(
     private readonly db: HAFlowDatabase,
     private readonly knowledge: KnowledgeHubService,
@@ -50,6 +55,10 @@ export class EnterpriseSkillRegistry {
     private readonly connectorActions?: ConnectorActionService,
     private readonly security?: SecurityService
   ) {}
+
+  public attachMcpBridge(mcpBridge: McpBridgeService) {
+    this.mcpBridge = mcpBridge;
+  }
 
   public evaluateSkillPolicy(skill: EnterpriseSkillInfo, roleCode?: string): { allowed: boolean; reason?: string; ruleCode?: 'global_kill_switch' | 'skill_disabled' | 'skill_role_scope' | 'governance_role_allowlist' } {
     if (!this.platformAdmin) return { allowed: true };
@@ -108,10 +117,29 @@ export class EnterpriseSkillRegistry {
       toolExecutor.registerAdapter({
         name: s.name, displayName: s.displayName, description: s.description, riskLevel: s.riskLevel,
         requiredPermissions: s.requiredPermissions, requiresExternalConnector: false, defaultTimeoutMs: s.defaultTimeoutMs,
-        execute: async ({ workItem, input, actorId, actorName }) => {
+        execute: async ({ workItem, input, actorId, actorName, actorAuth }) => {
+          const effective = actorAuth && this.security ? this.security.resolveEffectiveDataAccess(actorAuth) : undefined;
           const res = await this.executeSkill(s.name, s.mapInput ? s.mapInput(workItem.title, input) : input, {
-            isEnterpriseScope: false, userDepartmentId: workItem.departmentId, actorId, actorName,
+            isEnterpriseScope: Boolean(effective?.isEnterprise),
+            userDepartmentId: actorAuth?.user.departmentId || workItem.departmentId,
+            actorId: actorAuth?.user.id || actorId,
+            actorName: actorAuth?.user.name || actorName,
+            roleCode: actorAuth?.role.code || 'MEMBER',
+            maxConfidentialityLevel: effective?.maxConfidentialityLevel || 'public',
+            readableDepartmentIds: effective ? Array.from(effective.readDeptIds) : [workItem.departmentId],
+            isExternalContractor: actorAuth?.user.employmentType === 'external',
+            authContext: actorAuth,
           });
+          if (res.status === 'failed' && (res.data?.error === 'SKILL_DISABLED_OR_FORBIDDEN' || res.data?.error === 'SKILL_NOT_WHITELISTED')) {
+            return {
+              status: 'failed',
+              summary: res.summary,
+              output: res.data,
+              errorCode: String(res.data.error),
+              errorMessage: res.summary,
+              executorStatus: 'blocked_policy',
+            };
+          }
           return { status: res.status, summary: res.summary, output: res.data };
         },
       });
@@ -132,7 +160,7 @@ export class EnterpriseSkillRegistry {
   }
 
   public async executeSkill(skillName: string, input: Record<string, unknown>, scope: EnterpriseSkillScope, options?: { bypassDisabledCheck?: boolean }): Promise<EnterpriseSkillResult> {
-    const effectiveMaxConf: ConfidentialityLevel = scope.maxConfidentialityLevel || 'confidential';
+    const effectiveMaxConf: ConfidentialityLevel = scope.maxConfidentialityLevel || 'public';
     const deptScope = {
       isEnterpriseScope: scope.isEnterpriseScope,
       userDepartmentId: scope.userDepartmentId,
@@ -321,7 +349,14 @@ export class EnterpriseSkillRegistry {
   }
 
   private async executeCustomSkill(skill: EnterpriseCustomSkill, input: Record<string, unknown>, scope: EnterpriseSkillScope): Promise<EnterpriseSkillResult> {
-    const deptScope = { isEnterpriseScope: scope.isEnterpriseScope, userDepartmentId: scope.userDepartmentId };
+    const effectiveMaxConf: ConfidentialityLevel = scope.maxConfidentialityLevel || 'public';
+    const deptScope = {
+      isEnterpriseScope: scope.isEnterpriseScope,
+      userDepartmentId: scope.userDepartmentId,
+      readableDepartmentIds: scope.readableDepartmentIds,
+      maxConfidentialityLevel: effectiveMaxConf,
+      isExternalContractor: scope.isExternalContractor,
+    };
     const missingInputs = skill.inputFields.filter((f) => f.required && (input[f.key] === undefined || input[f.key] === null || String(input[f.key]).trim().length === 0));
     if (missingInputs.length > 0 && Object.keys(input).length === 0) {
       return failResult(`自定义技能「${skill.displayName}」缺少必填输入参数：${missingInputs.map((f) => f.label).join('、')}`, {
@@ -367,8 +402,61 @@ export class EnterpriseSkillRegistry {
       }
     }
 
+    const mcpToolResults: Array<{
+      toolId: string;
+      toolName: string;
+      executed: boolean;
+      externalEnvRequired?: boolean;
+      requiresHumanConfirmation?: boolean;
+      message: string;
+      data?: unknown;
+    }> = [];
+    if (this.mcpBridge && skill.boundMcpToolIds?.length) {
+      for (const mcpId of skill.boundMcpToolIds.slice(0, 4)) {
+        const mcpTool = this.mcpBridge.getToolById(mcpId) || this.mcpBridge.getToolByName(mcpId, true);
+        if (!mcpTool) {
+          mcpToolResults.push({ toolId: mcpId, toolName: mcpId, executed: false, message: `未找到绑定的 MCP 工具：${mcpId}` });
+          continue;
+        }
+        if (mcpTool.accessMode === 'write') {
+          mcpToolResults.push({
+            toolId: mcpTool.id, toolName: mcpTool.name, executed: false, requiresHumanConfirmation: true,
+            message: `安全拦截：自定义技能只允许自动调用只读 MCP 工具，写工具「${mcpTool.name}」必须走人工审批。`,
+          });
+          continue;
+        }
+        if (!scope.authContext) {
+          mcpToolResults.push({
+            toolId: mcpTool.id, toolName: mcpTool.name, executed: false,
+            message: `调用绑定 MCP 工具「${mcpTool.name}」需要经过验证的调用者身份（AuthContext），已按 Fail-Closed 跳过。`,
+          });
+          continue;
+        }
+        try {
+          const mcpOut = await this.mcpBridge.invokeTool(mcpTool.name, input, scope.authContext, { skipBusCheck: true });
+          mcpToolResults.push({
+            toolId: mcpTool.id,
+            toolName: mcpTool.name,
+            executed: mcpOut.executed,
+            externalEnvRequired: mcpOut.externalEnvRequired,
+            requiresHumanConfirmation: mcpOut.requiresHumanConfirmation,
+            message: mcpOut.message,
+            data: mcpOut.data,
+          });
+        } catch (err) {
+          mcpToolResults.push({
+            toolId: mcpTool.id,
+            toolName: mcpTool.name,
+            executed: false,
+            message: err instanceof Error ? err.message : '绑定 MCP 工具调用失败',
+          });
+        }
+      }
+    }
+
     const evidenceRefs = [
       ...externalActionResults.slice(0, 3).map((r) => `外部查询「${r.displayName}」(${r.delivered ? '实时返回' : r.mode})`),
+      ...mcpToolResults.slice(0, 3).map((r) => `MCP 取数「${r.toolName}」(${r.executed ? '已返回' : r.externalEnvRequired ? '待配凭据' : '未执行'})`),
       ...aliasMatches.slice(0, 3).map((m) => `业务档案「${m.profile.name}」(${m.profile.kind})`),
       ...allRules.slice(0, 3).map((r) => `启用规则《${r.title}》(${r.severity})`),
       ...searchHits.slice(0, 3).map((h) => `${h.bucketOrCategory}《${h.title}》`),
@@ -396,12 +484,12 @@ export class EnterpriseSkillRegistry {
         ].filter(Boolean);
         return {
           status: 'succeeded',
-          summary: `外部连接器取数技能「${skill.displayName}」执行完毕（共绑定 ${externalActionResults.length} 个模板）：${statusNotes.join('，')}。${deliveredCount === 0 ? '严格遵循 Fail-Closed 原则，未伪造任何外部系统数据。' : ''}`,
-          evidenceCount: deliveredCount + aliasMatches.length + allRules.length,
+          summary: `外部连接器取数技能「${skill.displayName}」执行完毕（共绑定 ${externalActionResults.length} 个模板${mcpToolResults.length ? `、${mcpToolResults.length} 个 MCP 工具` : ''}）：${statusNotes.join('，')}。${deliveredCount === 0 ? '严格遵循 Fail-Closed 原则，未伪造任何外部系统数据。' : ''}`,
+          evidenceCount: deliveredCount + mcpToolResults.filter((m) => m.executed).length + aliasMatches.length + allRules.length,
           evidenceRefs: evidenceRefs.length ? evidenceRefs : [`外部连接器取数「${skill.displayName}」`],
           data: {
             customSkillId: skill.id, skillName: skill.skillName, executionMode: skill.executionMode, inputReceived: input,
-            deliveredCount, pendingEnvCount, blockedCount, approvalCount, externalActionResults,
+            deliveredCount, pendingEnvCount, blockedCount, approvalCount, externalActionResults, mcpToolResults,
             matchedProfiles: aliasMatches.slice(0, 4).map((m) => ({ id: m.profile.id, kind: m.profile.kind, name: m.profile.name, pitfalls: m.profile.pitfalls })),
             applicableRules: allRules.slice(0, 6).map((r) => ({ id: r.id, title: r.title, severity: r.severity })),
             ledgerSnapshot,
@@ -411,14 +499,15 @@ export class EnterpriseSkillRegistry {
 
       case 'knowledge_evidence_check': {
         const deliveredExternal = externalActionResults.filter((r) => r.delivered).length;
+        const executedMcp = mcpToolResults.filter((r) => r.executed).length;
         return {
           status: 'succeeded',
-          summary: `企业技能「${skill.displayName}」核验完成：匹配 ${aliasMatches.length} 张业务档案卡、${allRules.length} 条适用审查规则、${searchHits.length} 条现行知识证据${externalActionResults.length ? `，并调用 ${externalActionResults.length} 个外部连接器查询（实时返回 ${deliveredExternal} 项）` : ''}${skill.includeLedgerContext ? '（已关联项目与任务台账）' : ''}。`,
-          evidenceCount: aliasMatches.length + allRules.length + searchHits.length + deliveredExternal,
+          summary: `企业技能「${skill.displayName}」核验完成：匹配 ${aliasMatches.length} 张业务档案卡、${allRules.length} 条适用审查规则、${searchHits.length} 条现行知识证据${externalActionResults.length ? `，并调用 ${externalActionResults.length} 个外部连接器查询（实时返回 ${deliveredExternal} 项）` : ''}${mcpToolResults.length ? `，以及 ${mcpToolResults.length} 个绑定 MCP 工具（已返回 ${executedMcp} 项）` : ''}${skill.includeLedgerContext ? '（已关联项目与任务台账）' : ''}。`,
+          evidenceCount: aliasMatches.length + allRules.length + searchHits.length + deliveredExternal + executedMcp,
           evidenceRefs: evidenceRefs.length ? evidenceRefs : [`企业技能「${skill.displayName}」核验快照`],
           data: {
             customSkillId: skill.id, skillName: skill.skillName, executionMode: skill.executionMode,
-            inputReceived: input, instructionsApplied: skill.instructions, externalActionResults,
+            inputReceived: input, instructionsApplied: skill.instructions, externalActionResults, mcpToolResults,
             matchedProfiles: aliasMatches.slice(0, 6).map((m) => ({ id: m.profile.id, kind: m.profile.kind, name: m.profile.name, matchedAlias: m.matchedAlias, summary: m.profile.summary, attributes: m.profile.attributes, pitfalls: m.profile.pitfalls })),
             applicableRules: allRules.slice(0, 10).map((r) => ({ id: r.id, title: r.title, scenario: r.scenario, severity: r.severity, checkCriteria: r.checkCriteria, policyRef: r.policyRef })),
             knowledgeHits: searchHits.slice(0, 8), ledgerSnapshot,
@@ -431,6 +520,7 @@ export class EnterpriseSkillRegistry {
         const groundedPayload = {
           input,
           externalActionResults: externalActionResults.map((r) => ({ displayName: r.displayName, slug: r.slug, delivered: r.delivered, mode: r.mode, message: r.message, extractedFields: r.extractedFields })),
+          mcpToolResults: mcpToolResults.map((r) => ({ toolName: r.toolName, executed: r.executed, externalEnvRequired: r.externalEnvRequired, message: r.message, data: r.data })),
           matchedProfiles: aliasMatches.slice(0, 6).map((m) => ({ kind: m.profile.kind, name: m.profile.name, summary: m.profile.summary, attributes: m.profile.attributes, pitfalls: m.profile.pitfalls })),
           applicableRules: allRules.slice(0, 10).map((r) => ({ title: r.title, severity: r.severity, checkCriteria: r.checkCriteria, policyRef: r.policyRef })),
           knowledgeHits: searchHits.slice(0, 8).map((h) => ({ title: h.title, bucket: h.bucketOrCategory, snippet: h.snippet })),
@@ -447,12 +537,12 @@ export class EnterpriseSkillRegistry {
         return {
           status: 'succeeded',
           summary: String(aiOut.data?.summary || '').trim() || `企业技能「${skill.displayName}」研判完成（结论：${aiOut.data?.verdict || '需关注'}，检出 ${keyFindings.length} 项要点）。`,
-          evidenceCount: keyFindings.length + aliasMatches.length + searchHits.length,
+          evidenceCount: keyFindings.length + aliasMatches.length + searchHits.length + mcpToolResults.filter((m) => m.executed).length,
           evidenceRefs: evidenceRefs.length ? evidenceRefs : [`技能「${skill.displayName}」大模型研判(${aiOut.model})`],
           data: {
             customSkillId: skill.id, skillName: skill.skillName, executionMode: skill.executionMode,
-            llmModel: aiOut.model, verdict: aiOut.data?.verdict || '需关注', keyFindings,
-            groundedContextSummary: { profileCount: aliasMatches.length, ruleCount: allRules.length, docHitCount: searchHits.length },
+            llmModel: aiOut.model, verdict: aiOut.data?.verdict || '需关注', keyFindings, mcpToolResults,
+            groundedContextSummary: { profileCount: aliasMatches.length, ruleCount: allRules.length, docHitCount: searchHits.length, mcpToolCount: mcpToolResults.length },
           },
         };
       }

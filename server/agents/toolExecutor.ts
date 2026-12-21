@@ -22,6 +22,7 @@ export interface ToolAdapterRunContext {
   input: Record<string, unknown>;
   actorId: string;
   actorName: string;
+  actorAuth?: AuthContext;
   signal: AbortSignal;
 }
 
@@ -116,6 +117,7 @@ function mapConnectorDeliveryResult(
 
 export class SandboxedToolExecutor {
   private readonly adapters = new Map<string, ToolAdapterDefinition>();
+  private dynamicAdapterResolver?: (name: string) => ToolAdapterDefinition | undefined;
 
   constructor(
     private readonly db: HAFlowDatabase,
@@ -127,6 +129,10 @@ export class SandboxedToolExecutor {
 
   public attachConnectorManager(connectorManager: ConnectorManager) {
     this.connectorManager = connectorManager;
+  }
+
+  public setDynamicAdapterResolver(resolver: (name: string) => ToolAdapterDefinition | undefined) {
+    this.dynamicAdapterResolver = resolver;
   }
 
   public registerAdapter(adapter: ToolAdapterDefinition) {
@@ -141,7 +147,9 @@ export class SandboxedToolExecutor {
   }
 
   public getAdapter(name?: string): ToolAdapterDefinition | undefined {
-    return name ? this.adapters.get(name.trim()) : undefined;
+    const clean = name ? name.trim() : '';
+    if (!clean) return undefined;
+    return this.adapters.get(clean) || this.dynamicAdapterResolver?.(clean);
   }
 
   public listAdapters(): ToolAdapterSummary[] {
@@ -278,7 +286,7 @@ export class SandboxedToolExecutor {
       return persistInvocation('waiting_executor', { summary: msg, errorCode: 'EXECUTOR_NOT_CONFIGURED', errorMessage: msg, executorStatus: 'missing_executor' });
     }
 
-    const adapter = this.adapters.get(rawToolName);
+    const adapter = this.getAdapter(rawToolName);
     if (!adapter) {
       const msg = `工具执行器「${rawToolName}」尚未注册到服务端白名单，当前标记为等待执行器（已注册白名单：${this.getWhitelistNames().join(', ')}）`;
       return persistInvocation('waiting_executor', { summary: msg, errorCode: 'EXECUTOR_NOT_CONFIGURED', errorMessage: msg, executorStatus: 'missing_executor' });
@@ -328,6 +336,7 @@ export class SandboxedToolExecutor {
           input: toolInput,
           actorId: params.actorId,
           actorName: params.actorName,
+          actorAuth: params.actorAuth,
           signal: controller.signal,
         }),
         timeoutPromise,
@@ -350,7 +359,7 @@ export class SandboxedToolExecutor {
           output: runOutput.output,
           errorCode: runOutput.errorCode || 'TOOL_EXECUTION_FAILED',
           errorMessage: runOutput.errorMessage || runOutput.summary,
-          executorStatus: 'ready',
+          executorStatus: runOutput.executorStatus || 'ready',
         });
       }
 

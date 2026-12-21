@@ -2030,7 +2030,10 @@ export class HAFlowDatabase {
       const fallback = String(r.fallback_decision || 'must_review');
       return {
         userId: String(r.user_id), enabled: Number(r.enabled) !== 0, agentName: String(r.agent_name || '我的审批代理'),
-        autonomyMode: mode === 'suggest_only' ? 'suggest_only' : 'batch_confirm',
+        autonomyMode:
+          mode === 'suggest_only' || mode === 'delegated_auto'
+            ? mode
+            : 'batch_confirm',
         plainLanguagePreferences: String(r.plain_language_preferences || ''),
         fallbackDecision: fallback === 'suggest_approve' || fallback === 'suggest_reject' ? fallback : 'must_review',
         autoApproveMaxAmountWan: Number.isFinite(Number(r.auto_approve_max_amount_wan)) ? Number(r.auto_approve_max_amount_wan) : 5,

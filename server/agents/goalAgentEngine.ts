@@ -17,8 +17,11 @@ import { EnterpriseLLMClient } from '../llm/llmClient';
 import { validateSevenElements } from '../skills/sevenElements';
 import { PlatformAdminService } from '../platform/platformAdminService';
 import { SecurityService } from '../security/auditAndRbac';
+import { buildCapabilityContextFromScope } from './capabilityContracts';
 import { EnterpriseSkillRegistry, EnterpriseSkillScope } from './enterpriseSkills';
 import { extractAmountInWan } from './personalApprovalAgent';
+import type { UnifiedCapabilityBus } from './unifiedCapabilityBus';
+import type { EnterpriseOntologyService } from '../aibase/enterpriseOntologyService';
 
 const safeJsonParse = <T>(raw: unknown, fallback: T): T => {
   if (typeof raw !== 'string' || !raw.trim()) return fallback;
@@ -49,6 +52,9 @@ interface AgentFinalSynthesis {
 type DeptScope = { isEnterpriseScope: boolean; userDepartmentId: string };
 
 export class GoalAgentEngine {
+  private capabilityBus?: UnifiedCapabilityBus;
+  private enterpriseOntology?: EnterpriseOntologyService;
+
   constructor(
     private readonly db: HAFlowDatabase,
     private readonly llm: EnterpriseLLMClient,
@@ -57,6 +63,14 @@ export class GoalAgentEngine {
     private readonly platformAdmin?: PlatformAdminService,
     private readonly security?: SecurityService
   ) {}
+
+  public attachCapabilityBus(bus: UnifiedCapabilityBus) {
+    this.capabilityBus = bus;
+  }
+
+  public attachOntologyService(ontology: EnterpriseOntologyService) {
+    this.enterpriseOntology = ontology;
+  }
 
   private canAccessDepartment(recordDeptId: string | null, scope: DeptScope): boolean {
     return scope.isEnterpriseScope || !recordDeptId || recordDeptId === scope.userDepartmentId;
@@ -82,21 +96,49 @@ export class GoalAgentEngine {
     const maxRounds = policy ? Math.min(5, Math.max(1, policy.maxAutonomousRounds)) : 3;
     const maxSkillsPerMission = policy ? Math.min(8, Math.max(1, policy.maxSkillsPerMission)) : 5;
 
-    const skillCatalog = this.skills
-      .listSkills({ roleCode: params.scope.roleCode, departmentId: params.scope.userDepartmentId, isEnterpriseScope: params.scope.isEnterpriseScope, includeDisabled: false })
-      .filter((s) => s.name !== 'action.propose_rectification');
+    const busCtx = buildCapabilityContextFromScope(params.scope, 'goal_agent', {
+      authContext: params.scope.authContext,
+    });
+    const unifiedCatalog = this.capabilityBus
+      ? this.capabilityBus.listCapabilities(busCtx, {
+          includeSources: ['builtin_skill', 'custom_skill', 'mcp_builtin', 'mcp_openapi'],
+          accessMode: 'read',
+          excludeNames: ['action.propose_rectification'],
+        })
+      : this.skills
+          .listSkills({ roleCode: params.scope.roleCode, departmentId: params.scope.userDepartmentId, isEnterpriseScope: params.scope.isEnterpriseScope, includeDisabled: false })
+          .filter((s) => s.name !== 'action.propose_rectification')
+          .map((s) => ({
+            name: s.name,
+            displayName: s.displayName,
+            description: s.description,
+            source: (s.source === 'custom' ? 'custom_skill' : 'builtin_skill') as 'custom_skill' | 'builtin_skill',
+            inputSchema: {
+              type: 'object',
+              properties: Object.fromEntries((s.inputFields || []).map((f) => [f.key, { description: `${f.label}${f.required ? ',必填' : ''}` }])),
+              required: (s.inputFields || []).filter((f) => f.required).map((f) => f.key),
+            } as Record<string, unknown>,
+          }));
 
-    const catalogPrompt = skillCatalog.length > 0
-      ? skillCatalog.map((s) => {
-          const fieldsHint = s.inputFields?.length
-            ? ` | 参数字段：${s.inputFields.map((f) => `${f.key}(${f.label}${f.required ? ',必填' : ''}${f.placeholder ? `,示例:${f.placeholder.replace(/^例如[：:]\s*/, '')}` : ''})`).join('、')}`
+    const catalogPrompt = unifiedCatalog.length > 0
+      ? unifiedCatalog.map((c) => {
+          const schema = (c.inputSchema || {}) as Record<string, unknown>;
+          const props = (schema.properties || {}) as Record<string, { description?: string }>;
+          const requiredKeys = new Set(Array.isArray(schema.required) ? (schema.required as string[]) : []);
+          const propKeys = Object.keys(props);
+          const fieldsHint = propKeys.length
+            ? ` | 参数字段：${propKeys.map((k) => `${k}(${props[k]?.description || k}${requiredKeys.has(k) ? ',必填' : ''})`).join('、')}`
             : '';
-          return `- skillName="${s.name}" ${s.source === 'custom' ? '【企业自建技能】' : '【系统技能】'}（${s.displayName}）：${s.description}${fieldsHint}`;
+          const tag = c.source === 'custom_skill' ? '【企业自建技能】' : c.source === 'builtin_skill' ? '【系统技能】' : '【MCP 只读工具】';
+          return `- skillName="${c.name}" ${tag}（${c.displayName}）：${c.description}${fieldsHint}`;
         }).join('\n')
-      : '（当前角色无可用业务技能，请直接返回 decision="finalize" 并如实说明）';
+      : '（当前角色无可用业务技能或 MCP 工具，请直接返回 decision="finalize" 并如实说明）';
 
     const governanceConstraintBlock = policy
       ? `【企业智能体治理策略红线】\n- 最大自主规划轮次：${maxRounds} 轮；单次任务最多调用技能：${maxSkillsPerMission} 次\n- 高风险动作强制人工审批：${policy.requireHumanApprovalForHighRisk ? '是' : '否'}；外部写入强制审批：${policy.requireHumanApprovalForExternalWrite ? '是' : '否'}\n- 金额审批触发阈值：涉及合同/付款/预算 >= ${policy.approvalAmountThresholdWan} 万元时必须列为待人工批准动作\n- 严格证据溯源：${policy.enforceStrictEvidenceGrounding ? '开启（每条结论必须注明真实证据来源，绝不编造）' : '标准'}\n- 治理补充章程：${policy.governanceNotes || '无'}`
+      : '';
+    const ontologyContextBlock = this.enterpriseOntology
+      ? this.enterpriseOntology.buildPromptContext(params.scope.authContext)
       : '';
 
     const steps: GoalAgentStep[] = [];
@@ -117,7 +159,7 @@ export class GoalAgentEngine {
 2. 若企业已配置与当前业务高度相关的【企业自建技能】（custom.*），优先调用它并按其参数字段传参；若第 1 轮发现具体高风险合同、客户/供应商简称或特定异常，下一轮应主动调用 knowledge.search_and_resolve 或对应企业技能深挖，并在 replanReason 中说明动态追加排查的原因。
 3. 当证据已充分或已无需继续查询时，返回 decision="finalize"。
 4. 输出严格 JSON：{ "decision": "call_skill" | "finalize", "planSummary": "...", "thought": "...", "replanReason": "...", "skillName": "...", "skillInput": { ... } }。
-${governanceConstraintBlock}`,
+${governanceConstraintBlock}${ontologyContextBlock ? `\n\n${ontologyContextBlock}` : ''}`,
         userPrompt: `企业目标（第 ${round}/${maxRounds} 轮规划）：\n${params.goalText}\n专项领域：${params.focusArea}\n\n【可调用的白名单企业业务技能】\n${catalogPrompt}\n\n【已获取的真实观察证据】\n${obsContext}`,
       });
 
@@ -126,12 +168,14 @@ ${governanceConstraintBlock}`,
       if (decision?.planSummary && !planSummary) planSummary = String(decision.planSummary).trim().slice(0, 600);
       if (!decision || decision.decision === 'finalize' || !decision.skillName) break;
 
-      const skillMeta = this.skills.getSkillMeta(decision.skillName, { roleCode: params.scope.roleCode, includeDisabled: false });
+      const capabilityMeta = this.capabilityBus
+        ? this.capabilityBus.getCapability(decision.skillName, busCtx, { includeDisabled: false })
+        : this.skills.getSkillMeta(decision.skillName, { roleCode: params.scope.roleCode, includeDisabled: false });
       const skillInput = decision.skillInput && typeof decision.skillInput === 'object' ? decision.skillInput : {};
       const replanReason = decision.replanReason ? String(decision.replanReason).slice(0, 300) : undefined;
 
-      if (!skillMeta) {
-        const blockReason = `安全沙箱已拦截未授权或已停用技能：${decision.skillName}`;
+      if (!capabilityMeta) {
+        const blockReason = `安全沙箱已拦截未授权或已停用能力：${decision.skillName}`;
         this.security?.recordAudit({
           actorType: 'agent',
           actorId: params.scope.actorId || 'goal-agent',
@@ -145,7 +189,7 @@ ${governanceConstraintBlock}`,
         });
         steps.push({
           round, thought: String(decision.thought || '尝试调用业务技能').slice(0, 500),
-          skillName: String(decision.skillName), skillDisplayName: '未白名单/已停用技能（已拦截）',
+          skillName: String(decision.skillName), skillDisplayName: '未白名单/已停用能力（已拦截）',
           skillInput, status: 'failed', observationSummary: blockReason,
           evidenceCount: 0, evidenceRefs: [], replanReason, durationMs: 0, executedAt: nowTimestamp(),
         });
@@ -153,15 +197,18 @@ ${governanceConstraintBlock}`,
       }
 
       const started = Date.now();
-      const execOut = await this.skills.executeSkill(skillMeta.name, skillInput, params.scope);
+      const execOut = this.capabilityBus
+        ? await this.capabilityBus.invoke(capabilityMeta.name, skillInput, busCtx)
+        : await this.skills.executeSkill(capabilityMeta.name, skillInput, params.scope);
+      const stepStatus = execOut.status === 'succeeded' ? 'succeeded' : 'failed';
       steps.push({
-        round, thought: String(decision.thought || `调用 ${skillMeta.displayName}`).slice(0, 500),
-        skillName: skillMeta.name, skillDisplayName: skillMeta.displayName, skillInput,
-        status: execOut.status, observationSummary: execOut.summary,
+        round, thought: String(decision.thought || `调用 ${capabilityMeta.displayName}`).slice(0, 500),
+        skillName: capabilityMeta.name, skillDisplayName: capabilityMeta.displayName, skillInput,
+        status: stepStatus, observationSummary: execOut.summary,
         evidenceCount: execOut.evidenceCount, evidenceRefs: execOut.evidenceRefs, replanReason,
         durationMs: Math.max(1, Date.now() - started), executedAt: nowTimestamp(),
       });
-      observations.push({ round, skillName: skillMeta.name, summary: execOut.summary, data: execOut.data });
+      observations.push({ round, skillName: capabilityMeta.name, summary: execOut.summary, data: execOut.data });
     }
 
     const obsDigest = observations.map((o) => `=== 第 ${o.round} 轮 (${o.skillName}) ===\n${o.summary}\n${JSON.stringify(o.data).slice(0, 3600)}`).join('\n\n');

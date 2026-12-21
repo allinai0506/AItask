@@ -39,6 +39,7 @@ export function createPlatformAdminRouter(params: {
       boundBuckets: b.boundBuckets, boundRuleScenarios: b.boundRuleScenarios, boundProfileKinds: b.boundProfileKinds,
       boundTemplateId: b.boundTemplateId ?? null,
       boundActionTemplateIds: Array.isArray(b.boundActionTemplateIds) ? b.boundActionTemplateIds : [],
+      boundMcpToolIds: Array.isArray(b.boundMcpToolIds) ? b.boundMcpToolIds : [],
       includeLedgerContext: Boolean(b.includeLedgerContext),
       instructions: typeof b.instructions === 'string' ? b.instructions : '',
       outputRequirements: typeof b.outputRequirements === 'string' ? b.outputRequirements : '',
@@ -58,7 +59,7 @@ export function createPlatformAdminRouter(params: {
       riskLevel: b.riskLevel, requiresHumanApproval: b.requiresHumanApproval, enabled: b.enabled,
       inputFields: b.inputFields, boundBuckets: b.boundBuckets, boundRuleScenarios: b.boundRuleScenarios,
       boundProfileKinds: b.boundProfileKinds, boundTemplateId: b.boundTemplateId,
-      boundActionTemplateIds: b.boundActionTemplateIds, includeLedgerContext: b.includeLedgerContext,
+      boundActionTemplateIds: b.boundActionTemplateIds, boundMcpToolIds: b.boundMcpToolIds, includeLedgerContext: b.includeLedgerContext,
       instructions: b.instructions, outputRequirements: b.outputRequirements, allowedRoleCodes: b.allowedRoleCodes,
       departmentId: b.departmentId, version: b.version, actorName: req.auth!.user.name,
     });
@@ -79,9 +80,19 @@ export function createPlatformAdminRouter(params: {
     if (!skillName) { res.status(400).json({ error: '缺少必填参数 skillName' }); return; }
     const testInput = req.body?.input && typeof req.body.input === 'object' ? (req.body.input as Record<string, unknown>) : {};
     const started = Date.now();
+    const effective = security.resolveEffectiveDataAccess(req.auth!);
     const result = await skills.executeSkill(
       skillName, testInput,
-      { ...resolveUserScope(req), actorId: req.auth!.user.id, actorName: req.auth!.user.name, roleCode: req.auth!.role.code },
+      {
+        ...resolveUserScope(req),
+        actorId: req.auth!.user.id,
+        actorName: req.auth!.user.name,
+        roleCode: req.auth!.role.code,
+        maxConfidentialityLevel: effective.maxConfidentialityLevel,
+        readableDepartmentIds: Array.from(effective.readDeptIds),
+        isExternalContractor: req.auth!.user.employmentType === 'external',
+        authContext: req.auth!,
+      },
       { bypassDisabledCheck: true }
     );
     const durationMs = Math.max(1, Date.now() - started);

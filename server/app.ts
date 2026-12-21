@@ -28,6 +28,8 @@ import { ExecutionRuntimeAndMasterAgent } from './agents/executionRuntime';
 import { GoalAgentEngine } from './agents/goalAgentEngine';
 import { PersonalApprovalAgentService } from './agents/personalApprovalAgent';
 import { AutomatedRiskMonitor } from './agents/riskMonitor';
+import { UnifiedCapabilityBus } from './agents/unifiedCapabilityBus';
+import { UnifiedElectronicFence } from './agents/unifiedElectronicFence';
 import { WorkDiscoveryEngine } from './agents/workDiscoveryEngine';
 import { AnalyticsService } from './analytics/analyticsService';
 import { ConnectorManager, WorkflowEngine } from './connectors/connectorAndWorkflowEngine';
@@ -56,6 +58,7 @@ import { HybridRagService } from './aibase/hybridRagService';
 import { McpBridgeService } from './aibase/mcpBridgeService';
 import { MultiTenantRebacService } from './aibase/multiTenantRebacService';
 import { PythonSandboxService } from './aibase/pythonSandboxService';
+import { EnterpriseOntologyService } from './aibase/enterpriseOntologyService';
 import { SemanticLayerService } from './aibase/semanticLayerService';
 import { TelemetryAndGateService } from './aibase/telemetryAndGateService';
 import { VendorDomAdapterService } from './aibase/vendorDomAdapterService';
@@ -237,10 +240,24 @@ export function createHAFlowApp(options?: {
   const bsCopilot = new BsCopilotService(db, security, aiGateway);
   const pythonSandbox = new PythonSandboxService(db, security);
   const semanticLayer = new SemanticLayerService(db, security);
+  const enterpriseOntology = new EnterpriseOntologyService(db, security);
   const hybridRag = new HybridRagService(db, security);
   const csDesktopAgent = new CsDesktopAgentService(db, security, bsCopilot);
   const mcpBridge = new McpBridgeService(db, security, aiGateway, bsCopilot);
   mcpBridge.attachM2Services({ semanticLayer, pythonSandbox });
+  mcpBridge.attachOntologyService(enterpriseOntology);
+  mcpBridge.attachConnectorServices({ connectorActions, weaverOaService });
+  enterpriseSkills.attachMcpBridge(mcpBridge);
+  const capabilityBus = new UnifiedCapabilityBus(enterpriseSkills, security);
+  const electronicFence = new UnifiedElectronicFence(db, platformAdmin, enterpriseSkills, security);
+  capabilityBus.attachMcpBridge(mcpBridge);
+  capabilityBus.attachElectronicFence(electronicFence);
+  capabilityBus.attachToolExecutor(runtime.toolExecutor);
+  approvalAgent.attachElectronicFence(electronicFence);
+  approvalAgent.attachWeaverOaService(weaverOaService);
+  goalAgent.attachCapabilityBus(capabilityBus);
+  goalAgent.attachOntologyService(enterpriseOntology);
+  mcpBridge.attachCapabilityBus(capabilityBus);
   const multiTenantRebac = new MultiTenantRebacService(db, security);
   const telemetryAndGate = new TelemetryAndGateService(db, security, {
     mcpBridge,
@@ -3039,6 +3056,7 @@ export function createHAFlowApp(options?: {
       createPersonalApprovalRouter({
         security,
         approvalAgent,
+        electronicFence,
         knowledge,
         knowledgeEnabled: hasPack('pack-knowledge'),
         db,
@@ -3049,7 +3067,7 @@ export function createHAFlowApp(options?: {
   api.use(createRbacGovernanceRouter({ db, security, countPermanentActiveExecUsers }));
   if (hasPack('pack-aibase')) {
     api.use(createAiBaseRouter({ security, aiGateway, mcpBridge, bsCopilot }));
-    api.use(createAiBaseM2Router({ security, aiGateway, pythonSandbox, semanticLayer, hybridRag, csDesktopAgent }));
+    api.use(createAiBaseM2Router({ security, aiGateway, pythonSandbox, semanticLayer, enterpriseOntology, hybridRag, csDesktopAgent }));
     api.use(createAiBaseM3Router({ security, multiTenantRebac, telemetryAndGate, mcpBridge }));
     api.use(createAiBaseM4Router({ security, vendorDomAdapters }));
   }
@@ -3069,7 +3087,7 @@ export function createHAFlowApp(options?: {
   return {
     app, db, llm, security, fieldCollection, schedulingSkill, discoveryEngine, runtime, riskMonitor,
     connectorManager, workflowEngine, txManager, analytics, knowledge, docStudio, weaverOaService, connectorActions,
-    platformAdmin, enterpriseSkills, goalAgent, approvalAgent, aiGateway, bsCopilot, mcpBridge,
-    pythonSandbox, semanticLayer, hybridRag, csDesktopAgent, multiTenantRebac, telemetryAndGate, recoveryReport, embedPolicy, embedTickets,
+    platformAdmin, enterpriseSkills, capabilityBus, electronicFence, goalAgent, approvalAgent, aiGateway, bsCopilot, mcpBridge,
+    pythonSandbox, semanticLayer, enterpriseOntology, hybridRag, csDesktopAgent, multiTenantRebac, telemetryAndGate, recoveryReport, embedPolicy, embedTickets,
   };
 }
