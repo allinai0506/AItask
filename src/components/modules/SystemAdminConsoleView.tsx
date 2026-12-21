@@ -1,4 +1,4 @@
-import { ArrowRight, Bot, Building2, Database, Play, Plus, RefreshCw, ShieldAlert, ShieldCheck, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { ArrowRight, BookOpen, Bot, Building2, Database, Play, Plus, RefreshCw, ShieldAlert, ShieldCheck, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { FormEvent, Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { ApiRequestError, apiRequest, peekApiCache } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
@@ -18,6 +18,7 @@ import {
   btnPrimary,
   btnSecondary,
   Card,
+  EmptyBox,
   HelpTip,
   KpiStrip,
   NoticeBar,
@@ -25,6 +26,7 @@ import {
 } from '../shared/ui';
 import type { AgentViewTab } from './AgentsView';
 import { AiGovernancePanel } from './AiGovernancePanel';
+import { BUILTIN_SKILL_GUIDES, BuiltinSkillGuideDialog } from './BuiltinSkillGuideDialog';
 import type { IntegrationTab } from './IntegrationsView';
 import type { OrgTab } from './OrganizationView';
 import { SkillSandboxDialog } from './SkillSandboxDialog';
@@ -105,6 +107,7 @@ function SubTabButton({
 
 export function SystemAdminConsoleView() {
   const navigate = useAppStore((s) => s.navigate);
+  const setPendingGoalPrompt = useAppStore((s) => s.setPendingGoalPrompt);
   const permissions = useAppStore((s) => s.permissions);
   const sources = useAppStore((s) => s.sources);
   const workflows = useAppStore((s) => s.workflows);
@@ -180,6 +183,7 @@ export function SystemAdminConsoleView() {
   const [skillModalError, setSkillModalError] = useState<string | null>(null);
   const [skillForm, setSkillForm] = useState<SkillStudioFormState>(EMPTY_SKILL_FORM);
   const [sandboxSkill, setSandboxSkill] = useState<EnterpriseSkillInfo | null>(null);
+  const [guideSkill, setGuideSkill] = useState<EnterpriseSkillInfo | null>(null);
 
   const activeRuleCount = useMemo(
     () => agentDistilledRules.filter((r) => r.status === '已发布生效' && isRuleRelevantToScope(r, 'scheduler')).length,
@@ -811,118 +815,251 @@ export function SystemAdminConsoleView() {
         </div>
       )}
 
-      {domain === 'ai' && aiTab === 'skills' && agentsPackEnabled && (
-        <Card className="p-4 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <div className="text-sm font-semibold text-[#0D306F] inline-flex items-center gap-1.5">
-                <span>企业受控技能池（{catalog.length}）</span>
-                <HelpTip
-                  terms={['SOP', 'RBAC', 'SKILL.md']}
-                  title="企业受控技能池说明"
-                  content="统一管理平台内置与自定义企业技能，按 SOP 与 RBAC 治理边界受控运行并支持 SKILL.md 开放标准导入导出。"
-                />
+      {domain === 'ai' && aiTab === 'skills' && agentsPackEnabled && (() => {
+        const builtinSkills = catalog.filter((s) => s.source !== 'custom');
+        const customCatalogSkills = catalog.filter((s) => s.source === 'custom');
+
+        return (
+          <Card className="p-5 space-y-6">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 space-y-1">
+                <div className="text-sm font-semibold text-[#0D306F] inline-flex items-center gap-1.5">
+                  <span>企业受控技能池（{catalog.length}）</span>
+                  <HelpTip
+                    terms={['SOP', 'RBAC', 'SKILL.md']}
+                    title="企业受控技能池说明"
+                    content="上方为平台内置的 AI 底层工具箱，下方为企业自主编排的自定义技能；均受 RBAC 与急停策略管控。"
+                  />
+                </div>
+                <div className="text-[12px] text-[#465B78]">
+                  系统内置工具供 AI 自动调用；如需按本公司流程扩展专属能力，请在下方新建企业自定义技能。
+                </div>
               </div>
-              <div className="text-[12px] text-[#465B78] mt-0.5">
-                每个技能包含发现元数据、强类型入参契约、企业知识/外部连接器绑定、执行 SOP 与 RBAC 治理边界，支持实时沙箱评测与 SKILL.md 导入导出
+              {canManage && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSkillModalError(null);
+                    setSkillForm(EMPTY_SKILL_FORM);
+                    setSkillModalOpen(true);
+                  }}
+                  className={btnPrimary}
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>新建企业技能</span>
+                  <HelpTip
+                    invert
+                    title="打开企业技能编排工坊"
+                    content="零代码创建受控企业技能，支持入参契约、知识库/连接器绑定与 SKILL.md 导入导出。"
+                  />
+                </button>
+              )}
+            </div>
+
+            <div className="rounded-lg border border-[#DCE5F2] bg-[#F4F7FB] px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1 space-y-1 text-[13px]">
+                <div className="font-semibold text-[#0D306F]">为什么下面这 {builtinSkills.length} 个内置技能不能直接编辑？</div>
+                <p className="text-[#465B78] leading-relaxed">
+                  这 {builtinSkills.length} 个技能并不是设计给用户“点开手动操作”的表单，而是封装给「AI 智能体」自动调用的底层工具箱。平时直接到「AI 专项排查」用自然语言提问，AI 会自动挑选并串联调用它们；想调整审查规则、模板或停用权限，请到对应业务库或治理页设置。
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button type="button" onClick={() => navigate('goalagent')} className={btnSecondary}>
+                  <span>去「AI 专项排查」体验</span>
+                  <ArrowRight className="w-3.5 h-3.5 text-[#21569E]" />
+                </button>
+                <button type="button" onClick={() => setAiTab('governance')} className={btnSecondary}>
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#21569E]" />
+                  <span>去「AI 治理」控制开关</span>
+                </button>
               </div>
             </div>
-            {canManage && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSkillModalError(null);
-                  setSkillForm(EMPTY_SKILL_FORM);
-                  setSkillModalOpen(true);
-                }}
-                className={btnPrimary}
-              >
-                <Plus className="w-4 h-4" />
-                <span>新建企业技能</span>
-                <HelpTip
-                  invert
-                  title="打开企业技能编排工坊"
-                  content="零代码创建受控企业技能，支持入参契约、知识库/连接器绑定与 SKILL.md 导入导出。"
-                />
-              </button>
-            )}
-          </div>
-          <div className="divide-y divide-[#DCE5F2] text-[13px]">
-            {catalog.map((sk) => {
-              const custom = customSkills.find((c) => c.skillName === sk.name);
-              const metaParts = [
-                sk.name,
-                sk.category,
-                sk.source === 'custom' ? `自定义 · ${sk.version || 'v1.0'}` : '底座内置',
-                custom ? EXECUTION_MODE_LABELS[custom.executionMode] : null,
-                custom && custom.inputFields.length > 0 ? `${custom.inputFields.length} 项入参` : null,
-                custom && custom.boundActionTemplateIds.length > 0
-                  ? `已绑 ${custom.boundActionTemplateIds.length} 个外部工具`
-                  : null,
-                sk.requiresHumanApproval ? '需人工审批' : null,
-                custom ? `累计运行 ${custom.runCount} 次` : null,
-                sk.enabled === false ? '已停用' : null,
-              ].filter(Boolean);
 
-              return (
-                <div key={sk.name} className="py-3.5 flex flex-wrap items-center justify-between gap-3">
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="font-semibold text-[#0F2544]">{sk.displayName}</div>
-                    <div className="text-[12px] text-[#697D9B] font-mono tabular-nums">
-                      {metaParts.join(' · ')}
-                    </div>
-                    <div className="text-[#465B78] leading-relaxed">{sk.description}</div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      disabled={busy !== null}
-                      onClick={() => setSandboxSkill(sk)}
-                      className={btnSecondary}
-                    >
-                      <Play className="w-3.5 h-3.5 text-[#21569E]" />
-                      <span>沙箱试跑</span>
-                      <HelpTip
-                        title="隔离沙箱试跑技能"
-                        content="使用模拟入参实时验证技能的数据取数、规则核验与输出效果，便于上线前验收。"
-                      />
-                    </button>
-                    {custom && canManage && (
-                      <>
+            {/* Section 1: Built-in AI Toolbox */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-baseline justify-between gap-2 pb-1">
+                <h3 className="text-[13px] font-semibold text-[#0D306F]">
+                  一、系统内置工具箱（<span className="tabular-nums">{builtinSkills.length}</span>）
+                </h3>
+                <span className="text-[12px] text-[#697D9B]">
+                  由 AI 自动调用 · 点击名称或「查看详情」了解触发场景与可调底料
+                </span>
+              </div>
+              <div className="divide-y divide-[#E8EFF8] border-t border-b border-[#DCE5F2] text-[13px]">
+                {builtinSkills.map((sk) => {
+                  const guide = BUILTIN_SKILL_GUIDES[sk.name];
+                  const metaParts = [
+                    sk.name,
+                    sk.category,
+                    'AI 自动调用',
+                    sk.requiresHumanApproval ? '需人工审批' : null,
+                    sk.enabled === false ? '已在 AI 治理中停用' : null,
+                  ].filter(Boolean);
+
+                  return (
+                    <div key={sk.name} className="py-3.5 flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1 space-y-1">
                         <button
                           type="button"
-                          onClick={() => {
-                            setSkillModalError(null);
-                            setSkillForm(customSkillToFormState(custom));
-                            setSkillModalOpen(true);
-                          }}
+                          onClick={() => setGuideSkill(sk)}
+                          className="font-semibold text-[#0F2544] hover:text-[#21569E] text-left transition-colors cursor-pointer"
+                        >
+                          {sk.displayName}
+                        </button>
+                        <div className="text-[12px] text-[#697D9B] font-mono tabular-nums">
+                          {metaParts.join(' · ')}
+                        </div>
+                        <div className="text-[#465B78] leading-relaxed">
+                          {guide ? guide.oneLineRole : sk.description}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setGuideSkill(sk)}
                           className={btnSecondary}
                         >
-                          编辑编排
+                          <BookOpen className="w-3.5 h-3.5 text-[#21569E]" />
+                          <span>查看详情</span>
                         </button>
+                        {guide && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (guide.primaryTarget.prompt) {
+                                setPendingGoalPrompt(guide.primaryTarget.prompt);
+                              }
+                              navigate(guide.primaryTarget.target);
+                            }}
+                            className={btnSecondary}
+                          >
+                            <span>{guide.primaryTarget.target === 'goalagent' ? '去提问试用' : guide.primaryTarget.target === 'knowledge' ? '去改规则底料' : '去页面使用'}</span>
+                            <ArrowRight className="w-3.5 h-3.5 text-[#21569E]" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           disabled={busy !== null}
-                          onClick={() => void deleteSkill(custom.id)}
-                          className={btnDanger}
-                          aria-label={`删除技能 ${custom.displayName}`}
+                          onClick={() => setSandboxSkill(sk)}
+                          className={btnSecondary}
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <HelpTip
-                            tone="caution"
-                            title="注意 · 删除企业自定义技能"
-                            content="永久删除此自定义技能编排，删除后不可恢复并写入审计日志。"
-                          />
+                          <Play className="w-3.5 h-3.5 text-[#697D9B]" />
+                          <span>沙箱试跑</span>
                         </button>
-                      </>
-                    )}
-                  </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Section 2: Enterprise Custom Editable Skills */}
+            <div className="space-y-2 pt-1">
+              <div className="flex flex-wrap items-baseline justify-between gap-2 pb-1">
+                <h3 className="text-[13px] font-semibold text-[#0D306F]">
+                  二、企业自定义技能（<span className="tabular-nums">{customCatalogSkills.length}</span>）
+                </h3>
+                <span className="text-[12px] text-[#697D9B]">
+                  支持五层编排、连接器绑定、SKILL.md 导入导出与随时编辑删除
+                </span>
+              </div>
+              {customCatalogSkills.length === 0 ? (
+                <EmptyBox
+                  title="暂未创建企业自定义技能"
+                  desc="除了上方 5 项系统内置工具外，你可以按本公司制度、ERP 接口或标准模板编排可编辑的专属技能。"
+                  action={
+                    canManage ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSkillModalError(null);
+                          setSkillForm(EMPTY_SKILL_FORM);
+                          setSkillModalOpen(true);
+                        }}
+                        className={btnSecondary}
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>创建第一个企业技能</span>
+                      </button>
+                    ) : undefined
+                  }
+                />
+              ) : (
+                <div className="divide-y divide-[#E8EFF8] border-t border-b border-[#DCE5F2] text-[13px]">
+                  {customCatalogSkills.map((sk) => {
+                    const custom = customSkills.find((c) => c.skillName === sk.name);
+                    const metaParts = [
+                      sk.name,
+                      sk.category,
+                      `自定义 · ${sk.version || 'v1.0'}`,
+                      custom ? EXECUTION_MODE_LABELS[custom.executionMode] : null,
+                      custom && custom.inputFields.length > 0 ? `${custom.inputFields.length} 项入参` : null,
+                      custom && custom.boundActionTemplateIds.length > 0
+                        ? `已绑 ${custom.boundActionTemplateIds.length} 个外部工具`
+                        : null,
+                      sk.requiresHumanApproval ? '需人工审批' : null,
+                      custom ? `累计运行 ${custom.runCount} 次` : null,
+                      sk.enabled === false ? '已停用' : null,
+                    ].filter(Boolean);
+
+                    return (
+                      <div key={sk.name} className="py-3.5 flex flex-wrap items-center justify-between gap-3">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="font-semibold text-[#0F2544]">{sk.displayName}</div>
+                          <div className="text-[12px] text-[#697D9B] font-mono tabular-nums">
+                            {metaParts.join(' · ')}
+                          </div>
+                          <div className="text-[#465B78] leading-relaxed">{sk.description}</div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={busy !== null}
+                            onClick={() => setSandboxSkill(sk)}
+                            className={btnSecondary}
+                          >
+                            <Play className="w-3.5 h-3.5 text-[#21569E]" />
+                            <span>沙箱试跑</span>
+                          </button>
+                          {custom && canManage && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSkillModalError(null);
+                                  setSkillForm(customSkillToFormState(custom));
+                                  setSkillModalOpen(true);
+                                }}
+                                className={btnSecondary}
+                              >
+                                编辑编排
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy !== null}
+                                onClick={() => void deleteSkill(custom.id)}
+                                className={btnDanger}
+                                aria-label={`删除技能 ${custom.displayName}`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <HelpTip
+                                  tone="caution"
+                                  title="注意 · 删除企业自定义技能"
+                                  content="永久删除此自定义技能编排，删除后不可恢复并写入审计日志。"
+                                />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
-              );
-            })}
-          </div>
-        </Card>
-      )}
+              )}
+            </div>
+          </Card>
+        );
+      })()}
 
       {domain === 'ai' && aiTab === 'governance' && (
         <AiGovernancePanel
@@ -1040,6 +1177,18 @@ export function SystemAdminConsoleView() {
         skill={sandboxSkill}
         customDetail={sandboxCustomDetail}
         onRunCompleted={() => void loadAll()}
+      />
+
+      <BuiltinSkillGuideDialog
+        open={Boolean(guideSkill)}
+        skill={guideSkill}
+        onClose={() => setGuideSkill(null)}
+        onOpenSandbox={(sk) => setSandboxSkill(sk)}
+        onNavigateModule={(mod, prompt) => {
+          if (prompt) setPendingGoalPrompt(prompt);
+          navigate(mod);
+        }}
+        onOpenGovernance={() => setAiTab('governance')}
       />
     </div>
   );
