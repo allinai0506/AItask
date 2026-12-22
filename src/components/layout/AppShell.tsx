@@ -1,5 +1,6 @@
 import {
   Activity,
+  ArrowLeft,
   BarChart3,
   Bell,
   BookOpen,
@@ -135,8 +136,6 @@ const EXECUTIVE_NAV_GROUPS: Array<{ label: string; items: ExecutiveNavItem[] }> 
   },
 ];
 
-const EXECUTIVE_CORE_MODULES: NavModule[] = EXECUTIVE_NAV_GROUPS.flatMap((g) => g.items.flatMap((it) => it.matches));
-
 const MODULE_TITLES: Record<NavModule, string> = {
   goalagent: 'AI 专项排查',
   dashboard: '今日工作台',
@@ -161,6 +160,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     workspaceMode,
     setWorkspaceMode,
     navigate,
+    navHistory,
+    goBack,
     signals,
     discoveries,
     riskAlerts,
@@ -184,6 +185,8 @@ export function AppShell({ children }: { children: ReactNode }) {
       workspaceMode: s.workspaceMode,
       setWorkspaceMode: s.setWorkspaceMode,
       navigate: s.navigate,
+      navHistory: s.navHistory,
+      goBack: s.goBack,
       signals: s.signals,
       discoveries: s.discoveries,
       riskAlerts: s.riskAlerts,
@@ -352,11 +355,15 @@ export function AppShell({ children }: { children: ReactNode }) {
     return visibleNavGroups.some((g) => g.items.some((it) => it.id !== 'admincenter' && !execSet.has(it.id)));
   }, [visibleExecutiveGroups, visibleNavGroups]);
 
-  const isExecutiveCore = EXECUTIVE_CORE_MODULES.includes(activeModule);
   const selectedProject = useMemo(
     () => (selectedProjectId ? projects.find((p) => p.id === selectedProjectId) || null : null),
     [projects, selectedProjectId]
   );
+  const lastHistoryEntry = navHistory.length > 0 ? navHistory[navHistory.length - 1] : null;
+  const canGoBack = Boolean(lastHistoryEntry);
+  const backTargetLabel = lastHistoryEntry
+    ? lastHistoryEntry.label || MODULE_TITLES[lastHistoryEntry.module]
+    : null;
 
   const renderNavBtn = (item: { id: NavModule; label: string; icon: typeof LayoutDashboard; matches?: NavModule[] }) => {
     const Icon = item.icon;
@@ -781,6 +788,22 @@ export function AppShell({ children }: { children: ReactNode }) {
             <button type="button" onClick={() => setMobileNavOpen(true)} aria-label="打开菜单" className="lg:hidden p-1.5 text-[#465B78]">
               <Menu className="w-5 h-5" />
             </button>
+            <button
+              type="button"
+              disabled={!canGoBack}
+              onClick={goBack}
+              title={backTargetLabel ? `返回 ${backTargetLabel}` : '暂无上一页'}
+              aria-label={backTargetLabel ? `返回 ${backTargetLabel}` : '返回上一页'}
+              className={`inline-flex items-center gap-1 h-8 px-2 rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                canGoBack
+                  ? 'text-[#0D306F] bg-[#F4F7FB] hover:bg-[#E8EFF8] border border-[#DCE5F2] cursor-pointer'
+                  : 'text-[#A0B0C6] bg-transparent border border-transparent cursor-not-allowed'
+              }`}
+            >
+              <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+              <span>返回</span>
+            </button>
+            <span aria-hidden="true" className="h-4 w-px bg-[#DCE5F2] shrink-0" />
             <nav aria-label="当前位置" className="flex items-center gap-1.5 text-[13.5px] min-w-0">
               {headerBreadcrumb.map((crumb, idx) => {
                 const isLast = idx === headerBreadcrumb.length - 1;
@@ -855,16 +878,6 @@ export function AppShell({ children }: { children: ReactNode }) {
         </header>
 
         <main className="flex-1 p-4 lg:p-6 w-full">
-          {workspaceMode === 'executive' && !isExecutiveCore && dashboardEnabled && (
-            <div className="mb-4 px-4 py-2.5 bg-white border border-[#DCE5F2] rounded-lg flex items-center justify-between text-[13px]">
-              <span className="text-[#465B78]">
-                当前正查看系统管理页面：<strong className="text-[#0D306F]">{MODULE_TITLES[activeModule]}</strong>
-              </span>
-              <button type="button" onClick={() => navigate('dashboard')} className="text-[#21569E] font-medium hover:text-[#174A8D] hover:underline cursor-pointer">
-                返回今日工作台
-              </button>
-            </div>
-          )}
           {children}
         </main>
       </div>

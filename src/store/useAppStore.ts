@@ -208,8 +208,19 @@ interface BootstrapPayload {
 export type WorkspaceMode = 'executive' | 'full';
 type ToastTone = 'info' | 'success' | 'warning';
 
+export interface NavHistoryEntry {
+  kind: 'module' | 'subview';
+  module: NavModule;
+  label?: string;
+  selectedProjectId: string | null;
+  selectedWorkItemId: string | null;
+  projectsWorkspaceView: 'overview' | 'tasks' | 'kanban' | 'timeline';
+  restore?: () => void;
+}
+
 export interface AppState {
   activeModule: NavModule;
+  navHistory: NavHistoryEntry[];
   viewportMode: ViewportMode;
   workspaceMode: WorkspaceMode;
   isAuthenticated: boolean;
@@ -313,6 +324,9 @@ export interface AppState {
       projectsView?: 'overview' | 'tasks' | 'kanban' | 'timeline';
     }
   ) => void;
+  goBack: () => void;
+  pushSubViewBack: (module: NavModule, label: string, restore: () => void) => void;
+  clearSubViewBack: (module: NavModule) => void;
   setProjectsWorkspaceView: (view: 'overview' | 'tasks' | 'kanban' | 'timeline') => void;
   selectProject: (projectId: string | null) => void;
   selectWorkItem: (workItemId: string | null) => void;
@@ -647,6 +661,7 @@ function readInitialWorkspaceMode(): WorkspaceMode {
 function createClearedSessionState(defaultModule: NavModule = 'dashboard') {
   return {
     activeModule: defaultModule,
+    navHistory: [] as NavHistoryEntry[],
     viewportMode: 'pc' as ViewportMode,
     workspaceMode: readInitialWorkspaceMode(),
     isAuthenticated: false,
@@ -1116,8 +1131,33 @@ export const useAppStore = create<AppState>()((set, get) => {
                 : module === 'projects' && !opts
                   ? s.projectsWorkspaceView
                   : s.projectsWorkspaceView;
+        const moduleChanged = s.activeModule !== resolvedModule;
+        const projectChanged = s.selectedProjectId !== nextProjectId;
+        let nextHistory = moduleChanged
+          ? s.navHistory.filter((entry) => !(entry.kind === 'subview' && entry.module === s.activeModule))
+          : s.navHistory;
+        if (moduleChanged || projectChanged) {
+          const prevEntry: NavHistoryEntry = {
+            kind: 'module',
+            module: s.activeModule,
+            selectedProjectId: s.selectedProjectId,
+            selectedWorkItemId: s.selectedWorkItemId,
+            projectsWorkspaceView: s.projectsWorkspaceView,
+          };
+          const top = nextHistory[nextHistory.length - 1];
+          const isDup =
+            top &&
+            top.kind === 'module' &&
+            top.module === prevEntry.module &&
+            top.selectedProjectId === prevEntry.selectedProjectId &&
+            top.selectedWorkItemId === prevEntry.selectedWorkItemId;
+          if (!isDup) {
+            nextHistory = [...nextHistory.slice(-24), prevEntry];
+          }
+        }
         return {
           activeModule: resolvedModule,
+          navHistory: nextHistory,
           selectedWorkItemId: nextWorkItemId,
           selectedProjectId: nextProjectId,
           projectsWorkspaceView: nextView,
@@ -1134,8 +1174,78 @@ export const useAppStore = create<AppState>()((set, get) => {
         };
       }),
 
+    goBack: () => {
+      const state = get();
+      if (state.navHistory.length === 0) return;
+      const target = state.navHistory[state.navHistory.length - 1];
+      const nextHistory = state.navHistory.slice(0, -1);
+      if (target.kind === 'subview' && target.restore) {
+        set({ navHistory: nextHistory });
+        target.restore();
+        return;
+      }
+      const resolvedModule: NavModule = isNavModuleEnabled(state.capabilities.enabledPacks, target.module)
+        ? target.module
+        : state.capabilities.defaultModule;
+      set({
+        activeModule: resolvedModule,
+        navHistory: nextHistory,
+        selectedProjectId: target.selectedProjectId,
+        selectedWorkItemId: target.selectedWorkItemId,
+        projectsWorkspaceView: target.projectsWorkspaceView,
+      });
+    },
+
+    pushSubViewBack: (module, label, restore) =>
+      set((s) => {
+        const top = s.navHistory[s.navHistory.length - 1];
+        if (top && top.kind === 'subview' && top.module === module && top.label === label) {
+          return {
+            navHistory: [...s.navHistory.slice(0, -1), { ...top, restore }],
+          };
+        }
+        return {
+          navHistory: [
+            ...s.navHistory.slice(-24),
+            {
+              kind: 'subview',
+              module,
+              label,
+              selectedProjectId: s.selectedProjectId,
+              selectedWorkItemId: s.selectedWorkItemId,
+              projectsWorkspaceView: s.projectsWorkspaceView,
+              restore,
+            },
+          ],
+        };
+      }),
+
+    clearSubViewBack: (module) =>
+      set((s) => {
+        if (!s.navHistory.some((e) => e.kind === 'subview' && e.module === module)) return s;
+        return {
+          navHistory: s.navHistory.filter((e) => !(e.kind === 'subview' && e.module === module)),
+        };
+      }),
+
     setProjectsWorkspaceView: (view) => set({ projectsWorkspaceView: view, selectedProjectId: null }),
-    selectProject: (projectId) => set({ selectedProjectId: projectId }),
+    selectProject: (projectId) =>
+      set((s) => {
+        if (projectId && projectId !== s.selectedProjectId && s.selectedProjectId === null) {
+          const prevEntry: NavHistoryEntry = {
+            kind: 'module',
+            module: s.activeModule,
+            selectedProjectId: null,
+            selectedWorkItemId: s.selectedWorkItemId,
+            projectsWorkspaceView: s.projectsWorkspaceView,
+          };
+          return {
+            selectedProjectId: projectId,
+            navHistory: [...s.navHistory.slice(-24), prevEntry],
+          };
+        }
+        return { selectedProjectId: projectId };
+      }),
     selectWorkItem: (workItemId) => set({ selectedWorkItemId: workItemId }),
     setPendingGoalPrompt: (prompt) => set({ pendingGoalPrompt: prompt }),
     clearWorkItemFilters: () => set({ workItemFilterDeptId: null, workItemFilterOwnerId: null, workItemFilterProjectId: null }),

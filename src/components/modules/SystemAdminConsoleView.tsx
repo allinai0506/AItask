@@ -115,6 +115,8 @@ function SubTabButton({
 
 export function SystemAdminConsoleView() {
   const navigate = useAppStore((s) => s.navigate);
+  const pushSubViewBack = useAppStore((s) => s.pushSubViewBack);
+  const clearSubViewBack = useAppStore((s) => s.clearSubViewBack);
   const setPendingGoalPrompt = useAppStore((s) => s.setPendingGoalPrompt);
   const permissions = useAppStore((s) => s.permissions);
   const sources = useAppStore((s) => s.sources);
@@ -201,6 +203,20 @@ export function SystemAdminConsoleView() {
   const activeRuleCount = useMemo(
     () => agentDistilledRules.filter((r) => r.status === '已发布生效' && isRuleRelevantToScope(r, 'scheduler')).length,
     [agentDistilledRules]
+  );
+
+  useEffect(() => {
+    if (domain === 'overview') {
+      clearSubViewBack('admincenter');
+    }
+  }, [domain, clearSubViewBack]);
+
+  const jumpFromOverview = useCallback(
+    (_label: string, action: () => void) => {
+      pushSubViewBack('admincenter', '平台总览', () => setDomain('overview'));
+      action();
+    },
+    [pushSubViewBack]
   );
 
   const goToIntegration = useCallback((sub: IntegrationTab, connectorId: string | null = null) => {
@@ -375,7 +391,7 @@ export function SystemAdminConsoleView() {
                   void loadAll();
                   setGovRefreshTick((n) => n + 1);
                 }}
-                className={btnSecondary}
+                className={`${btnSecondary} whitespace-nowrap shrink-0`}
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
                 刷新
@@ -518,10 +534,11 @@ export function SystemAdminConsoleView() {
                       label: '已授权技能',
                       value: overview.skills.builtinCount + overview.skills.customEnabledCount,
                       sub: `自定义 ${overview.skills.customTotalCount}`,
-                      onClick: () => {
-                        setDomain('ai');
-                        setAiTab('skills');
-                      },
+                      onClick: () =>
+                        jumpFromOverview('已授权技能', () => {
+                          setDomain('ai');
+                          setAiTab('skills');
+                        }),
                     },
                   ]
                 : []),
@@ -530,7 +547,7 @@ export function SystemAdminConsoleView() {
                     {
                       label: '已接连接器',
                       value: `${overview.connectors.liveConfiguredCount}/${overview.connectors.totalCount}`,
-                      onClick: () => goToIntegration('connectors'),
+                      onClick: () => jumpFromOverview('已接连接器', () => goToIntegration('connectors')),
                     },
                   ]
                 : []),
@@ -573,10 +590,12 @@ export function SystemAdminConsoleView() {
                 </span>
                 <button
                   type="button"
-                  onClick={() => {
-                    setDomain('ai');
-                    setAiTab('delivery_acceptance');
-                  }}
+                  onClick={() =>
+                    jumpFromOverview('查看交付分层与验收清单', () => {
+                      setDomain('ai');
+                      setAiTab('delivery_acceptance');
+                    })
+                  }
                   className={btnSecondary}
                 >
                   查看交付分层与验收清单
@@ -626,10 +645,12 @@ export function SystemAdminConsoleView() {
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3 text-[13px]">
               <button
                 type="button"
-                onClick={() => {
-                  setDomain('organization');
-                  setOrgTab('directory');
-                }}
+                onClick={() =>
+                  jumpFromOverview('1. 组织、兼职与外包隔离', () => {
+                    setDomain('organization');
+                    setOrgTab('directory');
+                  })
+                }
                 className="relative text-left p-3.5 rounded-lg border border-[#DCE5F2] bg-[#F7FAFE] hover:border-[#87B0DF] hover:bg-[#EEF4FB] transition-colors space-y-1.5 cursor-pointer"
               >
                 <div className="flex items-center justify-between gap-2 text-[#0D306F] font-semibold">
@@ -653,10 +674,12 @@ export function SystemAdminConsoleView() {
 
               <button
                 type="button"
-                onClick={() => {
-                  setDomain('organization');
-                  setOrgTab('governance');
-                }}
+                onClick={() =>
+                  jumpFromOverview('2. 作用域绑定与 SoD 互斥', () => {
+                    setDomain('organization');
+                    setOrgTab('governance');
+                  })
+                }
                 className="relative text-left p-3.5 rounded-lg border border-[#DCE5F2] bg-[#F7FAFE] hover:border-[#87B0DF] hover:bg-[#EEF4FB] transition-colors space-y-1.5 cursor-pointer"
               >
                 <div className="flex items-center justify-between gap-2 text-[#0D306F] font-semibold">
@@ -680,10 +703,12 @@ export function SystemAdminConsoleView() {
 
               <button
                 type="button"
-                onClick={() => {
-                  setDomain('ai');
-                  setAiTab('governance');
-                }}
+                onClick={() =>
+                  jumpFromOverview('3. 智能体 OBO 密级护栏', () => {
+                    setDomain('ai');
+                    setAiTab('governance');
+                  })
+                }
                 className="relative text-left p-3.5 rounded-lg border border-[#DCE5F2] bg-[#F7FAFE] hover:border-[#87B0DF] hover:bg-[#EEF4FB] transition-colors space-y-1.5 cursor-pointer"
               >
                 <div className="flex items-center justify-between gap-2 text-[#0D306F] font-semibold">
@@ -707,10 +732,12 @@ export function SystemAdminConsoleView() {
 
               <button
                 type="button"
-                onClick={() => {
-                  setDomain('organization');
-                  setOrgTab('audit');
-                }}
+                onClick={() =>
+                  jumpFromOverview('4. 审计哈希链与防泄密导出', () => {
+                    setDomain('organization');
+                    setOrgTab('audit');
+                  })
+                }
                 className="relative text-left p-3.5 rounded-lg border border-[#DCE5F2] bg-[#F7FAFE] hover:border-[#87B0DF] hover:bg-[#EEF4FB] transition-colors space-y-1.5 cursor-pointer"
               >
                 <div className="flex items-center justify-between gap-2 text-[#0D306F] font-semibold">
@@ -842,7 +869,13 @@ export function SystemAdminConsoleView() {
                 <button type="button" onClick={() => navigate('approvalagent')} className={btnSecondary}>进入我的审批代理</button>
               )}
               {integrationsTabEnabled && (
-                <button type="button" onClick={openWeaverConnector} className={btnSecondary}>配置泛微 OA 连接器</button>
+                <button
+                  type="button"
+                  onClick={() => jumpFromOverview('配置泛微 OA 连接器', openWeaverConnector)}
+                  className={btnSecondary}
+                >
+                  配置泛微 OA 连接器
+                </button>
               )}
             </div>
           </Card>
