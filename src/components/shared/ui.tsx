@@ -67,9 +67,9 @@ export function KpiStrip({
               <span>{it.label}</span>
               {it.tooltip && <HelpTip title={it.label} content={it.tooltip} />}
             </div>
-            <div className="mt-1.5 flex items-baseline gap-2">
-              <span className={`text-2xl font-bold tabular-nums tracking-tight ${it.tone || 'text-[#0D306F]'}`}>{it.value}</span>
-              {it.sub && <span className="text-[13px] text-[#697D9B] truncate">{it.sub}</span>}
+            <div className="mt-1.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              <span className={`text-2xl font-bold tabular-nums tracking-tight whitespace-nowrap ${it.tone || 'text-[#0D306F]'}`}>{it.value}</span>
+              {it.sub && <span className="text-[13px] text-[#697D9B] leading-snug">{it.sub}</span>}
             </div>
           </>
         );
@@ -78,7 +78,7 @@ export function KpiStrip({
             key={it.label}
             type="button"
             onClick={it.onClick}
-            className={`relative px-4 py-3.5 text-left transition-colors hover:bg-[#F4F7FB] cursor-pointer ${
+            className={`relative min-w-0 px-4 py-3.5 text-left transition-colors hover:bg-[#F4F7FB] cursor-pointer ${
               it.active ? 'bg-[#EEF4FB]' : ''
             }`}
           >
@@ -86,7 +86,7 @@ export function KpiStrip({
             {inner}
           </button>
         ) : (
-          <div key={it.label} className="px-4 py-3.5">
+          <div key={it.label} className="min-w-0 px-4 py-3.5">
             {inner}
           </div>
         );
