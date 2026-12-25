@@ -80,6 +80,8 @@ import {
 import { createKnowledgeHubRouter } from './routes/knowledgeRoutes';
 import { createMailboxRouter } from './routes/mailboxRoutes';
 import { createPersonalApprovalRouter } from './routes/personalApprovalRoutes';
+import { ConfigAssetService } from './configAssets/configAssetService';
+import { createConfigAssetRouter } from './routes/configAssetRoutes';
 import { createPlatformAdminRouter } from './routes/platformAdminRoutes';
 import { createRbacGovernanceRouter } from './routes/rbacGovernanceRoutes';
 import {
@@ -267,6 +269,29 @@ export function createHAFlowApp(options?: {
     llm,
     weaverOaService
   );
+  const configAssets = new ConfigAssetService(db, security, {
+    isLlmConfigured: () => llm.getStatus().configured,
+    getConnectorHealth: () => {
+      const weaverRuntime = weaverOaService.resolveRuntime();
+      const map: Record<string, { configured: boolean; available: boolean; message?: string }> = {
+        weaver_oa_e9: {
+          configured: Boolean(weaverRuntime.apiBaseUrl && weaverRuntime.appId),
+          available: Boolean(weaverRuntime.config.enabled && weaverRuntime.apiBaseUrl && weaverRuntime.appId),
+          message: !weaverRuntime.apiBaseUrl || !weaverRuntime.appId ? '外部凭据未配置（external_env_required）' : weaverRuntime.config.enabled ? '已启用' : '连接器已禁用',
+        },
+      };
+      for (const s of db.getSources()) {
+        map[s.id] = {
+          configured: s.connectionStatus !== '待配置' && s.connectionStatus !== '待配置外部凭据',
+          available: s.connectionStatus === '已连接',
+          message: `连接器状态：${s.connectionStatus}`,
+        };
+        if (s.code) map[s.code] = map[s.id];
+      }
+      return map;
+    },
+  });
+  configAssets.ensureBuiltinTemplates();
   const capabilityBus = new UnifiedCapabilityBus(enterpriseSkills, security);
   const electronicFence = new UnifiedElectronicFence(db, platformAdmin, enterpriseSkills, security);
   capabilityBus.attachMcpBridge(mcpBridge);
@@ -404,6 +429,7 @@ export function createHAFlowApp(options?: {
       p.startsWith('/extension-configs') ||
       p.startsWith('/audit-logs') ||
       p.startsWith('/admin/db') ||
+      p.startsWith('/config-assets') ||
       p === '/admin/reset'
     ) {
       return next();
@@ -3074,6 +3100,7 @@ export function createHAFlowApp(options?: {
     api.use(createGoalAgentRouter({ security, skills: enterpriseSkills, goalAgent }));
   }
   api.use(createPlatformAdminRouter({ security, platformAdmin, skills: enterpriseSkills, connectorActions, skillEvolution, deliveryAcceptance }));
+  api.use(createConfigAssetRouter({ security, configAssets }));
   if (hasPack('pack-approval')) {
     api.use(
       createPersonalApprovalRouter({
@@ -3110,7 +3137,7 @@ export function createHAFlowApp(options?: {
   return {
     app, db, llm, security, fieldCollection, schedulingSkill, discoveryEngine, runtime, riskMonitor,
     connectorManager, workflowEngine, txManager, analytics, knowledge, docStudio, weaverOaService, connectorActions,
-    platformAdmin, skillEvolution, deliveryAcceptance, enterpriseSkills, capabilityBus, electronicFence, goalAgent, approvalAgent, aiGateway, bsCopilot, mcpBridge,
+    platformAdmin, skillEvolution, deliveryAcceptance, configAssets, enterpriseSkills, capabilityBus, electronicFence, goalAgent, approvalAgent, aiGateway, bsCopilot, mcpBridge,
     pythonSandbox, semanticLayer, enterpriseOntology, hybridRag, csDesktopAgent, multiTenantRebac, telemetryAndGate, recoveryReport, embedPolicy, embedTickets,
   };
 }

@@ -3372,6 +3372,362 @@ export interface MailboxSyncResult {
   syncedAt: string;
 }
 
+// ============================================================
+// Unified Configuration Assetization & Cross-Customer Reuse
+// ============================================================
+
+export type ConfigAssetType =
+  | 'workflow_template'
+  | 'process_config'
+  | 'field_mapping'
+  | 'business_rule'
+  | 'rule_bundle'
+  | 'skill'
+  | 'knowledge_policy'
+  | 'connector_config'
+  | 'execution_policy'
+  | 'permission_policy'
+  | 'acceptance_rule';
+
+export type ConfigAssetScopeTier =
+  | 'platform_common'
+  | 'industry_template'
+  | 'customer_specific';
+
+export type ConfigAssetStatus = 'draft' | 'validated' | 'published' | 'deprecated';
+
+export type ConfigAssetVersionStatus =
+  | 'draft'
+  | 'validated'
+  | 'published'
+  | 'frozen'
+  | 'superseded';
+
+export type ConfigDependencyKind =
+  | 'uses'
+  | 'field_mapping'
+  | 'rule_source'
+  | 'knowledge_ref'
+  | 'skill_binding'
+  | 'connector_ref'
+  | 'policy_guard'
+  | 'acceptance_check';
+
+export type ConfigValidationLayerId =
+  | 'schema'
+  | 'references'
+  | 'business'
+  | 'environment'
+  | 'execution';
+
+export interface ConfigParameterSpec {
+  key: string;
+  label: string;
+  type: 'string' | 'number' | 'boolean' | 'field' | 'policy_ref';
+  required: boolean;
+  defaultValue?: string | number | boolean;
+  description?: string;
+}
+
+export interface ConfigCompatibilitySpec {
+  system?: string;
+  minSystemVersion?: string;
+  maxSystemVersion?: string;
+  requiredPacks?: string[];
+  notes?: string;
+}
+
+export interface ConfigAsset {
+  assetId: string;
+  assetType: ConfigAssetType;
+  assetKey: string;
+  name: string;
+  description: string;
+  scopeTier: ConfigAssetScopeTier;
+  tenantKey: string;
+  owner: string;
+  category: string;
+  tags: string[];
+  compatibility: ConfigCompatibilitySpec;
+  parameters: ConfigParameterSpec[];
+  parameterBindings: Record<string, string | number | boolean>;
+  sourceTable: string | null;
+  sourceRefId: string | null;
+  currentVersion: string;
+  publishedVersion: string | null;
+  content: Record<string, unknown>;
+  contentHash: string;
+  status: ConfigAssetStatus;
+  isTemplate: boolean;
+  originPackageId: string | null;
+  originTemplateId: string | null;
+  originTemplateVersion: string | null;
+  createdBy: string;
+  updatedBy: string;
+  createdAt: string;
+  updatedAt: string;
+  publishedAt: string | null;
+}
+
+export interface ConfigAssetVersion {
+  versionId: string;
+  assetId: string;
+  version: string;
+  content: Record<string, unknown>;
+  contentHash: string;
+  parameters: ConfigParameterSpec[];
+  compatibility: ConfigCompatibilitySpec;
+  dependenciesSnapshot: ConfigAssetDependency[];
+  changeReason: string;
+  status: ConfigAssetVersionStatus;
+  validationRunId: string | null;
+  validationHash: string | null;
+  createdBy: string;
+  createdAt: string;
+  publishedBy: string | null;
+  publishedAt: string | null;
+  frozenAt: string | null;
+}
+
+export interface ConfigAssetDependency {
+  fromAssetId: string;
+  toAssetId: string;
+  dependencyKind: ConfigDependencyKind;
+  required: boolean;
+  minVersion: string;
+  notes: string;
+  createdAt: string;
+  targetName?: string;
+  targetType?: ConfigAssetType;
+  targetVersion?: string;
+  targetStatus?: ConfigAssetStatus;
+}
+
+export interface ConfigValidationIssue {
+  layer: ConfigValidationLayerId;
+  code: string;
+  message: string;
+  field?: string;
+  severity: 'error' | 'warning';
+}
+
+export interface ConfigFieldDriftFinding {
+  semanticKey: string;
+  mappedField: string;
+  kind:
+    | 'field_missing'
+    | 'type_changed'
+    | 'required_downgraded'
+    | 'permission_changed'
+    | 'linked_doc_changed'
+    | 'unbound_placeholder';
+  severity: 'error' | 'warning';
+  message: string;
+}
+
+export interface ConfigValidationLayerResult {
+  layer: ConfigValidationLayerId;
+  label: string;
+  status: 'passed' | 'warning' | 'failed';
+  passed: boolean;
+  summary: string;
+  errors: ConfigValidationIssue[];
+  warnings: ConfigValidationIssue[];
+}
+
+export interface ConfigValidationTestCaseResult {
+  caseId: string;
+  name: string;
+  passed: boolean;
+  actualStatus: string;
+  expectedStatus?: string;
+  matchedCodes: string[];
+  detail: string;
+}
+
+export interface ConfigValidationRun {
+  runId: string;
+  assetId: string;
+  assetVersion: string;
+  contentHash: string;
+  targetEnv: 'staging' | 'production';
+  passed: boolean;
+  layers: ConfigValidationLayerResult[];
+  summary: {
+    totalLayers: number;
+    passedLayers: number;
+    errorCount: number;
+    warningCount: number;
+    testCaseTotal: number;
+    testCasePassed: number;
+    driftCount: number;
+  };
+  errors: ConfigValidationIssue[];
+  warnings: ConfigValidationIssue[];
+  testCaseResults: ConfigValidationTestCaseResult[];
+  actorId: string;
+  actorName: string;
+  createdAt: string;
+}
+
+export interface ConfigDiffEntry {
+  path: string;
+  kind: 'added' | 'removed' | 'modified';
+  before?: unknown;
+  after?: unknown;
+}
+
+export interface ConfigDiffResult {
+  leftLabel: string;
+  rightLabel: string;
+  leftHash: string;
+  rightHash: string;
+  identical: boolean;
+  entries: ConfigDiffEntry[];
+}
+
+export interface ConfigImpactReport {
+  assetId: string;
+  assetName: string;
+  impactedAssets: Array<{
+    assetId: string;
+    name: string;
+    assetType: ConfigAssetType;
+    status: ConfigAssetStatus;
+    depth: number;
+    viaAssetId: string;
+    dependencyKind: ConfigDependencyKind;
+    requiresRevalidation: boolean;
+  }>;
+  blockingReasons: string[];
+  canDelete: boolean;
+  canPublishDirectly: boolean;
+}
+
+export interface ConfigExecutionSnapshot {
+  snapshotId: string;
+  assetId: string;
+  assetVersion: string;
+  contentHash: string;
+  content: Record<string, unknown>;
+  parameterBindings: Record<string, string | number | boolean>;
+  resolvedDependencies: Array<{
+    assetId: string;
+    assetType: ConfigAssetType;
+    version: string;
+    contentHash: string;
+  }>;
+  executionRef: string | null;
+  tenantKey: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface ConfigPackageAssetEntry {
+  assetId: string;
+  assetType: ConfigAssetType;
+  assetKey: string;
+  name: string;
+  description: string;
+  version: string;
+  scopeTier: ConfigAssetScopeTier;
+  category: string;
+  tags: string[];
+  compatibility: ConfigCompatibilitySpec;
+  parameters: ConfigParameterSpec[];
+  content: Record<string, unknown>;
+  contentHash: string;
+  isTemplate: boolean;
+}
+
+export interface ConfigPackageDependencyEntry {
+  fromAssetKey: string;
+  fromAssetType: ConfigAssetType;
+  toAssetKey: string;
+  toAssetType: ConfigAssetType;
+  dependencyKind: ConfigDependencyKind;
+  required: boolean;
+  minVersion: string;
+  notes: string;
+}
+
+export interface ConfigPackageBundle {
+  format: 'haflow-config-package';
+  schemaVersion: '1.0';
+  packageId: string;
+  packageKey: string;
+  name: string;
+  description: string;
+  version: string;
+  category: string;
+  tags: string[];
+  scopeTier: ConfigAssetScopeTier;
+  exportedAt: string;
+  exportedBy: string;
+  rootAssetRefs: Array<{ assetType: ConfigAssetType; assetKey: string }>;
+  assets: ConfigPackageAssetEntry[];
+  dependencies: ConfigPackageDependencyEntry[];
+  externalParametersRequired: ConfigParameterSpec[];
+  manifestHash: string;
+}
+
+export interface ConfigPackageSummary {
+  packageId: string;
+  packageKey: string;
+  name: string;
+  description: string;
+  version: string;
+  category: string;
+  tags: string[];
+  scopeTier: ConfigAssetScopeTier;
+  rootAssetIds: string[];
+  assetCount: number;
+  contentHash: string;
+  status: ConfigAssetStatus;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ConfigPackageImportPreview {
+  valid: boolean;
+  integrityOk: boolean;
+  securityErrors: string[];
+  formatErrors: string[];
+  compatibilityWarnings: string[];
+  missingExternalDeps: string[];
+  namingConflicts: Array<{
+    assetType: ConfigAssetType;
+    assetKey: string;
+    name: string;
+    existingAssetId: string;
+    existingVersion: string;
+  }>;
+  requiredParameters: ConfigParameterSpec[];
+  unboundParameters: string[];
+  assetsToCreate: number;
+  assetsToUpdate: number;
+}
+
+export interface ConfigTemplateUpgradePlan {
+  customerAssetId: string;
+  customerVersion: string;
+  templateAssetId: string;
+  templateVersion: string;
+  baseTemplateVersion: string | null;
+  autoUpgradeable: ConfigDiffEntry[];
+  preservedCustomizations: ConfigDiffEntry[];
+  conflicts: Array<{
+    path: string;
+    base?: unknown;
+    customerValue?: unknown;
+    templateValue?: unknown;
+  }>;
+  requiresManualReview: boolean;
+  requiresRevalidation: boolean;
+  diff: ConfigDiffResult;
+}
+
 
 
 

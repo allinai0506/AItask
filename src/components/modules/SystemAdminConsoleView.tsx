@@ -49,11 +49,13 @@ const LazyDelegationGrantsPanel = lazy(() => import('./DelegationGrantsPanel').t
 const LazyEnterpriseOntologyPanel = lazy(() => import('./EnterpriseOntologyPanel').then((m) => ({ default: m.EnterpriseOntologyPanel })));
 const LazySkillEvolutionPanel = lazy(() => import('./SkillEvolutionPanel').then((m) => ({ default: m.SkillEvolutionPanel })));
 const LazyDeliveryAcceptancePanel = lazy(() => import('./DeliveryAcceptancePanel').then((m) => ({ default: m.DeliveryAcceptancePanel })));
+const LazyConfigAssetsPanel = lazy(() => import('./ConfigAssetsPanel').then((m) => ({ default: m.ConfigAssetsPanel })));
 
 type PrimaryDomain = 'overview' | 'ai' | 'integrations' | 'organization';
 type AiSubTab =
   | 'skills'
   | 'skill_evolution'
+  | 'config_assets'
   | 'governance'
   | 'delegation_fence'
   | 'enterprise_ontology'
@@ -468,6 +470,7 @@ export function SystemAdminConsoleView() {
                 <SubTabButton active={aiTab === 'ai_base_m4'} label="老系统适配器与受控壳 (M4)" onClick={() => setAiTab('ai_base_m4')} />
               </>
             )}
+            <SubTabButton active={aiTab === 'config_assets'} label="配置资产与复用" onClick={() => setAiTab('config_assets')} />
             <SubTabButton active={aiTab === 'delivery_acceptance'} label="交付验收清单" onClick={() => setAiTab('delivery_acceptance')} />
             {agentsPackEnabled && (
               <>
@@ -1232,6 +1235,16 @@ export function SystemAdminConsoleView() {
       {domain === 'ai' && aiTab === 'skill_evolution' && agentsPackEnabled && (
         <Suspense fallback={<div className="p-6 text-sm text-[#465B78]">加载技能评估与进化工作台...</div>}>
           <LazySkillEvolutionPanel
+            canManage={canManage}
+            onSuccess={(text) => setNotice({ type: 'success', text })}
+            onError={(err) => setNotice({ type: 'error', text: err instanceof Error ? err.message : '操作失败' })}
+          />
+        </Suspense>
+      )}
+
+      {domain === 'ai' && aiTab === 'config_assets' && (
+        <Suspense fallback={<div className="p-6 text-sm text-[#465B78]">加载配置资产化与跨客户复用工作台...</div>}>
+          <LazyConfigAssetsPanel
             canManage={canManage}
             onSuccess={(text) => setNotice({ type: 'success', text })}
             onError={(err) => setNotice({ type: 'error', text: err instanceof Error ? err.message : '操作失败' })}
