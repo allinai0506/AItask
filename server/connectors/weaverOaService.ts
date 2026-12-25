@@ -654,6 +654,12 @@ export class WeaverOaService {
           input.rsaEncoding === 'base64' || input.rsaEncoding === 'hex'
             ? input.rsaEncoding
             : cur.rsaEncoding,
+        paServiceBodyFormat:
+          input.paServiceBodyFormat === 'json' || input.paServiceBodyFormat === 'form'
+            ? input.paServiceBodyFormat
+            : cur.paServiceBodyFormat === 'json'
+              ? 'json'
+              : 'form',
         tokenTtlSeconds:
           input.tokenTtlSeconds !== undefined
             ? Math.min(86400, Math.max(300, Math.round(Number(input.tokenTtlSeconds) || 1800)))
@@ -700,7 +706,7 @@ export class WeaverOaService {
       entityId: 'src-weaver-oa',
       action: '保存泛微 E9 原生 REST 对接配置',
       result: '成功',
-      detail: `地址=${next.apiBaseUrl || '沿用环境变量'}，AppID=${next.appId ? '已配置' : '空'}，默认用户ID=${next.defaultUserId}，RSA编码=${next.rsaEncoding}，skipsession=${next.skipSession ? 1 : 0}。`,
+      detail: `地址=${next.apiBaseUrl || '沿用环境变量'}，AppID=${next.appId ? '已配置' : '空'}，默认用户ID=${next.defaultUserId}，RSA编码=${next.rsaEncoding}，paService编码=${next.paServiceBodyFormat || 'form'}，skipsession=${next.skipSession ? 1 : 0}。`,
     });
 
     return this.getPublicConfigResponse();
@@ -1011,6 +1017,27 @@ export class WeaverOaService {
     };
   }
 
+  private buildPaServiceBody(fields: Record<string, string>): {
+    formBody?: Record<string, string>;
+    jsonBody?: Record<string, unknown>;
+  } {
+    const fmt = this.resolveRuntime().config.paServiceBodyFormat === 'json' ? 'json' : 'form';
+    if (fmt === 'json') {
+      const jsonBody: Record<string, unknown> = { ...fields };
+      if (fields.pageNo !== undefined) jsonBody.pageNo = Number(fields.pageNo) || 1;
+      if (fields.pageSize !== undefined) jsonBody.pageSize = Number(fields.pageSize) || 10;
+      if (typeof fields.conditions === 'string') {
+        try {
+          jsonBody.conditions = JSON.parse(fields.conditions);
+        } catch {
+          // keep original string if not valid JSON
+        }
+      }
+      return { jsonBody };
+    }
+    return { formBody: fields };
+  }
+
   public async callWeaverApi(params: {
     method: 'GET' | 'POST';
     pathWithQuery: string;
@@ -1188,7 +1215,7 @@ export class WeaverOaService {
     const probeRes = await this.callWeaverApi({
       method: 'POST',
       pathWithQuery: '/api/workflow/paService/getToDoWorkflowRequestList',
-      formBody: { pageNo: '1', pageSize: '1' },
+      ...this.buildPaServiceBody({ pageNo: '1', pageSize: '1' }),
       userId: options?.userId,
       retryOnAuthError: false,
     });
@@ -1371,7 +1398,7 @@ export class WeaverOaService {
     const res = await this.callWeaverApi({
       method: 'POST',
       pathWithQuery: endpointMeta.path,
-      formBody,
+      ...this.buildPaServiceBody(formBody),
       userId: params.userId,
       haflowUserId: params.actorId,
     });
@@ -1848,7 +1875,7 @@ export class WeaverOaService {
         missingItems: res.missingItems,
         users: [],
         matchedMappingCount: 0,
-        message: res.errorMessage || '同步泛微 E9 组织人员失败',
+        message: `${res.errorMessage || '同步泛微 E9 组织人员失败'}（提示：/api/hrm/resful/getHrmResource 为可选探测接口，非所有 E9 补丁版自带；若返回 404/401 请改用第 2 步「CSV / Excel 批量导入」兜底，或按客户现场对接 HrmService WebService / ESB。）`,
       };
     }
     const root = (res.data && typeof res.data === 'object' ? res.data : {}) as Record<string, unknown>;
@@ -1944,10 +1971,10 @@ export class WeaverOaService {
     const res = await this.callWeaverApi({
       method: 'POST',
       pathWithQuery: endpoint,
-      formBody: {
+      ...this.buildPaServiceBody({
         requestId: reqId,
         remark: String(params.remark || '').slice(0, 2000),
-      },
+      }),
       userId: params.userId,
       haflowUserId: params.actorId,
     });

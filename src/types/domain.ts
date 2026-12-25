@@ -2042,6 +2042,7 @@ export interface TencentMeetingPullResult {
 }
 
 export type WeaverRsaEncoding = 'hex' | 'base64';
+export type WeaverBodyFormat = 'form' | 'json';
 
 export interface WeaverOaConfig {
   enabled: boolean;
@@ -2049,6 +2050,7 @@ export interface WeaverOaConfig {
   appId: string;
   defaultUserId: string;
   rsaEncoding: WeaverRsaEncoding;
+  paServiceBodyFormat?: WeaverBodyFormat;
   tokenTtlSeconds: number;
   skipSession: boolean;
   sendSpkHeader?: boolean;
@@ -2336,7 +2338,7 @@ export interface WeaverAmbiguousUserItem {
 
 export interface WeaverAutoMatchResponse {
   ok: boolean;
-  mode: 'live_http' | 'external_env_required' | 'url_blocked' | 'disabled' | 'remote_error';
+  mode: 'live_http' | 'csv_import' | 'external_env_required' | 'url_blocked' | 'disabled' | 'remote_error';
   message: string;
   appliedCount: number;
   existingCount: number;
@@ -2914,6 +2916,28 @@ export interface OntologyGraphSnapshot {
   };
 }
 
+export interface OntologyInstanceNode {
+  objectKey: string;
+  entityId: string;
+  displayName: string;
+  depth: number;
+}
+
+export interface OntologyInstancePath {
+  depth: number;
+  linkId: string;
+  relationKey: string;
+  relationLabel: string;
+  fromObjectKey: string;
+  fromEntityId: string;
+  toObjectKey: string;
+  toEntityId: string;
+  direction: 'outbound' | 'inbound';
+  sourceSystem: string;
+  confidentialityLevel: ConfidentialityLevel;
+  metadata: Record<string, unknown>;
+}
+
 export interface OntologyTraversalResult {
   rootObjectKey: string;
   rootEntityId: string | null;
@@ -2929,6 +2953,57 @@ export interface OntologyTraversalResult {
     direction: 'outbound' | 'inbound';
   }>;
   instanceLinks: OntologyObjectLink[];
+  instanceNodes?: OntologyInstanceNode[];
+  instancePaths?: OntologyInstancePath[];
+  traversalTruncated?: boolean;
+}
+
+export type OntologyValidationStatus =
+  | 'verified'
+  | 'warning'
+  | 'violation'
+  | 'external_env_required'
+  | 'unverified';
+
+export interface OntologyFederatedCheckItem {
+  code: 'cardinality_integrity' | 'duplicate_invoice_guard' | 'amount_reconciliation' | 'payment_evidence_chain';
+  title: string;
+  status: 'passed' | 'warning' | 'violation' | 'unverified';
+  detail: string;
+  affectedEntities: string[];
+}
+
+export interface OntologySourceProbeItem {
+  objectKey: string;
+  systemKey: string;
+  sourceType: OntologySourceBindingType;
+  refKey: string;
+  label?: string;
+  status: 'verified' | 'external_env_required' | 'skipped_external' | 'unverified' | 'blocked' | 'error';
+  recordCount?: number;
+  sampleRefs?: string[];
+  message: string;
+}
+
+export interface OntologyFederatedValidationResult {
+  checkedAt: string;
+  rootObjectKey: string;
+  rootEntityId: string | null;
+  maxDepth: number;
+  invokeExternalBindings: boolean;
+  verdict: OntologyValidationStatus;
+  summary: string;
+  traversal: OntologyTraversalResult;
+  checks: OntologyFederatedCheckItem[];
+  sourceProbes: OntologySourceProbeItem[];
+  counts: {
+    passedChecks: number;
+    warningChecks: number;
+    violationChecks: number;
+    unverifiedChecks: number;
+    verifiedProbes: number;
+    externalEnvRequiredProbes: number;
+  };
 }
 
 // ---- Phase 4: Skill Evaluation, Historical Replay & Continuous Evolution ----

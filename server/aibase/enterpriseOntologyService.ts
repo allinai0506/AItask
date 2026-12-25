@@ -4,17 +4,27 @@ import type {
   OntologyAttributeDataType,
   OntologyAttributeDef,
   OntologyCardinality,
+  OntologyFederatedCheckItem,
+  OntologyFederatedValidationResult,
   OntologyGraphSnapshot,
+  OntologyInstanceNode,
+  OntologyInstancePath,
   OntologyObjectLink,
   OntologyObjectType,
   OntologyRelationDef,
   OntologySourceBinding,
   OntologySourceBindingType,
+  OntologySourceProbeItem,
   OntologyTraversalResult,
+  OntologyValidationStatus,
 } from '../../src/types/domain';
+import type { WeaverOaService } from '../connectors/weaverOaService';
 import type { HAFlowDatabase } from '../db/database';
 import { nowTimestamp } from '../db/seedBootstrap';
+import type { KnowledgeHubService } from '../knowledge/knowledgeService';
+import type { ConnectorActionService } from '../platform/connectorActionService';
 import type { AuthContext, SecurityService } from '../security/auditAndRbac';
+import type { McpBridgeService } from './mcpBridgeService';
 
 const OBJECT_KEY_PATTERN = /^[a-z][a-z0-9_]{1,47}$/;
 const RELATION_KEY_PATTERN = /^[a-z][a-z0-9_]{1,63}$/;
@@ -268,18 +278,54 @@ export interface UpsertOntologyLinkInput {
   metadata?: Record<string, unknown>;
 }
 
+export interface OntologyFederatedValidationInput {
+  objectKey: string;
+  entityId?: string;
+  maxDepth?: number;
+  invokeExternalBindings?: boolean;
+  inputParams?: Record<string, unknown>;
+}
+
+const OBJECT_KEYWORD_HINTS: Record<string, string[]> = {
+  contract: ['合同', '协议', 'contract', '签约', '总额', '到期', '框架'],
+  purchase_order: ['采购', '订单', 'po', 'purchase', '三单匹配', '收货', '验收'],
+  supplier: ['供应商', '客商', '厂商', 'supplier', 'vendor', '收款方', '开户行', '黑名单'],
+  invoice: ['发票', '开票', '税率', '价税', 'invoice', '报销', '验真', '重复报销'],
+  payment: ['付款', '支付', '打款', '结算', '款项', 'payment', '请款', '费用'],
+  project: ['项目', '里程碑', '预算', 'project', '立项'],
+  approval_request: ['审批', '流程', '待办', '请示', '泛微', 'e9', 'oa', 'approval', 'request'],
+};
+
 /**
- * Lightweight Enterprise Ontology Service (Phase 3):
+ * Lightweight Enterprise Ontology Service (Phase 3+):
  * Configures business objects, typed attributes, lifecycle states, directed relations,
- * external source bindings, and confidentiality-filtered instance links — giving
- * Skills, MCP, and GoalAgent a single shared enterprise business semantic graph.
+ * external source bindings, multi-hop confidentiality-filtered instance traversal,
+ * and executable federated validation — giving Skills, MCP, and GoalAgent a single
+ * shared enterprise business semantic & verification layer.
  */
 export class EnterpriseOntologyService {
+  private connectorActions?: ConnectorActionService;
+  private weaverOaService?: WeaverOaService;
+  private mcpBridge?: McpBridgeService;
+  private knowledge?: KnowledgeHubService;
+
   constructor(
     private readonly db: HAFlowDatabase,
     private readonly security: SecurityService
   ) {
     this.seedBuiltins();
+  }
+
+  public attachDataServices(services: {
+    connectorActions?: ConnectorActionService;
+    weaverOaService?: WeaverOaService;
+    mcpBridge?: McpBridgeService;
+    knowledge?: KnowledgeHubService;
+  }) {
+    if (services.connectorActions) this.connectorActions = services.connectorActions;
+    if (services.weaverOaService) this.weaverOaService = services.weaverOaService;
+    if (services.mcpBridge) this.mcpBridge = services.mcpBridge;
+    if (services.knowledge) this.knowledge = services.knowledge;
   }
 
   private seedBuiltins() {
@@ -747,8 +793,10 @@ export class EnterpriseOntologyService {
   }
 
   /**
-   * BFS traversal over visible ontology objects and relations (maxDepth 1..3),
-   * returning schema paths plus confidentiality-filtered concrete instance links.
+   * True multi-hop BFS traversal over BOTH visible ontology schema relations AND
+   * confidentiality-filtered concrete instance links (maxDepth 1..3).
+   * Enforces strict clearance barrier at every hop so restricted edges/nodes can
+   * never be bridged through by lower-clearance callers.
    */
   public traverseObject(
     auth: AuthContext,
@@ -764,13 +812,16 @@ export class EnterpriseOntologyService {
     }
 
     const relations = this.listRelations(auth, { includeDisabled: false });
+    const relationMap = new Map(relations.map((r) => [r.relationKey, r]));
+
+    // 1. Schema-level BFS
     const visitedObjects = new Set<string>([rootKey]);
     const paths: OntologyTraversalResult['paths'] = [];
-    let frontier: string[] = [rootKey];
+    let schemaFrontier: string[] = [rootKey];
 
-    for (let depth = 1; depth <= maxDepth && frontier.length > 0; depth++) {
+    for (let depth = 1; depth <= maxDepth && schemaFrontier.length > 0; depth++) {
       const nextFrontier: string[] = [];
-      for (const curKey of frontier) {
+      for (const curKey of schemaFrontier) {
         for (const rel of relations) {
           if (rel.fromObjectKey === curKey && objectMap.has(rel.toObjectKey)) {
             paths.push({
@@ -803,36 +854,142 @@ export class EnterpriseOntologyService {
           }
         }
       }
-      frontier = nextFrontier;
+      schemaFrontier = nextFrontier;
     }
 
+    // 2. Concrete multi-hop instance BFS (capped safely to prevent graph explosion)
     const { rank } = this.getEffectiveClearance(auth);
     const rootEntityId = params.entityId ? String(params.entityId).trim() : null;
-    const rawLinks = rootEntityId
-      ? (this.db.db
-          .prepare(
-            `SELECT * FROM ontology_object_links
-             WHERE (from_object_key = ? AND from_entity_id = ?)
-                OR (to_object_key = ? AND to_entity_id = ?)
-             ORDER BY created_at DESC LIMIT 50`
-          )
-          .all(rootKey, rootEntityId, rootKey, rootEntityId) as Record<string, unknown>[])
-      : (this.db.db
-          .prepare(
-            `SELECT * FROM ontology_object_links
-             WHERE from_object_key = ? OR to_object_key = ?
-             ORDER BY created_at DESC LIMIT 30`
-          )
-          .all(rootKey, rootKey) as Record<string, unknown>[]);
+    const MAX_TOTAL_LINKS = 80;
+    const MAX_FRONTIER_PER_HOP = 24;
 
-    const instanceLinks = rawLinks
-      .map((r) => this.mapLinkRow(r))
-      .filter(
-        (lnk) =>
-          (CONF_RANK[lnk.confidentialityLevel] ?? 0) <= rank &&
-          objectMap.has(lnk.fromObjectKey) &&
-          objectMap.has(lnk.toObjectKey)
-      );
+    const visitedNodes = new Map<string, OntologyInstanceNode>();
+    const discoveredLinks = new Map<string, OntologyObjectLink>();
+    const instancePaths: OntologyInstancePath[] = [];
+    let traversalTruncated = false;
+
+    const nodeKey = (objKey: string, entId: string) => `${objKey}::${entId}`;
+    const isLinkAllowed = (lnk: OntologyObjectLink) =>
+      (CONF_RANK[lnk.confidentialityLevel] ?? 0) <= rank &&
+      objectMap.has(lnk.fromObjectKey) &&
+      objectMap.has(lnk.toObjectKey) &&
+      relationMap.has(lnk.relationKey);
+
+    const recordNode = (objKey: string, entId: string, depth: number) => {
+      const k = nodeKey(objKey, entId);
+      if (!visitedNodes.has(k)) {
+        visitedNodes.set(k, {
+          objectKey: objKey,
+          entityId: entId,
+          displayName: objectMap.get(objKey)?.displayName || objKey,
+          depth,
+        });
+        return true;
+      }
+      return false;
+    };
+
+    const queryByNodeStmt = this.db.db.prepare(
+      `SELECT * FROM ontology_object_links
+       WHERE (from_object_key = ? AND from_entity_id = ?)
+          OR (to_object_key = ? AND to_entity_id = ?)
+       ORDER BY created_at DESC LIMIT 30`
+    );
+
+    let instanceFrontier: Array<{ objectKey: string; entityId: string }> = [];
+    if (rootEntityId) {
+      recordNode(rootKey, rootEntityId, 0);
+      instanceFrontier = [{ objectKey: rootKey, entityId: rootEntityId }];
+    } else {
+      // Seed from up to 15 visible root links when no entityId is provided, then expand further hops
+      const seedRows = this.db.db
+        .prepare(
+          `SELECT * FROM ontology_object_links
+           WHERE from_object_key = ? OR to_object_key = ?
+           ORDER BY created_at DESC LIMIT 30`
+        )
+        .all(rootKey, rootKey) as Record<string, unknown>[];
+      const seedLinks = seedRows.map((r) => this.mapLinkRow(r)).filter(isLinkAllowed).slice(0, 15);
+      for (const lnk of seedLinks) {
+        if (discoveredLinks.size >= MAX_TOTAL_LINKS) {
+          traversalTruncated = true;
+          break;
+        }
+        discoveredLinks.set(lnk.id, lnk);
+        const rel = relationMap.get(lnk.relationKey)!;
+        const isOut = lnk.fromObjectKey === rootKey;
+        const rootEnt = isOut ? lnk.fromEntityId : lnk.toEntityId;
+        const otherObj = isOut ? lnk.toObjectKey : lnk.fromObjectKey;
+        const otherEnt = isOut ? lnk.toEntityId : lnk.fromEntityId;
+        recordNode(rootKey, rootEnt, 0);
+        if (recordNode(otherObj, otherEnt, 1) && instanceFrontier.length < MAX_FRONTIER_PER_HOP) {
+          instanceFrontier.push({ objectKey: otherObj, entityId: otherEnt });
+        }
+        instancePaths.push({
+          depth: 1,
+          linkId: lnk.id,
+          relationKey: lnk.relationKey,
+          relationLabel: rel.displayName,
+          fromObjectKey: lnk.fromObjectKey,
+          fromEntityId: lnk.fromEntityId,
+          toObjectKey: lnk.toObjectKey,
+          toEntityId: lnk.toEntityId,
+          direction: isOut ? 'outbound' : 'inbound',
+          sourceSystem: lnk.sourceSystem,
+          confidentialityLevel: lnk.confidentialityLevel,
+          metadata: lnk.metadata,
+        });
+      }
+    }
+
+    const startDepth = rootEntityId ? 1 : 2;
+    for (let depth = startDepth; depth <= maxDepth && instanceFrontier.length > 0; depth++) {
+      const nextFrontier: Array<{ objectKey: string; entityId: string }> = [];
+      for (const cur of instanceFrontier) {
+        if (discoveredLinks.size >= MAX_TOTAL_LINKS) {
+          traversalTruncated = true;
+          break;
+        }
+        const rows = queryByNodeStmt.all(
+          cur.objectKey,
+          cur.entityId,
+          cur.objectKey,
+          cur.entityId
+        ) as Record<string, unknown>[];
+        for (const row of rows) {
+          const lnk = this.mapLinkRow(row);
+          if (!isLinkAllowed(lnk)) continue;
+          if (discoveredLinks.has(lnk.id)) continue;
+          if (discoveredLinks.size >= MAX_TOTAL_LINKS) {
+            traversalTruncated = true;
+            break;
+          }
+          discoveredLinks.set(lnk.id, lnk);
+          const rel = relationMap.get(lnk.relationKey)!;
+          const isOut = lnk.fromObjectKey === cur.objectKey && lnk.fromEntityId === cur.entityId;
+          const nextObj = isOut ? lnk.toObjectKey : lnk.fromObjectKey;
+          const nextEnt = isOut ? lnk.toEntityId : lnk.fromEntityId;
+          instancePaths.push({
+            depth,
+            linkId: lnk.id,
+            relationKey: lnk.relationKey,
+            relationLabel: rel.displayName,
+            fromObjectKey: lnk.fromObjectKey,
+            fromEntityId: lnk.fromEntityId,
+            toObjectKey: lnk.toObjectKey,
+            toEntityId: lnk.toEntityId,
+            direction: isOut ? 'outbound' : 'inbound',
+            sourceSystem: lnk.sourceSystem,
+            confidentialityLevel: lnk.confidentialityLevel,
+            metadata: lnk.metadata,
+          });
+          if (recordNode(nextObj, nextEnt, depth) && nextFrontier.length < MAX_FRONTIER_PER_HOP) {
+            nextFrontier.push({ objectKey: nextObj, entityId: nextEnt });
+          }
+        }
+      }
+      instanceFrontier = nextFrontier;
+    }
 
     return {
       rootObjectKey: rootKey,
@@ -840,7 +997,576 @@ export class EnterpriseOntologyService {
       maxDepth,
       reachableObjects: Array.from(visitedObjects).map((k) => objectMap.get(k)!),
       paths,
-      instanceLinks,
+      instanceLinks: Array.from(discoveredLinks.values()),
+      instanceNodes: Array.from(visitedNodes.values()),
+      instancePaths,
+      traversalTruncated,
+    };
+  }
+
+  /**
+   * Infers relevant visible ontology object keys from free text (skill name, description,
+   * instructions, or input values) so custom skills automatically receive focused ontology
+   * semantics without requiring manual schema wiring.
+   */
+  public inferFocusObjectKeys(text: string, auth?: AuthContext): string[] {
+    const visibleObjects = this.listObjectTypes(auth, { includeDisabled: false });
+    if (visibleObjects.length === 0) return [];
+    const normalized = String(text || '').toLowerCase();
+    if (!normalized.trim()) return [];
+    const matched = new Set<string>();
+    for (const obj of visibleObjects) {
+      if (normalized.includes(obj.objectKey.toLowerCase()) || normalized.includes(obj.displayName.toLowerCase())) {
+        matched.add(obj.objectKey);
+        continue;
+      }
+      const hints = OBJECT_KEYWORD_HINTS[obj.objectKey] || [];
+      if (hints.some((kw) => normalized.includes(kw.toLowerCase()))) {
+        matched.add(obj.objectKey);
+      }
+    }
+    return Array.from(matched).slice(0, 5);
+  }
+
+  private extractAmountWan(meta: Record<string, unknown>, keys: string[]): number | null {
+    for (const k of keys) {
+      const v = meta[k];
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+        return k.toLowerCase().includes('yuan') ? Math.round((v / 10000) * 10000) / 10000 : v;
+      }
+      if (typeof v === 'string' && v.trim()) {
+        const parsed = Number(v.replace(/[,\s¥￥元万]/g, ''));
+        if (Number.isFinite(parsed) && parsed >= 0) {
+          return k.toLowerCase().includes('yuan') ? Math.round((parsed / 10000) * 10000) / 10000 : parsed;
+        }
+      }
+    }
+    return null;
+  }
+
+  private async probeSourceBinding(
+    auth: AuthContext,
+    obj: OntologyObjectType,
+    binding: OntologySourceBinding,
+    entityId: string | null,
+    invokeExternalBindings: boolean,
+    inputParams?: Record<string, unknown>
+  ): Promise<OntologySourceProbeItem> {
+    const base: Omit<OntologySourceProbeItem, 'status' | 'message'> = {
+      objectKey: obj.objectKey,
+      systemKey: binding.systemKey,
+      sourceType: binding.sourceType,
+      refKey: binding.refKey,
+      label: binding.label,
+    };
+
+    if (binding.sourceType === 'haflow_table') {
+      const effective = this.security.resolveEffectiveDataAccess(auth);
+      const deptScope = {
+        isEnterpriseScope: effective.isEnterprise,
+        userDepartmentId: auth.user.departmentId,
+        readableDepartmentIds: Array.from(effective.readDeptIds),
+        maxConfidentialityLevel: effective.maxConfidentialityLevel,
+        isExternalContractor: auth.user.employmentType === 'external',
+      };
+      if (binding.refKey === 'projects') {
+        const all = this.db.getProjects().filter((p) => effective.isEnterprise || effective.readDeptIds.has(p.departmentId));
+        const matched = entityId
+          ? all.filter((p) => p.id === entityId || p.name.includes(entityId))
+          : all;
+        return {
+          ...base,
+          status: 'verified',
+          recordCount: matched.length,
+          sampleRefs: matched.slice(0, 3).map((p) => `${p.id}:${p.name}`),
+          message: `已实时检索 HAFlow projects 表（当前视野可见 ${all.length} 项，匹配 ${matched.length} 项）`,
+        };
+      }
+      if (binding.refKey === 'knowledge_profiles') {
+        if (!this.knowledge) {
+          return { ...base, status: 'unverified', message: '知识档案服务未挂载，跳过本地档案探测' };
+        }
+        const profiles = this.knowledge.listProfiles(deptScope, { includeInactive: false });
+        const matched = entityId
+          ? this.knowledge.resolveAlias(entityId, deptScope).matches.map((m) => m.profile)
+          : profiles;
+        return {
+          ...base,
+          status: 'verified',
+          recordCount: matched.length,
+          sampleRefs: matched.slice(0, 3).map((p) => `${p.id}:${p.name}`),
+          message: `已实时检索 HAFlow 知识档案卡（按密级与部门隔离匹配 ${matched.length} 张）`,
+        };
+      }
+      if (binding.refKey === 'approvals') {
+        const approvals = this.db.getApprovals();
+        const visible = approvals.filter(
+          (a) => effective.isEnterprise || a.approverId === auth.user.id || a.requesterId === auth.user.id
+        );
+        const matched = entityId ? visible.filter((a) => a.id === entityId || a.targetId === entityId) : visible;
+        return {
+          ...base,
+          status: 'verified',
+          recordCount: matched.length,
+          sampleRefs: matched.slice(0, 3).map((a) => `${a.id}:${a.status}`),
+          message: `已实时检索 HAFlow approvals 表（可见 ${visible.length} 条，匹配 ${matched.length} 条）`,
+        };
+      }
+      return {
+        ...base,
+        status: 'unverified',
+        message: `本地表映射「${binding.refKey}」不在只读探测白名单内，已按 Fail-Closed 跳过动态 SQL`,
+      };
+    }
+
+    if (binding.sourceType === 'weaver_e9_form') {
+      if (!this.weaverOaService) {
+        return { ...base, status: 'external_env_required', message: '泛微 E9 连接器服务未初始化（外部环境待验证）' };
+      }
+      const cfg = this.weaverOaService.getPublicConfigResponse();
+      if (!cfg.envStatus.restApiReady) {
+        const missing = cfg.envStatus.missingForRestApi.join('、') || 'E9 REST 凭据';
+        return {
+          ...base,
+          status: 'external_env_required',
+          message: `泛微 E9 外部凭据未就绪（缺少：${missing}），严格 Fail-Closed 未伪造远程校验结果`,
+        };
+      }
+      if (!invokeExternalBindings) {
+        return {
+          ...base,
+          status: 'skipped_external',
+          message: '泛微 E9 凭据已就绪；当前为本地安全校验模式，未主动发起外部 HTTP 查询',
+        };
+      }
+      const reqIdCandidate = String(inputParams?.requestId || entityId || '').trim();
+      if (!reqIdCandidate || !/^[A-Za-z0-9_-]{1,64}$/.test(reqIdCandidate)) {
+        return {
+          ...base,
+          status: 'unverified',
+          message: '泛微 E9 实时表单探测需要有效的 requestId，当前未提供',
+        };
+      }
+      try {
+        const wfRes = await this.weaverOaService.getWorkflowRequest({
+          requestId: reqIdCandidate,
+          actorId: auth.user.id,
+          actorName: auth.user.name,
+        });
+        if (!wfRes.ok) {
+          return {
+            ...base,
+            status: wfRes.mode === 'external_env_required' ? 'external_env_required' : wfRes.mode === 'url_blocked' ? 'blocked' : 'error',
+            message: wfRes.message || `泛微 E9 查询返回状态：${wfRes.mode}`,
+          };
+        }
+        return {
+          ...base,
+          status: 'verified',
+          recordCount: wfRes.workflow ? 1 : 0,
+          sampleRefs: wfRes.workflow ? [`${wfRes.workflow.requestId}:${wfRes.workflow.requestName}`] : [],
+          message: `已实时拉取泛微 E9 流程单 ${wfRes.workflow?.requestId || reqIdCandidate}`,
+        };
+      } catch (err) {
+        return {
+          ...base,
+          status: 'error',
+          message: err instanceof Error ? err.message : '泛微 E9 实时探测失败',
+        };
+      }
+    }
+
+    if (binding.sourceType === 'connector_action') {
+      if (!this.connectorActions) {
+        return { ...base, status: 'external_env_required', message: '连接器动作模板服务未初始化' };
+      }
+      const tpl = this.connectorActions
+        .listActionTemplates()
+        .find((t) => t.id === binding.refKey || t.slug === binding.refKey);
+      if (!tpl) {
+        return {
+          ...base,
+          status: 'external_env_required',
+          message: `未找到连接器动作模板「${binding.refKey}」（待在外部连接器中配置并接入真实凭据）`,
+        };
+      }
+      if (!invokeExternalBindings) {
+        return {
+          ...base,
+          status: 'skipped_external',
+          message: `已定位动作模板「${tpl.displayName}」；当前为本地安全校验模式，未主动发起外部调用`,
+        };
+      }
+      try {
+        const res = await this.connectorActions.executeActionTemplate(
+          tpl.id,
+          { ...(inputParams || {}), ...(entityId ? { entityId, id: entityId } : {}) },
+          { allowWriteExecution: false }
+        );
+        if (res.delivered) {
+          return {
+            ...base,
+            status: 'verified',
+            recordCount: 1,
+            sampleRefs: [tpl.slug],
+            message: res.message || `动作模板「${tpl.displayName}」实时返回数据`,
+          };
+        }
+        if (res.mode === 'external_env_required') {
+          return { ...base, status: 'external_env_required', message: res.message };
+        }
+        if (res.mode === 'url_blocked' || res.mode === 'approval_required') {
+          return { ...base, status: 'blocked', message: res.message };
+        }
+        return { ...base, status: 'error', message: res.message };
+      } catch (err) {
+        return {
+          ...base,
+          status: 'error',
+          message: err instanceof Error ? err.message : '连接器动作模板执行失败',
+        };
+      }
+    }
+
+    // binding.sourceType === 'mcp_tool'
+    if (!this.mcpBridge) {
+      return { ...base, status: 'external_env_required', message: 'MCP 网关服务未初始化' };
+    }
+    const mcpTool = this.mcpBridge.getToolById(binding.refKey) || this.mcpBridge.getToolByName(binding.refKey, true);
+    if (!mcpTool) {
+      return { ...base, status: 'unverified', message: `未找到绑定的 MCP 工具「${binding.refKey}」` };
+    }
+    if (mcpTool.accessMode === 'write') {
+      return { ...base, status: 'blocked', message: `安全拦截：联邦校验仅允许只读 MCP 工具，已跳过写工具「${mcpTool.name}」` };
+    }
+    if (!invokeExternalBindings) {
+      return { ...base, status: 'skipped_external', message: `已定位只读 MCP 工具「${mcpTool.name}」；当前未开启外部调用` };
+    }
+    try {
+      const mcpRes = await this.mcpBridge.invokeTool(
+        mcpTool.name,
+        { ...(inputParams || {}), ...(entityId ? { entityId } : {}) },
+        auth,
+        { skipBusCheck: true }
+      );
+      return {
+        ...base,
+        status: mcpRes.executed ? 'verified' : mcpRes.externalEnvRequired ? 'external_env_required' : 'unverified',
+        message: mcpRes.message,
+      };
+    } catch (err) {
+      return { ...base, status: 'error', message: err instanceof Error ? err.message : 'MCP 工具调用失败' };
+    }
+  }
+
+  /**
+   * Executable Federated Validation:
+   * Combines true multi-hop instance BFS, deterministic business/integrity checks
+   * (cardinality, duplicate invoice reuse, amount reconciliation, payment evidence chain),
+   * and real data-source binding probes (local HAFlow SQLite tables + optional live
+   * read-only E9/connector/MCP probes with strict Fail-Closed honesty).
+   */
+  public async validateFederated(
+    auth: AuthContext,
+    input: OntologyFederatedValidationInput
+  ): Promise<OntologyFederatedValidationResult> {
+    const traversal = this.traverseObject(auth, {
+      objectKey: input.objectKey,
+      entityId: input.entityId,
+      maxDepth: input.maxDepth ?? 2,
+    });
+    const invokeExternalBindings = Boolean(input.invokeExternalBindings);
+    const relations = this.listRelations(auth, { includeDisabled: false });
+    const relMap = new Map(relations.map((r) => [r.relationKey, r]));
+    const links = traversal.instanceLinks;
+    const checks: OntologyFederatedCheckItem[] = [];
+
+    // Check 1: Relation cardinality integrity
+    if (links.length === 0) {
+      checks.push({
+        code: 'cardinality_integrity',
+        title: '关系基数约束校验',
+        status: 'unverified',
+        detail: '当前多跳子图中尚无实例关联边，无法执行基数冲突校验。',
+        affectedEntities: [],
+      });
+    } else {
+      const violations: string[] = [];
+      const affected = new Set<string>();
+      const byRel = new Map<string, OntologyObjectLink[]>();
+      for (const l of links) {
+        const arr = byRel.get(l.relationKey) || [];
+        arr.push(l);
+        byRel.set(l.relationKey, arr);
+      }
+      for (const [relKey, rLinks] of byRel.entries()) {
+        const rel = relMap.get(relKey);
+        if (!rel || rel.cardinality === 'N:M') continue;
+        const fromToTargets = new Map<string, Set<string>>();
+        const toFromSources = new Map<string, Set<string>>();
+        for (const l of rLinks) {
+          const fk = `${l.fromObjectKey}:${l.fromEntityId}`;
+          const tk = `${l.toObjectKey}:${l.toEntityId}`;
+          if (!fromToTargets.has(fk)) fromToTargets.set(fk, new Set());
+          fromToTargets.get(fk)!.add(tk);
+          if (!toFromSources.has(tk)) toFromSources.set(tk, new Set());
+          toFromSources.get(tk)!.add(fk);
+        }
+        if (rel.cardinality === '1:1' || rel.cardinality === 'N:1') {
+          for (const [fk, targets] of fromToTargets.entries()) {
+            if (targets.size > 1) {
+              violations.push(`关系「${rel.displayName}」(${rel.cardinality}) 冲突：${fk} 同时关联了 ${targets.size} 个目标（${Array.from(targets).join(', ')}）`);
+              affected.add(fk);
+            }
+          }
+        }
+        if (rel.cardinality === '1:1' || rel.cardinality === '1:N') {
+          for (const [tk, sources] of toFromSources.entries()) {
+            if (sources.size > 1) {
+              violations.push(`关系「${rel.displayName}」(${rel.cardinality}) 冲突：${tk} 同时归属于 ${sources.size} 个上游源（${Array.from(sources).join(', ')}）`);
+              affected.add(tk);
+            }
+          }
+        }
+      }
+      checks.push({
+        code: 'cardinality_integrity',
+        title: '关系基数约束校验',
+        status: violations.length > 0 ? 'violation' : 'passed',
+        detail: violations.length > 0
+          ? violations.join('；')
+          : `已校验多跳子图中 ${links.length} 条实例关联边，未发现 1:1 / 1:N / N:1 基数冲突。`,
+        affectedEntities: Array.from(affected),
+      });
+    }
+
+    // Check 2: Duplicate invoice reuse guard (防重复报销/付款)
+    const invoicePayments = new Map<string, Set<string>>();
+    for (const l of links) {
+      if (l.relationKey === 'payment_settled_by_invoice' || (l.fromObjectKey === 'payment' && l.toObjectKey === 'invoice')) {
+        if (!invoicePayments.has(l.toEntityId)) invoicePayments.set(l.toEntityId, new Set());
+        invoicePayments.get(l.toEntityId)!.add(l.fromEntityId);
+      }
+    }
+    const reusedInvoices = Array.from(invoicePayments.entries()).filter(([, pays]) => pays.size > 1);
+    if (invoicePayments.size === 0) {
+      checks.push({
+        code: 'duplicate_invoice_guard',
+        title: '发票重复核销防重校验',
+        status: 'unverified',
+        detail: '当前子图不包含付款-发票核销关联，暂未触发防重校验。',
+        affectedEntities: [],
+      });
+    } else if (reusedInvoices.length > 0) {
+      checks.push({
+        code: 'duplicate_invoice_guard',
+        title: '发票重复核销防重校验',
+        status: 'violation',
+        detail: reusedInvoices
+          .map(([inv, pays]) => `发票 ${inv} 被多笔付款单重复关联（${Array.from(pays).join('、')}）`)
+          .join('；'),
+        affectedEntities: reusedInvoices.map(([inv]) => `invoice:${inv}`),
+      });
+    } else {
+      checks.push({
+        code: 'duplicate_invoice_guard',
+        title: '发票重复核销防重校验',
+        status: 'passed',
+        detail: `已核验 ${invoicePayments.size} 张结算发票，未发现跨付款单重复使用。`,
+        affectedEntities: [],
+      });
+    }
+
+    // Check 3: Amount reconciliation (contract vs payment sum, payment vs invoice sum)
+    const contractTotals = new Map<string, number>();
+    const contractPayments = new Map<string, Map<string, number>>();
+    const paymentAmounts = new Map<string, number>();
+    const paymentInvoices = new Map<string, Map<string, number>>();
+
+    for (const l of links) {
+      const m = l.metadata || {};
+      if (l.fromObjectKey === 'contract' && l.toObjectKey === 'payment') {
+        const cTotal = this.extractAmountWan(m, ['contractTotalAmountWan', 'totalAmountWan']);
+        const pAmt = this.extractAmountWan(m, ['paymentAmountWan', 'amountWan', 'amountYuan']);
+        if (cTotal !== null) contractTotals.set(l.fromEntityId, cTotal);
+        if (pAmt !== null) {
+          paymentAmounts.set(l.toEntityId, pAmt);
+          if (!contractPayments.has(l.fromEntityId)) contractPayments.set(l.fromEntityId, new Map());
+          contractPayments.get(l.fromEntityId)!.set(l.toEntityId, pAmt);
+        }
+      }
+      if (l.fromObjectKey === 'payment' && l.toObjectKey === 'invoice') {
+        const pAmt = this.extractAmountWan(m, ['paymentAmountWan', 'amountWan']);
+        const iAmt = this.extractAmountWan(m, ['invoiceAmountWan', 'invoiceAmountYuan', 'amountYuan']);
+        if (pAmt !== null) paymentAmounts.set(l.fromEntityId, pAmt);
+        if (iAmt !== null) {
+          if (!paymentInvoices.has(l.fromEntityId)) paymentInvoices.set(l.fromEntityId, new Map());
+          paymentInvoices.get(l.fromEntityId)!.set(l.toEntityId, iAmt);
+        }
+      }
+    }
+
+    const amtViolations: string[] = [];
+    const amtWarnings: string[] = [];
+    const amtAffected = new Set<string>();
+    let amtCheckedCount = 0;
+
+    for (const [cid, totalWan] of contractTotals.entries()) {
+      const pMap = contractPayments.get(cid);
+      if (!pMap || pMap.size === 0) continue;
+      amtCheckedCount += 1;
+      const sumWan = Array.from(pMap.values()).reduce((a, b) => a + b, 0);
+      if (sumWan > totalWan + 0.0001) {
+        amtViolations.push(`合同 ${cid} 累计关联付款 ${sumWan.toFixed(4)} 万元，超出合同总额 ${totalWan.toFixed(4)} 万元`);
+        amtAffected.add(`contract:${cid}`);
+      }
+    }
+    for (const [pid, invMap] of paymentInvoices.entries()) {
+      const pAmt = paymentAmounts.get(pid);
+      if (pAmt === undefined) continue;
+      amtCheckedCount += 1;
+      const invSum = Array.from(invMap.values()).reduce((a, b) => a + b, 0);
+      if (invSum + 0.0001 < pAmt) {
+        amtWarnings.push(`付款 ${pid} 申请金额 ${pAmt.toFixed(4)} 万元，但关联发票合计仅 ${invSum.toFixed(4)} 万元`);
+        amtAffected.add(`payment:${pid}`);
+      }
+    }
+    if (amtCheckedCount === 0) {
+      checks.push({
+        code: 'amount_reconciliation',
+        title: '合同-付款-发票金额勾稽校验',
+        status: 'unverified',
+        detail: '当前实例关联 metadata 中未携带金额字段，已诚实标记为未校验（未作猜测）。',
+        affectedEntities: [],
+      });
+    } else {
+      checks.push({
+        code: 'amount_reconciliation',
+        title: '合同-付款-发票金额勾稽校验',
+        status: amtViolations.length > 0 ? 'violation' : amtWarnings.length > 0 ? 'warning' : 'passed',
+        detail: [...amtViolations, ...amtWarnings].join('；') || `已完成 ${amtCheckedCount} 组金额勾稽比对，未发现超额付款或发票覆盖不足。`,
+        affectedEntities: Array.from(amtAffected),
+      });
+    }
+
+    // Check 4: Payment evidence chain completeness across multi-hop links
+    const paymentNodes = (traversal.instanceNodes || []).filter((n) => n.objectKey === 'payment');
+    if (paymentNodes.length === 0) {
+      checks.push({
+        code: 'payment_evidence_chain',
+        title: '付款多跳证据链完整性校验',
+        status: 'unverified',
+        detail: '当前子图未包含付款申请实例节点，跳过付款证据链完整性检查。',
+        affectedEntities: [],
+      });
+    } else {
+      const chainIssues: string[] = [];
+      const chainAffected: string[] = [];
+      for (const pn of paymentNodes) {
+        const directLinks = links.filter(
+          (l) =>
+            (l.fromObjectKey === 'payment' && l.fromEntityId === pn.entityId) ||
+            (l.toObjectKey === 'payment' && l.toEntityId === pn.entityId)
+        );
+        const hasContract = directLinks.some((l) => l.fromObjectKey === 'contract' || l.toObjectKey === 'contract');
+        const hasInvoice = directLinks.some((l) => l.fromObjectKey === 'invoice' || l.toObjectKey === 'invoice');
+        const hasSupplier = directLinks.some((l) => l.fromObjectKey === 'supplier' || l.toObjectKey === 'supplier');
+        const missing: string[] = [];
+        if (!hasContract) missing.push('合同');
+        if (!hasInvoice) missing.push('发票');
+        if (!hasSupplier) missing.push('供应商');
+        if (missing.length > 0) {
+          chainIssues.push(`付款 ${pn.entityId} 缺少关联对象：${missing.join('、')}`);
+          chainAffected.push(`payment:${pn.entityId}`);
+        }
+      }
+      checks.push({
+        code: 'payment_evidence_chain',
+        title: '付款多跳证据链完整性校验',
+        status: chainIssues.length > 0 ? 'warning' : 'passed',
+        detail: chainIssues.length > 0
+          ? chainIssues.join('；')
+          : `已核验 ${paymentNodes.length} 笔付款单，均已具备合同/发票/供应商关联证据链。`,
+        affectedEntities: chainAffected,
+      });
+    }
+
+    // 3. Execute real source binding probes (capped safely at 6 bindings, root object prioritized)
+    const sourceProbes: OntologySourceProbeItem[] = [];
+    const orderedObjects = [
+      ...traversal.reachableObjects.filter((o) => o.objectKey === traversal.rootObjectKey),
+      ...traversal.reachableObjects.filter((o) => o.objectKey !== traversal.rootObjectKey),
+    ];
+    for (const obj of orderedObjects) {
+      for (const binding of obj.sourceBindings) {
+        if (sourceProbes.length >= 6) break;
+        const entityForProbe = obj.objectKey === traversal.rootObjectKey ? traversal.rootEntityId : null;
+        const probe = await this.probeSourceBinding(
+          auth,
+          obj,
+          binding,
+          entityForProbe,
+          invokeExternalBindings,
+          input.inputParams
+        );
+        sourceProbes.push(probe);
+      }
+      if (sourceProbes.length >= 6) break;
+    }
+
+    const counts = {
+      passedChecks: checks.filter((c) => c.status === 'passed').length,
+      warningChecks: checks.filter((c) => c.status === 'warning').length,
+      violationChecks: checks.filter((c) => c.status === 'violation').length,
+      unverifiedChecks: checks.filter((c) => c.status === 'unverified').length,
+      verifiedProbes: sourceProbes.filter((p) => p.status === 'verified').length,
+      externalEnvRequiredProbes: sourceProbes.filter((p) => p.status === 'external_env_required').length,
+    };
+
+    let verdict: OntologyValidationStatus = 'unverified';
+    if (counts.violationChecks > 0) verdict = 'violation';
+    else if (counts.warningChecks > 0) verdict = 'warning';
+    else if (counts.externalEnvRequiredProbes > 0 && counts.passedChecks === 0 && counts.verifiedProbes === 0) {
+      verdict = 'external_env_required';
+    } else if (counts.passedChecks > 0 || counts.verifiedProbes > 0) {
+      verdict = 'verified';
+    }
+
+    const verdictLabels: Record<OntologyValidationStatus, string> = {
+      verified: '已校验通过',
+      warning: '存在待补证警告',
+      violation: '检出业务规则冲突',
+      external_env_required: '外部环境待验证',
+      unverified: '尚无足够实例或金额数据',
+    };
+    const summary = `联邦校验结论【${verdictLabels[verdict]}】：多跳遍历命中 ${traversal.instanceNodes?.length ?? 0} 个实例节点、${links.length} 条关联边；完整性检查 通过 ${counts.passedChecks} / 警告 ${counts.warningChecks} / 违规 ${counts.violationChecks} / 未校验 ${counts.unverifiedChecks}；数据源探测 已实证 ${counts.verifiedProbes} / 外部待验 ${counts.externalEnvRequiredProbes}。`;
+
+    if (invokeExternalBindings || counts.violationChecks > 0) {
+      this.security.recordAudit({
+        actorType: 'human',
+        actorId: auth.user.id,
+        actorName: auth.user.name,
+        category: '系统集成',
+        entityType: 'System',
+        entityId: `${traversal.rootObjectKey}:${traversal.rootEntityId || '*'}`,
+        action: '企业本体可执行联邦校验',
+        result: counts.violationChecks > 0 ? '拒绝' : '成功',
+        detail: summary,
+      });
+    }
+
+    return {
+      checkedAt: nowTimestamp(),
+      rootObjectKey: traversal.rootObjectKey,
+      rootEntityId: traversal.rootEntityId,
+      maxDepth: traversal.maxDepth,
+      invokeExternalBindings,
+      verdict,
+      summary,
+      traversal,
+      checks,
+      sourceProbes,
+      counts,
     };
   }
 

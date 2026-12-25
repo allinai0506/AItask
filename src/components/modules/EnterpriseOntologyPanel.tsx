@@ -5,9 +5,12 @@ import type {
   ConfidentialityLevel,
   OntologyAttributeDataType,
   OntologyCardinality,
+  OntologyFederatedValidationResult,
   OntologyGraphSnapshot,
   OntologyObjectType,
+  OntologySourceProbeItem,
   OntologyTraversalResult,
+  OntologyValidationStatus,
 } from '../../types/domain';
 import { btnDanger, btnPrimary, btnSecondary, Card, EmptyBox, KpiStrip } from '../shared/ui';
 
@@ -26,6 +29,31 @@ const DATA_TYPE_LABELS: Record<OntologyAttributeDataType, string> = {
   enum: '枚举',
 };
 
+const VERDICT_LABELS: Record<OntologyValidationStatus, string> = {
+  verified: '已校验通过',
+  warning: '存在待补证警告',
+  violation: '检出业务规则冲突',
+  external_env_required: '外部环境待验证',
+  unverified: '尚无足够数据',
+};
+
+const VERDICT_COLORS: Record<OntologyValidationStatus, string> = {
+  verified: 'text-[#065F46]',
+  warning: 'text-[#B45309]',
+  violation: 'text-[#B91C1C]',
+  external_env_required: 'text-[#B45309]',
+  unverified: 'text-[#465B78]',
+};
+
+const PROBE_STATUS_LABELS: Record<OntologySourceProbeItem['status'], string> = {
+  verified: '已实证',
+  external_env_required: '外部环境待验证',
+  skipped_external: '未启用外探',
+  unverified: '未校验',
+  blocked: '安全拦截',
+  error: '探测异常',
+};
+
 export function EnterpriseOntologyPanel({
   canManage,
   onSuccess,
@@ -40,6 +68,8 @@ export function EnterpriseOntologyPanel({
   const [graph, setGraph] = useState<OntologyGraphSnapshot | null>(null);
   const [selectedKey, setSelectedKey] = useState<string>('contract');
   const [traversal, setTraversal] = useState<OntologyTraversalResult | null>(null);
+  const [validation, setValidation] = useState<OntologyFederatedValidationResult | null>(null);
+  const [invokeExternal, setInvokeExternal] = useState<boolean>(false);
   const [traverseDepth, setTraverseDepth] = useState<number>(2);
   const [traverseEntityId, setTraverseEntityId] = useState<string>('');
   const [showObjForm, setShowObjForm] = useState(false);
@@ -248,9 +278,9 @@ export function EnterpriseOntologyPanel({
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h3 className="text-[15px] font-semibold text-[#0D306F]">轻量企业本体层</h3>
+          <h3 className="text-[15px] font-semibold text-[#0D306F]">轻量企业业务对象与关系目录</h3>
           <p className="text-xs text-[#697D9B] mt-0.5">
-            统一建模合同、订单、供应商、发票、付款、项目与审批单之间的语义与关系，供 MCP 工具（<code className="font-mono text-[11px]">haflow.ontology.inspect</code>）与 Goal Agent 共享调用
+            统一建模业务对象、关系与数据源映射，支持多跳实例图 BFS、可执行联邦校验（基数/发票防重/金额勾稽/只读数据源探测），并自动注入自定义技能、MCP（<code className="font-mono text-[11px]">haflow.ontology.inspect</code>）与 Goal Agent（非重型 OWL 推理机）
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -610,8 +640,8 @@ export function EnterpriseOntologyPanel({
 
                 <div className="pt-2 border-t border-[#E6EDF6] space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-xs font-semibold text-[#465B78]">BFS 关系图谱遍历验证</div>
-                    <div className="flex items-center gap-2">
+                    <div className="text-xs font-semibold text-[#465B78]">多跳实例图 BFS 与可执行联邦校验</div>
+                    <div className="flex flex-wrap items-center gap-2">
                       <input
                         value={traverseEntityId}
                         onChange={(e) => setTraverseEntityId(e.target.value)}
@@ -627,20 +657,54 @@ export function EnterpriseOntologyPanel({
                         <option value={2}>2 跳</option>
                         <option value={3}>3 跳</option>
                       </select>
+                      <label className="inline-flex items-center gap-1 text-[11px] text-[#465B78] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={invokeExternal}
+                          onChange={(e) => setInvokeExternal(e.target.checked)}
+                        />
+                        探测外部只读连接器
+                      </label>
                       <button
                         type="button"
                         disabled={busy === 'traverse'}
                         onClick={() => void runTraversal(selectedObj.objectKey, traverseDepth, traverseEntityId)}
+                        className={btnSecondary}
+                      >
+                        多跳遍历
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy === 'validate'}
+                        onClick={() => {
+                          setBusy('validate');
+                          void apiRequest<OntologyFederatedValidationResult>('/ai-base/m2/ontology/validate', {
+                            method: 'POST',
+                            body: JSON.stringify({
+                              objectKey: selectedObj.objectKey,
+                              entityId: traverseEntityId.trim() || undefined,
+                              maxDepth: traverseDepth,
+                              invokeExternalBindings: invokeExternal,
+                            }),
+                          })
+                            .then((res) => {
+                              setValidation(res);
+                              setTraversal(res.traversal);
+                              onSuccess(res.summary);
+                            })
+                            .catch((err) => onError(err))
+                            .finally(() => setBusy(null));
+                        }}
                         className={btnPrimary}
                       >
-                        执行遍历
+                        {busy === 'validate' ? '校验中...' : '执行联邦校验'}
                       </button>
                     </div>
                   </div>
                   {traversal && traversal.rootObjectKey === selectedObj.objectKey && (
                     <div className="p-3 rounded-lg bg-[#F7FAFE] border border-[#DCE5F2] space-y-2 text-xs">
                       <div className="text-[#0D306F] font-medium">
-                        可达对象 ({traversal.reachableObjects.length})：
+                        Schema 可达对象 ({traversal.reachableObjects.length})：
                         <span className="font-normal text-[#465B78] ml-1">
                           {traversal.reachableObjects.map((o) => `${o.displayName}(${o.objectKey})`).join(' · ')}
                         </span>
@@ -648,14 +712,88 @@ export function EnterpriseOntologyPanel({
                       <div className="space-y-1 text-[#465B78] font-mono text-[11px]">
                         {traversal.paths.map((p, idx) => (
                           <div key={`${p.relationKey}-${idx}`}>
-                            [跳{p.depth}] {p.fromObjectKey} {p.direction === 'outbound' ? '→' : '←'} ({p.relationLabel}, {p.cardinality}) {p.toObjectKey}
+                            [Schema 跳{p.depth}] {p.fromObjectKey} {p.direction === 'outbound' ? '→' : '←'} ({p.relationLabel}, {p.cardinality}) {p.toObjectKey}
                           </div>
                         ))}
                       </div>
-                      {traversal.instanceLinks.length > 0 && (
-                        <div className="pt-2 border-t border-[#DCE5F2] text-[#0F2544]">
-                          命中实例关联 {traversal.instanceLinks.length} 条：
-                          {traversal.instanceLinks.map((l) => ` ${l.fromObjectKey}:${l.fromEntityId}→${l.toObjectKey}:${l.toEntityId}`).join(' · ')}
+                      <div className="pt-2 border-t border-[#DCE5F2] space-y-1">
+                        <div className="text-[#0F2544] font-medium tabular-nums">
+                          多跳实例图：{traversal.instanceNodes?.length ?? 0} 个节点 · {traversal.instanceLinks.length} 条关联边
+                          {traversal.traversalTruncated ? '（已达安全上限截断）' : ''}
+                        </div>
+                        {(traversal.instanceNodes?.length ?? 0) > 0 && (
+                          <div className="text-[#465B78] font-mono text-[11px]">
+                            节点：{traversal.instanceNodes!.map((n) => `[跳${n.depth}] ${n.objectKey}:${n.entityId}`).join(' · ')}
+                          </div>
+                        )}
+                        {(traversal.instancePaths?.length ?? 0) > 0 && (
+                          <div className="space-y-0.5 text-[#0F2544] font-mono text-[11px]">
+                            {traversal.instancePaths!.map((ip) => (
+                              <div key={`${ip.linkId}-${ip.depth}`}>
+                                [实例跳{ip.depth}] {ip.fromObjectKey}:{ip.fromEntityId} → ({ip.relationLabel} · {ip.sourceSystem}) → {ip.toObjectKey}:{ip.toEntityId}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  {validation && validation.rootObjectKey === selectedObj.objectKey && (
+                    <div className="p-3 rounded-lg bg-white border border-[#C6D8EE] space-y-2.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="font-semibold text-[#0F2544]">
+                          联邦校验结论：
+                          <span className={`ml-1 ${VERDICT_COLORS[validation.verdict]}`}>
+                            {VERDICT_LABELS[validation.verdict]}
+                          </span>
+                        </div>
+                        <span className="text-[#697D9B] tabular-nums">
+                          通过 {validation.counts.passedChecks} · 警告 {validation.counts.warningChecks} · 违规 {validation.counts.violationChecks} · 未校验 {validation.counts.unverifiedChecks}
+                        </span>
+                      </div>
+                      <div className="divide-y divide-[#EEF3F9]">
+                        {validation.checks.map((chk) => (
+                          <div key={chk.code} className="py-1.5 flex flex-wrap items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <span className="font-medium text-[#0F2544]">{chk.title}</span>
+                              <div className="text-[#465B78] mt-0.5">{chk.detail}</div>
+                            </div>
+                            <span
+                              className={`font-semibold whitespace-nowrap ${
+                                chk.status === 'passed'
+                                  ? 'text-[#065F46]'
+                                  : chk.status === 'violation'
+                                    ? 'text-[#B91C1C]'
+                                    : chk.status === 'warning'
+                                      ? 'text-[#B45309]'
+                                      : 'text-[#697D9B]'
+                              }`}
+                            >
+                              {chk.status === 'passed'
+                                ? '通过'
+                                : chk.status === 'violation'
+                                  ? '冲突违规'
+                                  : chk.status === 'warning'
+                                    ? '待补证'
+                                    : '未校验'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                      {validation.sourceProbes.length > 0 && (
+                        <div className="pt-2 border-t border-[#E6EDF6] space-y-1">
+                          <div className="font-medium text-[#0D306F]">数据源绑定探测 ({validation.sourceProbes.length})</div>
+                          {validation.sourceProbes.map((sp, i) => (
+                            <div key={`${sp.objectKey}-${sp.refKey}-${i}`} className="flex flex-wrap items-start justify-between gap-2 text-[11px] text-[#465B78]">
+                              <div className="min-w-0 flex-1">
+                                <span className="font-mono text-[#0F2544]">{sp.objectKey} → {sp.systemKey}:{sp.refKey}</span>
+                                <span className="ml-1.5">{sp.message}</span>
+                              </div>
+                              <span className={`font-semibold whitespace-nowrap ${sp.status === 'verified' ? 'text-[#065F46]' : sp.status === 'external_env_required' ? 'text-[#B45309]' : sp.status === 'blocked' || sp.status === 'error' ? 'text-[#B91C1C]' : 'text-[#697D9B]'}`}>
+                                {PROBE_STATUS_LABELS[sp.status]}
+                              </span>
+                            </div>
+                          ))}
                         </div>
                       )}
                     </div>

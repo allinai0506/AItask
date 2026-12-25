@@ -3,7 +3,12 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import test from 'node:test';
 import { createHAFlowApp } from '../server/app';
-import { generatePrefilledEcodeSnippet, parseImportedFieldScan } from '../server/connectors/weaverE9SetupAssistant';
+import {
+  generateItHandoffGuide,
+  generatePrefilledEcodeSnippet,
+  parseImportedFieldScan,
+  parseImportedUserMappingRows,
+} from '../server/connectors/weaverE9SetupAssistant';
 
 const DEMO_PASSWORD = process.env.DEMO_USER_PASSWORD || 'Haflow@2026';
 
@@ -482,3 +487,193 @@ test('getWorkflowRequest parses formid/isbill and triggers embed-pre-review form
   }
 });
 
+test('E9 paService form/json body switching, CSV/Excel user mapping import fallback, and IT handoff guide updates', async () => {
+  const prevHosts = process.env.WEAVER_OA_ALLOWED_HOSTS;
+  process.env.WEAVER_OA_ALLOWED_HOSTS = '127.0.0.1,localhost';
+  const { publicKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: 'spki', format: 'der' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'der' },
+  });
+  const serverSpk = (publicKey as Buffer).toString('base64');
+  const observedPaRequests: Array<{ path: string; contentType: string; body: string }> = [];
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const headers = (init?.headers || {}) as Record<string, string>;
+    const bodyText = typeof init?.body === 'string' ? init.body : '';
+    if (url.endsWith('/api/ec/dev/auth/regist')) {
+      return new Response(JSON.stringify({ status: true, spk: serverSpk, secrit: 'demo-secrit-123' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.endsWith('/api/ec/dev/auth/applytoken')) {
+      return new Response(JSON.stringify({ status: true, token: 'tok-abc' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.includes('/api/workflow/paService/')) {
+      const parsedUrl = new URL(url);
+      observedPaRequests.push({
+        path: parsedUrl.pathname,
+        contentType: String(headers['Content-Type'] || headers['content-type'] || ''),
+        body: bodyText,
+      });
+      return new Response(JSON.stringify({ status: true, totalSize: 0, data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.includes('/api/hrm/resful/getHrmResource')) {
+      return new Response('Not Found', { status: 404 });
+    }
+    return new Response(JSON.stringify({ status: true }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  try {
+    await withServer({ fetchImpl: mockFetch }, async (baseUrl) => {
+      const token = await loginAsAdmin(baseUrl);
+      const authHeaders = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      };
+
+      // 1. Default mode is form-urlencoded
+      const cfgSave1 = await fetch(`${baseUrl}/api/connectors/weaver-oa/config`, {
+        method: 'PUT',
+        headers: authHeaders,
+        body: JSON.stringify({
+          enabled: true,
+          apiBaseUrl: 'https://oa.example.test',
+          appId: 'APP-FMT-TEST',
+          defaultUserId: '1',
+          rsaEncoding: 'hex',
+          paServiceBodyFormat: 'form',
+        }),
+      });
+      assert.equal(cfgSave1.status, 200);
+      const pull1 = await fetch(`${baseUrl}/api/connectors/weaver-oa/pull-todos`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ pageNo: 2, pageSize: 5, workflowId: '105' }),
+      });
+      assert.equal(pull1.status, 200);
+      assert.ok(observedPaRequests[0]?.contentType.includes('application/x-www-form-urlencoded'));
+      assert.ok(observedPaRequests[0]?.body.includes('pageNo=2'));
+
+      // 2. Switch to application/json and verify JSON payload encoding
+      const cfgSave2 = await fetch(`${baseUrl}/api/connectors/weaver-oa/config`, {
+        method: 'PUT',
+        headers: authHeaders,
+        body: JSON.stringify({ paServiceBodyFormat: 'json' }),
+      });
+      assert.equal(cfgSave2.status, 200);
+      const cfgData2 = (await cfgSave2.json()) as { config: { paServiceBodyFormat?: string } };
+      assert.equal(cfgData2.config.paServiceBodyFormat, 'json');
+
+      const pull2 = await fetch(`${baseUrl}/api/connectors/weaver-oa/pull-todos`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ pageNo: 3, pageSize: 7, workflowId: '205' }),
+      });
+      assert.equal(pull2.status, 200);
+      const req2 = observedPaRequests[1];
+      assert.ok(req2?.contentType.includes('application/json'));
+      const parsedBody2 = JSON.parse(req2.body) as { pageNo: number; pageSize: number; conditions: { workflowId: string } };
+      assert.equal(parsedBody2.pageNo, 3);
+      assert.equal(parsedBody2.pageSize, 7);
+      assert.deepEqual(parsedBody2.conditions, { workflowId: '205' });
+
+      // 3. Optional getHrmResource 404 yields honest fallback hint
+      const autoRes = await fetch(`${baseUrl}/api/connectors/weaver-oa/org-users/auto-match`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ applyMatched: false }),
+      });
+      assert.equal(autoRes.status, 400);
+      const autoData = (await autoRes.json()) as { ok: boolean; message: string };
+      assert.equal(autoData.ok, false);
+      assert.ok(autoData.message.includes('CSV / Excel'));
+      assert.ok(autoData.message.includes('HrmService'));
+
+      // 4. Parser supports CSV with BOM/quotes/Chinese headers, TSV (Excel copy), and JSON
+      const parsedCsv = parseImportedUserMappingRows(
+        '\uFEFF泛微人员编号,姓名,工号,部门,密码,本系统邮箱\n201,"王五,财务",E201,财务部,ignore-me,wang@demo.cn\n202,赵六,E202,采购部,secret,'
+      );
+      assert.equal(parsedCsv.length, 2);
+      assert.equal(parsedCsv[0]?.e9UserName, '王五,财务');
+      assert.equal(parsedCsv[0]?.haflowRef, 'wang@demo.cn');
+
+      const parsedTsv = parseImportedUserMappingRows('e9UserId\tname\tworkcode\n301\t孙七\tE301');
+      assert.equal(parsedTsv.length, 1);
+      assert.equal(parsedTsv[0]?.e9UserId, '301');
+      assert.equal(parsedTsv[0]?.e9Workcode, 'E301');
+
+      // 5. Bulk import endpoint: direct bind by haflowEmail + duplicate-name ambiguity protection
+      const usersRes = await fetch(`${baseUrl}/api/connectors/weaver-oa/user-mappings`, { headers: authHeaders });
+      const usersData = (await usersRes.json()) as { haflowUsers: Array<{ id: string; name: string; email: string }> };
+      assert.ok(usersData.haflowUsers.length >= 2);
+      const u1 = usersData.haflowUsers[0];
+      const u2 = usersData.haflowUsers[1];
+
+      const importCsv = [
+        'e9UserId,name,workcode,departmentName,haflowEmail',
+        `801,${u1.name},WC801,总经办,${u1.email}`,
+        `901,${u2.name},WC901,销售部,`,
+        `902,${u2.name},WC902,采购部,`,
+      ].join('\n');
+
+      const previewRes = await fetch(`${baseUrl}/api/connectors/weaver-oa/org-users/import`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ rawInput: importCsv, applyMatched: false }),
+      });
+      assert.equal(previewRes.status, 200);
+      const previewData = (await previewRes.json()) as {
+        ok: boolean;
+        mode: string;
+        appliedCount: number;
+        matched: Array<{ haflowUserId: string; e9UserId: string }>;
+        ambiguous: Array<{ haflowUserId: string; candidates: Array<{ e9UserId: string }> }>;
+      };
+      assert.equal(previewData.ok, true);
+      assert.equal(previewData.mode, 'csv_import');
+      assert.equal(previewData.appliedCount, 0);
+      assert.ok(previewData.matched.some((m) => m.haflowUserId === u1.id && m.e9UserId === '801'));
+      assert.ok(previewData.ambiguous.some((a) => a.haflowUserId === u2.id && a.candidates.length === 2));
+
+      const applyRes = await fetch(`${baseUrl}/api/connectors/weaver-oa/org-users/import`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ rawInput: importCsv, applyMatched: true }),
+      });
+      assert.equal(applyRes.status, 200);
+      const applyData = (await applyRes.json()) as {
+        appliedCount: number;
+        mappings: Array<{ haflowUserId: string; e9UserId: string }>;
+      };
+      assert.equal(applyData.appliedCount, 1);
+      assert.ok(applyData.mappings.some((m) => m.haflowUserId === u1.id && m.e9UserId === '801'));
+      assert.ok(!applyData.mappings.some((m) => m.haflowUserId === u2.id));
+
+      // 6. IT handoff guide mentions restart & optional getHrmResource
+      const guide = generateItHandoffGuide({
+        haflowOrigin: 'https://haflow.example.com',
+        oaUrl: 'https://oa.example.com',
+        appId: 'APP-001',
+        suggestedAllowedOrigins: 'https://oa.example.com',
+      });
+      assert.ok(guide.includes('重启'));
+      assert.ok(guide.includes('/api/hrm/resful/getHrmResource'));
+      assert.ok(guide.includes('CSV / Excel'));
+    });
+  } finally {
+    if (prevHosts === undefined) delete process.env.WEAVER_OA_ALLOWED_HOSTS;
+    else process.env.WEAVER_OA_ALLOWED_HOSTS = prevHosts;
+  }
+});

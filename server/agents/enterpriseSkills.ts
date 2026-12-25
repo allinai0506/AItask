@@ -9,7 +9,9 @@ import { EnterpriseLLMClient } from '../llm/llmClient';
 import { ConnectorActionService } from '../platform/connectorActionService';
 import { PlatformAdminService } from '../platform/platformAdminService';
 import { CONFIDENTIALITY_RANK, PermissionAction, SecurityService } from '../security/auditAndRbac';
+import type { EnterpriseOntologyService } from '../aibase/enterpriseOntologyService';
 import type { McpBridgeService } from '../aibase/mcpBridgeService';
+import type { OntologyFederatedValidationResult, OntologyTraversalResult } from '../../src/types/domain';
 import type { AuthContext } from '../security/auditAndRbac';
 import { SandboxedToolExecutor } from './toolExecutor';
 
@@ -58,6 +60,7 @@ export type SkillExecutionTraceHook = (trace: {
 
 export class EnterpriseSkillRegistry {
   private mcpBridge?: McpBridgeService;
+  private enterpriseOntology?: EnterpriseOntologyService;
   private traceHook?: SkillExecutionTraceHook;
 
   constructor(
@@ -73,6 +76,10 @@ export class EnterpriseSkillRegistry {
 
   public attachMcpBridge(mcpBridge: McpBridgeService) {
     this.mcpBridge = mcpBridge;
+  }
+
+  public attachOntologyService(ontology: EnterpriseOntologyService) {
+    this.enterpriseOntology = ontology;
   }
 
   public setTraceRecorder(hook: SkillExecutionTraceHook | undefined) {
@@ -504,12 +511,85 @@ export class EnterpriseSkillRegistry {
       }
     }
 
+    // Auto-inject confidentiality-filtered Enterprise Ontology context into custom skills
+    let ontologyFocusObjects: string[] = [];
+    let ontologyContext = '';
+    let ontologyTraversal: OntologyTraversalResult | undefined;
+    let ontologyValidation: OntologyFederatedValidationResult | undefined;
+    if (this.enterpriseOntology) {
+      const explicitKeys = Array.isArray(input.ontologyObjectKeys)
+        ? input.ontologyObjectKeys.map((k) => String(k || '').trim().toLowerCase()).filter(Boolean)
+        : typeof input.objectKey === 'string' && input.objectKey.trim()
+          ? [input.objectKey.trim().toLowerCase()]
+          : [];
+      const skillText = [
+        skill.skillName,
+        skill.displayName,
+        skill.description,
+        skill.instructions,
+        ...skill.inputFields.map((f) => `${f.key} ${f.label}`),
+        combinedQuery,
+      ].join(' ');
+      ontologyFocusObjects = explicitKeys.length > 0
+        ? explicitKeys.slice(0, 5)
+        : this.enterpriseOntology.inferFocusObjectKeys(skillText, scope.authContext);
+      if (ontologyFocusObjects.length > 0) {
+        ontologyContext = this.enterpriseOntology.buildPromptContext(scope.authContext, ontologyFocusObjects);
+      }
+
+      const entityCandidate = String(
+        input.entityId ||
+        input.contractNo ||
+        input.paymentNo ||
+        input.invoiceNo ||
+        input.orderNo ||
+        input.supplierCode ||
+        input.requestId ||
+        ''
+      ).trim();
+      const primaryObjectKey = explicitKeys[0] || ontologyFocusObjects[0];
+      if (scope.authContext && primaryObjectKey && entityCandidate) {
+        try {
+          ontologyTraversal = this.enterpriseOntology.traverseObject(scope.authContext, {
+            objectKey: primaryObjectKey,
+            entityId: entityCandidate,
+            maxDepth: 2,
+          });
+          if (ontologyTraversal.instanceLinks.length > 0) {
+            ontologyValidation = await this.enterpriseOntology.validateFederated(scope.authContext, {
+              objectKey: primaryObjectKey,
+              entityId: entityCandidate,
+              maxDepth: 2,
+              invokeExternalBindings: false,
+              inputParams: input,
+            });
+          }
+        } catch {
+          // Non-fatal: caller may lack access to the requested objectKey
+        }
+      }
+    }
+
+    const ontologyEvidenceRefs: string[] = [];
+    if (ontologyContext && ontologyFocusObjects.length > 0) {
+      ontologyEvidenceRefs.push(`企业本体语义(${ontologyFocusObjects.join('/')})`);
+    }
+    if (ontologyTraversal && ontologyTraversal.instanceLinks.length > 0) {
+      ontologyEvidenceRefs.push(
+        `本体多跳实例图(${ontologyTraversal.instanceNodes?.length ?? 0}节点/${ontologyTraversal.instanceLinks.length}边)`
+      );
+    }
+    if (ontologyValidation) {
+      ontologyEvidenceRefs.push(`本体联邦校验(${ontologyValidation.verdict})`);
+    }
+
     const evidenceRefs = [
       ...externalActionResults.slice(0, 3).map((r) => `外部查询「${r.displayName}」(${r.delivered ? '实时返回' : r.mode})`),
       ...mcpToolResults.slice(0, 3).map((r) => `MCP 取数「${r.toolName}」(${r.executed ? '已返回' : r.externalEnvRequired ? '待配凭据' : '未执行'})`),
       ...aliasMatches.slice(0, 3).map((m) => `业务档案「${m.profile.name}」(${m.profile.kind})`),
       ...allRules.slice(0, 3).map((r) => `启用规则《${r.title}》(${r.severity})`),
       ...searchHits.slice(0, 3).map((h) => `${h.bucketOrCategory}《${h.title}》`),
+      ...ontologyEvidenceRefs,
     ];
     this.platformAdmin?.recordCustomSkillRun(skill.id);
 
@@ -543,6 +623,10 @@ export class EnterpriseSkillRegistry {
             matchedProfiles: aliasMatches.slice(0, 4).map((m) => ({ id: m.profile.id, kind: m.profile.kind, name: m.profile.name, pitfalls: m.profile.pitfalls })),
             applicableRules: allRules.slice(0, 6).map((r) => ({ id: r.id, title: r.title, severity: r.severity })),
             ledgerSnapshot,
+            ontologyFocusObjects,
+            ontologyContext: ontologyContext || undefined,
+            ontologyTraversal,
+            ontologyValidation,
           },
         };
       }
@@ -550,10 +634,14 @@ export class EnterpriseSkillRegistry {
       case 'knowledge_evidence_check': {
         const deliveredExternal = externalActionResults.filter((r) => r.delivered).length;
         const executedMcp = mcpToolResults.filter((r) => r.executed).length;
+        const verifiedOntologyLinks = ontologyTraversal?.instanceLinks.length ?? 0;
+        const ontologyNote = ontologyFocusObjects.length
+          ? `，并注入 ${ontologyFocusObjects.length} 类本体对象语义${verifiedOntologyLinks ? `（命中多跳实例边 ${verifiedOntologyLinks} 条${ontologyValidation ? `，联邦校验=${ontologyValidation.verdict}` : ''}）` : ''}`
+          : '';
         return {
           status: 'succeeded',
-          summary: `企业技能「${skill.displayName}」核验完成：匹配 ${aliasMatches.length} 张业务档案卡、${allRules.length} 条适用审查规则、${searchHits.length} 条现行知识证据${externalActionResults.length ? `，并调用 ${externalActionResults.length} 个外部连接器查询（实时返回 ${deliveredExternal} 项）` : ''}${mcpToolResults.length ? `，以及 ${mcpToolResults.length} 个绑定 MCP 工具（已返回 ${executedMcp} 项）` : ''}${skill.includeLedgerContext ? '（已关联项目与任务台账）' : ''}。`,
-          evidenceCount: aliasMatches.length + allRules.length + searchHits.length + deliveredExternal + executedMcp,
+          summary: `企业技能「${skill.displayName}」核验完成：匹配 ${aliasMatches.length} 张业务档案卡、${allRules.length} 条适用审查规则、${searchHits.length} 条现行知识证据${externalActionResults.length ? `，并调用 ${externalActionResults.length} 个外部连接器查询（实时返回 ${deliveredExternal} 项）` : ''}${mcpToolResults.length ? `，以及 ${mcpToolResults.length} 个绑定 MCP 工具（已返回 ${executedMcp} 项）` : ''}${ontologyNote}${skill.includeLedgerContext ? '（已关联项目与任务台账）' : ''}。`,
+          evidenceCount: aliasMatches.length + allRules.length + searchHits.length + deliveredExternal + executedMcp + (verifiedOntologyLinks > 0 ? 1 : 0),
           evidenceRefs: evidenceRefs.length ? evidenceRefs : [`企业技能「${skill.displayName}」核验快照`],
           data: {
             customSkillId: skill.id, skillName: skill.skillName, executionMode: skill.executionMode,
@@ -561,6 +649,10 @@ export class EnterpriseSkillRegistry {
             matchedProfiles: aliasMatches.slice(0, 6).map((m) => ({ id: m.profile.id, kind: m.profile.kind, name: m.profile.name, matchedAlias: m.matchedAlias, summary: m.profile.summary, attributes: m.profile.attributes, pitfalls: m.profile.pitfalls })),
             applicableRules: allRules.slice(0, 10).map((r) => ({ id: r.id, title: r.title, scenario: r.scenario, severity: r.severity, checkCriteria: r.checkCriteria, policyRef: r.policyRef })),
             knowledgeHits: searchHits.slice(0, 8), ledgerSnapshot,
+            ontologyFocusObjects,
+            ontologyContext: ontologyContext || undefined,
+            ontologyTraversal,
+            ontologyValidation,
           },
         };
       }
@@ -575,24 +667,29 @@ export class EnterpriseSkillRegistry {
           applicableRules: allRules.slice(0, 10).map((r) => ({ title: r.title, severity: r.severity, checkCriteria: r.checkCriteria, policyRef: r.policyRef })),
           knowledgeHits: searchHits.slice(0, 8).map((h) => ({ title: h.title, bucket: h.bucketOrCategory, snippet: h.snippet })),
           ledgerSnapshot,
+          ontologyFocusObjects,
+          ontologyValidation: ontologyValidation
+            ? { verdict: ontologyValidation.verdict, summary: ontologyValidation.summary, checks: ontologyValidation.checks }
+            : undefined,
         };
         const aiOut = await this.llm.generateJson<{
           summary: string; verdict: '通过' | '需关注' | '高风险拦截';
           keyFindings: Array<{ title: string; detail: string; evidenceSource: string; recommendation: string }>;
         }>({
-          systemInstruction: `你正在执行企业管理员配置的专业业务技能「${skill.displayName}」。\n【技能业务说明】${skill.description}\n【管理员编排的执行指令】${skill.instructions || '基于挂载的企业知识库、业务档案与审查红线进行严谨核验。'}\n【期望输出要点】${skill.outputRequirements || '给出明确研判结论、逐条证据来源与可执行建议。'}\n铁律：所有结论必须严格来自下方真实挂载的档案、规则、文档片段与台账，严禁编造任何未出现的数据。\n输出严格 JSON：{ "summary": "...", "verdict": "通过" | "需关注" | "高风险拦截", "keyFindings": [{ "title": "...", "detail": "...", "evidenceSource": "...", "recommendation": "..." }] }`,
+          systemInstruction: `你正在执行企业管理员配置的专业业务技能「${skill.displayName}」。\n【技能业务说明】${skill.description}\n【管理员编排的执行指令】${skill.instructions || '基于挂载的企业知识库、业务档案与审查红线进行严谨核验。'}\n【期望输出要点】${skill.outputRequirements || '给出明确研判结论、逐条证据来源与可执行建议。'}${ontologyContext ? `\n${ontologyContext}` : ''}\n铁律：所有结论必须严格来自下方真实挂载的档案、规则、文档片段、台账与企业本体校验结果，严禁编造任何未出现的数据。\n输出严格 JSON：{ "summary": "...", "verdict": "通过" | "需关注" | "高风险拦截", "keyFindings": [{ "title": "...", "detail": "...", "evidenceSource": "...", "recommendation": "..." }] }`,
           userPrompt: `本次技能调用输入与已挂载真实企业证据：\n${JSON.stringify(groundedPayload).slice(0, 12000)}`,
         });
         const keyFindings = Array.isArray(aiOut.data?.keyFindings) ? aiOut.data.keyFindings : [];
         return {
           status: 'succeeded',
           summary: String(aiOut.data?.summary || '').trim() || `企业技能「${skill.displayName}」研判完成（结论：${aiOut.data?.verdict || '需关注'}，检出 ${keyFindings.length} 项要点）。`,
-          evidenceCount: keyFindings.length + aliasMatches.length + searchHits.length + mcpToolResults.filter((m) => m.executed).length,
+          evidenceCount: keyFindings.length + aliasMatches.length + searchHits.length + mcpToolResults.filter((m) => m.executed).length + (ontologyTraversal?.instanceLinks.length ? 1 : 0),
           evidenceRefs: evidenceRefs.length ? evidenceRefs : [`技能「${skill.displayName}」大模型研判(${aiOut.model})`],
           data: {
             customSkillId: skill.id, skillName: skill.skillName, executionMode: skill.executionMode,
             llmModel: aiOut.model, verdict: aiOut.data?.verdict || '需关注', keyFindings, mcpToolResults,
-            groundedContextSummary: { profileCount: aliasMatches.length, ruleCount: allRules.length, docHitCount: searchHits.length, mcpToolCount: mcpToolResults.length },
+            ontologyFocusObjects, ontologyValidation,
+            groundedContextSummary: { profileCount: aliasMatches.length, ruleCount: allRules.length, docHitCount: searchHits.length, mcpToolCount: mcpToolResults.length, ontologyObjectCount: ontologyFocusObjects.length },
           },
         };
       }

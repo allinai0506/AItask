@@ -39,6 +39,7 @@ import {
   generatePrefilledEcodeSnippet,
   inferFieldMappingSuggestions,
   parseImportedFieldScan,
+  parseImportedUserMappingRows,
   WEAVER_FIELD_PRESETS,
 } from '../connectors/weaverE9SetupAssistant';
 import { isEmbedOriginAllowed, type EmbedSecurityPolicy } from '../security/embedPolicy';
@@ -1070,6 +1071,136 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
       existingCount: mappings.length,
       totalE9Users: syncRes.users.length,
       matched: report.matched,
+      ambiguous: report.ambiguous,
+      unmatchedHaflowUsers: report.unmatchedHaflowUsers,
+      mappings,
+    });
+  }));
+
+  router.post('/connectors/weaver-oa/org-users/import', security.requireAuth, wrap((req, res) => {
+    if (!requireConnectorOrOrgManage(
+      req, res, '越权批量导入泛微 E9 人员映射被拦截',
+      `${req.auth!.user.name} 无权批量导入泛微 E9 人员映射。`,
+      '权限不足：仅系统管理员或集成管理员可批量导入人员映射'
+    )) return;
+
+    const b = (req.body || {}) as Record<string, unknown>;
+    const rawInput = typeof b.rawInput === 'string' ? b.rawInput : '';
+    const applyMatched = Boolean(b.applyMatched);
+    const parsedRows = parseImportedUserMappingRows(rawInput);
+    if (parsedRows.length === 0) {
+      res.status(400).json({
+        ok: false,
+        mode: 'csv_import',
+        message: '未识别出有效的人员行。请确认至少包含泛微人员编号（e9UserId），支持 CSV、Excel 复制的制表符表格或 JSON。',
+        appliedCount: 0,
+        existingCount: db.listWeaverUserMappings().length,
+        totalE9Users: 0,
+        matched: [],
+        ambiguous: [],
+        unmatchedHaflowUsers: [],
+        mappings: db.listWeaverUserMappings(),
+      });
+      return;
+    }
+
+    const haflowUsers = db.getUsers();
+    const existing = db.listWeaverUserMappings();
+    const existingByHaflow = new Set(existing.map((m) => m.haflowUserId));
+    const directMatched: Array<{
+      haflowUserId: string;
+      haflowUserName: string;
+      haflowEmail: string;
+      e9UserId: string;
+      e9UserName?: string;
+      e9Workcode?: string;
+      e9LoginId?: string;
+      departmentName?: string;
+      matchReason: 'workcode' | 'login_id' | 'email_prefix' | 'unique_name';
+      alreadyMapped: boolean;
+    }> = [];
+    const directHaflowIds = new Set<string>();
+    const rosterRows = [];
+
+    for (const row of parsedRows) {
+      if (row.haflowRef) {
+        const ref = row.haflowRef.trim().toLowerCase();
+        const byId = haflowUsers.filter((u) => u.id.toLowerCase() === ref);
+        const byEmail = byId.length === 0 ? haflowUsers.filter((u) => u.email.trim().toLowerCase() === ref) : [];
+        const byName = byId.length === 0 && byEmail.length === 0 ? haflowUsers.filter((u) => u.name.trim().toLowerCase() === ref) : [];
+        const hits = byId.length > 0 ? byId : byEmail.length > 0 ? byEmail : byName;
+        if (hits.length === 1 && !directHaflowIds.has(hits[0].id)) {
+          const hu = hits[0];
+          directHaflowIds.add(hu.id);
+          directMatched.push({
+            haflowUserId: hu.id,
+            haflowUserName: hu.name,
+            haflowEmail: hu.email,
+            e9UserId: row.e9UserId,
+            e9UserName: row.e9UserName,
+            e9Workcode: row.e9Workcode,
+            e9LoginId: row.e9LoginId,
+            departmentName: row.departmentName,
+            matchReason: byId.length === 1 ? 'workcode' : byEmail.length === 1 ? 'email_prefix' : 'unique_name',
+            alreadyMapped: existingByHaflow.has(hu.id),
+          });
+          continue;
+        }
+      }
+      rosterRows.push({
+        e9UserId: row.e9UserId,
+        name: row.e9UserName || row.e9UserId,
+        workcode: row.e9Workcode,
+        loginId: row.e9LoginId,
+        email: row.email,
+        departmentName: row.departmentName,
+      });
+    }
+
+    const remainingHaflow = haflowUsers.filter((u) => !directHaflowIds.has(u.id));
+    const report = autoMatchOrgUsers(remainingHaflow, rosterRows, existing);
+    const mergedMatched = [...directMatched, ...report.matched];
+    let appliedCount = 0;
+
+    if (applyMatched) {
+      for (const item of mergedMatched) {
+        if (item.alreadyMapped) continue;
+        db.upsertWeaverUserMapping(
+          {
+            haflowUserId: item.haflowUserId,
+            e9UserId: item.e9UserId,
+            e9Workcode: item.e9Workcode || '',
+            e9LoginId: item.e9LoginId || '',
+            e9UserName: item.e9UserName || '',
+            departmentName: item.departmentName || '',
+            active: true,
+          },
+          req.auth!.user.id
+        );
+        item.alreadyMapped = true;
+        appliedCount += 1;
+      }
+      if (appliedCount > 0) {
+        security.recordAudit({
+          actorType: 'human', actorId: req.auth!.user.id, actorName: req.auth!.user.name,
+          category: '权限变更', entityType: 'Source', entityId: 'src-weaver-oa',
+          action: '批量导入并绑定泛微 E9 人员映射', result: '成功',
+          detail: `导入 ${parsedRows.length} 行，自动绑定 ${appliedCount} 位唯一匹配人员（歧义重名 ${report.ambiguous.length} 位保持人工确认）。`,
+        });
+      }
+    }
+
+    const mappings = db.listWeaverUserMappings();
+    res.json({
+      ok: true,
+      mode: 'csv_import',
+      message: applyMatched
+        ? `已解析 ${parsedRows.length} 行，自动绑定 ${appliedCount} 位唯一匹配人员；重名需人工确认 ${report.ambiguous.length} 位，未匹配 ${report.unmatchedHaflowUsers.length} 位。`
+        : `已解析 ${parsedRows.length} 行（未写入），识别出 ${mergedMatched.filter((m) => !m.alreadyMapped).length} 位可绑定的唯一匹配，${report.ambiguous.length} 位重名需确认。`,
+      appliedCount,
+      existingCount: mappings.length,
+      totalE9Users: parsedRows.length,
+      matched: mergedMatched,
       ambiguous: report.ambiguous,
       unmatchedHaflowUsers: report.unmatchedHaflowUsers,
       mappings,

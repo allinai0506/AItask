@@ -254,7 +254,9 @@ export function createHAFlowApp(options?: {
   mcpBridge.attachM2Services({ semanticLayer, pythonSandbox });
   mcpBridge.attachOntologyService(enterpriseOntology);
   mcpBridge.attachConnectorServices({ connectorActions, weaverOaService });
+  enterpriseOntology.attachDataServices({ connectorActions, weaverOaService, mcpBridge, knowledge });
   enterpriseSkills.attachMcpBridge(mcpBridge);
+  enterpriseSkills.attachOntologyService(enterpriseOntology);
   const skillEvolution = new SkillEvolutionService(db, platformAdmin, enterpriseSkills, security);
   enterpriseSkills.setTraceRecorder((trace) => skillEvolution.recordTrace(trace));
   const deliveryAcceptance = new DeliveryAcceptanceService(

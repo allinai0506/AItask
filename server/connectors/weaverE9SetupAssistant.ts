@@ -445,6 +445,155 @@ export function autoMatchOrgUsers(
   return { matched, ambiguous, unmatchedHaflowUsers };
 }
 
+export interface ImportedUserMappingRow {
+  haflowRef?: string;
+  e9UserId: string;
+  e9UserName?: string;
+  e9Workcode?: string;
+  e9LoginId?: string;
+  email?: string;
+  departmentName?: string;
+}
+
+function splitDelimitedLine(line: string, delimiter: ',' | '\t'): string[] {
+  const result: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+      continue;
+    }
+    if (!inQuotes && ch === delimiter) {
+      result.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  result.push(cur.trim());
+  return result;
+}
+
+function normalizeUserImportHeader(raw: string): keyof ImportedUserMappingRow | null {
+  const h = raw.trim().toLowerCase().replace(/[\s_-]+/g, '');
+  if (!h) return null;
+  if (/password|passwd|pwd|secret|token/.test(h)) return null;
+  if (['e9userid', 'userid', 'oauserid', 'oaid', 'id', '泛微人员编号', '泛微编号', 'oa编号', '人员编号', '员工id'].includes(h)) return 'e9UserId';
+  if (['e9username', 'lastname', 'name', 'username', '姓名', '员工姓名', '泛微姓名'].includes(h)) return 'e9UserName';
+  if (['e9workcode', 'workcode', 'jobnumber', 'empno', '工号', '员工工号'].includes(h)) return 'e9Workcode';
+  if (['e9loginid', 'loginid', 'account', '登录名', '账号', '泛微账号'].includes(h)) return 'e9LoginId';
+  if (['email', 'mail', '邮箱', '电子邮箱', '企业邮箱'].includes(h)) return 'email';
+  if (['departmentname', 'department', 'dept', 'deptname', '部门', '所属部门'].includes(h)) return 'departmentName';
+  if (['haflowuserid', 'haflowemail', 'haflowname', 'haflowref', '本系统账号', '本系统邮箱', '本系统人员', '本系统id', 'haflowid'].includes(h)) return 'haflowRef';
+  return null;
+}
+
+/**
+ * Parses a pasted/uploaded CSV, TSV (Excel copy-paste), or JSON list of Weaver E9 users
+ * or explicit HAFlow <-> E9 mapping rows. Skips sensitive columns automatically and caps at 1000 rows.
+ */
+export function parseImportedUserMappingRows(rawInput: string): ImportedUserMappingRow[] {
+  const cleaned = String(rawInput || '').replace(/^\uFEFF/, '').trim();
+  if (!cleaned) return [];
+
+  const rows: ImportedUserMappingRow[] = [];
+  const dedup = new Set<string>();
+  const pushRow = (r: Partial<ImportedUserMappingRow>) => {
+    const e9UserId = String(r.e9UserId || '').trim();
+    if (!e9UserId || !/^[A-Za-z0-9_.-]{1,64}$/.test(e9UserId)) return;
+    if (rows.length >= 1000) return;
+    const haflowRef = String(r.haflowRef || '').trim() || undefined;
+    const dedupKey = `${haflowRef || ''}::${e9UserId}`;
+    if (dedup.has(dedupKey)) return;
+    dedup.add(dedupKey);
+    rows.push({
+      haflowRef,
+      e9UserId,
+      e9UserName: String(r.e9UserName || '').trim().slice(0, 80) || undefined,
+      e9Workcode: String(r.e9Workcode || '').trim().slice(0, 64) || undefined,
+      e9LoginId: String(r.e9LoginId || '').trim().slice(0, 80) || undefined,
+      email: String(r.email || '').trim().slice(0, 120) || undefined,
+      departmentName: String(r.departmentName || '').trim().slice(0, 100) || undefined,
+    });
+  };
+
+  if (cleaned.startsWith('[') || cleaned.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(cleaned) as unknown;
+      const list: unknown[] = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === 'object'
+          ? (
+              Array.isArray((parsed as Record<string, unknown>).users)
+                ? ((parsed as Record<string, unknown>).users as unknown[])
+                : Array.isArray((parsed as Record<string, unknown>).data)
+                  ? ((parsed as Record<string, unknown>).data as unknown[])
+                  : Array.isArray((parsed as Record<string, unknown>).list)
+                    ? ((parsed as Record<string, unknown>).list as unknown[])
+                    : []
+            )
+          : [];
+      for (const item of list) {
+        if (!item || typeof item !== 'object') continue;
+        const o = item as Record<string, unknown>;
+        pushRow({
+          haflowRef: String(o.haflowUserId ?? o.haflowEmail ?? o.haflowRef ?? o.haflowName ?? ''),
+          e9UserId: String(o.e9UserId ?? o.userId ?? o.userid ?? o.id ?? ''),
+          e9UserName: String(o.e9UserName ?? o.lastname ?? o.name ?? o.userName ?? ''),
+          e9Workcode: String(o.e9Workcode ?? o.workcode ?? o.jobNumber ?? ''),
+          e9LoginId: String(o.e9LoginId ?? o.loginid ?? o.loginId ?? ''),
+          email: String(o.email ?? ''),
+          departmentName: String(o.departmentName ?? o.departmentname ?? o.department ?? ''),
+        });
+      }
+      return rows;
+    } catch {
+      // fall through to CSV/TSV parser
+    }
+  }
+
+  const lines = cleaned.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length === 0) return [];
+  const delimiter: ',' | '\t' = lines[0].includes('\t') ? '\t' : ',';
+  const firstCols = splitDelimitedLine(lines[0], delimiter);
+  const mappedHeaders = firstCols.map((c) => normalizeUserImportHeader(c));
+  const hasHeaderRow = mappedHeaders.filter(Boolean).length >= 1 && mappedHeaders.includes('e9UserId');
+  const startIdx = hasHeaderRow ? 1 : 0;
+
+  for (let i = startIdx; i < lines.length; i += 1) {
+    const cols = splitDelimitedLine(lines[i], delimiter);
+    if (cols.length === 0) continue;
+    if (hasHeaderRow) {
+      const rec: Partial<ImportedUserMappingRow> = {};
+      mappedHeaders.forEach((key, idx) => {
+        if (key && cols[idx] !== undefined) {
+          rec[key] = cols[idx];
+        }
+      });
+      pushRow(rec);
+    } else {
+      // Positional fallback: e9UserId, name, workcode, loginId, email, departmentName, haflowRef
+      pushRow({
+        e9UserId: cols[0],
+        e9UserName: cols[1],
+        e9Workcode: cols[2],
+        e9LoginId: cols[3],
+        email: cols[4],
+        departmentName: cols[5],
+        haflowRef: cols[6],
+      });
+    }
+  }
+  return rows;
+}
+
 function safeJsonForInlineScript(value: unknown): string {
   return JSON.stringify(value, null, 2)
     .replace(/</g, '\\u003c')
@@ -1030,17 +1179,21 @@ export function generateItHandoffGuide(params: {
     `1. 登记授权码 AppID：请在泛微数据库表 ECOLOGY_BIZ_EC 中登记以下 AppID 并刷新缓存：`,
     `   ${appIdLine}`,
     '',
-    '2. 放行鉴权接口免登录态校验：',
+    '2. 放行鉴权接口免登录态校验（修改后需重启 E9 服务生效）：',
     '   打开 ecology/WEB-INF/prop/weaver_session_filter.properties，',
     '   在 unchecksessionurl 中追加：/api/ec/dev/auth/regist;/api/ec/dev/auth/applytoken;',
+    '   修改保存后重启泛微 E9（Resin/Tomcat）服务。',
     '',
     '3. （如开启了 IP 白名单）在 weaver_rest_token.properties 的 allowIp 中加入 HAFlow 服务出口 IP。',
     '',
-    '4. 如需把右侧审批副驾卡片嵌入泛微页面，请确认以下两项地址匹配：',
+    '4. 如需把右侧审批副驾卡片嵌入泛微页面，请确认以下两项地址匹配并放行跨域 / iframe 安全策略：',
     `   - 泛微 E9 访问地址：${oaLine}`,
     `   - HAFlow 访问地址：${params.haflowOrigin}`,
     `   - 对应 HAFlow 环境变量 HAFLOW_EMBED_ALLOWED_ORIGINS 建议设为：${params.suggestedAllowedOrigins || '（填入泛微 E9 的协议+域名+端口）'}`,
     '',
-    '完成后回复我们即可，我们会在 HAFlow 后台点击「一键体检」自动验证。感谢支持！',
+    '5. （可选）人员组织同步接口：/api/hrm/resful/getHrmResource 并非所有 E9 补丁版自带。',
+    '   若贵司环境无此接口，无需强开；实施顾问可直接在向导第 2 步使用 CSV / Excel 批量导入人员映射，后续按需对接 HrmService WebService 或 ESB。',
+    '',
+    '完成后回复我们即可，我们会在 HAFlow 后台点击「一键体检」与实机联调验证。感谢支持！',
   ].join('\n');
 }

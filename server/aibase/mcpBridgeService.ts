@@ -224,7 +224,7 @@ export class McpBridgeService {
         id: 'mcp-haflow-ontology-inspect',
         name: 'haflow.ontology.inspect',
         title: '企业本体对象与关系图查询 (Phase 3)',
-        description: '查询当前角色可见的轻量企业本体对象（合同/订单/供应商/发票/付款/项目/审批单）及其关系路径与实例关联，严格按密级与角色过滤。',
+        description: '查询当前角色可见的企业本体对象及其多跳实例图（支持 1~3 跳实例 BFS 与可执行联邦校验：基数冲突/发票防重/金额勾稽/数据源探针），严格按密级与角色过滤。',
         sourceType: 'haflow_hub',
         httpMethod: 'GET',
         endpointUrl: 'internal://haflow/m2/ontology/traverse',
@@ -236,6 +236,8 @@ export class McpBridgeService {
             objectKey: { type: 'string', description: '可选起始对象标识，如 contract / payment / supplier；不传则返回全图快照' },
             entityId: { type: 'string', description: '可选具体业务实例编号（如 HT-2026-018）' },
             maxDepth: { type: 'number', description: '遍历跳数（1~3，默认 2）' },
+            mode: { type: 'string', description: '可选：traverse（默认）| federated_validate（执行基数/防重/金额勾稽/数据源联邦校验）' },
+            invokeExternalBindings: { type: 'boolean', description: '可选：联邦校验模式下是否探测外部只读连接器/E9（默认 false）' },
           },
         },
       },
@@ -863,6 +865,24 @@ export class McpBridgeService {
       if (objectKey) {
         const entityId = typeof sanitizedArgs.entityId === 'string' ? sanitizedArgs.entityId : undefined;
         const maxDepth = sanitizedArgs.maxDepth !== undefined ? Number(sanitizedArgs.maxDepth) : 2;
+        const mode = sanitizedArgs.mode === 'federated_validate' ? 'federated_validate' : 'traverse';
+        if (mode === 'federated_validate') {
+          const valRes = await this.enterpriseOntology.validateFederated(auth, {
+            objectKey,
+            entityId,
+            maxDepth,
+            invokeExternalBindings: Boolean(sanitizedArgs.invokeExternalBindings),
+          });
+          return {
+            toolName: tool.name,
+            accessMode: 'read',
+            executed: true,
+            strippedIdentityKeys,
+            injectedContext,
+            data: valRes,
+            message: valRes.summary,
+          };
+        }
         const trav = this.enterpriseOntology.traverseObject(auth, { objectKey, entityId, maxDepth });
         return {
           toolName: tool.name,
@@ -871,7 +891,7 @@ export class McpBridgeService {
           strippedIdentityKeys,
           injectedContext,
           data: trav,
-          message: `已按密级与角色权限遍历本体对象「${objectKey}」，可达 ${trav.reachableObjects.length} 个对象、${trav.paths.length} 条关系路径、${trav.instanceLinks.length} 条实例关联`,
+          message: `已按密级与角色权限多跳遍历本体对象「${objectKey}」，可达 ${trav.reachableObjects.length} 个对象、${trav.instanceNodes?.length ?? 0} 个实例节点、${trav.instanceLinks.length} 条实例关联`,
         };
       }
       const snapshot = this.enterpriseOntology.getGraphSnapshot(auth);

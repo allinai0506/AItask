@@ -221,6 +221,25 @@ export function createAiBaseM2Router(params: {
     } catch (err) { handleM2Error(err, res); }
   });
 
+  router.post('/ai-base/m2/ontology/validate', auth, async (req, res) => {
+    try {
+      if (!enterpriseOntology) { res.status(503).json({ error: '企业本体服务未就绪' }); return; }
+      const b = (req.body || {}) as Record<string, unknown>;
+      const objectKey = String(b.objectKey || '').trim();
+      if (!objectKey) { res.status(400).json({ error: '缺少必填参数 objectKey' }); return; }
+      const result = await enterpriseOntology.validateFederated(req.auth!, {
+        objectKey,
+        entityId: typeof b.entityId === 'string' ? b.entityId : undefined,
+        maxDepth: b.maxDepth !== undefined ? Number(b.maxDepth) : undefined,
+        invokeExternalBindings: Boolean(b.invokeExternalBindings),
+        inputParams: b.inputParams && typeof b.inputParams === 'object' && !Array.isArray(b.inputParams)
+          ? (b.inputParams as Record<string, unknown>)
+          : undefined,
+      });
+      res.json(result);
+    } catch (err) { handleM2Error(err, res); }
+  });
+
   // ---- M2.3: Hybrid Document Retrieval (SHA-256 + BBox + Superseded Exclusion + Wide Table) ----
   router.get('/ai-base/m2/hybrid-rag/overview', auth, (_req, res) => {
     try {

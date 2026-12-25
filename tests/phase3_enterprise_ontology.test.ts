@@ -171,3 +171,222 @@ test('Phase 3: haflow.ontology.inspect MCP tool works across McpBridgeService an
     appCtx.db.close();
   }
 });
+
+test('Phase 3+: true multi-hop instance BFS enforces clearance barrier at every hop', () => {
+  const appCtx = createHAFlowApp({ dbPath: makeTempDbPath('haflow-p3-multihop') });
+  try {
+    const execAuth = loginTestUser(appCtx, 'usr-shen');
+    const memberUser = appCtx.db.getUsers().find((u) => {
+      const r = appCtx.db.getRoles().find((role) => role.id === u.roleId);
+      return r?.code === 'MEMBER' && u.active;
+    });
+    assert.ok(memberUser);
+    const memberAuth = loginTestUser(appCtx, memberUser.id);
+
+    // 3-hop chain: approval_request:REQ-900 -> payment:PAY-900 -> contract:HT-900 -> supplier:SUP-900
+    appCtx.enterpriseOntology.upsertObjectLink(execAuth, {
+      relationKey: 'approval_governs_payment',
+      fromObjectKey: 'approval_request',
+      fromEntityId: 'REQ-900',
+      toObjectKey: 'payment',
+      toEntityId: 'PAY-900',
+      confidentialityLevel: 'public',
+    });
+    // Bridge edge is top_secret -> MEMBER must NOT cross it into HT-900 or SUP-900
+    appCtx.enterpriseOntology.upsertObjectLink(execAuth, {
+      relationKey: 'contract_has_payment',
+      fromObjectKey: 'contract',
+      fromEntityId: 'HT-900',
+      toObjectKey: 'payment',
+      toEntityId: 'PAY-900',
+      confidentialityLevel: 'top_secret',
+    });
+    appCtx.enterpriseOntology.upsertObjectLink(execAuth, {
+      relationKey: 'contract_signed_with_supplier',
+      fromObjectKey: 'contract',
+      fromEntityId: 'HT-900',
+      toObjectKey: 'supplier',
+      toEntityId: 'SUP-900',
+      confidentialityLevel: 'public',
+    });
+
+    // EXECUTIVE traverses all 3 hops and reaches SUP-900
+    const execTrav = appCtx.enterpriseOntology.traverseObject(execAuth, {
+      objectKey: 'approval_request',
+      entityId: 'REQ-900',
+      maxDepth: 3,
+    });
+    assert.equal(execTrav.instanceLinks.length, 3);
+    assert.ok(execTrav.instanceNodes?.some((n) => n.objectKey === 'contract' && n.entityId === 'HT-900' && n.depth === 2));
+    assert.ok(execTrav.instanceNodes?.some((n) => n.objectKey === 'supplier' && n.entityId === 'SUP-900' && n.depth === 3));
+
+    // MEMBER is blocked at hop 2 (top_secret bridge edge) and cannot reach HT-900 or SUP-900
+    const memberTrav = appCtx.enterpriseOntology.traverseObject(memberAuth, {
+      objectKey: 'approval_request',
+      entityId: 'REQ-900',
+      maxDepth: 3,
+    });
+    assert.equal(memberTrav.instanceLinks.length, 1);
+    assert.ok(!memberTrav.instanceNodes?.some((n) => n.entityId === 'HT-900' || n.entityId === 'SUP-900'));
+  } finally {
+    appCtx.db.close();
+  }
+});
+
+test('Phase 3+: executable federated validation catches conflicts, probes local HAFlow tables & stays Fail-Closed on E9', async () => {
+  const appCtx = createHAFlowApp({ dbPath: makeTempDbPath('haflow-p3-federated') });
+  try {
+    const execAuth = loginTestUser(appCtx, 'usr-shen');
+
+    // Contract HT-888 (total 50万) with TWO payments totaling 65万 (over-payment violation!)
+    // AND both payments reuse invoice FP-888 (duplicate invoice violation!)
+    // AND approval REQ-888 governs BOTH payments (1:1 cardinality violation!)
+    appCtx.enterpriseOntology.upsertObjectLink(execAuth, {
+      relationKey: 'contract_has_payment',
+      fromObjectKey: 'contract',
+      fromEntityId: 'HT-888',
+      toObjectKey: 'payment',
+      toEntityId: 'PAY-888-A',
+      metadata: { contractTotalAmountWan: 50, paymentAmountWan: 35 },
+    });
+    appCtx.enterpriseOntology.upsertObjectLink(execAuth, {
+      relationKey: 'contract_has_payment',
+      fromObjectKey: 'contract',
+      fromEntityId: 'HT-888',
+      toObjectKey: 'payment',
+      toEntityId: 'PAY-888-B',
+      metadata: { contractTotalAmountWan: 50, paymentAmountWan: 30 },
+    });
+    appCtx.enterpriseOntology.upsertObjectLink(execAuth, {
+      relationKey: 'payment_settled_by_invoice',
+      fromObjectKey: 'payment',
+      fromEntityId: 'PAY-888-A',
+      toObjectKey: 'invoice',
+      toEntityId: 'FP-888',
+      metadata: { paymentAmountWan: 35, invoiceAmountWan: 20 },
+    });
+    appCtx.enterpriseOntology.upsertObjectLink(execAuth, {
+      relationKey: 'payment_settled_by_invoice',
+      fromObjectKey: 'payment',
+      fromEntityId: 'PAY-888-B',
+      toObjectKey: 'invoice',
+      toEntityId: 'FP-888',
+      metadata: { paymentAmountWan: 30, invoiceAmountWan: 20 },
+    });
+    appCtx.enterpriseOntology.upsertObjectLink(execAuth, {
+      relationKey: 'approval_governs_payment',
+      fromObjectKey: 'approval_request',
+      fromEntityId: 'REQ-888',
+      toObjectKey: 'payment',
+      toEntityId: 'PAY-888-A',
+    });
+    appCtx.enterpriseOntology.upsertObjectLink(execAuth, {
+      relationKey: 'approval_governs_payment',
+      fromObjectKey: 'approval_request',
+      fromEntityId: 'REQ-888',
+      toObjectKey: 'payment',
+      toEntityId: 'PAY-888-B',
+    });
+
+    const val = await appCtx.enterpriseOntology.validateFederated(execAuth, {
+      objectKey: 'contract',
+      entityId: 'HT-888',
+      maxDepth: 2,
+      invokeExternalBindings: true,
+    });
+    assert.equal(val.verdict, 'violation');
+    assert.equal(val.checks.find((c) => c.code === 'cardinality_integrity')?.status, 'violation');
+    assert.equal(val.checks.find((c) => c.code === 'duplicate_invoice_guard')?.status, 'violation');
+    assert.equal(val.checks.find((c) => c.code === 'amount_reconciliation')?.status, 'violation');
+    assert.equal(val.checks.find((c) => c.code === 'payment_evidence_chain')?.status, 'warning');
+
+    // Local HAFlow table probe verified; unconfigured Weaver E9 honestly marked external_env_required
+    assert.ok(val.sourceProbes.some((p) => p.sourceType === 'haflow_table' && p.status === 'verified'));
+    assert.ok(val.sourceProbes.some((p) => p.sourceType === 'weaver_e9_form' && p.status === 'external_env_required'));
+
+    // Also executable through MCP haflow.ontology.inspect with mode: 'federated_validate'
+    const mcpVal = await appCtx.mcpBridge.invokeTool(
+      'haflow.ontology.inspect',
+      { objectKey: 'contract', entityId: 'HT-888', maxDepth: 2, mode: 'federated_validate' },
+      execAuth
+    );
+    assert.equal(mcpVal.executed, true);
+    assert.equal((mcpVal.data as { verdict: string }).verdict, 'violation');
+  } finally {
+    appCtx.db.close();
+  }
+});
+
+test('Phase 3+: custom skills auto-inject ontology semantics, multi-hop graph & local federated validation', async () => {
+  const appCtx = createHAFlowApp({ dbPath: makeTempDbPath('haflow-p3-skill-ont') });
+  try {
+    const execAuth = loginTestUser(appCtx, 'usr-shen');
+
+    appCtx.enterpriseOntology.upsertObjectLink(execAuth, {
+      relationKey: 'contract_has_payment',
+      fromObjectKey: 'contract',
+      fromEntityId: 'HT-777',
+      toObjectKey: 'payment',
+      toEntityId: 'PAY-777',
+      metadata: { contractTotalAmountWan: 100, paymentAmountWan: 40 },
+    });
+    appCtx.enterpriseOntology.upsertObjectLink(execAuth, {
+      relationKey: 'payment_settled_by_invoice',
+      fromObjectKey: 'payment',
+      fromEntityId: 'PAY-777',
+      toObjectKey: 'invoice',
+      toEntityId: 'FP-777',
+      metadata: { paymentAmountWan: 40, invoiceAmountWan: 40 },
+    });
+    appCtx.enterpriseOntology.upsertObjectLink(execAuth, {
+      relationKey: 'payment_paid_to_supplier',
+      fromObjectKey: 'payment',
+      fromEntityId: 'PAY-777',
+      toObjectKey: 'supplier',
+      toEntityId: 'SUP-777',
+    });
+
+    const customSkill = appCtx.platformAdmin.createCustomSkill({
+      slug: 'payment_audit_ont_test',
+      displayName: '合同付款发票合规核验',
+      category: '合规与文书',
+      description: '自动核验合同下的付款申请与关联发票齐套性',
+      executionMode: 'knowledge_evidence_check',
+      instructions: '检查合同总额、付款金额与发票核销关系是否一致',
+      riskLevel: 'standard',
+      requiresHumanApproval: false,
+      enabled: true,
+      actorName: execAuth.user.name,
+    });
+
+    const res = await appCtx.enterpriseSkills.executeSkill(
+      customSkill.skillName,
+      { contractNo: 'HT-777' },
+      {
+        isEnterpriseScope: true,
+        userDepartmentId: execAuth.user.departmentId,
+        actorId: execAuth.user.id,
+        actorName: execAuth.user.name,
+        roleCode: execAuth.role.code,
+        maxConfidentialityLevel: 'top_secret',
+        authContext: execAuth,
+      }
+    );
+    assert.equal(res.status, 'succeeded');
+    const data = res.data as {
+      ontologyFocusObjects?: string[];
+      ontologyContext?: string;
+      ontologyTraversal?: { instanceLinks: unknown[]; instanceNodes?: unknown[] };
+      ontologyValidation?: { verdict: string };
+    };
+    assert.ok(data.ontologyFocusObjects?.includes('contract'));
+    assert.ok(data.ontologyFocusObjects?.includes('payment'));
+    assert.ok(data.ontologyContext?.includes('contract【合同】'));
+    assert.equal(data.ontologyTraversal?.instanceLinks.length, 3);
+    assert.equal(data.ontologyValidation?.verdict, 'verified');
+    assert.ok(res.evidenceRefs.some((r) => r.includes('本体多跳实例图')));
+    assert.ok(res.evidenceRefs.some((r) => r.includes('本体联邦校验(verified)')));
+  } finally {
+    appCtx.db.close();
+  }
+});

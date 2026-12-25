@@ -1720,26 +1720,29 @@ export class HAFlowDatabase {
 
   public getWeaverOaConfig(): WeaverOaConfig {
     const r = this.db.prepare(
-      `SELECT enabled, api_base_url, app_id, default_user_id, rsa_encoding, token_ttl_seconds,
-              skip_session, send_spk_header, strict_user_mapping,
+      `SELECT enabled, api_base_url, app_id, default_user_id, rsa_encoding, pa_service_body_format,
+              token_ttl_seconds, skip_session, send_spk_header, strict_user_mapping,
               auto_ingest_todos, auto_analyze_on_sync, updated_by, updated_at
        FROM weaver_oa_configs WHERE id = 'default'`
     ).get() as SqlRow | undefined;
     if (!r) {
       return {
         enabled: true, apiBaseUrl: '', appId: '', defaultUserId: '1', rsaEncoding: 'hex',
+        paServiceBodyFormat: 'form',
         tokenTtlSeconds: 1800, skipSession: true, sendSpkHeader: false, strictUserMapping: false,
         autoIngestTodos: false, autoAnalyzeOnSync: false,
         updatedBy: 'system', updatedAt: nowTimestamp(),
       };
     }
     const enc: WeaverRsaEncoding = String(r.rsa_encoding) === 'base64' ? 'base64' : 'hex';
+    const bodyFmt = String(r.pa_service_body_format) === 'json' ? 'json' : 'form';
     return {
       enabled: Number(r.enabled) !== 0,
       apiBaseUrl: String(r.api_base_url || ''),
       appId: String(r.app_id || ''),
       defaultUserId: String(r.default_user_id || '1'),
       rsaEncoding: enc,
+      paServiceBodyFormat: bodyFmt,
       tokenTtlSeconds: Math.min(86400, Math.max(300, Number(r.token_ttl_seconds) || 1800)),
       skipSession: Number(r.skip_session) !== 0,
       sendSpkHeader: Number(r.send_spk_header) !== 0,
@@ -1755,17 +1758,18 @@ export class HAFlowDatabase {
     const updatedAt = nowTimestamp();
     const apiBaseUrl = (input.apiBaseUrl || '').trim().replace(/\/+$/, '');
     const enc: WeaverRsaEncoding = input.rsaEncoding === 'base64' ? 'base64' : 'hex';
+    const bodyFmt = input.paServiceBodyFormat === 'json' ? 'json' : 'form';
     const ttl = Math.min(86400, Math.max(300, Math.round(Number(input.tokenTtlSeconds) || 1800)));
     this.upsertConflict(
       'weaver_oa_configs',
       [
-        'id', 'enabled', 'api_base_url', 'app_id', 'default_user_id', 'rsa_encoding',
+        'id', 'enabled', 'api_base_url', 'app_id', 'default_user_id', 'rsa_encoding', 'pa_service_body_format',
         'token_ttl_seconds', 'skip_session', 'send_spk_header', 'strict_user_mapping',
         'auto_ingest_todos', 'auto_analyze_on_sync', 'updated_by', 'updated_at',
       ],
       [
         'default', input.enabled ? 1 : 0, apiBaseUrl, input.appId.trim(),
-        (input.defaultUserId || '1').trim() || '1', enc, ttl,
+        (input.defaultUserId || '1').trim() || '1', enc, bodyFmt, ttl,
         input.skipSession ? 1 : 0, input.sendSpkHeader ? 1 : 0, input.strictUserMapping ? 1 : 0,
         input.autoIngestTodos ? 1 : 0, input.autoAnalyzeOnSync ? 1 : 0, updatedBy, updatedAt,
       ],
