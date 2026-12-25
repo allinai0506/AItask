@@ -1121,16 +1121,11 @@ export const useAppStore = create<AppState>()((set, get) => {
             : isUnifiedPm && module === 'workitems'
               ? s.selectedWorkItemId
               : null;
-        const nextView =
-          opts?.projectsView
-            ? opts.projectsView
-            : module === 'workitems'
-              ? 'tasks'
-              : module === 'projects' && opts && 'projectId' in opts
-                ? s.projectsWorkspaceView
-                : module === 'projects' && !opts
-                  ? s.projectsWorkspaceView
-                  : s.projectsWorkspaceView;
+        const nextView = opts?.projectsView
+          ? opts.projectsView
+          : module === 'workitems'
+            ? 'tasks'
+            : s.projectsWorkspaceView;
         const moduleChanged = s.activeModule !== resolvedModule;
         const projectChanged = s.selectedProjectId !== nextProjectId;
         let nextHistory = moduleChanged

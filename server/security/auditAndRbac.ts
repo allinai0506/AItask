@@ -1948,8 +1948,24 @@ export class SecurityService {
       readableProjectIds: Set<string>;
       scopedUserIds: Set<string>;
       scopedUserNames: Set<string>;
+      mailboxMeta?: Map<string, { scope: 'personal' | 'company'; ownerUserId: string; departmentId: string | null }>;
     }
   ): boolean {
+    if (sig.sourceId && sig.sourceId.startsWith('mailbox:')) {
+      const mbId = sig.sourceId.slice('mailbox:'.length);
+      const mb = indexes.mailboxMeta?.get(mbId) ?? this.getMailboxAccessMeta(mbId);
+      if (mb?.scope === 'personal') {
+        if (mb.ownerUserId === ctx.user.id || sig.assignedReviewerId === ctx.user.id || sig.relatedUserIds.includes(ctx.user.id)) return true;
+        if (sig.convertedWorkItemId && indexes.readableWorkItemIds.has(sig.convertedWorkItemId)) return true;
+        if (sig.linkedWorkItemId && indexes.readableWorkItemIds.has(sig.linkedWorkItemId)) return true;
+        return false;
+      }
+      if (mb?.scope === 'company') {
+        if (access.isEnterprise || sig.assignedReviewerId === ctx.user.id || sig.relatedUserIds.includes(ctx.user.id)) return true;
+        if (!mb.departmentId) return this.hasPermission(ctx, 'signal:read') || this.hasPermission(ctx, 'signal:write');
+        if (access.readDeptIds.has(mb.departmentId)) return true;
+      }
+    }
     if (access.isEnterprise || sig.assignedReviewerId === ctx.user.id || sig.relatedUserIds.includes(ctx.user.id)) return true;
     if (sig.convertedWorkItemId && indexes.readableWorkItemIds.has(sig.convertedWorkItemId)) return true;
     if (sig.linkedWorkItemId && indexes.readableWorkItemIds.has(sig.linkedWorkItemId)) return true;
@@ -1961,8 +1977,62 @@ export class SecurityService {
     return sig.processingHistory.some((h) => indexes.scopedUserNames.has(h.actor));
   }
 
+  private getMailboxAccessMeta(mailboxId: string): { scope: 'personal' | 'company'; ownerUserId: string; departmentId: string | null } | null {
+    try {
+      const row = this.db.db
+        .prepare('SELECT scope, owner_user_id, department_id FROM mailboxes WHERE id = ? LIMIT 1')
+        .get(mailboxId) as { scope?: string; owner_user_id?: string; department_id?: string | null } | undefined;
+      if (!row || (row.scope !== 'personal' && row.scope !== 'company') || !row.owner_user_id) return null;
+      return {
+        scope: row.scope,
+        ownerUserId: String(row.owner_user_id),
+        departmentId: row.department_id ? String(row.department_id) : null,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private loadAllMailboxAccessMeta(): Map<string, { scope: 'personal' | 'company'; ownerUserId: string; departmentId: string | null }> {
+    const map = new Map<string, { scope: 'personal' | 'company'; ownerUserId: string; departmentId: string | null }>();
+    try {
+      const rows = this.db.db
+        .prepare('SELECT id, scope, owner_user_id, department_id FROM mailboxes')
+        .all() as Array<{ id: string; scope: string; owner_user_id: string; department_id: string | null }>;
+      for (const r of rows) {
+        if ((r.scope === 'personal' || r.scope === 'company') && r.owner_user_id) {
+          map.set(String(r.id), {
+            scope: r.scope,
+            ownerUserId: String(r.owner_user_id),
+            departmentId: r.department_id ? String(r.department_id) : null,
+          });
+        }
+      }
+    } catch {
+      // table may not exist in legacy unit-test snapshots
+    }
+    return map;
+  }
+
   public canReadSignal(ctx: AuthContext, sig: Signal, users: User[], workItems: WorkItem[], projects: Project[]): boolean {
     const access = this.resolveEffectiveDataAccess(ctx);
+    if (sig.sourceId && sig.sourceId.startsWith('mailbox:')) {
+      const mbId = sig.sourceId.slice('mailbox:'.length);
+      const mb = this.getMailboxAccessMeta(mbId);
+      if (mb?.scope === 'personal') {
+        if (mb.ownerUserId === ctx.user.id || sig.assignedReviewerId === ctx.user.id || sig.relatedUserIds.includes(ctx.user.id)) return true;
+        for (const wiId of [sig.convertedWorkItemId, sig.linkedWorkItemId]) {
+          const wi = wiId ? workItems.find((w) => w.id === wiId) : undefined;
+          if (wi && this.canReadWorkItem(ctx, wi)) return true;
+        }
+        return false;
+      }
+      if (mb?.scope === 'company') {
+        if (access.isEnterprise || sig.assignedReviewerId === ctx.user.id || sig.relatedUserIds.includes(ctx.user.id)) return true;
+        if (!mb.departmentId) return this.hasPermission(ctx, 'signal:read') || this.hasPermission(ctx, 'signal:write');
+        if (access.readDeptIds.has(mb.departmentId)) return true;
+      }
+    }
     if (access.isEnterprise || sig.assignedReviewerId === ctx.user.id || sig.relatedUserIds.includes(ctx.user.id)) return true;
     for (const wiId of [sig.convertedWorkItemId, sig.linkedWorkItemId]) {
       const wi = wiId ? workItems.find((w) => w.id === wiId) : undefined;
@@ -2090,6 +2160,7 @@ export class SecurityService {
       readableProjectIds: projectIds,
       scopedUserIds,
       scopedUserNames,
+      mailboxMeta: this.loadAllMailboxAccessMeta(),
     };
     const signals = raw.signals.filter((s) => this.canReadSignalIndexed(ctx, s, access, signalIndexes));
     const readableSignalIds = new Set(signals.map((s) => s.id));

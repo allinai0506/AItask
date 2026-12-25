@@ -47,6 +47,7 @@ export function KpiStrip({
   items,
 }: {
   items: Array<{
+    id?: string;
     label: string;
     value: string | number;
     sub?: string;
@@ -75,7 +76,7 @@ export function KpiStrip({
         );
         return it.onClick ? (
           <button
-            key={it.label}
+            key={it.id ?? it.label}
             type="button"
             onClick={it.onClick}
             className={`relative min-w-0 px-4 py-3.5 text-left transition-colors hover:bg-[#F4F7FB] cursor-pointer ${
@@ -86,7 +87,7 @@ export function KpiStrip({
             {inner}
           </button>
         ) : (
-          <div key={it.label} className="min-w-0 px-4 py-3.5">
+          <div key={it.id ?? it.label} className="min-w-0 px-4 py-3.5">
             {inner}
           </div>
         );

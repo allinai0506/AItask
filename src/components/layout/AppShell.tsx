@@ -633,8 +633,11 @@ export function AppShell({ children }: { children: ReactNode }) {
             <div className="pt-3 mt-3 border-t border-[#DCE5F2] space-y-1">
               <button
                 type="button"
+                onPointerDown={() => preloadModule('admincenter', { permissions, enabledPacks })}
+                onMouseEnter={() => preloadModule('admincenter', { permissions, enabledPacks })}
+                onFocus={() => preloadModule('admincenter', { permissions, enabledPacks })}
                 onClick={() => {
-                  navigate('admincenter');
+                  startTransition(() => navigate('admincenter'));
                   setMobileNavOpen(false);
                 }}
                 className={`relative overflow-hidden w-full flex items-center gap-2.5 px-3.5 py-2 rounded-xl border text-[13px] transition-colors cursor-pointer ${

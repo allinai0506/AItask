@@ -33,6 +33,7 @@ import { UnifiedElectronicFence } from './agents/unifiedElectronicFence';
 import { WorkDiscoveryEngine } from './agents/workDiscoveryEngine';
 import { AnalyticsService } from './analytics/analyticsService';
 import { ConnectorManager, WorkflowEngine } from './connectors/connectorAndWorkflowEngine';
+import { MailboxService } from './connectors/mailboxService';
 import { TransactionManager } from './connectors/mappingAndTransaction';
 import { WeaverOaService } from './connectors/weaverOaService';
 import { HAFlowDatabase } from './db/database';
@@ -77,6 +78,7 @@ import {
   wrap,
 } from './routes/integrationAndAnalyticsRoutes';
 import { createKnowledgeHubRouter } from './routes/knowledgeRoutes';
+import { createMailboxRouter } from './routes/mailboxRoutes';
 import { createPersonalApprovalRouter } from './routes/personalApprovalRoutes';
 import { createPlatformAdminRouter } from './routes/platformAdminRoutes';
 import { createRbacGovernanceRouter } from './routes/rbacGovernanceRoutes';
@@ -217,6 +219,9 @@ export function createHAFlowApp(options?: {
   const security = new SecurityService(db);
   const txManager = new TransactionManager(db, security);
   const fieldCollection = new FieldCollectionSkill(db, llm, security);
+  const mailboxService = new MailboxService(db, security, fieldCollection, {
+    enableAutoPolling: options?.dbPath === undefined && process.env.NODE_ENV !== 'test',
+  });
   const schedulingSkill = new TaskSchedulingSkill(db, llm, security);
   const discoveryEngine = new WorkDiscoveryEngine(db, llm, security);
   const connectorManager = new ConnectorManager(db, fieldCollection, txManager, security, { fetchImpl: options?.fetchImpl });
@@ -425,6 +430,7 @@ export function createHAFlowApp(options?: {
       p.startsWith('/workitems') ||
       p.startsWith('/projects') ||
       p.startsWith('/signals') ||
+      p.startsWith('/mailboxes') ||
       p.startsWith('/dependencies') ||
       p.startsWith('/risks') ||
       p.startsWith('/dashboards') ||
@@ -3054,6 +3060,9 @@ export function createHAFlowApp(options?: {
   // ---- Mount Domain Routers (strictly gated by HAFLOW_ENABLED_PACKS) ----
   if (hasPack('pack-tasks') || hasPack('pack-approval') || hasPack('pack-agents')) {
     api.use(createIntegrationAndAnalyticsRouter({ db, llm, security, fieldCollection, schedulingSkill, discoveryEngine, runtime, riskMonitor, connectorManager, workflowEngine, txManager, analytics, weaverOaService, embedPolicy }));
+  }
+  if (hasPack('pack-tasks')) {
+    api.use(createMailboxRouter({ security, mailboxService }));
   }
   if (hasPack('pack-knowledge')) {
     api.use(createKnowledgeHubRouter({ db, security, knowledge }));

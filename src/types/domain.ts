@@ -3218,6 +3218,85 @@ export interface DeliveryAcceptanceReport {
   markdownSummary: string;
 }
 
+export type MailboxScope = 'personal' | 'company';
+export type MailboxProtocol = 'imap' | 'pop3';
+export type MailboxProviderPresetId =
+  | 'exmail'
+  | 'aliyun_enterprise'
+  | 'netease_enterprise'
+  | 'qq'
+  | '163'
+  | '126'
+  | 'gmail'
+  | 'outlook'
+  | 'custom';
+
+export interface MailboxProviderPreset {
+  id: MailboxProviderPresetId;
+  name: string;
+  category: 'enterprise' | 'personal' | 'custom';
+  imapHost: string;
+  imapPort: number;
+  pop3Host: string;
+  pop3Port: number;
+  useTls: boolean;
+  defaultFolder: string;
+  authTip: string;
+}
+
+export interface MailboxConfig {
+  id: string;
+  label: string;
+  scope: MailboxScope;
+  ownerUserId: string;
+  ownerUserName?: string;
+  departmentId: string | null;
+  departmentName?: string | null;
+  emailAddress: string;
+  providerPreset: MailboxProviderPresetId;
+  protocol: MailboxProtocol;
+  host: string;
+  port: number;
+  useTls: boolean;
+  username: string;
+  hasSecret: boolean;
+  secretStorageMode: 'env_key' | 'ephemeral_key';
+  folder: string;
+  pollIntervalMinutes: number;
+  maxFetchPerSync: number;
+  enabled: boolean;
+  lastSyncAt: string | null;
+  lastSyncStatus: 'ok' | 'error' | null;
+  lastSyncError: string | null;
+  lastSyncCount: number;
+  lastImapUid: number;
+  totalSeenCount: number;
+  canManage: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MailboxTestResult {
+  ok: boolean;
+  protocol: MailboxProtocol;
+  host: string;
+  port: number;
+  messageCount?: number;
+  message: string;
+}
+
+export interface MailboxSyncResult {
+  ok: boolean;
+  mailboxId: string;
+  protocol: MailboxProtocol;
+  fetchedCount: number;
+  ingestedCount: number;
+  skippedDuplicateCount: number;
+  createdSignalIds: string[];
+  error?: string;
+  syncedAt: string;
+}
+
 
 
 

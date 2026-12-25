@@ -28,6 +28,7 @@ import type { AgentViewTab } from './AgentsView';
 import { AiGovernancePanel } from './AiGovernancePanel';
 import { BUILTIN_SKILL_GUIDES, BuiltinSkillGuideDialog } from './BuiltinSkillGuideDialog';
 import type { IntegrationTab } from './IntegrationsView';
+import { MailboxConfigPanel } from './MailboxConfigDialog';
 import type { OrgTab } from './OrganizationView';
 import { SkillSandboxDialog } from './SkillSandboxDialog';
 import {
@@ -130,11 +131,14 @@ export function SystemAdminConsoleView() {
   const events = useAppStore((s) => s.events);
   const capabilities = useAppStore((s) => s.capabilities);
   const enabledPacks = capabilities.enabledPacks;
+  const refreshBootstrap = useAppStore((s) => s.refreshBootstrap);
   const agentsPackEnabled = isPackEnabled(enabledPacks, 'pack-agents');
   const approvalPackEnabled = isPackEnabled(enabledPacks, 'pack-approval');
   const knowledgePackEnabled = isPackEnabled(enabledPacks, 'pack-knowledge');
+  const tasksPackEnabled = isPackEnabled(enabledPacks, 'pack-tasks');
   const aiBasePackEnabled = isPackEnabled(enabledPacks, 'pack-aibase');
-  const integrationsTabEnabled = agentsPackEnabled || approvalPackEnabled;
+  const connectorTabsEnabled = agentsPackEnabled || approvalPackEnabled;
+  const integrationsTabEnabled = connectorTabsEnabled || tasksPackEnabled;
   const canManage = permissions.includes('org:manage');
 
   const visibleDomains = useMemo(
@@ -144,15 +148,22 @@ export function SystemAdminConsoleView() {
 
   const [domain, setDomain] = useState<PrimaryDomain>('overview');
   const [aiTab, setAiTab] = useState<AiSubTab>(agentsPackEnabled ? 'skills' : 'governance');
-  const [integrationTab, setIntegrationTab] = useState<IntegrationTab>('connectors');
+  const [integrationTab, setIntegrationTab] = useState<IntegrationTab | 'mailboxes'>(
+    connectorTabsEnabled ? 'connectors' : 'mailboxes'
+  );
+  const [mailboxCount, setMailboxCount] = useState<number>(0);
   const [detailConnectorId, setDetailConnectorId] = useState<string | null>(null);
   const [orgTab, setOrgTab] = useState<OrgTab>('directory');
 
   useEffect(() => {
     if (domain === 'integrations' && !integrationsTabEnabled) {
       setDomain('overview');
+    } else if (domain === 'integrations' && integrationTab === 'mailboxes' && !tasksPackEnabled && connectorTabsEnabled) {
+      setIntegrationTab('connectors');
+    } else if (domain === 'integrations' && integrationTab !== 'mailboxes' && !connectorTabsEnabled && tasksPackEnabled) {
+      setIntegrationTab('mailboxes');
     }
-  }, [domain, integrationsTabEnabled]);
+  }, [domain, integrationsTabEnabled, integrationTab, tasksPackEnabled, connectorTabsEnabled]);
 
   useEffect(() => {
     const isAgentTab =
@@ -238,7 +249,7 @@ export function SystemAdminConsoleView() {
     );
     if (!opts?.silent && !hasWarm) setLoading(true);
     try {
-      const [ov, sk, tpl, docs, db] = await Promise.all([
+      const [ov, sk, tpl, docs, db, mbs] = await Promise.all([
         apiRequest<PlatformAdminOverview>('/admin/platform/overview'),
         agentsPackEnabled
           ? apiRequest<{ catalog: EnterpriseSkillInfo[]; customSkills: EnterpriseCustomSkill[] }>('/admin/platform/skills')
@@ -252,6 +263,9 @@ export function SystemAdminConsoleView() {
         canManage
           ? apiRequest<LiveDbStatus>('/admin/db/status').catch(() => null)
           : Promise.resolve<LiveDbStatus | null>(null),
+        tasksPackEnabled
+          ? apiRequest<{ mailboxes?: unknown[] }>('/mailboxes').catch(() => null)
+          : Promise.resolve<{ mailboxes?: unknown[] } | null>(null),
       ]);
       setOverview(ov);
       setCatalog(sk.catalog || []);
@@ -259,12 +273,13 @@ export function SystemAdminConsoleView() {
       setActionTemplates(Array.isArray(tpl.items) ? tpl.items : []);
       setDocTemplates(Array.isArray(docs.templates) ? docs.templates : []);
       if (db) setDbStatus(db);
+      if (mbs && Array.isArray(mbs.mailboxes)) setMailboxCount(mbs.mailboxes.length);
     } catch (err) {
       if (!opts?.silent) setNotice({ type: 'error', text: err instanceof ApiRequestError ? err.message : '加载系统管理台失败' });
     } finally {
       setLoading(false);
     }
-  }, [canManage, agentsPackEnabled, knowledgePackEnabled]);
+  }, [canManage, agentsPackEnabled, knowledgePackEnabled, tasksPackEnabled]);
 
   useEffect(() => {
     void loadAll({ silent: hasWarmInit });
@@ -446,7 +461,7 @@ export function SystemAdminConsoleView() {
             )}
             {aiBasePackEnabled && (
               <>
-                <SubTabButton active={aiTab === 'enterprise_ontology'} label="企业本体编辑器" onClick={() => setAiTab('enterprise_ontology')} />
+                <SubTabButton active={aiTab === 'enterprise_ontology'} label="轻量企业业务对象与关系目录" onClick={() => setAiTab('enterprise_ontology')} />
                 <SubTabButton active={aiTab === 'ai_base_m1'} label="AI 底座与端侧赋能 (M1)" onClick={() => setAiTab('ai_base_m1')} />
                 <SubTabButton active={aiTab === 'ai_base_m2'} label="计算沙箱与语义/C-S 试点 (M2)" onClick={() => setAiTab('ai_base_m2')} />
                 <SubTabButton active={aiTab === 'ai_base_m3'} label="多租户与可观测/交付 (M3)" onClick={() => setAiTab('ai_base_m3')} />
@@ -469,15 +484,28 @@ export function SystemAdminConsoleView() {
             aria-label="连接器与集成二级导航"
             className="bg-[#F4F7FB] px-5 py-2.5 flex flex-wrap items-center gap-1.5"
           >
-            <SubTabButton
-              active={integrationTab === 'connectors'}
-              label="外部系统"
-              count={sources.length}
-              onClick={() => {
-                setIntegrationTab('connectors');
-                setDetailConnectorId(null);
-              }}
-            />
+            {connectorTabsEnabled && (
+              <SubTabButton
+                active={integrationTab === 'connectors'}
+                label="外部系统"
+                count={sources.length}
+                onClick={() => {
+                  setIntegrationTab('connectors');
+                  setDetailConnectorId(null);
+                }}
+              />
+            )}
+            {tasksPackEnabled && (
+              <SubTabButton
+                active={integrationTab === 'mailboxes'}
+                label="邮箱配置"
+                count={mailboxCount}
+                onClick={() => {
+                  setIntegrationTab('mailboxes');
+                  setDetailConnectorId(null);
+                }}
+              />
+            )}
             {agentsPackEnabled && (
               <>
                 <SubTabButton
@@ -1033,7 +1061,7 @@ export function SystemAdminConsoleView() {
               {customCatalogSkills.length === 0 ? (
                 <EmptyBox
                   title="暂未创建企业自定义技能"
-                  desc="除了上方 5 项系统内置工具外，你可以按本公司制度、ERP 接口或标准模板编排可编辑的专属技能。"
+                  desc={`除了上方 ${builtinSkills.length} 项系统内置工具外，你可以按本公司制度、ERP 接口或标准模板编排可编辑的专属技能。`}
                   action={
                     canManage ? (
                       <button
@@ -1192,7 +1220,7 @@ export function SystemAdminConsoleView() {
       )}
 
       {domain === 'ai' && aiTab === 'enterprise_ontology' && aiBasePackEnabled && (
-        <Suspense fallback={<div className="p-6 text-sm text-[#465B78]">加载轻量企业本体编辑器...</div>}>
+        <Suspense fallback={<div className="p-6 text-sm text-[#465B78]">加载轻量企业业务对象与关系目录...</div>}>
           <LazyEnterpriseOntologyPanel
             canManage={canManage}
             onSuccess={(text) => setNotice({ type: 'success', text })}
@@ -1231,7 +1259,20 @@ export function SystemAdminConsoleView() {
         </Suspense>
       )}
 
-      {domain === 'integrations' && integrationsTabEnabled && (
+      {domain === 'integrations' && integrationsTabEnabled && integrationTab === 'mailboxes' && tasksPackEnabled && (
+        <MailboxConfigPanel
+          embedded
+          onMailboxesChanged={(count) => {
+            if (typeof count === 'number') setMailboxCount(count);
+            else void loadAll({ silent: true });
+          }}
+          onSignalsSynced={async () => {
+            await refreshBootstrap();
+          }}
+        />
+      )}
+
+      {domain === 'integrations' && connectorTabsEnabled && integrationTab !== 'mailboxes' && (
         <Suspense fallback={<div className="p-6 text-sm text-[#465B78]">加载中...</div>}>
           <LazyIntegrationsView
             embedded

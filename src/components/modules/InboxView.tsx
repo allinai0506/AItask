@@ -1,16 +1,17 @@
-import { FileUp, Inbox, Plus, Sparkles, Video, X } from 'lucide-react';
+import { FileUp, Inbox, Mail, Plus, RefreshCw, Sparkles, Video, X } from 'lucide-react';
 import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { apiRequest } from '../../services/apiClient';
 import { useAppStore } from '../../store/useAppStore';
-import { Priority, Signal } from '../../types/domain';
+import { MailboxConfig, MailboxSyncResult, Priority, Signal } from '../../types/domain';
 import { getManualSignalSamples, getMeetingMinutesSamples } from '../../utils/demoSampleLibrary';
 import { useRefreshOnModuleReactivated } from '../../utils/moduleVisibility';
 import { DemoSampleBar } from '../shared/DemoSampleBar';
 import { NativeDialog } from '../shared/NativeDialog';
 import { SignalStatusBadge } from '../shared/StatusLabels';
 import { btnPrimary, btnSecondary, Card, EmptyBox, Field, inputCls, SectionHeader, selectCls, TabStrip } from '../shared/ui';
+import { MailboxConfigDialog } from './MailboxConfigDialog';
 
-type InboxFilter = 'all' | 'pending' | 'done';
+type InboxFilter = 'all' | 'pending' | 'email' | 'done';
 
 export function InboxView() {
   const {
@@ -42,6 +43,9 @@ export function InboxView() {
   const [manualModal, setManualModal] = useState(false);
   const [manualTitle, setManualTitle] = useState('');
   const [manualSummary, setManualSummary] = useState('');
+  const [mailboxModalOpen, setMailboxModalOpen] = useState(false);
+  const [mailboxes, setMailboxes] = useState<MailboxConfig[]>([]);
+  const [syncingAllMail, setSyncingAllMail] = useState(false);
 
   const minutesSamples = useMemo(() => getMeetingMinutesSamples(), []);
   const manualSamples = useMemo(() => getManualSignalSamples(), []);
@@ -72,18 +76,72 @@ export function InboxView() {
     }
   }, []);
 
+  const loadMailboxes = useCallback(async () => {
+    try {
+      const r = await apiRequest<{ mailboxes?: MailboxConfig[] }>('/mailboxes');
+      setMailboxes(Array.isArray(r?.mailboxes) ? r.mailboxes : []);
+    } catch {
+      // ignore if disabled or unavailable
+    }
+  }, []);
+
   useEffect(() => {
     void checkTmConfig();
-  }, [checkTmConfig]);
+    void loadMailboxes();
+  }, [checkTmConfig, loadMailboxes]);
 
-  useRefreshOnModuleReactivated(() => { void checkTmConfig(); });
+  useRefreshOnModuleReactivated(() => {
+    void checkTmConfig();
+    void loadMailboxes();
+  });
 
   useEffect(() => {
     if (selectedSignalId) setSelectedId(selectedSignalId);
   }, [selectedSignalId]);
 
+  const handleSyncAllMailboxes = async () => {
+    const enabled = mailboxes.filter((m) => m.enabled);
+    if (enabled.length === 0) {
+      setMailboxModalOpen(true);
+      return;
+    }
+    setSyncingAllMail(true);
+    let totalIngested = 0;
+    let failedCount = 0;
+    let lastError = '';
+    try {
+      for (const mb of enabled) {
+        try {
+          const res = await apiRequest<MailboxSyncResult>(`/mailboxes/${mb.id}/sync`, { method: 'POST', body: {} });
+          if (res.ok) totalIngested += res.ingestedCount;
+          else {
+            failedCount += 1;
+            lastError = res.error || '同步失败';
+          }
+        } catch (err) {
+          failedCount += 1;
+          lastError = err instanceof Error ? err.message : '同步失败';
+        }
+      }
+      if (failedCount === 0) {
+        showToast(`已完成 ${enabled.length} 个邮箱同步，新入库 ${totalIngested} 封邮件`, 'success');
+      } else {
+        showToast(`同步完成：新入库 ${totalIngested} 封，${failedCount} 个邮箱失败（${lastError}）`, 'warning');
+      }
+      await Promise.all([refreshBootstrap(), loadMailboxes()]);
+    } finally {
+      setSyncingAllMail(false);
+    }
+  };
+
+  const emailSignalsCount = useMemo(
+    () => signals.filter((s) => s.sourceSystem === '邮件' || s.sourceId.startsWith('mailbox:')).length,
+    [signals]
+  );
+
   const filtered = signals.filter((s) => {
     if (filter === 'pending') return s.status === '待 AI 处理' || s.status === '待人工确认';
+    if (filter === 'email') return s.sourceSystem === '邮件' || s.sourceId.startsWith('mailbox:');
     if (filter === 'done') return s.status !== '待 AI 处理' && s.status !== '待人工确认';
     return true;
   });
@@ -199,6 +257,21 @@ export function InboxView() {
           icon={<Inbox className="w-5 h-5 text-blue-700 shrink-0" />}
           actions={
             <>
+              {mailboxes.some((m) => m.enabled) && (
+                <button
+                  type="button"
+                  disabled={syncingAllMail}
+                  onClick={() => void handleSyncAllMailboxes()}
+                  className={btnSecondary}
+                >
+                  <RefreshCw className={`w-4 h-4 text-[#21569E] ${syncingAllMail ? 'animate-spin' : ''}`} />
+                  {syncingAllMail ? '同步中...' : '同步邮件'}
+                </button>
+              )}
+              <button type="button" onClick={() => setMailboxModalOpen(true)} className={btnSecondary}>
+                <Mail className="w-4 h-4 text-[#21569E]" />
+                {mailboxes.length > 0 ? `邮箱配置 (${mailboxes.length})` : '配置邮箱'}
+              </button>
               <button type="button" onClick={() => setManualModal(true)} className={btnSecondary}>
                 <Plus className="w-4 h-4" />
                 手工录入信号
@@ -217,6 +290,7 @@ export function InboxView() {
             tabs={[
               { id: 'all', label: '全部信号', count: signals.length },
               { id: 'pending', label: '待处理', count: signals.filter((s) => s.status === '待 AI 处理' || s.status === '待人工确认').length },
+              { id: 'email', label: '仅邮件', count: emailSignalsCount },
               { id: 'done', label: '已处理' },
             ]}
           />
@@ -482,6 +556,14 @@ export function InboxView() {
           </div>
         </form>
       </NativeDialog>
+      <MailboxConfigDialog
+        open={mailboxModalOpen}
+        onClose={() => setMailboxModalOpen(false)}
+        onMailboxesChanged={() => void loadMailboxes()}
+        onSignalsSynced={async () => {
+          await refreshBootstrap();
+        }}
+      />
     </div>
   );
 }

@@ -106,3 +106,21 @@ export function evaluateOutboundUrlPolicy(rawUrl: string, allowlistOverride?: st
 
   return { allowed: true, targetType: 'public', reason: `公网端点 ${host} 校验通过` };
 }
+
+export function evaluateOutboundHostPolicy(rawHost: string, allowlistOverride?: string[]): OutboundUrlPolicyResult {
+  const host = (rawHost || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host || /[\s/\\@:?#\r\n\0]/.test(host) || host.length > 253) {
+    return { allowed: false, targetType: 'blocked', reason: `邮件服务器地址格式非法: ${rawHost}` };
+  }
+  if (isCloudMetadataHost(host)) {
+    return { allowed: false, targetType: 'blocked', reason: `安全拦截：禁止连接云元数据/链路本地保留地址 (${host})` };
+  }
+  if (isPrivateOrIntranetHost(host)) {
+    const matched = parseIntranetAllowlist(allowlistOverride).find((rule) => matchAllowlistRule(host, rule));
+    return matched
+      ? { allowed: true, targetType: 'allowlisted_intranet', matchedRule: matched, reason: `内网邮件服务器 ${host} 已命中白名单规则 "${matched}"` }
+      : { allowed: false, targetType: 'blocked', reason: `私有/内网地址 ${host} 未列入 CONNECTOR_INTRANET_ALLOWLIST 白名单（如需接入内网邮箱服务器，请在服务端配置白名单）` };
+  }
+  return { allowed: true, targetType: 'public', reason: `公网邮件服务器 ${host} 校验通过` };
+}
+
