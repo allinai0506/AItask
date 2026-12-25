@@ -8,6 +8,7 @@ import {
   ConfigAssetVersion,
   ConfigCompatibilitySpec,
   ConfigDependencyKind,
+  ConfigDependencySnapshotNode,
   ConfigDiffEntry,
   ConfigDiffResult,
   ConfigExecutionSnapshot,
@@ -142,6 +143,7 @@ export class ConfigAssetService {
       content: safeJsonParse<Record<string, unknown>>(r.content_json, {}),
       contentHash: String(r.content_hash),
       parameters: safeJsonParse<ConfigParameterSpec[]>(r.parameters_json, []),
+      parameterBindings: safeJsonParse<Record<string, string | number | boolean>>(r.parameter_bindings_json, {}),
       compatibility: safeJsonParse<ConfigCompatibilitySpec>(r.compatibility_json, {}),
       dependenciesSnapshot: safeJsonParse<ConfigAssetDependency[]>(r.dependencies_snapshot_json, []),
       changeReason: String(r.change_reason || ''),
@@ -162,6 +164,8 @@ export class ConfigAssetService {
       assetId: String(r.asset_id),
       assetVersion: String(r.asset_version),
       contentHash: String(r.content_hash),
+      dependencyGraphHash: r.dependency_graph_hash ? String(r.dependency_graph_hash) : '',
+      dependencyGraphSnapshot: safeJsonParse<ConfigDependencySnapshotNode[]>(r.dependency_graph_json, []),
       targetEnv: (String(r.target_env || 'production') === 'staging' ? 'staging' : 'production'),
       passed: Boolean(Number(r.passed || 0)),
       layers: safeJsonParse(r.layers_json, []),
@@ -226,6 +230,162 @@ export class ConfigAssetService {
       parameters: asset.parameters || [],
       parameterBindings: asset.parameterBindings || {},
     });
+  }
+
+  /**
+   * Resolves an exact immutable version row from config_asset_versions.
+   * Never falls back to config_assets so version/content/hash/bindings stay strictly coupled.
+   */
+  private resolveImmutableVersionRow(assetId: string, version: string): ConfigAssetVersion {
+    const row = this.db.db
+      .prepare('SELECT * FROM config_asset_versions WHERE asset_id = ? AND version = ?')
+      .get(assetId, version) as Record<string, unknown> | undefined;
+    if (!row) {
+      throw httpErr(`未找到资产 ${assetId} 对应的不可变版本记录：${version}`, 409, {
+        code: 'VERSION_SNAPSHOT_MISSING',
+      });
+    }
+    const ver = this.mapVersionRow(row);
+    const recomputed = this.computeHashPayload({
+      content: ver.content,
+      parameters: ver.parameters,
+      parameterBindings: ver.parameterBindings || {},
+    });
+    if (recomputed !== ver.contentHash) {
+      throw httpErr(`资产 ${assetId} 版本 ${ver.version} 内容摘要校验失败（数据可能已被篡改）`, 409, {
+        code: 'CONTENT_HASH_MISMATCH',
+      });
+    }
+    return ver;
+  }
+
+  /**
+   * Computes a deterministic snapshot and SHA-256 hash of the entire reachable dependency graph
+   * (direct + transitive, cycle-safe). For every target asset, version/contentHash/status come
+   * from a single authoritative config_asset_versions row (publishedVersion when set, else currentVersion).
+   */
+  private computeDependencyGraphSnapshot(rootAssetId: string): {
+    hash: string;
+    nodes: ConfigDependencySnapshotNode[];
+    edges: Array<{
+      fromAssetId: string;
+      toAssetId: string;
+      dependencyKind: ConfigDependencyKind;
+      required: boolean;
+      minVersion: string;
+      targetVersion: string;
+      targetContentHash: string;
+      targetStatus: string;
+    }>;
+    missingAssetIds: string[];
+  } {
+    const nodes: ConfigDependencySnapshotNode[] = [];
+    const edges: Array<{
+      fromAssetId: string;
+      toAssetId: string;
+      dependencyKind: ConfigDependencyKind;
+      required: boolean;
+      minVersion: string;
+      targetVersion: string;
+      targetContentHash: string;
+      targetStatus: string;
+    }> = [];
+    const missingAssetIds: string[] = [];
+    const visitedAssets = new Set<string>([rootAssetId]);
+    const queue: Array<{ assetId: string; depth: number }> = [{ assetId: rootAssetId, depth: 0 }];
+
+    while (queue.length > 0) {
+      const curr = queue.shift()!;
+      if (curr.depth >= 12) continue;
+      const deps = this.getDependencies(curr.assetId);
+      for (const dep of deps) {
+        const target = this.getAssetById(dep.toAssetId);
+        if (!target) {
+          missingAssetIds.push(dep.toAssetId);
+          edges.push({
+            fromAssetId: curr.assetId,
+            toAssetId: dep.toAssetId,
+            dependencyKind: dep.dependencyKind,
+            required: dep.required,
+            minVersion: dep.minVersion,
+            targetVersion: 'missing',
+            targetContentHash: '',
+            targetStatus: 'missing',
+          });
+          continue;
+        }
+        const selectedVerName = target.publishedVersion || target.currentVersion;
+        const selectedVer = this.resolveImmutableVersionRow(target.assetId, selectedVerName);
+        edges.push({
+          fromAssetId: curr.assetId,
+          toAssetId: target.assetId,
+          dependencyKind: dep.dependencyKind,
+          required: dep.required,
+          minVersion: dep.minVersion,
+          targetVersion: selectedVer.version,
+          targetContentHash: selectedVer.contentHash,
+          targetStatus: target.status,
+        });
+        nodes.push({
+          assetId: target.assetId,
+          assetType: target.assetType,
+          version: selectedVer.version,
+          contentHash: selectedVer.contentHash,
+          status: target.status,
+          depth: curr.depth + 1,
+          fromAssetId: curr.assetId,
+          dependencyKind: dep.dependencyKind,
+          required: dep.required,
+          minVersion: dep.minVersion,
+        });
+        if (!visitedAssets.has(target.assetId)) {
+          visitedAssets.add(target.assetId);
+          queue.push({ assetId: target.assetId, depth: curr.depth + 1 });
+        }
+      }
+    }
+
+    const sortedEdges = [...edges].sort((a, b) =>
+      `${a.fromAssetId}|${a.dependencyKind}|${a.toAssetId}`.localeCompare(`${b.fromAssetId}|${b.dependencyKind}|${b.toAssetId}`)
+    );
+    const sortedNodes = [...nodes].sort((a, b) =>
+      `${a.depth}|${a.fromAssetId}|${a.dependencyKind}|${a.assetId}`.localeCompare(`${b.depth}|${b.fromAssetId}|${b.dependencyKind}|${b.assetId}`)
+    );
+    const hash = computeContentHash({ edges: sortedEdges, missingAssetIds: [...new Set(missingAssetIds)].sort() });
+    return { hash, nodes: sortedNodes, edges: sortedEdges, missingAssetIds };
+  }
+
+  /**
+   * Invalidates cached `validated` state on an asset and/or all transitive upstream dependents
+   * whenever dependencies or referenced assets change.
+   */
+  private invalidateUpstreamValidations(changedAssetId: string, ts: string, includeSelf = false): void {
+    const queue: string[] = [changedAssetId];
+    const seen = new Set<string>([changedAssetId]);
+    const targets: string[] = includeSelf ? [changedAssetId] : [];
+
+    while (queue.length > 0) {
+      const curr = queue.shift()!;
+      for (const edge of this.getDependents(curr)) {
+        if (seen.has(edge.fromAssetId)) continue;
+        seen.add(edge.fromAssetId);
+        targets.push(edge.fromAssetId);
+        queue.push(edge.fromAssetId);
+      }
+    }
+
+    for (const targetId of targets) {
+      this.db.db
+        .prepare(`UPDATE config_assets SET status = CASE WHEN status = 'validated' THEN 'draft' ELSE status END, updated_at = ? WHERE asset_id = ?`)
+        .run(ts, targetId);
+      this.db.db
+        .prepare(
+          `UPDATE config_asset_versions
+           SET status = 'draft', validation_run_id = NULL, validation_hash = NULL
+           WHERE asset_id = ? AND status = 'validated'`
+        )
+        .run(targetId);
+    }
   }
 
   // ---- Query ----
@@ -322,10 +482,6 @@ export class ConfigAssetService {
       : 'customer_specific';
     const tenantKey = String(input.tenantKey || 'default').trim() || 'default';
 
-    if (this.getAssetByKey(tenantKey, input.assetType, assetKey)) {
-      throw httpErr(`租户「${tenantKey}」下已存在同类型同标识资产：${input.assetType}/${assetKey}`, 409);
-    }
-
     const sanitizedContent = sanitizeJsonInput<Record<string, unknown>>(input.content || {});
     const sanitizedParams = sanitizeJsonInput<ConfigParameterSpec[]>(input.parameters || []);
     const sanitizedBindings = sanitizeJsonInput<Record<string, string | number | boolean>>(input.parameterBindings || {});
@@ -340,60 +496,67 @@ export class ConfigAssetService {
     const version = String(input.version || 'v1.0.0').trim() || 'v1.0.0';
     const ts = nowTimestamp();
 
-    this.db.db
-      .prepare(
-        `INSERT INTO config_assets (
-          asset_id, asset_type, asset_key, name, description, scope_tier, tenant_key, owner,
-          category, tags_json, compatibility_json, parameters_json, parameter_bindings_json,
-          source_table, source_ref_id, current_version, published_version, content_json, content_hash,
-          status, is_template, origin_package_id, origin_template_id, origin_template_version,
-          created_by, updated_by, created_at, updated_at, published_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
-      )
-      .run(
+    return this.db.runInTransaction(() => {
+      if (this.getAssetByKey(tenantKey, input.assetType, assetKey)) {
+        throw httpErr(`租户「${tenantKey}」下已存在同类型同标识资产：${input.assetType}/${assetKey}`, 409);
+      }
+
+      this.db.db
+        .prepare(
+          `INSERT INTO config_assets (
+            asset_id, asset_type, asset_key, name, description, scope_tier, tenant_key, owner,
+            category, tags_json, compatibility_json, parameters_json, parameter_bindings_json,
+            source_table, source_ref_id, current_version, published_version, content_json, content_hash,
+            status, is_template, origin_package_id, origin_template_id, origin_template_version,
+            created_by, updated_by, created_at, updated_at, published_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
+        )
+        .run(
+          assetId,
+          input.assetType,
+          assetKey,
+          name,
+          String(input.description || '').trim(),
+          scopeTier,
+          tenantKey,
+          String(input.owner || actor.name || 'system').trim(),
+          String(input.category || '通用配置').trim(),
+          JSON.stringify(Array.isArray(input.tags) ? input.tags.map((t) => String(t).trim()).filter(Boolean) : []),
+          JSON.stringify(sanitizedCompat),
+          JSON.stringify(sanitizedParams),
+          JSON.stringify(sanitizedBindings),
+          input.sourceTable || null,
+          input.sourceRefId || null,
+          version,
+          JSON.stringify(sanitizedContent),
+          contentHash,
+          input.isTemplate ? 1 : 0,
+          input.originPackageId || null,
+          input.originTemplateId || null,
+          input.originTemplateVersion || null,
+          actor.name,
+          actor.name,
+          ts,
+          ts
+        );
+
+      this.insertVersionRow({
         assetId,
-        input.assetType,
-        assetKey,
-        name,
-        String(input.description || '').trim(),
-        scopeTier,
-        tenantKey,
-        String(input.owner || actor.name || 'system').trim(),
-        String(input.category || '通用配置').trim(),
-        JSON.stringify(Array.isArray(input.tags) ? input.tags.map((t) => String(t).trim()).filter(Boolean) : []),
-        JSON.stringify(sanitizedCompat),
-        JSON.stringify(sanitizedParams),
-        JSON.stringify(sanitizedBindings),
-        input.sourceTable || null,
-        input.sourceRefId || null,
         version,
-        JSON.stringify(sanitizedContent),
+        content: sanitizedContent,
         contentHash,
-        input.isTemplate ? 1 : 0,
-        input.originPackageId || null,
-        input.originTemplateId || null,
-        input.originTemplateVersion || null,
-        actor.name,
-        actor.name,
-        ts,
-        ts
-      );
+        parameters: sanitizedParams,
+        parameterBindings: sanitizedBindings,
+        compatibility: sanitizedCompat,
+        dependenciesSnapshot: [],
+        changeReason: String(input.changeReason || `初始创建版本 ${version}`).trim(),
+        status: 'draft',
+        createdBy: actor.name,
+        createdAt: ts,
+      });
 
-    this.insertVersionRow({
-      assetId,
-      version,
-      content: sanitizedContent,
-      contentHash,
-      parameters: sanitizedParams,
-      compatibility: sanitizedCompat,
-      dependenciesSnapshot: [],
-      changeReason: String(input.changeReason || `初始创建版本 ${version}`).trim(),
-      status: 'draft',
-      createdBy: actor.name,
-      createdAt: ts,
+      return this.getAssetOrThrow(assetId);
     });
-
-    return this.getAssetOrThrow(assetId);
   }
 
   private insertVersionRow(params: {
@@ -402,6 +565,7 @@ export class ConfigAssetService {
     content: Record<string, unknown>;
     contentHash: string;
     parameters: ConfigParameterSpec[];
+    parameterBindings?: Record<string, string | number | boolean>;
     compatibility: ConfigCompatibilitySpec;
     dependenciesSnapshot: ConfigAssetDependency[];
     changeReason: string;
@@ -414,9 +578,9 @@ export class ConfigAssetService {
       .prepare(
         `INSERT INTO config_asset_versions (
           version_id, asset_id, version, content_json, content_hash,
-          parameters_json, compatibility_json, dependencies_snapshot_json,
+          parameters_json, parameter_bindings_json, compatibility_json, dependencies_snapshot_json,
           change_reason, status, created_by, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         versionId,
@@ -425,6 +589,7 @@ export class ConfigAssetService {
         JSON.stringify(params.content),
         params.contentHash,
         JSON.stringify(params.parameters),
+        JSON.stringify(params.parameterBindings || {}),
         JSON.stringify(params.compatibility),
         JSON.stringify(params.dependenciesSnapshot),
         params.changeReason,
@@ -505,56 +670,63 @@ export class ConfigAssetService {
     const nextStatus: ConfigAssetStatus = hashChanged ? 'draft' : asset.status;
     const ts = nowTimestamp();
 
-    this.db.db
-      .prepare(
-        `UPDATE config_assets SET
-          name = ?, description = ?, category = ?, tags_json = ?,
-          compatibility_json = ?, parameters_json = ?, parameter_bindings_json = ?,
-          content_json = ?, content_hash = ?, status = ?, updated_by = ?, updated_at = ?
-         WHERE asset_id = ?`
-      )
-      .run(
-        patch.name !== undefined ? String(patch.name).trim() || asset.name : asset.name,
-        patch.description !== undefined ? String(patch.description).trim() : asset.description,
-        patch.category !== undefined ? String(patch.category).trim() || asset.category : asset.category,
-        patch.tags !== undefined ? JSON.stringify(patch.tags.map((t) => String(t).trim()).filter(Boolean)) : JSON.stringify(asset.tags),
-        JSON.stringify(nextCompat),
-        JSON.stringify(nextParams),
-        JSON.stringify(nextBindings),
-        JSON.stringify(nextContent),
-        nextHash,
-        nextStatus,
-        actor.name,
-        ts,
-        assetId
-      );
-
-    if (curVer && curVer.status !== 'published' && curVer.status !== 'frozen' && curVer.status !== 'superseded') {
-      const nextVerStatus: ConfigAssetVersion['status'] = hashChanged ? 'draft' : curVer.status;
+    return this.db.runInTransaction(() => {
       this.db.db
         .prepare(
-          `UPDATE config_asset_versions SET
-            content_json = ?, content_hash = ?, parameters_json = ?, compatibility_json = ?,
-            dependencies_snapshot_json = ?, change_reason = ?, status = ?,
-            validation_run_id = CASE WHEN ? = 1 THEN NULL ELSE validation_run_id END,
-            validation_hash = CASE WHEN ? = 1 THEN NULL ELSE validation_hash END
-           WHERE version_id = ?`
+          `UPDATE config_assets SET
+            name = ?, description = ?, category = ?, tags_json = ?,
+            compatibility_json = ?, parameters_json = ?, parameter_bindings_json = ?,
+            content_json = ?, content_hash = ?, status = ?, updated_by = ?, updated_at = ?
+           WHERE asset_id = ?`
         )
         .run(
+          patch.name !== undefined ? String(patch.name).trim() || asset.name : asset.name,
+          patch.description !== undefined ? String(patch.description).trim() : asset.description,
+          patch.category !== undefined ? String(patch.category).trim() || asset.category : asset.category,
+          patch.tags !== undefined ? JSON.stringify(patch.tags.map((t) => String(t).trim()).filter(Boolean)) : JSON.stringify(asset.tags),
+          JSON.stringify(nextCompat),
+          JSON.stringify(nextParams),
+          JSON.stringify(nextBindings),
           JSON.stringify(nextContent),
           nextHash,
-          JSON.stringify(nextParams),
-          JSON.stringify(nextCompat),
-          JSON.stringify(this.getDependencies(assetId)),
-          patch.changeReason ? String(patch.changeReason).trim() : curVer.changeReason,
-          nextVerStatus,
-          hashChanged ? 1 : 0,
-          hashChanged ? 1 : 0,
-          curVer.versionId
+          nextStatus,
+          actor.name,
+          ts,
+          assetId
         );
-    }
 
-    return this.getAssetOrThrow(assetId);
+      if (curVer && curVer.status !== 'published' && curVer.status !== 'frozen' && curVer.status !== 'superseded') {
+        const nextVerStatus: ConfigAssetVersion['status'] = hashChanged ? 'draft' : curVer.status;
+        this.db.db
+          .prepare(
+            `UPDATE config_asset_versions SET
+              content_json = ?, content_hash = ?, parameters_json = ?, parameter_bindings_json = ?,
+              compatibility_json = ?, dependencies_snapshot_json = ?, change_reason = ?, status = ?,
+              validation_run_id = CASE WHEN ? = 1 THEN NULL ELSE validation_run_id END,
+              validation_hash = CASE WHEN ? = 1 THEN NULL ELSE validation_hash END
+             WHERE version_id = ?`
+          )
+          .run(
+            JSON.stringify(nextContent),
+            nextHash,
+            JSON.stringify(nextParams),
+            JSON.stringify(nextBindings),
+            JSON.stringify(nextCompat),
+            JSON.stringify(this.getDependencies(assetId)),
+            patch.changeReason ? String(patch.changeReason).trim() : curVer.changeReason,
+            nextVerStatus,
+            hashChanged ? 1 : 0,
+            hashChanged ? 1 : 0,
+            curVer.versionId
+          );
+      }
+
+      if (hashChanged) {
+        this.invalidateUpstreamValidations(assetId, ts, false);
+      }
+
+      return this.getAssetOrThrow(assetId);
+    });
   }
 
   public createNewVersion(
@@ -570,74 +742,79 @@ export class ConfigAssetService {
     },
     actor: { id: string; name: string }
   ): { asset: ConfigAsset; version: ConfigAssetVersion } {
-    const asset = this.getAssetOrThrow(assetId);
-    const reason = String(options.changeReason || '').trim();
-    if (!reason) throw httpErr('创建新版本必须填写修改原因（changeReason）', 400);
+    return this.db.runInTransaction(() => {
+      const asset = this.getAssetOrThrow(assetId);
+      const reason = String(options.changeReason || '').trim();
+      if (!reason) throw httpErr('创建新版本必须填写修改原因（changeReason）', 400);
 
-    const newVer = options.version?.trim()
-      || (options.bumpKind === 'minor' ? bumpMinorVersion(asset.currentVersion) : bumpPatchVersion(asset.currentVersion));
+      const newVer = options.version?.trim()
+        || (options.bumpKind === 'minor' ? bumpMinorVersion(asset.currentVersion) : bumpPatchVersion(asset.currentVersion));
 
-    const dup = this.db.db
-      .prepare('SELECT version_id FROM config_asset_versions WHERE asset_id = ? AND version = ?')
-      .get(assetId, newVer);
-    if (dup) throw httpErr(`版本号 ${newVer} 已存在，请指定其他版本号`, 409);
+      const dup = this.db.db
+        .prepare('SELECT version_id FROM config_asset_versions WHERE asset_id = ? AND version = ?')
+        .get(assetId, newVer);
+      if (dup) throw httpErr(`版本号 ${newVer} 已存在，请指定其他版本号`, 409);
 
-    const nextContent = options.content !== undefined
-      ? sanitizeJsonInput<Record<string, unknown>>(options.content)
-      : asset.content;
-    const nextParams = options.parameters !== undefined
-      ? sanitizeJsonInput<ConfigParameterSpec[]>(options.parameters)
-      : asset.parameters;
-    const nextBindings = options.parameterBindings !== undefined
-      ? sanitizeJsonInput<Record<string, string | number | boolean>>(options.parameterBindings)
-      : asset.parameterBindings;
-    const nextCompat = options.compatibility !== undefined
-      ? sanitizeJsonInput<ConfigCompatibilitySpec>(options.compatibility)
-      : asset.compatibility;
+      const nextContent = options.content !== undefined
+        ? sanitizeJsonInput<Record<string, unknown>>(options.content)
+        : asset.content;
+      const nextParams = options.parameters !== undefined
+        ? sanitizeJsonInput<ConfigParameterSpec[]>(options.parameters)
+        : asset.parameters;
+      const nextBindings = options.parameterBindings !== undefined
+        ? sanitizeJsonInput<Record<string, string | number | boolean>>(options.parameterBindings)
+        : asset.parameterBindings;
+      const nextCompat = options.compatibility !== undefined
+        ? sanitizeJsonInput<ConfigCompatibilitySpec>(options.compatibility)
+        : asset.compatibility;
 
-    const nextHash = this.computeHashPayload({
-      content: nextContent,
-      parameters: nextParams,
-      parameterBindings: nextBindings,
+      const nextHash = this.computeHashPayload({
+        content: nextContent,
+        parameters: nextParams,
+        parameterBindings: nextBindings,
+      });
+      const ts = nowTimestamp();
+      const deps = this.getDependencies(assetId);
+
+      const createdVer = this.insertVersionRow({
+        assetId,
+        version: newVer,
+        content: nextContent,
+        contentHash: nextHash,
+        parameters: nextParams,
+        parameterBindings: nextBindings,
+        compatibility: nextCompat,
+        dependenciesSnapshot: deps,
+        changeReason: reason,
+        status: 'draft',
+        createdBy: actor.name,
+        createdAt: ts,
+      });
+
+      this.db.db
+        .prepare(
+          `UPDATE config_assets SET
+            current_version = ?, content_json = ?, content_hash = ?,
+            parameters_json = ?, parameter_bindings_json = ?, compatibility_json = ?,
+            status = 'draft', updated_by = ?, updated_at = ?
+           WHERE asset_id = ?`
+        )
+        .run(
+          newVer,
+          JSON.stringify(nextContent),
+          nextHash,
+          JSON.stringify(nextParams),
+          JSON.stringify(nextBindings),
+          JSON.stringify(nextCompat),
+          actor.name,
+          ts,
+          assetId
+        );
+
+      this.invalidateUpstreamValidations(assetId, ts, false);
+
+      return { asset: this.getAssetOrThrow(assetId), version: createdVer };
     });
-    const ts = nowTimestamp();
-    const deps = this.getDependencies(assetId);
-
-    const createdVer = this.insertVersionRow({
-      assetId,
-      version: newVer,
-      content: nextContent,
-      contentHash: nextHash,
-      parameters: nextParams,
-      compatibility: nextCompat,
-      dependenciesSnapshot: deps,
-      changeReason: reason,
-      status: 'draft',
-      createdBy: actor.name,
-      createdAt: ts,
-    });
-
-    this.db.db
-      .prepare(
-        `UPDATE config_assets SET
-          current_version = ?, content_json = ?, content_hash = ?,
-          parameters_json = ?, parameter_bindings_json = ?, compatibility_json = ?,
-          status = 'draft', updated_by = ?, updated_at = ?
-         WHERE asset_id = ?`
-      )
-      .run(
-        newVer,
-        JSON.stringify(nextContent),
-        nextHash,
-        JSON.stringify(nextParams),
-        JSON.stringify(nextBindings),
-        JSON.stringify(nextCompat),
-        actor.name,
-        ts,
-        assetId
-      );
-
-    return { asset: this.getAssetOrThrow(assetId), version: createdVer };
   }
 
   public diffVersions(assetId: string, leftVersion: string, rightVersion: string): ConfigDiffResult {
@@ -690,88 +867,96 @@ export class ConfigAssetService {
 
     const newVerNum = bumpPatchVersion(asset.currentVersion);
     const reason = (options.reason || '').trim() || `回滚恢复至历史版本 ${source.version}（快照 ${source.versionId}）`;
-    const created = this.createNewVersion(
-      assetId,
-      {
-        version: newVerNum,
-        content: source.content,
-        parameters: source.parameters,
-        compatibility: source.compatibility,
-        changeReason: reason,
-      },
-      actor
-    );
+    return this.db.runInTransaction(() => {
+      const created = this.createNewVersion(
+        assetId,
+        {
+          version: newVerNum,
+          content: source.content,
+          parameters: source.parameters,
+          parameterBindings: source.parameterBindings,
+          compatibility: source.compatibility,
+          changeReason: reason,
+        },
+        actor
+      );
 
-    // If caller wants immediate republish and the source snapshot was previously published/frozen,
-    // verify integrity hash & run deterministic validation right now before publishing.
-    if (options.autoRepublish) {
-      if (source.status !== 'published' && source.status !== 'frozen' && source.status !== 'superseded') {
-        throw httpErr('仅允许自动重发布曾经已发布或已冻结的历史版本；草稿回滚请先执行验证', 422);
+      // If caller wants immediate republish and the source snapshot was previously published/frozen,
+      // verify integrity hash & run deterministic validation right now before publishing.
+      if (options.autoRepublish) {
+        if (source.status !== 'published' && source.status !== 'frozen' && source.status !== 'superseded') {
+          throw httpErr('仅允许自动重发布曾经已发布或已冻结的历史版本；草稿回滚请先执行验证', 422);
+        }
+        const val = this.validateAsset(assetId, { actor, targetEnv: 'production' });
+        if (!val.passed) {
+          throw httpErr(`回滚版本自动验证未通过，已阻止直接上线：${val.errors[0]?.message || '未知错误'}`, 422, {
+            validationRun: val,
+          });
+        }
+        const published = this.publishAsset(assetId, { validationRunId: val.runId }, actor);
+        return {
+          asset: published.asset,
+          restoredVersion: published.version,
+          sourceVersion: source,
+        };
       }
-      const val = this.validateAsset(assetId, { actor, targetEnv: 'production' });
-      if (!val.passed) {
-        throw httpErr(`回滚版本自动验证未通过，已阻止直接上线：${val.errors[0]?.message || '未知错误'}`, 422, {
-          validationRun: val,
-        });
-      }
-      const published = this.publishAsset(assetId, { validationRunId: val.runId }, actor);
+
       return {
-        asset: published.asset,
-        restoredVersion: published.version,
+        asset: created.asset,
+        restoredVersion: created.version,
         sourceVersion: source,
       };
-    }
-
-    return {
-      asset: created.asset,
-      restoredVersion: created.version,
-      sourceVersion: source,
-    };
+    });
   }
 
   public deprecateAsset(assetId: string, reason: string, actor: { id: string; name: string }): ConfigAsset {
-    const asset = this.getAssetOrThrow(assetId);
-    const dependents = this.getDependents(assetId).filter((d) => {
-      const src = this.getAssetById(d.fromAssetId);
-      return src && src.status === 'published';
+    return this.db.runInTransaction(() => {
+      const asset = this.getAssetOrThrow(assetId);
+      const dependents = this.getDependents(assetId).filter((d) => {
+        const src = this.getAssetById(d.fromAssetId);
+        return src && src.status === 'published';
+      });
+      if (dependents.length > 0) {
+        throw httpErr(
+          `无法废弃：仍有 ${dependents.length} 个已发布资产依赖此配置（${dependents.map((d) => d.fromAssetId).join('、')}）`,
+          409,
+          { code: 'ASSET_IN_USE', dependents }
+        );
+      }
+      const ts = nowTimestamp();
+      this.db.db
+        .prepare(`UPDATE config_assets SET status = 'deprecated', updated_by = ?, updated_at = ? WHERE asset_id = ?`)
+        .run(actor.name, ts, asset.assetId);
+      this.invalidateUpstreamValidations(asset.assetId, ts, false);
+      return this.getAssetOrThrow(asset.assetId);
     });
-    if (dependents.length > 0) {
-      throw httpErr(
-        `无法废弃：仍有 ${dependents.length} 个已发布资产依赖此配置（${dependents.map((d) => d.fromAssetId).join('、')}）`,
-        409,
-        { code: 'ASSET_IN_USE', dependents }
-      );
-    }
-    const ts = nowTimestamp();
-    this.db.db
-      .prepare(`UPDATE config_assets SET status = 'deprecated', updated_by = ?, updated_at = ? WHERE asset_id = ?`)
-      .run(actor.name, ts, asset.assetId);
-    return this.getAssetOrThrow(asset.assetId);
   }
 
   public deleteAsset(assetId: string): { ok: true; assetId: string } {
-    const asset = this.getAssetOrThrow(assetId);
-    const impact = this.analyzeImpact(assetId);
-    if (!impact.canDelete) {
-      throw httpErr(
-        `拒绝删除：${impact.blockingReasons.join('；')}`,
-        409,
-        { code: 'DELETE_PROTECTED', impact }
+    return this.db.runInTransaction(() => {
+      const asset = this.getAssetOrThrow(assetId);
+      const impact = this.analyzeImpact(assetId);
+      if (!impact.canDelete) {
+        throw httpErr(
+          `拒绝删除：${impact.blockingReasons.join('；')}`,
+          409,
+          { code: 'DELETE_PROTECTED', impact }
+        );
+      }
+      const hasPublishedHistory = this.listVersions(assetId).some(
+        (v) => v.status === 'published' || v.status === 'frozen' || v.status === 'superseded'
       );
-    }
-    const hasPublishedHistory = this.listVersions(assetId).some(
-      (v) => v.status === 'published' || v.status === 'frozen' || v.status === 'superseded'
-    );
-    if (hasPublishedHistory) {
-      throw httpErr('该资产存在已发布或已冻结的历史版本，禁止物理删除；请改为废弃（deprecate）', 409, {
-        code: 'PUBLISHED_HISTORY_PROTECTED',
-      });
-    }
-    this.db.db.prepare('DELETE FROM config_asset_dependencies WHERE from_asset_id = ? OR to_asset_id = ?').run(assetId, assetId);
-    this.db.db.prepare('DELETE FROM config_validation_runs WHERE asset_id = ?').run(assetId);
-    this.db.db.prepare('DELETE FROM config_asset_versions WHERE asset_id = ?').run(assetId);
-    this.db.db.prepare('DELETE FROM config_assets WHERE asset_id = ?').run(assetId);
-    return { ok: true, assetId: asset.assetId };
+      if (hasPublishedHistory) {
+        throw httpErr('该资产存在已发布或已冻结的历史版本，禁止物理删除；请改为废弃（deprecate）', 409, {
+          code: 'PUBLISHED_HISTORY_PROTECTED',
+        });
+      }
+      this.db.db.prepare('DELETE FROM config_asset_dependencies WHERE from_asset_id = ? OR to_asset_id = ?').run(assetId, assetId);
+      this.db.db.prepare('DELETE FROM config_validation_runs WHERE asset_id = ?').run(assetId);
+      this.db.db.prepare('DELETE FROM config_asset_versions WHERE asset_id = ?').run(assetId);
+      this.db.db.prepare('DELETE FROM config_assets WHERE asset_id = ?').run(assetId);
+      return { ok: true, assetId: asset.assetId };
+    });
   }
 
   // ---- Dependency Graph & Impact Analysis ----
@@ -836,49 +1021,53 @@ export class ConfigAssetService {
     minVersion?: string;
     notes?: string;
   }): ConfigAssetDependency {
-    this.getAssetOrThrow(input.fromAssetId);
-    this.getAssetOrThrow(input.toAssetId);
-    if (input.fromAssetId === input.toAssetId) {
-      throw httpErr('禁止配置资产自依赖', 400);
-    }
-    const kind: ConfigDependencyKind = VALID_DEP_KINDS.has(input.dependencyKind as ConfigDependencyKind)
-      ? (input.dependencyKind as ConfigDependencyKind)
-      : 'uses';
-    const ts = nowTimestamp();
-    this.db.db
-      .prepare(
-        `INSERT OR REPLACE INTO config_asset_dependencies
-         (from_asset_id, to_asset_id, dependency_kind, required, min_version, notes, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        input.fromAssetId,
-        input.toAssetId,
-        kind,
-        input.required === false ? 0 : 1,
-        String(input.minVersion || '').trim(),
-        String(input.notes || '').trim(),
-        ts
-      );
-    // Invalidate prior validated status on upstream asset since dependency graph changed
-    this.db.db
-      .prepare(`UPDATE config_assets SET status = CASE WHEN status = 'validated' THEN 'draft' ELSE status END, updated_at = ? WHERE asset_id = ?`)
-      .run(ts, input.fromAssetId);
-    return this.getDependencies(input.fromAssetId).find(
-      (d) => d.toAssetId === input.toAssetId && d.dependencyKind === kind
-    )!;
+    return this.db.runInTransaction(() => {
+      this.getAssetOrThrow(input.fromAssetId);
+      this.getAssetOrThrow(input.toAssetId);
+      if (input.fromAssetId === input.toAssetId) {
+        throw httpErr('禁止配置资产自依赖', 400);
+      }
+      const kind: ConfigDependencyKind = VALID_DEP_KINDS.has(input.dependencyKind as ConfigDependencyKind)
+        ? (input.dependencyKind as ConfigDependencyKind)
+        : 'uses';
+      const ts = nowTimestamp();
+      this.db.db
+        .prepare(
+          `INSERT OR REPLACE INTO config_asset_dependencies
+           (from_asset_id, to_asset_id, dependency_kind, required, min_version, notes, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          input.fromAssetId,
+          input.toAssetId,
+          kind,
+          input.required === false ? 0 : 1,
+          String(input.minVersion || '').trim(),
+          String(input.notes || '').trim(),
+          ts
+        );
+      // Invalidate prior validated status on upstream asset and its transitive dependents
+      this.invalidateUpstreamValidations(input.fromAssetId, ts, true);
+      return this.getDependencies(input.fromAssetId).find(
+        (d) => d.toAssetId === input.toAssetId && d.dependencyKind === kind
+      )!;
+    });
   }
 
   public removeDependency(fromAssetId: string, toAssetId: string, dependencyKind?: ConfigDependencyKind): void {
-    if (dependencyKind) {
-      this.db.db
-        .prepare('DELETE FROM config_asset_dependencies WHERE from_asset_id = ? AND to_asset_id = ? AND dependency_kind = ?')
-        .run(fromAssetId, toAssetId, dependencyKind);
-    } else {
-      this.db.db
-        .prepare('DELETE FROM config_asset_dependencies WHERE from_asset_id = ? AND to_asset_id = ?')
-        .run(fromAssetId, toAssetId);
-    }
+    this.db.runInTransaction(() => {
+      const ts = nowTimestamp();
+      if (dependencyKind) {
+        this.db.db
+          .prepare('DELETE FROM config_asset_dependencies WHERE from_asset_id = ? AND to_asset_id = ? AND dependency_kind = ?')
+          .run(fromAssetId, toAssetId, dependencyKind);
+      } else {
+        this.db.db
+          .prepare('DELETE FROM config_asset_dependencies WHERE from_asset_id = ? AND to_asset_id = ?')
+          .run(fromAssetId, toAssetId);
+      }
+      this.invalidateUpstreamValidations(fromAssetId, ts, true);
+    });
   }
 
   public analyzeImpact(assetId: string): ConfigImpactReport {
@@ -948,10 +1137,11 @@ export class ConfigAssetService {
     const allAssets = this.listAssets();
     const allAssetsById = new Map(allAssets.map((a) => [a.assetId, a]));
     const dependencies = this.getDependencies(assetId);
+    const depSnapshot = this.computeDependencyGraphSnapshot(assetId);
     const runId = makeId('CVR');
     const createdAt = nowTimestamp();
 
-    const result = runFiveLayerValidation(
+    const rawResult = runFiveLayerValidation(
       {
         asset,
         dependencies,
@@ -974,179 +1164,277 @@ export class ConfigAssetService {
       }
     );
 
-    this.db.db
-      .prepare(
-        `INSERT INTO config_validation_runs (
-          run_id, asset_id, asset_version, content_hash, target_env, passed,
-          layers_json, summary_json, errors_json, warnings_json, test_case_results_json,
-          actor_id, actor_name, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        result.runId,
-        result.assetId,
-        result.assetVersion,
-        result.contentHash,
-        result.targetEnv,
-        result.passed ? 1 : 0,
-        JSON.stringify(result.layers),
-        JSON.stringify(result.summary),
-        JSON.stringify(result.errors),
-        JSON.stringify(result.warnings),
-        JSON.stringify(result.testCaseResults),
-        result.actorId,
-        result.actorName,
-        result.createdAt
-      );
+    const result: ConfigValidationRun & { fieldDriftFindings: typeof rawResult.fieldDriftFindings } = {
+      ...rawResult,
+      dependencyGraphHash: depSnapshot.hash,
+      dependencyGraphSnapshot: depSnapshot.nodes,
+    };
 
-    // Update current draft status & bind validation hash
-    const curVerRow = this.db.db
-      .prepare('SELECT version_id, status FROM config_asset_versions WHERE asset_id = ? AND version = ?')
-      .get(assetId, asset.currentVersion) as { version_id: string; status: string } | undefined;
-
-    if (curVerRow && (curVerRow.status === 'draft' || curVerRow.status === 'validated')) {
+    this.db.runInTransaction(() => {
       this.db.db
-        .prepare(`UPDATE config_asset_versions SET status = ?, validation_run_id = ?, validation_hash = ? WHERE version_id = ?`)
-        .run(result.passed ? 'validated' : 'draft', result.runId, result.contentHash, curVerRow.version_id);
-      if (asset.status !== 'published') {
+        .prepare(
+          `INSERT INTO config_validation_runs (
+            run_id, asset_id, asset_version, content_hash, dependency_graph_hash, dependency_graph_json,
+            target_env, passed, layers_json, summary_json, errors_json, warnings_json, test_case_results_json,
+            actor_id, actor_name, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          result.runId,
+          result.assetId,
+          result.assetVersion,
+          result.contentHash,
+          depSnapshot.hash,
+          JSON.stringify(depSnapshot.nodes),
+          result.targetEnv,
+          result.passed ? 1 : 0,
+          JSON.stringify(result.layers),
+          JSON.stringify(result.summary),
+          JSON.stringify(result.errors),
+          JSON.stringify(result.warnings),
+          JSON.stringify(result.testCaseResults),
+          result.actorId,
+          result.actorName,
+          result.createdAt
+        );
+
+      // Update current draft status & bind validation hash
+      const curVerRow = this.db.db
+        .prepare('SELECT version_id, status FROM config_asset_versions WHERE asset_id = ? AND version = ?')
+        .get(assetId, asset.currentVersion) as { version_id: string; status: string } | undefined;
+
+      if (curVerRow && (curVerRow.status === 'draft' || curVerRow.status === 'validated')) {
         this.db.db
-          .prepare(`UPDATE config_assets SET status = ?, updated_at = ? WHERE asset_id = ?`)
-          .run(result.passed ? 'validated' : 'draft', createdAt, assetId);
+          .prepare(`UPDATE config_asset_versions SET status = ?, validation_run_id = ?, validation_hash = ? WHERE version_id = ?`)
+          .run(result.passed ? 'validated' : 'draft', result.runId, result.contentHash, curVerRow.version_id);
+        if (asset.status !== 'published') {
+          this.db.db
+            .prepare(`UPDATE config_assets SET status = ?, updated_at = ? WHERE asset_id = ?`)
+            .run(result.passed ? 'validated' : 'draft', createdAt, assetId);
+        }
       }
-    }
+    });
 
     return result;
   }
 
   public listValidationRuns(assetId: string): ConfigValidationRun[] {
     const rows = this.db.db
-      .prepare('SELECT * FROM config_validation_runs WHERE asset_id = ? ORDER BY created_at DESC LIMIT 30')
+      .prepare('SELECT * FROM config_validation_runs WHERE asset_id = ? ORDER BY rowid DESC LIMIT 30')
       .all(assetId) as Record<string, unknown>[];
     return rows.map((r) => this.mapValidationRow(r));
   }
 
   /**
-   * Strict Fail-Closed release gate:
-   * - Requires latest/specified validation run to belong to the exact assetId + version + contentHash (TOCTOU safe!).
-   * - Re-verifies content hash freshly right before publication.
-   * - Rejects unvalidated, failed, expired/stale, or mismatched validation runs.
+   * Strict Fail-Closed release gate executed inside a single atomic SQLite transaction:
+   * - Requires latest/specified validation run to match exact assetId + version + contentHash + full dependencyGraphHash.
+   * - Updates prior published versions, current version status, asset main row, pinned dependencies snapshot,
+   *   and runtime execution snapshot atomically — any failure rolls back completely.
    */
   public publishAsset(
     assetId: string,
     options: { validationRunId?: string },
     actor: { id: string; name: string }
   ): { asset: ConfigAsset; version: ConfigAssetVersion; snapshot: ConfigExecutionSnapshot } {
-    const asset = this.getAssetOrThrow(assetId);
-    const liveHash = this.computeHashPayload({
-      content: asset.content,
-      parameters: asset.parameters,
-      parameterBindings: asset.parameterBindings,
+    return this.db.runInTransaction(() => {
+      const asset = this.getAssetOrThrow(assetId);
+      const liveHash = this.computeHashPayload({
+        content: asset.content,
+        parameters: asset.parameters,
+        parameterBindings: asset.parameterBindings,
+      });
+      if (liveHash !== asset.contentHash) {
+        throw httpErr('发布门禁拦截：配置正文摘要与当前记录不一致（可能被并发修改），请重新执行验证', 409, {
+          code: 'CONTENT_HASH_MISMATCH',
+        });
+      }
+
+      const valRow = options.validationRunId
+        ? (this.db.db.prepare('SELECT * FROM config_validation_runs WHERE run_id = ? AND asset_id = ?').get(options.validationRunId, assetId) as Record<string, unknown> | undefined)
+        : (this.db.db.prepare('SELECT * FROM config_validation_runs WHERE asset_id = ? AND asset_version = ? ORDER BY rowid DESC LIMIT 1').get(assetId, asset.currentVersion) as Record<string, unknown> | undefined);
+
+      if (!valRow) {
+        throw httpErr('发布门禁拦截：当前版本尚未执行验证，未经验证的配置严禁发布生产', 422, {
+          code: 'VALIDATION_REQUIRED',
+        });
+      }
+      const val = this.mapValidationRow(valRow);
+      if (val.assetVersion !== asset.currentVersion || val.contentHash !== liveHash) {
+        throw httpErr(
+          '发布门禁拦截：验证结果已过期（验证完成后配置版本或正文发生变更），请重新执行五层验证',
+          422,
+          { code: 'VALIDATION_STALE', validatedHash: val.contentHash, currentHash: liveHash }
+        );
+      }
+      if (!val.passed) {
+        throw httpErr(
+          `发布门禁拦截：最近一次验证未通过（共 ${val.summary.errorCount} 项阻断错误），禁止发布`,
+          422,
+          { code: 'VALIDATION_FAILED', errors: val.errors }
+        );
+      }
+
+      // Compute full live dependency graph snapshot (direct + transitive, single immutable version row per dep)
+      const liveDepSnapshot = this.computeDependencyGraphSnapshot(assetId);
+      if (!val.dependencyGraphHash || val.dependencyGraphHash !== liveDepSnapshot.hash) {
+        throw httpErr(
+          '发布门禁拦截：验证结果已过期（直接或传递依赖的版本、内容或依赖关系发生变化），请重新执行五层验证',
+          422,
+          {
+            code: 'VALIDATION_DEP_STALE',
+            validatedDependencyGraphHash: val.dependencyGraphHash || '',
+            currentDependencyGraphHash: liveDepSnapshot.hash,
+          }
+        );
+      }
+
+      // Re-check all required dependencies are present & not deprecated
+      const deps = this.getDependencies(assetId);
+      for (const d of deps) {
+        const target = this.getAssetById(d.toAssetId);
+        if (d.required && (!target || target.status === 'deprecated')) {
+          throw httpErr(
+            `发布门禁拦截：必需依赖资产 ${d.toAssetId} 缺失或已废弃`,
+            422,
+            { code: 'DEPENDENCY_BLOCKED' }
+          );
+        }
+        const pinnedNode = liveDepSnapshot.nodes.find((n) => n.assetId === d.toAssetId && n.depth === 1);
+        const effDepVer = pinnedNode?.version || target?.publishedVersion || target?.currentVersion || '';
+        if (target && d.minVersion && compareSemverLike(effDepVer, d.minVersion) < 0) {
+          throw httpErr(
+            `发布门禁拦截：依赖资产「${target.name}」版本 ${effDepVer} 低于要求 ${d.minVersion}`,
+            422,
+            { code: 'DEPENDENCY_VERSION_BLOCKED' }
+          );
+        }
+      }
+
+      const ts = nowTimestamp();
+      const curVer = this.resolveImmutableVersionRow(assetId, asset.currentVersion);
+      if (curVer.contentHash !== liveHash) {
+        throw httpErr('发布门禁拦截：不可变版本快照摘要与主表不一致，请重新校验', 409, {
+          code: 'CONTENT_HASH_MISMATCH',
+        });
+      }
+
+      // Pin exact resolved dependency versions on the draft version row BEFORE flipping status to published
+      const pinnedDepsForVersion = deps.map((d) => {
+        const node = liveDepSnapshot.nodes.find((n) => n.assetId === d.toAssetId && n.depth === 1 && n.dependencyKind === d.dependencyKind);
+        return {
+          ...d,
+          targetVersion: node?.version,
+          targetStatus: node?.status,
+          ...(node?.contentHash ? { targetContentHash: node.contentHash } : {}),
+        };
+      });
+
+      if (curVer.status !== 'published' && curVer.status !== 'frozen' && curVer.status !== 'superseded') {
+        this.db.db
+          .prepare(`UPDATE config_asset_versions SET dependencies_snapshot_json = ?, parameter_bindings_json = ? WHERE version_id = ?`)
+          .run(JSON.stringify(pinnedDepsForVersion), JSON.stringify(asset.parameterBindings || {}), curVer.versionId);
+      }
+
+      // Mark prior published versions as superseded
+      this.db.db
+        .prepare(`UPDATE config_asset_versions SET status = 'superseded' WHERE asset_id = ? AND status = 'published'`)
+        .run(assetId);
+
+      this.db.db
+        .prepare(
+          `UPDATE config_asset_versions SET status = 'published', validation_run_id = ?, validation_hash = ?, published_by = ?, published_at = ?
+           WHERE version_id = ?`
+        )
+        .run(val.runId, liveHash, actor.name, ts, curVer.versionId);
+
+      this.db.db
+        .prepare(
+          `UPDATE config_assets SET status = 'published', published_version = ?, published_at = ?, updated_by = ?, updated_at = ?
+           WHERE asset_id = ?`
+        )
+        .run(asset.currentVersion, ts, actor.name, ts, assetId);
+
+      // Downstream asset published version changed; force transitive upstream dependents to re-validate
+      this.invalidateUpstreamValidations(assetId, ts, false);
+
+      const updatedAsset = this.getAssetOrThrow(assetId);
+      const updatedVersion = this.getVersionById(curVer.versionId)!;
+      const snapshot = this.captureExecutionSnapshot(assetId, {
+        version: updatedVersion.version,
+        executionRef: `publish:${updatedVersion.version}`,
+        actorName: actor.name,
+        resolvedDependenciesOverride: liveDepSnapshot.nodes.map((n) => ({
+          assetId: n.assetId,
+          assetType: n.assetType,
+          version: n.version,
+          contentHash: n.contentHash,
+          status: n.status,
+          dependencyKind: n.dependencyKind,
+          required: n.required,
+          fromAssetId: n.fromAssetId,
+          depth: n.depth,
+        })),
+      });
+
+      return { asset: updatedAsset, version: updatedVersion, snapshot };
     });
-    if (liveHash !== asset.contentHash) {
-      throw httpErr('发布门禁拦截：配置正文摘要与当前记录不一致（可能被并发修改），请重新执行验证', 409, {
-        code: 'CONTENT_HASH_MISMATCH',
-      });
-    }
-
-    const valRow = options.validationRunId
-      ? (this.db.db.prepare('SELECT * FROM config_validation_runs WHERE run_id = ? AND asset_id = ?').get(options.validationRunId, assetId) as Record<string, unknown> | undefined)
-      : (this.db.db.prepare('SELECT * FROM config_validation_runs WHERE asset_id = ? AND asset_version = ? ORDER BY created_at DESC LIMIT 1').get(assetId, asset.currentVersion) as Record<string, unknown> | undefined);
-
-    if (!valRow) {
-      throw httpErr('发布门禁拦截：当前版本尚未执行验证，未经验证的配置严禁发布生产', 422, {
-        code: 'VALIDATION_REQUIRED',
-      });
-    }
-    const val = this.mapValidationRow(valRow);
-    if (val.assetVersion !== asset.currentVersion || val.contentHash !== liveHash) {
-      throw httpErr(
-        '发布门禁拦截：验证结果已过期（验证完成后配置版本或正文发生变更），请重新执行五层验证',
-        422,
-        { code: 'VALIDATION_STALE', validatedHash: val.contentHash, currentHash: liveHash }
-      );
-    }
-    if (!val.passed) {
-      throw httpErr(
-        `发布门禁拦截：最近一次验证未通过（共 ${val.summary.errorCount} 项阻断错误），禁止发布`,
-        422,
-        { code: 'VALIDATION_FAILED', errors: val.errors }
-      );
-    }
-
-    // Re-check all required dependencies are present & not deprecated
-    const deps = this.getDependencies(assetId);
-    for (const d of deps) {
-      const target = this.getAssetById(d.toAssetId);
-      if (d.required && (!target || target.status === 'deprecated')) {
-        throw httpErr(
-          `发布门禁拦截：必需依赖资产 ${d.toAssetId} 缺失或已废弃`,
-          422,
-          { code: 'DEPENDENCY_BLOCKED' }
-        );
-      }
-      if (target && d.minVersion && compareSemverLike(target.currentVersion, d.minVersion) < 0) {
-        throw httpErr(
-          `发布门禁拦截：依赖资产「${target.name}」版本 ${target.currentVersion} 低于要求 ${d.minVersion}`,
-          422,
-          { code: 'DEPENDENCY_VERSION_BLOCKED' }
-        );
-      }
-    }
-
-    const ts = nowTimestamp();
-    const curVerRow = this.db.db
-      .prepare('SELECT * FROM config_asset_versions WHERE asset_id = ? AND version = ?')
-      .get(assetId, asset.currentVersion) as Record<string, unknown> | undefined;
-    if (!curVerRow) throw httpErr('未找到对应版本快照记录', 500);
-
-    // Mark prior published versions as superseded
-    this.db.db
-      .prepare(`UPDATE config_asset_versions SET status = 'superseded' WHERE asset_id = ? AND status = 'published'`)
-      .run(assetId);
-
-    this.db.db
-      .prepare(
-        `UPDATE config_asset_versions SET status = 'published', validation_run_id = ?, validation_hash = ?, published_by = ?, published_at = ?
-         WHERE version_id = ?`
-      )
-      .run(val.runId, liveHash, actor.name, ts, String(curVerRow.version_id));
-
-    this.db.db
-      .prepare(
-        `UPDATE config_assets SET status = 'published', published_version = ?, published_at = ?, updated_by = ?, updated_at = ?
-         WHERE asset_id = ?`
-      )
-      .run(asset.currentVersion, ts, actor.name, ts, assetId);
-
-    const updatedAsset = this.getAssetOrThrow(assetId);
-    const updatedVersion = this.getVersionById(String(curVerRow.version_id))!;
-    const snapshot = this.captureExecutionSnapshot(assetId, { executionRef: `publish:${updatedAsset.currentVersion}`, actorName: actor.name });
-
-    return { asset: updatedAsset, version: updatedVersion, snapshot };
   }
 
   // ---- Runtime Execution Snapshots ----
 
   public captureExecutionSnapshot(
     assetId: string,
-    options?: { version?: string; executionRef?: string; actorName?: string }
+    options?: {
+      version?: string;
+      executionRef?: string;
+      actorName?: string;
+      resolvedDependenciesOverride?: ConfigExecutionSnapshot['resolvedDependencies'];
+    }
   ): ConfigExecutionSnapshot {
     const asset = this.getAssetOrThrow(assetId);
     const targetVer = options?.version || asset.publishedVersion || asset.currentVersion;
-    const verRow = this.db.db
-      .prepare('SELECT * FROM config_asset_versions WHERE asset_id = ? AND version = ?')
-      .get(assetId, targetVer) as Record<string, unknown> | undefined;
-    const content = verRow ? safeJsonParse<Record<string, unknown>>(verRow.content_json, asset.content) : asset.content;
-    const contentHash = verRow ? String(verRow.content_hash) : asset.contentHash;
-    const deps = this.getDependencies(assetId).map((d) => {
-      const target = this.getAssetById(d.toAssetId);
-      return {
-        assetId: d.toAssetId,
-        assetType: target?.assetType || ('process_config' as ConfigAssetType),
-        version: target?.publishedVersion || target?.currentVersion || 'unknown',
-        contentHash: target?.contentHash || '',
-      };
-    });
+    // Strictly pull version, content, contentHash, and parameterBindings from ONE immutable version row
+    const ver = this.resolveImmutableVersionRow(assetId, targetVer);
+
+    let deps: ConfigExecutionSnapshot['resolvedDependencies'];
+    if (options?.resolvedDependenciesOverride) {
+      deps = options.resolvedDependenciesOverride;
+    } else if (
+      (ver.status === 'published' || ver.status === 'frozen' || ver.status === 'superseded') &&
+      ver.dependenciesSnapshot.length > 0 &&
+      ver.dependenciesSnapshot.every((d) => Boolean(d.targetVersion))
+    ) {
+      // Historical/published snapshot: resolve every pinned dependency from its exact immutable version row
+      deps = ver.dependenciesSnapshot.map((d) => {
+        const pinnedVer = this.resolveImmutableVersionRow(d.toAssetId, d.targetVersion!);
+        const targetAsset = this.getAssetById(d.toAssetId);
+        return {
+          assetId: d.toAssetId,
+          assetType: d.targetType || targetAsset?.assetType || ('process_config' as ConfigAssetType),
+          version: pinnedVer.version,
+          contentHash: pinnedVer.contentHash,
+          status: pinnedVer.status,
+          dependencyKind: d.dependencyKind,
+          required: d.required,
+          fromAssetId: asset.assetId,
+          depth: 1,
+        };
+      });
+    } else {
+      const liveGraph = this.computeDependencyGraphSnapshot(assetId);
+      deps = liveGraph.nodes.map((n) => ({
+        assetId: n.assetId,
+        assetType: n.assetType,
+        version: n.version,
+        contentHash: n.contentHash,
+        status: n.status,
+        dependencyKind: n.dependencyKind,
+        required: n.required,
+        fromAssetId: n.fromAssetId,
+        depth: n.depth,
+      }));
+    }
+
     const snapshotId = makeId('CXS');
     const ts = nowTimestamp();
     this.db.db
@@ -1160,10 +1448,10 @@ export class ConfigAssetService {
       .run(
         snapshotId,
         asset.assetId,
-        targetVer,
-        contentHash,
-        JSON.stringify(content),
-        JSON.stringify(asset.parameterBindings || {}),
+        ver.version,
+        ver.contentHash,
+        JSON.stringify(ver.content),
+        JSON.stringify(ver.parameterBindings || {}),
         JSON.stringify(deps),
         options?.executionRef || null,
         asset.tenantKey,
@@ -1281,37 +1569,66 @@ export class ConfigAssetService {
     const extParams = new Map<string, ConfigParameterSpec>();
 
     for (const a of collected.values()) {
-      // Strictly reject secrets before packaging!
-      const secFindings = scanConfigSecurityIssues(a.content);
-      const secretHit = secFindings.find((f) => f.kind === 'secret_key' || f.kind === 'secret_value');
+      const selectedVerName = a.publishedVersion || a.currentVersion;
+      const selectedVer = this.resolveImmutableVersionRow(a.assetId, selectedVerName);
+      const isReusableExport =
+        (options.scopeTier && options.scopeTier !== 'customer_specific') ||
+        a.scopeTier !== 'customer_specific' ||
+        a.isTemplate;
+
+      // Scan content AND metadata (name/description/tags/compatibility/parameters) with zero bypass on depth_exceeded
+      const secFindings = scanConfigSecurityIssues(
+        {
+          name: a.name,
+          description: a.description,
+          tags: a.tags,
+          compatibility: selectedVer.compatibility,
+          parameters: selectedVer.parameters,
+          content: selectedVer.content,
+        },
+        { includeCustomerData: isReusableExport }
+      );
+      const secretHit = secFindings.find(
+        (f) => f.kind === 'secret_key' || f.kind === 'secret_value' || f.kind === 'proto_pollution' || f.kind === 'path_traversal' || f.kind === 'depth_exceeded'
+      );
       if (secretHit) {
         throw httpErr(
-          `安全拦截：资产「${a.name}」(${a.assetId}) 包含疑似凭据或秘密字段（${secretHit.path}），严禁打包导出`,
+          `安全拦截：资产「${a.name}」(${a.assetId}) 包含疑似凭据或危险结构（${secretHit.path}：${secretHit.message}），严禁打包导出`,
           422,
           { code: 'SECRET_IN_EXPORT', finding: secretHit }
         );
       }
+      const customerHit = secFindings.find(
+        (f) => f.kind === 'customer_data' || f.kind === 'pii_value' || f.kind === 'internal_endpoint'
+      );
+      if (customerHit) {
+        throw httpErr(
+          `脱敏拦截：资产「${a.name}」(${a.assetId}) 包含疑似客户/组织信息或真实业务数据（${customerHit.path}：${customerHit.message}），请先脱敏沉淀为模板后再导出复用包`,
+          422,
+          { code: 'CUSTOMER_DATA_IN_EXPORT', finding: customerHit }
+        );
+      }
 
-      const contentCopy = sanitizeJsonInput<Record<string, unknown>>(a.content);
-      const entryHash = computeContentHash({ content: contentCopy, parameters: a.parameters });
+      const contentCopy = sanitizeJsonInput<Record<string, unknown>>(selectedVer.content);
+      const entryHash = computeContentHash({ content: contentCopy, parameters: selectedVer.parameters });
       assetEntries.push({
         assetId: a.assetId,
         assetType: a.assetType,
         assetKey: a.assetKey,
         name: a.name,
         description: a.description,
-        version: a.publishedVersion || a.currentVersion,
+        version: selectedVer.version,
         scopeTier: a.scopeTier,
         category: a.category,
         tags: a.tags,
-        compatibility: a.compatibility,
-        parameters: a.parameters,
+        compatibility: selectedVer.compatibility,
+        parameters: selectedVer.parameters,
         content: contentCopy,
         contentHash: entryHash,
         isTemplate: a.isTemplate,
       });
 
-      for (const p of a.parameters || []) {
+      for (const p of selectedVer.parameters || []) {
         if (!extParams.has(p.key)) extParams.set(p.key, p);
       }
     }
@@ -1433,12 +1750,13 @@ export class ConfigAssetService {
       };
     }
 
-    const secFindings = scanConfigSecurityIssues(rawBundle);
+    const bundle = rawBundle as Partial<ConfigPackageBundle>;
+    const secFindings = scanConfigSecurityIssues(rawBundle, {
+      includeCustomerData: bundle.scopeTier !== 'customer_specific',
+    });
     for (const f of secFindings) {
       securityErrors.push(`[${f.path}] ${f.message}`);
     }
-
-    const bundle = rawBundle as Partial<ConfigPackageBundle>;
     if (bundle.format !== 'haflow-config-package' || bundle.schemaVersion !== '1.0') {
       formatErrors.push('不支持的配置包格式或 schemaVersion（仅支持 haflow-config-package v1.0）');
     }
@@ -1565,124 +1883,139 @@ export class ConfigAssetService {
     importedAssets: ConfigAsset[];
     skippedKeys: string[];
   } {
-    const preview = this.previewPackageImport(rawBundle, {
-      tenantKey: options.tenantKey,
-      parameterBindings: options.parameterBindings,
-    });
-    if (!preview.valid) {
-      throw httpErr(
-        `配置包预检查未通过：${[...preview.securityErrors, ...preview.formatErrors].slice(0, 3).join('；')}`,
-        422,
-        { code: 'PACKAGE_PRECHECK_FAILED', preview }
-      );
-    }
-
-    const bundle = rawBundle as ConfigPackageBundle;
-    const tenantKey = String(options.tenantKey || 'default').trim() || 'default';
-    const strategy = options.conflictStrategy || 'new_version';
-    const bindings = sanitizeJsonInput<Record<string, string | number | boolean>>(options.parameterBindings || {});
-
-    const importedAssets: ConfigAsset[] = [];
-    const skippedKeys: string[] = [];
-    const keyToAssetId = new Map<string, string>();
-
-    for (const entry of bundle.assets) {
-      const refKey = `${entry.assetType}:${entry.assetKey}`;
-      const existing = this.getAssetByKey(tenantKey, entry.assetType, entry.assetKey);
-
-      // Apply only the parameters declared for this asset (or global matches)
-      const assetBindings: Record<string, string | number | boolean> = {};
-      for (const p of entry.parameters || []) {
-        if (bindings[p.key] !== undefined && bindings[p.key] !== '') {
-          assetBindings[p.key] = bindings[p.key];
-        } else if (p.defaultValue !== undefined) {
-          assetBindings[p.key] = p.defaultValue;
-        }
+    return this.db.runInTransaction(() => {
+      const preview = this.previewPackageImport(rawBundle, {
+        tenantKey: options.tenantKey,
+        parameterBindings: options.parameterBindings,
+      });
+      if (!preview.valid) {
+        throw httpErr(
+          `配置包预检查未通过：${[...preview.securityErrors, ...preview.formatErrors].slice(0, 3).join('；')}`,
+          422,
+          { code: 'PACKAGE_PRECHECK_FAILED', preview }
+        );
       }
 
-      if (existing) {
-        if (strategy === 'skip') {
-          skippedKeys.push(refKey);
-          keyToAssetId.set(refKey, existing.assetId);
-          continue;
+      const bundle = rawBundle as ConfigPackageBundle;
+      const tenantKey = String(options.tenantKey || 'default').trim() || 'default';
+      const strategy = options.conflictStrategy || 'new_version';
+      const bindings = sanitizeJsonInput<Record<string, string | number | boolean>>(options.parameterBindings || {});
+
+      const importedAssets: ConfigAsset[] = [];
+      const skippedKeys: string[] = [];
+      const keyToAssetId = new Map<string, string>();
+
+      for (const entry of bundle.assets) {
+        const refKey = `${entry.assetType}:${entry.assetKey}`;
+        const existing = this.getAssetByKey(tenantKey, entry.assetType, entry.assetKey);
+
+        // Apply only the parameters declared for this asset (or global matches)
+        const assetBindings: Record<string, string | number | boolean> = {};
+        for (const p of entry.parameters || []) {
+          if (bindings[p.key] !== undefined && bindings[p.key] !== '') {
+            assetBindings[p.key] = bindings[p.key];
+          } else if (p.defaultValue !== undefined) {
+            assetBindings[p.key] = p.defaultValue;
+          }
         }
-        if (strategy === 'create_copy') {
-          const suffix = crypto.randomBytes(2).toString('hex');
-          const created = this.createAsset(
+
+        if (existing) {
+          if (strategy === 'skip') {
+            skippedKeys.push(refKey);
+            keyToAssetId.set(refKey, existing.assetId);
+            continue;
+          }
+          if (strategy === 'create_copy') {
+            const suffix = crypto.randomBytes(2).toString('hex');
+            const created = this.createAsset(
+              {
+                assetType: entry.assetType,
+                assetKey: `${entry.assetKey}-copy-${suffix}`,
+                name: `${entry.name}（导入副本）`,
+                description: entry.description,
+                scopeTier: 'customer_specific',
+                tenantKey,
+                category: entry.category,
+                tags: entry.tags,
+                compatibility: entry.compatibility,
+                parameters: entry.parameters,
+                parameterBindings: assetBindings,
+                content: entry.content,
+                isTemplate: false,
+                originPackageId: bundle.packageId,
+                originTemplateId: entry.assetId,
+                originTemplateVersion: entry.version,
+                changeReason: `从配置包「${bundle.name}」${bundle.version} 导入（副本）`,
+              },
+              options.actor
+            );
+            importedAssets.push(created);
+            keyToAssetId.set(refKey, created.assetId);
+            continue;
+          }
+          // new_version
+          const nextVer = this.createNewVersion(
+            existing.assetId,
             {
-              assetType: entry.assetType,
-              assetKey: `${entry.assetKey}-copy-${suffix}`,
-              name: `${entry.name}（导入副本）`,
-              description: entry.description,
-              scopeTier: 'customer_specific',
-              tenantKey,
-              category: entry.category,
-              tags: entry.tags,
-              compatibility: entry.compatibility,
-              parameters: entry.parameters,
-              parameterBindings: assetBindings,
               content: entry.content,
-              isTemplate: false,
-              originPackageId: bundle.packageId,
-              originTemplateId: entry.assetId,
-              originTemplateVersion: entry.version,
-              changeReason: `从配置包「${bundle.name}」${bundle.version} 导入（副本）`,
+              parameters: entry.parameters,
+              parameterBindings: { ...existing.parameterBindings, ...assetBindings },
+              compatibility: entry.compatibility,
+              changeReason: `从配置包「${bundle.name}」${bundle.version} 导入新版本`,
             },
             options.actor
           );
-          importedAssets.push(created);
-          keyToAssetId.set(refKey, created.assetId);
+          importedAssets.push(nextVer.asset);
+          keyToAssetId.set(refKey, nextVer.asset.assetId);
           continue;
         }
-        // new_version
-        const nextVer = this.createNewVersion(
-          existing.assetId,
+
+        const created = this.createAsset(
           {
-            content: entry.content,
-            parameters: entry.parameters,
-            parameterBindings: { ...existing.parameterBindings, ...assetBindings },
+            assetType: entry.assetType,
+            assetKey: entry.assetKey,
+            name: entry.name,
+            description: entry.description,
+            scopeTier: 'customer_specific',
+            tenantKey,
+            category: entry.category,
+            tags: entry.tags,
             compatibility: entry.compatibility,
-            changeReason: `从配置包「${bundle.name}」${bundle.version} 导入新版本`,
+            parameters: entry.parameters,
+            parameterBindings: assetBindings,
+            content: entry.content,
+            isTemplate: false,
+            originPackageId: bundle.packageId,
+            originTemplateId: entry.assetId,
+            originTemplateVersion: entry.version,
+            changeReason: `从配置包「${bundle.name}」${bundle.version} 导入（租户 ${tenantKey}）`,
           },
           options.actor
         );
-        importedAssets.push(nextVer.asset);
-        keyToAssetId.set(refKey, nextVer.asset.assetId);
-        continue;
+        importedAssets.push(created);
+        keyToAssetId.set(refKey, created.assetId);
       }
 
-      const created = this.createAsset(
-        {
-          assetType: entry.assetType,
-          assetKey: entry.assetKey,
-          name: entry.name,
-          description: entry.description,
-          scopeTier: 'customer_specific',
-          tenantKey,
-          category: entry.category,
-          tags: entry.tags,
-          compatibility: entry.compatibility,
-          parameters: entry.parameters,
-          parameterBindings: assetBindings,
-          content: entry.content,
-          isTemplate: false,
-          originPackageId: bundle.packageId,
-          originTemplateId: entry.assetId,
-          originTemplateVersion: entry.version,
-          changeReason: `从配置包「${bundle.name}」${bundle.version} 导入（租户 ${tenantKey}）`,
-        },
-        options.actor
-      );
-      importedAssets.push(created);
-      keyToAssetId.set(refKey, created.assetId);
-    }
-
-    // Reconstruct internal dependency graph inside target tenant
-    for (const dep of bundle.dependencies || []) {
-      const fromId = keyToAssetId.get(`${dep.fromAssetType}:${dep.fromAssetKey}`);
-      const toId = keyToAssetId.get(`${dep.toAssetType}:${dep.toAssetKey}`)
-        || this.getAssetByKey(tenantKey, dep.toAssetType, dep.toAssetKey)?.assetId;
-      if (fromId && toId && fromId !== toId) {
+      // Reconstruct internal dependency graph inside target tenant (throws on any failure -> full rollback)
+      for (const dep of bundle.dependencies || []) {
+        const fromId = keyToAssetId.get(`${dep.fromAssetType}:${dep.fromAssetKey}`);
+        const toId = keyToAssetId.get(`${dep.toAssetType}:${dep.toAssetKey}`)
+          || this.getAssetByKey(tenantKey, dep.toAssetType, dep.toAssetKey)?.assetId;
+        if (!fromId || !toId) {
+          if (dep.required) {
+            throw httpErr(
+              `配置包依赖恢复失败：找不到必需依赖目标 ${dep.fromAssetType}:${dep.fromAssetKey} -> ${dep.toAssetType}:${dep.toAssetKey}`,
+              422,
+              { code: 'IMPORT_DEPENDENCY_MISSING' }
+            );
+          }
+          continue;
+        }
+        if (fromId === toId) {
+          throw httpErr(`配置包包含非法自依赖：${dep.fromAssetType}:${dep.fromAssetKey}`, 422, {
+            code: 'IMPORT_SELF_DEPENDENCY',
+          });
+        }
         this.addDependency({
           fromAssetId: fromId,
           toAssetId: toId,
@@ -1692,13 +2025,14 @@ export class ConfigAssetService {
           notes: dep.notes,
         });
       }
-    }
 
-    return { preview, importedAssets, skippedKeys };
+      return { preview, importedAssets, skippedKeys };
+    });
   }
 
   /**
    * Abstracts a customer-specific asset into a sanitized, parameterized reusable template.
+   * Strips nested credentials, embedded JSON secrets, customer/org identifiers, PII, and internal IPs.
    */
   public createTemplateFromAsset(
     sourceAssetId: string,
@@ -1712,9 +2046,17 @@ export class ConfigAssetService {
       parameterizePaths?: Array<{ contentPath: string; paramKey: string; label: string; type?: ConfigParameterSpec['type']; required?: boolean }>;
       actor: { id: string; name: string };
     }
-  ): { template: ConfigAsset; removedSecretPaths: string[] } {
+  ): {
+    template: ConfigAsset;
+    removedSecretPaths: string[];
+    removedCustomerDataPaths: string[];
+  } {
     const source = this.getAssetOrThrow(sourceAssetId);
-    const { sanitized, removedPaths } = stripSecretsForTemplate(source.content);
+    const {
+      sanitized,
+      removedSecretPaths,
+      removedCustomerDataPaths,
+    } = stripSecretsForTemplate(source.content);
     const contentObj = sanitizeJsonInput<Record<string, unknown>>(sanitized || {});
     const params: ConfigParameterSpec[] = [...source.parameters];
 
@@ -1747,18 +2089,38 @@ export class ConfigAssetService {
       }
     }
 
+    const cleanedMeta = stripSecretsForTemplate({
+      description: options.description || `从资产「${source.name}」脱敏沉淀的可复用模板`,
+      tags: options.tags || [...source.tags, '模板'],
+      compatibility: source.compatibility,
+      parameters: params,
+    });
+    const metaObj = sanitizeJsonInput<{
+      description: string;
+      tags: string[];
+      compatibility: ConfigCompatibilitySpec;
+      parameters: ConfigParameterSpec[];
+    }>(cleanedMeta.sanitized);
+
+    for (const p of cleanedMeta.removedSecretPaths) {
+      if (!removedSecretPaths.includes(p)) removedSecretPaths.push(p);
+    }
+    for (const p of cleanedMeta.removedCustomerDataPaths) {
+      if (!removedCustomerDataPaths.includes(p)) removedCustomerDataPaths.push(p);
+    }
+
     const template = this.createAsset(
       {
         assetType: source.assetType,
         assetKey: options.templateKey || `tpl-${source.assetKey}-${crypto.randomBytes(2).toString('hex')}`,
         name: options.templateName,
-        description: options.description || `从资产「${source.name}」脱敏沉淀的可复用模板`,
+        description: metaObj.description || `从资产「${source.name}」脱敏沉淀的可复用模板`,
         scopeTier: options.scopeTier || 'industry_template',
         tenantKey: 'platform',
         category: options.category || source.category,
-        tags: options.tags || [...source.tags, '模板'],
-        compatibility: source.compatibility,
-        parameters: params,
+        tags: Array.isArray(metaObj.tags) ? metaObj.tags : ['模板'],
+        compatibility: metaObj.compatibility || {},
+        parameters: Array.isArray(metaObj.parameters) ? metaObj.parameters : params,
         parameterBindings: {},
         content: contentObj,
         isTemplate: true,
@@ -1769,7 +2131,7 @@ export class ConfigAssetService {
       options.actor
     );
 
-    return { template, removedSecretPaths: removedPaths };
+    return { template, removedSecretPaths, removedCustomerDataPaths };
   }
 
   public compareAssets(leftAssetId: string, rightAssetId: string): ConfigDiffResult {

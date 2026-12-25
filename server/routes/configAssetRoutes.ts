@@ -14,7 +14,17 @@ function wrapConfigAsset(fn: (req: express.Request, res: express.Response) => un
       await fn(req, res);
     } catch (err) {
       if (err && typeof err === 'object' && 'statusCode' in err && typeof (err as { statusCode?: unknown }).statusCode === 'number') {
-        const e = err as Error & { statusCode: number; code?: string; preview?: unknown; finding?: unknown; unresolved?: unknown; plan?: unknown; validationRun?: unknown };
+        const e = err as Error & {
+          statusCode: number;
+          code?: string;
+          preview?: unknown;
+          finding?: unknown;
+          unresolved?: unknown;
+          plan?: unknown;
+          validationRun?: unknown;
+          validatedDependencyGraphHash?: string;
+          currentDependencyGraphHash?: string;
+        };
         res.status(e.statusCode).json({
           error: e.message || String(err),
           ...(e.code ? { code: e.code } : {}),
@@ -23,6 +33,8 @@ function wrapConfigAsset(fn: (req: express.Request, res: express.Response) => un
           ...(e.unresolved !== undefined ? { unresolved: e.unresolved } : {}),
           ...(e.plan !== undefined ? { plan: e.plan } : {}),
           ...(e.validationRun !== undefined ? { validationRun: e.validationRun } : {}),
+          ...(e.validatedDependencyGraphHash !== undefined ? { validatedDependencyGraphHash: e.validatedDependencyGraphHash } : {}),
+          ...(e.currentDependencyGraphHash !== undefined ? { currentDependencyGraphHash: e.currentDependencyGraphHash } : {}),
         });
         return;
       }

@@ -3476,6 +3476,7 @@ export interface ConfigAssetVersion {
   content: Record<string, unknown>;
   contentHash: string;
   parameters: ConfigParameterSpec[];
+  parameterBindings?: Record<string, string | number | boolean>;
   compatibility: ConfigCompatibilitySpec;
   dependenciesSnapshot: ConfigAssetDependency[];
   changeReason: string;
@@ -3545,11 +3546,26 @@ export interface ConfigValidationTestCaseResult {
   detail: string;
 }
 
+export interface ConfigDependencySnapshotNode {
+  assetId: string;
+  assetType: ConfigAssetType;
+  version: string;
+  contentHash: string;
+  status: ConfigAssetStatus;
+  depth: number;
+  fromAssetId: string;
+  dependencyKind: ConfigDependencyKind;
+  required: boolean;
+  minVersion: string;
+}
+
 export interface ConfigValidationRun {
   runId: string;
   assetId: string;
   assetVersion: string;
   contentHash: string;
+  dependencyGraphHash?: string;
+  dependencyGraphSnapshot?: ConfigDependencySnapshotNode[];
   targetEnv: 'staging' | 'production';
   passed: boolean;
   layers: ConfigValidationLayerResult[];
@@ -3616,6 +3632,11 @@ export interface ConfigExecutionSnapshot {
     assetType: ConfigAssetType;
     version: string;
     contentHash: string;
+    status?: string;
+    dependencyKind?: ConfigDependencyKind;
+    required?: boolean;
+    fromAssetId?: string;
+    depth?: number;
   }>;
   executionRef: string | null;
   tenantKey: string;
