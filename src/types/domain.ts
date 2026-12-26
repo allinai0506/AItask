@@ -2623,6 +2623,7 @@ export interface EmbedPreReviewLedgerEntry {
   finalOpinion: string | null;
   feedbackAt: string | null;
   distilledRuleId: string | null;
+  snapshotHash?: string;
   createdAt: string;
   updatedAt: string;
 }

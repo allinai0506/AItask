@@ -2208,6 +2208,7 @@ export class HAFlowDatabase {
       finalOpinion: r.final_opinion !== null && r.final_opinion !== undefined ? String(r.final_opinion) : null,
       feedbackAt: r.feedback_at ? String(r.feedback_at) : null,
       distilledRuleId: r.distilled_rule_id ? String(r.distilled_rule_id) : null,
+      snapshotHash: r.snapshot_hash ? String(r.snapshot_hash) : '',
       createdAt: String(r.created_at || ''),
       updatedAt: String(r.updated_at || ''),
     };
@@ -2220,8 +2221,8 @@ export class HAFlowDatabase {
            id, user_id, source_system, external_id, title, process_type, amount,
            decision, confidence, risk_flags_json, matched_rule_ids_json, knowledge_refs_count,
            suggested_note, reason, feedback_action, final_opinion, feedback_at, distilled_rule_id,
-           created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           snapshot_hash, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         entry.id,
@@ -2242,6 +2243,7 @@ export class HAFlowDatabase {
         entry.finalOpinion,
         entry.feedbackAt,
         entry.distilledRuleId,
+        entry.snapshotHash || '',
         entry.createdAt,
         entry.updatedAt
       );

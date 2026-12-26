@@ -125,11 +125,232 @@ const ALLOWED_ATTACHMENT_EXTS = new Set(['pdf', 'docx', 'txt', 'md', 'csv', 'log
 const STANDALONE_INVOICE_TITLE_RE = /^(?:【)?(?:电子发票\s*[（(]\s*(?:普通|增值税专用)?发票\s*[）)]|增值税(?:电子)?(?:普通|专用)?发票|全面数字化电子发票|数电票|VAT\s+INVOICE|TAX\s+INVOICE)(?:】)?(?:\s*[（(]\s*(?:联次|发票联|记账联|抵扣联|电子版|普通|专用)[^）)\n]{0,8}[）)])?\s*$/i;
 const CONTRACT_DISQUALIFIER_RE = /(?:^(?:采购|销售|服务|劳务|租赁|技术|工程|框架|补充)?(?:合同|协议书?)|本合同|合同编号|合同正文|协议约定|(?:乙方|甲方|供方|卖方)(?:须|应|需|将)(?:在|于)[^。；\n]{0,30}(?:出具|开具|提供)[^。；\n]{0,20}发票)/m;
 
-const INVOICE_STATUS_FIELD_RE = /(?:发票|单据|票据|开票)状态\s*[：:]\s*([^\n，。；]{1,24})/gi;
-const INVOICE_INVALID_STATUS_VALUE_RE = /(?:已作废|作废|已红冲|红冲|失效|撤回|预览|未开具|尚未开具|草稿|取消|废票|样票|测试|\bVOID\b|\bCANCELLED\b|\bCANCELED\b|\bPREVIEW\b|\bDRAFT\b)/i;
-const INVOICE_VOID_FLAG_TRUE_RE = /(?:作废标志|红冲标志|作废状态|是否作废|是否红冲)\s*[：:]\s*(?:是|Y|YES|TRUE|1|已作废|已红冲)(?=\s|$|[，。；\n])/i;
-const INVOICE_INVALID_STANDALONE_LINE_RE = /^(?:【)?(?:已作废|作废发票|已红冲|红冲发票|开票预览|仅供预览|预览件|尚未开具|未开具|样票|草稿|VOID|CANCELLED|CANCELED|PREVIEW|DRAFT)(?:\s*[\/|、，,\-—]\s*(?:已作废|作废发票|已红冲|红冲发票|开票预览|仅供预览|预览件|尚未开具|未开具|样票|草稿|VOID|CANCELLED|CANCELED|PREVIEW|DRAFT))*(?:】)?\s*$/im;
-const INVOICE_INVALID_HEADER_MARKER_RE = /(?:已作废|作废发票|已红冲|红冲发票|开票预览|仅供预览|预览件|尚未开具|未开具|样票|\bVOID\b|\bCANCELLED\b|\bCANCELED\b|\bPREVIEW\b)/i;
+// Positive-allowlist status validation (P0-3): instead of trying to blacklist every invalid phrase,
+// any declared status field MUST strictly equal a known valid issued state.
+const INVOICE_ANY_STATUS_FIELD_RE = /(?:发票|单据|票据|开票|开具|有效)状态\s*[：:]\s*([^\n，。；]{1,24})/gi;
+const INVOICE_VALID_STATUS_ALLOWLIST_RE = /^(?:正常|有效|已开具|正常开具|已签发|已验真|VALID|NORMAL|ISSUED)$/i;
+const INVOICE_NEGATIVE_FLAG_FIELD_RE = /(?:是否作废|是否红冲|(?:作废|红冲|失效|撤回|预览)(?:标志|状态)?)\s*[：:]\s*([^\n，。；]{1,12})/gi;
+const INVOICE_NEGATIVE_FLAG_OK_RE = /^(?:否|N|NO|FALSE|0|未作废|未红冲|无)$/i;
+const INVOICE_POSITIVE_FLAG_FIELD_RE = /(?:是否有效|是否已开具)\s*[：:]\s*([^\n，。；]{1,12})/gi;
+const INVOICE_POSITIVE_FLAG_OK_RE = /^(?:是|Y|YES|TRUE|1|有效|已开具)$/i;
+const INVOICE_INVALID_STANDALONE_LINE_RE = /(?:已作废|作废|无效|已红冲|红冲|失效|撤回|开票预览|仅供预览|预览件|预览|尚未开具|未开具|样票|草稿|废票|\bVOID\b|\bINVALID\b|\bCANCELLED\b|\bCANCELED\b|\bPREVIEW\b|\bDRAFT\b)/i;
+
+// Terminal / readonly E9 document lifecycle statuses (P0-4: enforced even when nodeId stays unchanged!)
+const TERMINAL_DOC_STATUS_RE = /(?:已归档|归档|已办结|办结|已撤销|撤销|已作废|作废|已终止|终止|已结束|已关闭|已删除|archived|archive|completed|cancelled|canceled|void|closed|terminated|deleted)/i;
+
+export function isDocumentTerminalOrReadonly(oaStatus?: string | null): boolean {
+  const s = String(oaStatus || '').trim();
+  if (!s) return false;
+  return TERMINAL_DOC_STATUS_RE.test(s);
+}
+
+export interface LiveRequestIdentityCheckInput {
+  expectedRequestId?: string;
+  actualRequestId?: string;
+  expectedWorkflowId?: string;
+  actualWorkflowId?: string;
+  expectedFormId?: string;
+  actualFormId?: string;
+  expectedNodeId?: string;
+  actualNodeId?: string;
+  actualStatus?: string;
+  requireNodeMatch?: boolean;
+  requireNonTerminal?: boolean;
+}
+
+export interface LiveRequestIdentityCheckResult {
+  ok: boolean;
+  code?:
+    | 'REQUEST_ID_MISMATCH'
+    | 'WORKFLOW_REQUEST_MISMATCH'
+    | 'FORM_REQUEST_MISMATCH'
+    | 'NODE_CHANGED'
+    | 'NODE_UNCONFIRMED'
+    | 'DOCUMENT_TERMINAL_STATE';
+  reason?: string;
+}
+
+/**
+ * Single shared identity & lifecycle validator used across:
+ *   1. Workbench dry-run (`live_e9_readonly`)
+ *   2. Formal pre-review (`/api/approval-agent/embed-pre-review`)
+ *   3. Backfill permission check (`/api/e9-workbench/runtime/check-backfill`)
+ */
+export function validateLiveRequestIdentity(input: LiveRequestIdentityCheckInput): LiveRequestIdentityCheckResult {
+  const expReq = String(input.expectedRequestId || '').trim();
+  const actReq = String(input.actualRequestId || '').trim();
+  if (expReq && actReq && expReq !== actReq) {
+    return {
+      ok: false,
+      code: 'REQUEST_ID_MISMATCH',
+      reason: `请求单据（#${expReq}）与服务端实际返回单据（#${actReq}）不一致，已阻止执行。`,
+    };
+  }
+  const expWf = String(input.expectedWorkflowId || '').trim();
+  const actWf = String(input.actualWorkflowId || '').trim();
+  if (expWf && actWf && expWf !== actWf) {
+    return {
+      ok: false,
+      code: 'WORKFLOW_REQUEST_MISMATCH',
+      reason: `单据 #${actReq || expReq} 实际归属流程（#${actWf}）与预期流程（#${expWf}）不一致，已阻止执行。`,
+    };
+  }
+  const expForm = String(input.expectedFormId || '').trim();
+  const actForm = String(input.actualFormId || '').trim();
+  if (expForm && actForm && expForm !== actForm) {
+    return {
+      ok: false,
+      code: 'FORM_REQUEST_MISMATCH',
+      reason: `单据 #${actReq || expReq} 实际表单（${actForm}）与预期表单（${expForm}）不一致，已阻止执行。`,
+    };
+  }
+  if (input.requireNonTerminal && isDocumentTerminalOrReadonly(input.actualStatus)) {
+    return {
+      ok: false,
+      code: 'DOCUMENT_TERMINAL_STATE',
+      reason: `单据当前业务状态为「${String(input.actualStatus || '').trim()}」，已归档/办结/撤销或作废，禁止回填签批意见。`,
+    };
+  }
+  if (input.requireNodeMatch) {
+    const expNode = String(input.expectedNodeId || '').trim();
+    const actNode = String(input.actualNodeId || '').trim();
+    if (!actNode) {
+      return {
+        ok: false,
+        code: 'NODE_UNCONFIRMED',
+        reason: '服务端未能确认单据当前节点，已按安全策略阻止操作。',
+      };
+    }
+    if (expNode && expNode !== actNode) {
+      return {
+        ok: false,
+        code: 'NODE_CHANGED',
+        reason: `单据已流转至新节点（当前：${actNode}，原页面：${expNode}），请刷新页面重新核验后再回填。`,
+      };
+    }
+  }
+  return { ok: true };
+}
+
+function normalizeSnapshotValue(val: unknown): string {
+  if (val === undefined || val === null) return '';
+  if (typeof val === 'boolean') return val ? 'true' : 'false';
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? String(Math.round(val * 100)) : '';
+  }
+  return String(val).trim();
+}
+
+const SNAPSHOT_NUMERIC_KEYS = new Set([
+  'amount',
+  'currentPaymentYuan',
+  'contractAmountYuan',
+  'historicalPaidYuan',
+]);
+
+/**
+ * Deterministic SHA-256 hash binding a formal pre-review decision to the exact
+ * business state at review time (P0-1). Any change in identity, node, status,
+ * config version, critical fields, or visible attachment references invalidates it.
+ */
+export function computeE9DecisionSnapshotHash(params: {
+  requestId: string;
+  workflowId: string;
+  formId?: string;
+  nodeId?: string;
+  oaStatus?: string;
+  userId: string;
+  configVersion?: string;
+  fields: Record<string, unknown>;
+  fieldSpecs?: Record<string, Record<string, unknown>>;
+  attachments?: Array<{ fileId?: string; fieldName?: string; fileName?: string; sizeBytes?: number; status?: string }>;
+}): string {
+  const normalizedFields: Array<[string, string]> = [];
+  const entries = Object.entries(params.fields || {}).filter(
+    ([k, v]) => k !== 'detailFields' && v !== undefined && v !== null && String(v).trim() !== ''
+  );
+  entries.sort(([a], [b]) => a.localeCompare(b));
+  for (const [key, rawVal] of entries) {
+    if (SNAPSHOT_NUMERIC_KEYS.has(key)) {
+      const unit = (params.fieldSpecs?.[key]?.unit as E9AmountUnit | 'unknown') || 'yuan';
+      const parsed = typeof rawVal === 'number' ? { value: rawVal } : normalizeAmountToYuan(rawVal, unit);
+      normalizedFields.push([key, parsed.value !== null ? `fen:${Math.round(parsed.value * 100)}` : `raw:${String(rawVal).trim()}`]);
+    } else {
+      normalizedFields.push([key, normalizeSnapshotValue(rawVal)]);
+    }
+  }
+  const normalizedAttachments = (params.attachments || [])
+    .map((a) => ({
+      fileId: String(a.fileId || '').trim(),
+      fieldName: String(a.fieldName || '').trim(),
+      fileName: String(a.fileName || '').trim(),
+      sizeBytes: typeof a.sizeBytes === 'number' ? a.sizeBytes : null,
+      status: String(a.status || '').trim(),
+    }))
+    .sort((a, b) => `${a.fieldName}:${a.fileId}:${a.fileName}`.localeCompare(`${b.fieldName}:${b.fileId}:${b.fileName}`));
+
+  const payload = {
+    requestId: String(params.requestId || '').trim(),
+    workflowId: String(params.workflowId || '').trim(),
+    formId: String(params.formId || '').trim(),
+    nodeId: String(params.nodeId || '').trim(),
+    oaStatus: String(params.oaStatus || '').trim(),
+    userId: String(params.userId || '').trim(),
+    configVersion: String(params.configVersion || '').trim(),
+    fields: normalizedFields,
+    attachments: normalizedAttachments,
+  };
+  return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 32);
+}
+
+/**
+ * Shared invoice-evidence honesty guard used identically by BOTH dry-run and formal pre-review (P0-3 / P1-1).
+ *   - Any abnormal/void/invalid/unissued/future-dated invoice candidate emits a blocking `warning` finding
+ *     regardless of workflow `formKind` or whether `PAY_INVOICE_REQUIRED` is enabled.
+ *   - Any local-text-only invoice without trusted tax-bureau verification emits an honest `unverified` finding
+ *     so unverified local text parsing NEVER backs an unqualified final approval claim.
+ */
+export function buildInvoiceEvidenceFindings(
+  items: E9AttachmentVerificationItem[],
+  options?: { allowUnverifiedNoticeOnly?: boolean }
+): WeaverFormValidationFindingView[] {
+  const findings: WeaverFormValidationFindingView[] = [];
+  const invoiceCandidates = items.filter((it) => it.category === 'invoice' || it.voucherType === 'tax_invoice');
+  if (invoiceCandidates.length === 0) return findings;
+
+  const abnormal = invoiceCandidates.filter(
+    (it) =>
+      it.status === 'verified_text' &&
+      (it.issuedStatus === 'invalidated' ||
+        it.issuedStatus === 'unissued' ||
+        it.documentKind === 'unconfirmed_voucher' ||
+        it.documentKind === 'contract_like')
+  );
+  if (abnormal.length > 0) {
+    findings.push({
+      code: 'INVOICE_ABNORMAL_OR_UNVERIFIED',
+      label: '发票状态与有效性核验',
+      status: 'warning',
+      detail: `检测到 ${abnormal.length} 份异常或未确认已开具的发票附件：${abnormal.map((a) => `${a.fileName || a.fileId}（${a.reason}）`).join('；')}`,
+      nextAction: '请人工核验发票真实状态、开票日期及是否已作废/红冲/尚未开具后再作审批决定。',
+    });
+    return findings;
+  }
+
+  const structureOnly = invoiceCandidates.filter(
+    (it) => it.status === 'verified_text' && it.documentKind === 'verified_invoice' && it.authenticityStatus !== 'tax_authority_verified'
+  );
+  if (structureOnly.length > 0 && !options?.allowUnverifiedNoticeOnly) {
+    findings.push({
+      code: 'INVOICE_STATUS_UNCONFIRMED',
+      label: '发票真实性与状态查验',
+      status: 'unverified',
+      detail: `已识别发票票面结构（${structureOnly.map((a) => a.fileName || a.fileId).join('、')}），但当前未接入税务查验或可信状态接口，发票真伪与当前有效状态未确认。`,
+      nextAction: '请通过税务查验平台或企业财务系统复核发票真实状态后再决定是否审批通过。',
+    });
+  }
+  return findings;
+}
 
 export interface ExtractedInvoiceFields {
   invoiceNumber?: string;
@@ -148,7 +369,7 @@ export interface InvoiceAuthenticityAnalysis {
   documentKind: 'verified_invoice' | 'contract_like' | 'unconfirmed_voucher';
   /** Layer 1: Document/voucher type identification */
   voucherType: 'tax_invoice' | 'contract' | 'non_invoice_voucher' | 'unknown';
-  /** Layer 2: Issued status determined by positive issued-invoice anchors + structured invalidation/date checks */
+  /** Layer 2: Issued status determined by positive issued-invoice anchors + allowlist status/date checks */
   issuedStatus: 'issued' | 'unissued' | 'invalidated' | 'unknown';
   /** Layer 3: Structured fields extracted from face text */
   extractedFields: ExtractedInvoiceFields;
@@ -161,51 +382,75 @@ export interface InvoiceAuthenticityAnalysis {
   reason: string;
 }
 
-function isPlausibleIssueDate(raw: string): boolean {
+function parseCalendarDateUtc(raw: string): Date | null {
   const m = raw.match(/(\d{4})[年\-\/\.](\d{1,2})[月\-\/\.](\d{1,2})/);
-  if (!m) return false;
+  if (!m) return null;
   const year = Number(m[1]);
   const month = Number(m[2]);
   const day = Number(m[3]);
-  if (year < 1990 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  if (year < 1990 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) return null;
   const dt = new Date(Date.UTC(year, month - 1, day));
-  return (
-    dt.getUTCFullYear() === year &&
-    dt.getUTCMonth() === month - 1 &&
-    dt.getUTCDate() === day
-  );
+  if (
+    dt.getUTCFullYear() !== year ||
+    dt.getUTCMonth() !== month - 1 ||
+    dt.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return dt;
 }
 
-function detectInvoiceInvalidation(text: string, headerLines: string[]): { status: 'invalidated' | 'unissued'; marker: string } | null {
-  for (const m of text.matchAll(INVOICE_STATUS_FIELD_RE)) {
+function isPlausibleIssueDate(raw: string): boolean {
+  const dt = parseCalendarDateUtc(raw);
+  if (!dt) return false;
+  const now = new Date();
+  const endOfTodayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 23, 59, 59, 999);
+  return dt.getTime() <= endOfTodayUtc;
+}
+
+function detectInvoiceInvalidation(text: string, nonEmptyLines: string[]): { status: 'invalidated' | 'unissued'; marker: string } | null {
+  // 1. Positive-allowlist check on ANY declared status field (catches 无效, 已作废, 已全额红冲, 未开具, 冻结, 异常, etc.)
+  for (const m of text.matchAll(INVOICE_ANY_STATUS_FIELD_RE)) {
     const val = String(m[1] || '').trim();
-    if (val && INVOICE_INVALID_STATUS_VALUE_RE.test(val)) {
-      const isUnissued = /(?:预览|未开具|尚未开具|草稿|\bPREVIEW\b|\bDRAFT\b)/i.test(val);
-      return { status: isUnissued ? 'unissued' : 'invalidated', marker: `${m[0].trim()}` };
+    if (!val || !INVOICE_VALID_STATUS_ALLOWLIST_RE.test(val)) {
+      const isUnissued = /(?:预览|未开具|尚未开具|待开具|草稿|\bPREVIEW\b|\bDRAFT\b)/i.test(val);
+      return { status: isUnissued ? 'unissued' : 'invalidated', marker: m[0].trim() };
     }
   }
-  const flagMatch = text.match(INVOICE_VOID_FLAG_TRUE_RE);
-  if (flagMatch) {
-    return { status: 'invalidated', marker: flagMatch[0].trim() };
+  // 2. Positive-allowlist check on negative boolean flags (作废标志/红冲标志/是否作废/是否红冲)
+  for (const m of text.matchAll(INVOICE_NEGATIVE_FLAG_FIELD_RE)) {
+    const val = String(m[1] || '').trim();
+    if (!INVOICE_NEGATIVE_FLAG_OK_RE.test(val)) {
+      const isUnissued = /(?:预览|草稿|\bPREVIEW\b)/i.test(`${m[0]}`);
+      return { status: isUnissued ? 'unissued' : 'invalidated', marker: m[0].trim() };
+    }
   }
-  const lineMatch = text.match(INVOICE_INVALID_STANDALONE_LINE_RE);
-  if (lineMatch) {
-    const marker = lineMatch[0].trim();
-    const isUnissued = /(?:预览|未开具|尚未开具|草稿|\bPREVIEW\b|\bDRAFT\b)/i.test(marker);
-    return { status: isUnissued ? 'unissued' : 'invalidated', marker };
+  // 3. Positive-allowlist check on positive boolean flags (是否有效/是否已开具)
+  for (const m of text.matchAll(INVOICE_POSITIVE_FLAG_FIELD_RE)) {
+    const val = String(m[1] || '').trim();
+    if (!INVOICE_POSITIVE_FLAG_OK_RE.test(val)) {
+      const isUnissued = /已开具/.test(m[0]);
+      return { status: isUnissued ? 'unissued' : 'invalidated', marker: m[0].trim() };
+    }
   }
-  for (const line of headerLines) {
-    if (!/[：:]/.test(line) && INVOICE_INVALID_HEADER_MARKER_RE.test(line)) {
-      const isUnissued = /(?:预览|未开具|尚未开具|\bPREVIEW\b)/i.test(line);
+  // 4. Standalone short annotation line ANYWHERE in the document (e.g., trailing bare "作废" / "无效" / "开票预览")
+  for (const line of nonEmptyLines) {
+    if (line.length <= 28 && !/[：:]/.test(line) && INVOICE_INVALID_STANDALONE_LINE_RE.test(line)) {
+      const isUnissued = /(?:预览|未开具|尚未开具|草稿|\bPREVIEW\b|\bDRAFT\b)/i.test(line);
       return { status: isUnissued ? 'unissued' : 'invalidated', marker: line.trim() };
     }
   }
   return null;
 }
 
-function extractInvoiceFaceFields(text: string): { fields: ExtractedInvoiceFields; invalidIssueDateRaw?: string } {
+function extractInvoiceFaceFields(text: string): {
+  fields: ExtractedInvoiceFields;
+  invalidIssueDateRaw?: string;
+  futureIssueDateRaw?: string;
+} {
   const out: ExtractedInvoiceFields = {};
   let invalidIssueDateRaw: string | undefined;
+  let futureIssueDateRaw: string | undefined;
   // Invoice number: 20-digit digital invoice (数电票) or 8-digit traditional VAT invoice (or labeled 8-20 alnum with >=6 digits)
   const invNumMatch = text.match(/(?:发票号码|电子发票号码|数电票号码|invoice\s*(?:no\.?|number))\s*[：:#\s]\s*([A-Z0-9]{8,22})/i);
   if (invNumMatch && /\d{6,}/.test(invNumMatch[1])) {
@@ -217,10 +462,13 @@ function extractInvoiceFaceFields(text: string): { fields: ExtractedInvoiceField
   }
   const dateMatch = text.match(/(?:开票日期|issue\s*date)\s*[：:\s]\s*(\d{4}[年\-\/\.]\d{1,2}[月\-\/\.]\d{1,2}日?)/i);
   if (dateMatch) {
-    if (isPlausibleIssueDate(dateMatch[1])) {
-      out.issueDate = dateMatch[1];
-    } else {
+    const parsedDt = parseCalendarDateUtc(dateMatch[1]);
+    if (!parsedDt) {
       invalidIssueDateRaw = dateMatch[1];
+    } else if (!isPlausibleIssueDate(dateMatch[1])) {
+      futureIssueDateRaw = dateMatch[1];
+    } else {
+      out.issueDate = dateMatch[1];
     }
   }
   const checkMatch = text.match(/(?:校验码|check\s*code)\s*[：:\s]\s*([0-9A-Za-z]{6,24})/i);
@@ -275,7 +523,7 @@ export function analyzeInvoiceAuthenticity(rawText: string): InvoiceAuthenticity
     };
   }
 
-  const { fields: extractedFields, invalidIssueDateRaw } = extractInvoiceFaceFields(text);
+  const { fields: extractedFields, invalidIssueDateRaw, futureIssueDateRaw } = extractInvoiceFaceFields(text);
   const evidenceFields: string[] = [];
   if (extractedFields.invoiceNumber) evidenceFields.push('invoiceNumber');
   if (extractedFields.invoiceCode) evidenceFields.push('invoiceCode');
@@ -309,8 +557,8 @@ export function analyzeInvoiceAuthenticity(rawText: string): InvoiceAuthenticity
     (line) => !/[：:]/.test(line) && STANDALONE_INVOICE_TITLE_RE.test(line)
   );
 
-  // Check explicit structured invalidation / void / preview / unissued markers BEFORE approving any invoice face
-  const invalidMarker = detectInvoiceInvalidation(text, headerLines);
+  // Check explicit structured status (positive allowlist) & standalone invalidation markers across ALL lines
+  const invalidMarker = detectInvoiceInvalidation(text, nonEmptyLines);
   if (invalidMarker) {
     const isInv = invalidMarker.status === 'invalidated';
     return {
@@ -365,6 +613,19 @@ export function analyzeInvoiceAuthenticity(rawText: string): InvoiceAuthenticity
       verificationBasis: `开票日期「${invalidIssueDateRaw}」不是有效的公历日期，无法确认已开票状态。`,
       evidenceFields,
       reason: `开票日期无效（${invalidIssueDateRaw} 不是有效公历日期），已拒绝核验通过。`,
+    };
+  }
+  if (futureIssueDateRaw) {
+    return {
+      documentKind: 'unconfirmed_voucher',
+      voucherType: 'tax_invoice',
+      issuedStatus: 'unissued',
+      extractedFields,
+      authenticityStatus: 'unverified',
+      verificationStage: 'invoice_structure_detected',
+      verificationBasis: `开票日期「${futureIssueDateRaw}」晚于当前日期，尚未有效开具。`,
+      evidenceFields,
+      reason: `开票日期异常（${futureIssueDateRaw} 晚于当前日期），已拒绝核验通过。`,
     };
   }
 
@@ -2542,8 +2803,212 @@ export class E9WorkbenchService {
   }
 
   /**
-   * Re-verifies live request/workflow/form/node/user/version binding and node write permission
-   * IMMEDIATELY before opinion backfill into the host E9 page (P0-3 Scenario B).
+   * Shared node-aware attachment evidence filter, probe, download & verification pipeline (P0-4 / P1-1).
+   * Used identically by BOTH workbench `runDryRun(live_e9_readonly)` and formal `embed-pre-review`!
+   * Hidden attachments trigger ZERO probe requests and ZERO download requests.
+   */
+  public filterAllowedAttachmentRefs(params: {
+    rawAttRefs: Array<{
+      fileId: string;
+      fileName?: string;
+      fieldName?: string;
+      fieldLabel?: string;
+      source?: string;
+      tableName?: string;
+      rowIndex?: number;
+    }>;
+    hiddenFieldIds: Set<string>;
+    fieldMap: Record<string, string>;
+    fieldSpecs: Record<string, Record<string, unknown>>;
+    nodePermissionConfirmed: boolean;
+  }) {
+    const hiddenForAtt = new Set<string>(params.hiddenFieldIds);
+    const physToSemForAtt = new Map<string, string[]>();
+    for (const [sem, physRaw] of Object.entries(params.fieldMap || {})) {
+      const phys = String(physRaw || '').trim();
+      if (phys) {
+        const arr = physToSemForAtt.get(phys) || [];
+        arr.push(sem);
+        physToSemForAtt.set(phys, arr);
+      }
+      if (params.fieldSpecs?.[sem]?.visibility === 'hidden') {
+        hiddenForAtt.add(sem);
+        if (phys) hiddenForAtt.add(phys);
+      }
+    }
+    let blockedHiddenAttachmentCount = 0;
+    const allowedAttRefs = (params.rawAttRefs || []).filter((ref) => {
+      const fName = String(ref.fieldName || '').trim();
+      const fLabel = String(ref.fieldLabel || '').trim();
+      if (fName && hiddenForAtt.has(fName)) {
+        blockedHiddenAttachmentCount += 1;
+        return false;
+      }
+      if (fLabel && hiddenForAtt.has(fLabel)) {
+        blockedHiddenAttachmentCount += 1;
+        return false;
+      }
+      if (fName) {
+        const mappedSems = physToSemForAtt.get(fName) || [];
+        if (mappedSems.some((sem) => hiddenForAtt.has(sem))) {
+          blockedHiddenAttachmentCount += 1;
+          return false;
+        }
+      }
+      if (!params.nodePermissionConfirmed && hiddenForAtt.size > 0 && !fName) {
+        blockedHiddenAttachmentCount += 1;
+        return false;
+      }
+      return true;
+    });
+    return { allowedAttRefs, blockedHiddenAttachmentCount };
+  }
+
+  public async collectAuthorizedAttachmentEvidence(params: {
+    auth: AuthContext;
+    requestId: string;
+    rawAttRefs: Array<{
+      fileId: string;
+      fileName?: string;
+      fieldName?: string;
+      fieldLabel?: string;
+      source?: string;
+      tableName?: string;
+      rowIndex?: number;
+    }>;
+    hiddenFieldIds: Set<string>;
+    fieldMap: Record<string, string>;
+    fieldSpecs: Record<string, Record<string, unknown>>;
+    nodePermissionConfirmed: boolean;
+  }): Promise<{
+    allowedAttRefs: typeof params.rawAttRefs;
+    blockedHiddenAttachmentCount: number;
+    probedAttachmentCount?: number;
+    hasAccessibleAttachment?: boolean;
+    resolvedEvidenceCount?: number;
+    resolvedEvidenceItems?: Array<{
+      id: string;
+      name: string;
+      category?: string;
+      url: string | null;
+      authorized: boolean;
+      readStatus: 'ok' | 'unauthorized' | 'failed' | 'unknown';
+    }>;
+    resolvedEvidenceStatus?: 'available' | 'missing' | 'unauthorized' | 'unknown';
+    verifiedAttachmentItems: E9AttachmentVerificationItem[];
+  }> {
+    const { allowedAttRefs, blockedHiddenAttachmentCount } = this.filterAllowedAttachmentRefs(params);
+    const weaver = this.envProvider.getWeaverOaService?.();
+    if (!weaver || allowedAttRefs.length === 0) {
+      return {
+        allowedAttRefs,
+        blockedHiddenAttachmentCount,
+        ...(blockedHiddenAttachmentCount > 0
+          ? { resolvedEvidenceCount: 0, resolvedEvidenceStatus: 'unauthorized' as const }
+          : {}),
+        verifiedAttachmentItems: [],
+      };
+    }
+
+    let probedAttachmentCount: number | undefined;
+    let hasAccessibleAttachment: boolean | undefined;
+    let resolvedEvidenceCount: number | undefined;
+    let resolvedEvidenceItems:
+      | Array<{
+          id: string;
+          name: string;
+          category?: string;
+          url: string | null;
+          authorized: boolean;
+          readStatus: 'ok' | 'unauthorized' | 'failed' | 'unknown';
+        }>
+      | undefined;
+    let resolvedEvidenceStatus: 'available' | 'missing' | 'unauthorized' | 'unknown' | undefined;
+
+    const fileIds = allowedAttRefs.map((a) => a.fileId).filter(Boolean).slice(0, 12);
+    if (fileIds.length > 0) {
+      try {
+        const probeRes = await weaver.probeAttachments({
+          fileIds,
+          actorId: params.auth.user.id,
+          actorName: params.auth.user.name,
+        });
+        if (probeRes.ok && Array.isArray(probeRes.items)) {
+          probedAttachmentCount = probeRes.items.filter((it) => it.status === 'accessible').length;
+          hasAccessibleAttachment = probedAttachmentCount > 0;
+          resolvedEvidenceCount = probedAttachmentCount;
+          resolvedEvidenceItems = probeRes.items.map((it) => {
+            const ref = allowedAttRefs.find((a) => a.fileId === it.fileId);
+            const isUnauthorized = Boolean(it.reason && /无权|未授权|403|401/.test(it.reason));
+            return {
+              id: it.fileId,
+              name: ref?.fileName || ref?.fieldLabel || `泛微附件 #${it.fileId}`,
+              category: ref?.fieldLabel || undefined,
+              url: it.status === 'accessible'
+                ? `/api/connectors/weaver-oa/attachments/${encodeURIComponent(it.fileId)}/download`
+                : null,
+              authorized: !isUnauthorized,
+              readStatus: it.status === 'accessible'
+                ? 'ok'
+                : isUnauthorized
+                  ? 'unauthorized'
+                  : it.status === 'missing'
+                    ? 'failed'
+                    : 'unknown',
+            };
+          });
+          if (probeRes.items.some((it) => it.status === 'accessible')) {
+            resolvedEvidenceStatus = 'available';
+          } else if (probeRes.items.every((it) => it.status === 'missing')) {
+            resolvedEvidenceStatus = 'missing';
+          } else {
+            resolvedEvidenceStatus = 'unknown';
+          }
+        }
+      } catch {
+        // Fail-closed: leave evidenceStatus unknown
+      }
+    }
+
+    const boundIds = allowedAttRefs.map((a) => a.fileId).filter(Boolean);
+    const verifyTargets = allowedAttRefs.filter((a) => Boolean(a.fileId)).slice(0, 6);
+    const verifiedAttachmentItems = await Promise.all(
+      verifyTargets.map((ref) => {
+        const labelText = `${ref.fileName || ''} ${ref.fieldLabel || ''}`;
+        const category: 'invoice' | 'contract' | 'acceptance' | 'other' = /发票|invoice|税票|电子票/i.test(labelText)
+          ? 'invoice'
+          : /合同|agreement|contract/i.test(labelText)
+            ? 'contract'
+            : /验收|acceptance/i.test(labelText)
+              ? 'acceptance'
+              : 'other';
+        return this.verifyAttachmentBufferOrLive({
+          auth: params.auth,
+          requestId: params.requestId,
+          fileId: ref.fileId,
+          fileName: ref.fileName || undefined,
+          fieldId: ref.fieldName || ref.fieldLabel || 'attachment',
+          boundFileIdsForRequest: boundIds,
+          category,
+        });
+      })
+    );
+
+    return {
+      allowedAttRefs,
+      blockedHiddenAttachmentCount,
+      probedAttachmentCount,
+      hasAccessibleAttachment,
+      resolvedEvidenceCount,
+      resolvedEvidenceItems,
+      resolvedEvidenceStatus,
+      verifiedAttachmentItems,
+    };
+  }
+
+  /**
+   * Re-verifies live request/workflow/form/node/user/version binding, terminal lifecycle status,
+   * business data snapshot hash, AND node write permission IMMEDIATELY before opinion backfill (P0-1 / P0-2 / P0-4).
    */
   public async checkBackfillPermission(params: {
     auth: AuthContext;
@@ -2552,10 +3017,13 @@ export class E9WorkbenchService {
     formId?: string;
     nodeId?: string;
     configVersion?: string;
+    ledgerId?: string;
+    snapshotHash?: string;
   }): Promise<{
     allowed: boolean;
     code?: string;
     reason: string;
+    shouldReReview?: boolean;
     currentNodeId?: string;
     workflowId: string;
     commentWritable: boolean;
@@ -2565,12 +3033,81 @@ export class E9WorkbenchService {
     const clientFormId = String(params.formId || '').trim();
     const clientNodeId = String(params.nodeId || '').trim();
     const clientVersion = String(params.configVersion || '').trim();
+    const ledgerId = String(params.ledgerId || '').trim();
 
     if (!wfId) {
       return { allowed: false, code: 'WORKFLOW_ID_REQUIRED', reason: '缺少流程 ID，已阻止意见回填。', workflowId: '', commentWritable: false };
     }
 
+    // Resolve authoritative expected snapshot hash from ledger when ledgerId is supplied
+    let expectedSnapshotHash = String(params.snapshotHash || '').trim();
+    if (ledgerId) {
+      const ledgerRow = this.db.getEmbedPreReviewLedgerById(ledgerId);
+      if (!ledgerRow) {
+        return {
+          allowed: false,
+          code: 'LEDGER_NOT_FOUND',
+          reason: '未找到对应的预审快照记录，请重新核验后再回填。',
+          shouldReReview: true,
+          workflowId: wfId,
+          commentWritable: false,
+        };
+      }
+      if (ledgerRow.userId !== params.auth.user.id) {
+        return {
+          allowed: false,
+          code: 'LEDGER_OWNER_MISMATCH',
+          reason: '预审记录归属账号与当前登录账号不一致，已拒绝回填。',
+          workflowId: wfId,
+          commentWritable: false,
+        };
+      }
+      if (reqId && ledgerRow.externalId && ledgerRow.externalId !== reqId) {
+        return {
+          allowed: false,
+          code: 'REQUEST_ID_MISMATCH',
+          reason: `预审记录单据（#${ledgerRow.externalId}）与当前请求单据（#${reqId}）不一致，已阻止回填。`,
+          shouldReReview: true,
+          workflowId: wfId,
+          commentWritable: false,
+        };
+      }
+      if (!ledgerRow.snapshotHash) {
+        return {
+          allowed: false,
+          code: 'SNAPSHOT_STALE',
+          reason: '当前预审记录缺少数据快照绑定，无法确认意见是否过期，请重新核验。',
+          shouldReReview: true,
+          workflowId: wfId,
+          commentWritable: false,
+        };
+      }
+      if (!expectedSnapshotHash || expectedSnapshotHash !== ledgerRow.snapshotHash) {
+        return {
+          allowed: false,
+          code: 'SNAPSHOT_STALE',
+          reason: '当前请求缺少匹配的预审快照哈希，无法确认界面展示意见是否已过期，请重新核验。',
+          shouldReReview: true,
+          workflowId: wfId,
+          commentWritable: false,
+        };
+      }
+      expectedSnapshotHash = ledgerRow.snapshotHash;
+    }
+
+    const invForCheck = this.getInventoryItem(wfId);
+    const expectedFormId = clientFormId || String(invForCheck?.formId || '').trim();
     let effectiveNodeId = clientNodeId || undefined;
+    let liveWorkflowForSnapshot: {
+      requestId: string;
+      workflowId: string;
+      formId: string;
+      nodeId: string;
+      oaStatus: string;
+      rawFields: Record<string, unknown>;
+      rawAttRefs: Array<{ fileId: string; fileName?: string; fieldName?: string; fieldLabel?: string }>;
+    } | null = null;
+
     const weaver = this.envProvider.getWeaverOaService?.();
     const restApiReady = Boolean(weaver && weaver.getPublicConfigResponse().envStatus.restApiReady);
 
@@ -2602,50 +3139,46 @@ export class E9WorkbenchService {
             commentWritable: false,
           };
         }
-        const liveWfId = String(wf.workflowId || '').trim();
-        if (liveWfId && liveWfId !== wfId) {
+        const idCheck = validateLiveRequestIdentity({
+          expectedRequestId: reqId,
+          actualRequestId: String(wf.requestId || '').trim(),
+          expectedWorkflowId: wfId,
+          actualWorkflowId: String(wf.workflowId || '').trim(),
+          expectedFormId,
+          actualFormId: String(wf.formId || '').trim(),
+          expectedNodeId: clientNodeId,
+          actualNodeId: String(wf.currentNodeId || '').trim(),
+          actualStatus: String(wf.status || '').trim(),
+          requireNodeMatch: true,
+          requireNonTerminal: true,
+        });
+        if (!idCheck.ok) {
           return {
             allowed: false,
-            code: 'WORKFLOW_REQUEST_MISMATCH',
-            reason: `单据 #${reqId} 实际归属流程（#${liveWfId}）与当前卡片流程（#${wfId}）不一致，已阻止回填。`,
-            workflowId: liveWfId,
+            code: idCheck.code,
+            reason: idCheck.reason || '单据身份或状态校验未通过，已阻止回填。',
+            shouldReReview: idCheck.code !== 'DOCUMENT_TERMINAL_STATE',
+            workflowId: String(wf.workflowId || wfId).trim(),
             currentNodeId: String(wf.currentNodeId || '').trim() || undefined,
             commentWritable: false,
           };
         }
-        const liveFormId = String(wf.formId || '').trim();
-        if (clientFormId && liveFormId && clientFormId !== liveFormId) {
-          return {
-            allowed: false,
-            code: 'FORM_REQUEST_MISMATCH',
-            reason: `单据 #${reqId} 实际表单（${liveFormId}）与当前卡片表单（${clientFormId}）不一致，已阻止回填。`,
-            workflowId: wfId,
-            currentNodeId: String(wf.currentNodeId || '').trim() || undefined,
-            commentWritable: false,
-          };
-        }
-        const liveNodeId = String(wf.currentNodeId || '').trim();
-        if (liveNodeId) {
-          effectiveNodeId = liveNodeId;
-          if (clientNodeId && clientNodeId !== liveNodeId) {
-            return {
-              allowed: false,
-              code: 'NODE_CHANGED',
-              reason: `单据已流转至新节点（当前：${liveNodeId}，原页面：${clientNodeId}），请刷新页面重新核验后再回填。`,
-              workflowId: wfId,
-              currentNodeId: liveNodeId,
-              commentWritable: false,
-            };
+        effectiveNodeId = String(wf.currentNodeId || '').trim() || undefined;
+        const liveFields: Record<string, unknown> = {};
+        if (Array.isArray(wf.mainTableFields)) {
+          for (const f of wf.mainTableFields) {
+            if (f.fieldName && f.fieldValue !== '') liveFields[f.fieldName] = f.fieldValue;
           }
-        } else {
-          return {
-            allowed: false,
-            code: 'NODE_UNCONFIRMED',
-            reason: '服务端未能确认单据当前节点，已按安全策略阻止意见回填。',
-            workflowId: wfId,
-            commentWritable: false,
-          };
         }
+        liveWorkflowForSnapshot = {
+          requestId: String(wf.requestId || reqId).trim(),
+          workflowId: String(wf.workflowId || wfId).trim(),
+          formId: String(wf.formId || expectedFormId).trim(),
+          nodeId: effectiveNodeId || '',
+          oaStatus: String(wf.status || '').trim(),
+          rawFields: liveFields,
+          rawAttRefs: Array.isArray(wf.attachments) ? wf.attachments : [],
+        };
       } catch {
         return {
           allowed: false,
@@ -2661,7 +3194,7 @@ export class E9WorkbenchService {
       auth: params.auth,
       workflowId: wfId,
       nodeId: effectiveNodeId,
-      formId: clientFormId || undefined,
+      formId: expectedFormId || undefined,
     });
     if (!manifest.allowed) {
       return {
@@ -2678,6 +3211,7 @@ export class E9WorkbenchService {
         allowed: false,
         code: 'CONFIG_VERSION_CHANGED',
         reason: `流程配置版本已更新（当前：${manifest.configVersion}，卡片：${clientVersion}），请刷新重新核验后再回填。`,
+        shouldReReview: true,
         workflowId: wfId,
         currentNodeId: effectiveNodeId,
         commentWritable: false,
@@ -2695,9 +3229,69 @@ export class E9WorkbenchService {
         commentWritable: false,
       };
     }
+
+    // P0-1: Verify live business data snapshot hash against the snapshot bound at pre-review time!
+    if (liveWorkflowForSnapshot && expectedSnapshotHash) {
+      const lockedBundle = this.getLockedExecutionBundle(wfId, params.auth);
+      const fieldMap = lockedBundle?.fieldMap || {};
+      const fieldSpecs = lockedBundle?.fieldSpecs || {};
+      const extract = this.extractAuthorizedMappedFields({
+        workflowId: wfId,
+        nodeId: liveWorkflowForSnapshot.nodeId || undefined,
+        rawFields: liveWorkflowForSnapshot.rawFields,
+        fieldMap,
+        allowSemanticKeys: false,
+      });
+      const nodePolicy = this.resolveNodeFieldPolicy(wfId, liveWorkflowForSnapshot.nodeId || undefined);
+      const { allowedAttRefs } = this.filterAllowedAttachmentRefs({
+        rawAttRefs: liveWorkflowForSnapshot.rawAttRefs,
+        hiddenFieldIds: nodePolicy.hiddenFieldIds,
+        fieldMap,
+        fieldSpecs,
+        nodePermissionConfirmed: nodePolicy.nodePermissionConfirmed,
+      });
+      const liveSnapshotHash = computeE9DecisionSnapshotHash({
+        requestId: liveWorkflowForSnapshot.requestId,
+        workflowId: liveWorkflowForSnapshot.workflowId,
+        formId: liveWorkflowForSnapshot.formId,
+        nodeId: liveWorkflowForSnapshot.nodeId,
+        oaStatus: liveWorkflowForSnapshot.oaStatus,
+        userId: params.auth.user.id,
+        configVersion: manifest.configVersion || '',
+        fields: extract.mappedFields,
+        fieldSpecs,
+        attachments: allowedAttRefs.map((a) => ({
+          fileId: a.fileId,
+          fieldName: a.fieldName,
+          fileName: a.fileName,
+        })),
+      });
+      if (liveSnapshotHash !== expectedSnapshotHash) {
+        return {
+          allowed: false,
+          code: 'SNAPSHOT_STALE',
+          reason: '预审后单据的关键业务数据、附件或配置版本已发生变化，旧审批意见已失效，请重新核验。',
+          shouldReReview: true,
+          workflowId: wfId,
+          currentNodeId: effectiveNodeId,
+          commentWritable: false,
+        };
+      }
+    } else if (liveWorkflowForSnapshot && ledgerId && !expectedSnapshotHash) {
+      return {
+        allowed: false,
+        code: 'SNAPSHOT_STALE',
+        reason: '当前预审记录缺少数据快照绑定，无法确认意见是否过期，请重新核验。',
+        shouldReReview: true,
+        workflowId: wfId,
+        currentNodeId: effectiveNodeId,
+        commentWritable: false,
+      };
+    }
+
     return {
       allowed: true,
-      reason: '实时校验通过，当前节点允许回填意见草稿。',
+      reason: '实时校验通过，单据身份、状态、数据快照及节点写权限一致，允许回填意见草稿。',
       workflowId: wfId,
       currentNodeId: effectiveNodeId,
       commentWritable: true,
@@ -3507,6 +4101,16 @@ export class E9WorkbenchService {
     let authoritativeNodeId: string | undefined = input.nodeId ? String(input.nodeId).trim() || undefined : undefined;
     let extraHiddenNodeIds: string[] = [];
     let nodeIdMismatchWarning: string | undefined;
+    let liveRawAttRefs: Array<{
+      fileId: string;
+      fileName?: string;
+      fieldName?: string;
+      fieldLabel?: string;
+      source?: string;
+      tableName?: string;
+      rowIndex?: number;
+    }> = [];
+    let liveReqIdForEvidence = String(input.requestId || '').trim();
     if (input.mode === 'live_e9_readonly') {
       const weaver = this.envProvider.getWeaverOaService?.();
       if (!weaver || !weaver.getPublicConfigResponse().envStatus.restApiReady) {
@@ -3537,24 +4141,18 @@ export class E9WorkbenchService {
       if (!liveDetail.workflow) {
         throw httpErr('未能从泛微 E9 拉取到授权范围内的实机单据（Fail-Closed）', 503, { code: 'LIVE_E9_FETCH_FAILED' });
       }
-      // P0-3 Scenario A: Enforce strict workflowId & formId binding before running rules or persisting dry-run records!
-      const liveWfId = String(liveDetail.workflow.workflowId || '').trim();
-      if (liveWfId && liveWfId !== wfId) {
-        throw httpErr(
-          `单据 #${reqId} 实际归属流程（#${liveWfId}）与所选试跑流程（#${wfId}）不一致，已阻止执行`,
-          409,
-          { code: 'WORKFLOW_REQUEST_MISMATCH', expectedWorkflowId: wfId, actualWorkflowId: liveWfId }
-        );
-      }
+      // P0-2: Enforce shared requestId / workflowId / formId binding BEFORE running rules or persisting dry-run records!
       const invForCheck = this.getInventoryItem(wfId);
-      const expectedFormId = String(invForCheck?.formId || '').trim();
-      const liveFormId = String(liveDetail.workflow.formId || '').trim();
-      if (expectedFormId && liveFormId && expectedFormId !== liveFormId) {
-        throw httpErr(
-          `单据 #${reqId} 实际表单（${liveFormId}）与所选试跑流程表单（${expectedFormId}）不一致，已阻止执行`,
-          409,
-          { code: 'FORM_REQUEST_MISMATCH', expectedFormId, actualFormId: liveFormId }
-        );
+      const idCheck = validateLiveRequestIdentity({
+        expectedRequestId: reqId,
+        actualRequestId: String(liveDetail.workflow.requestId || '').trim(),
+        expectedWorkflowId: wfId,
+        actualWorkflowId: String(liveDetail.workflow.workflowId || '').trim(),
+        expectedFormId: String(invForCheck?.formId || '').trim(),
+        actualFormId: String(liveDetail.workflow.formId || '').trim(),
+      });
+      if (!idCheck.ok) {
+        throw httpErr(idCheck.reason || '单据身份校验不一致，已阻止执行', 409, { code: idCheck.code });
       }
       const liveFields: Record<string, unknown> = {};
       if (Array.isArray(liveDetail.workflow.mainTableFields)) {
@@ -3562,6 +4160,8 @@ export class E9WorkbenchService {
           if (f.fieldName && f.fieldValue !== '') liveFields[f.fieldName] = f.fieldValue;
         }
       }
+      liveRawAttRefs = Array.isArray(liveDetail.workflow.attachments) ? liveDetail.workflow.attachments : [];
+      liveReqIdForEvidence = String(liveDetail.workflow.requestId || reqId).trim();
       // AUTHORITATIVE NODE RESOLUTION (P0-1):
       // In live_e9_readonly, ALWAYS resolve currentNodeId from the real E9 document — NEVER trust client input.nodeId!
       const liveNodeId = String(liveDetail.workflow.currentNodeId || '').trim();
@@ -3619,34 +4219,53 @@ export class E9WorkbenchService {
         })
       : null;
 
-    // Never trust client-supplied invoice verification flags on dry-run either
-    const sanitizedAttachments = (input.attachments || []).map((att) => {
-      if (att.status === 'verified_text' && att.snippet) {
-        const recheck = analyzeInvoiceAuthenticity(att.snippet);
+    // P1-1: UNIFIED EVIDENCE — In live_e9_readonly, fetch, node-filter, probe, download & verify
+    // the EXACT same live E9 attachments as formal embed-pre-review!
+    let blockedHiddenAttachmentCount = 0;
+    let sanitizedAttachments: E9AttachmentVerificationItem[];
+    if (input.mode === 'live_e9_readonly') {
+      const nodePolicy = this.resolveNodeFieldPolicy(wfId, authoritativeNodeId, { extraNodeIds: extraHiddenNodeIds });
+      const collected = await this.collectAuthorizedAttachmentEvidence({
+        auth: input.auth,
+        requestId: liveReqIdForEvidence,
+        rawAttRefs: liveRawAttRefs,
+        hiddenFieldIds: nodePolicy.hiddenFieldIds,
+        fieldMap: fieldMapForEval,
+        fieldSpecs,
+        nodePermissionConfirmed: nodePolicy.nodePermissionConfirmed,
+      });
+      blockedHiddenAttachmentCount = collected.blockedHiddenAttachmentCount;
+      sanitizedAttachments = collected.verifiedAttachmentItems;
+    } else {
+      // Never trust client-supplied invoice verification flags on synthetic / masked_replay dry-run
+      sanitizedAttachments = (input.attachments || []).map((att) => {
+        if (att.status === 'verified_text' && att.snippet) {
+          const recheck = analyzeInvoiceAuthenticity(att.snippet);
+          return {
+            ...att,
+            documentKind: recheck.documentKind,
+            voucherType: recheck.voucherType,
+            issuedStatus: recheck.issuedStatus,
+            extractedInvoiceFields: recheck.extractedFields,
+            authenticityStatus: recheck.authenticityStatus,
+            verificationStage: recheck.verificationStage,
+            verificationBasis: recheck.verificationBasis,
+            invoiceEvidenceFields: recheck.evidenceFields,
+          };
+        }
         return {
           ...att,
-          documentKind: recheck.documentKind,
-          voucherType: recheck.voucherType,
-          issuedStatus: recheck.issuedStatus,
-          extractedInvoiceFields: recheck.extractedFields,
-          authenticityStatus: recheck.authenticityStatus,
-          verificationStage: recheck.verificationStage,
-          verificationBasis: recheck.verificationBasis,
-          invoiceEvidenceFields: recheck.evidenceFields,
+          documentKind: undefined,
+          voucherType: undefined,
+          issuedStatus: undefined,
+          extractedInvoiceFields: undefined,
+          authenticityStatus: 'unverified' as const,
+          verificationStage: 'unconfirmed' as const,
+          verificationBasis: undefined,
+          invoiceEvidenceFields: undefined,
         };
-      }
-      return {
-        ...att,
-        documentKind: undefined,
-        voucherType: undefined,
-        issuedStatus: undefined,
-        extractedInvoiceFields: undefined,
-        authenticityStatus: 'unverified' as const,
-        verificationStage: 'unconfirmed' as const,
-        verificationBasis: undefined,
-        invoiceEvidenceFields: undefined,
-      };
-    });
+      });
+    }
     const hasVerifiedInvoice = this.hasVerifiedInvoiceFromAttachments(sanitizedAttachments);
     const verifiedInvoiceArg = this.resolveVerifiedInvoiceStatus(sanitizedAttachments);
 
@@ -3675,6 +4294,16 @@ export class E9WorkbenchService {
     const liveByCode = new Map((liveEvalRes?.report.findings || []).map((f) => [f.code, f.status]));
 
     const extraFindings: WeaverFormValidationFindingView[] = [];
+    if (blockedHiddenAttachmentCount > 0) {
+      extraFindings.push({
+        code: 'HIDDEN_ATTACHMENT_BLOCKED',
+        label: '节点受限附件权限拦截',
+        status: 'unverified',
+        detail: `当前节点配置禁止读取 ${blockedHiddenAttachmentCount} 份受限附件，系统未发起下载或探测请求，涉及附件的规则保持未核验。`,
+        nextAction: '如业务确需核验该附件，请在节点权限核对无误后人工复核。',
+      });
+    }
+    extraFindings.push(...buildInvoiceEvidenceFindings(sanitizedAttachments));
     if (nodeIdMismatchWarning) {
       extraFindings.push({
         code: 'NODE_ID_MISMATCH',
@@ -3717,8 +4346,10 @@ export class E9WorkbenchService {
         liveStatus: liveEvalRes ? (liveByCode.get(f.code) || null) : null,
       })),
       evidenceSummary: sanitizedAttachments.length > 0
-        ? `共核验 ${sanitizedAttachments.length} 份附件（已核验发票：${hasVerifiedInvoice ? '是' : '否'}）`
-        : '本次试跑未附带附件',
+        ? `共核验 ${sanitizedAttachments.length} 份附件（已识别发票结构：${hasVerifiedInvoice ? '是，未连税务查验' : '否'}${blockedHiddenAttachmentCount > 0 ? `，拦截受限附件 ${blockedHiddenAttachmentCount} 份` : ''}）`
+        : blockedHiddenAttachmentCount > 0
+          ? `已按节点权限拦截 ${blockedHiddenAttachmentCount} 份受限附件（0 下载/探测请求）`
+          : '本次试跑未附带附件',
       expectedStatus: input.expectedStatus,
       actualStatus: overallStatus,
       candidateVersion: useActive

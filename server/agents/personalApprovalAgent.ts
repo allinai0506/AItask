@@ -1179,6 +1179,7 @@ export class PersonalApprovalAgentService {
       formFields?: Record<string, unknown>;
       useAi?: boolean;
       persistLedger?: boolean;
+      snapshotHash?: string;
       deterministicGuard?: {
         forceMustReview?: boolean;
         reason?: string;
@@ -1197,6 +1198,7 @@ export class PersonalApprovalAgentService {
     }>
   ): Promise<{
     ledgerId: string;
+    snapshotHash?: string;
     item: PersonalApprovalPreReviewItem;
     profile: Pick<PersonalApprovalProfile, 'agentName' | 'enabled' | 'autoApproveMaxAmountWan' | 'requireEvidenceForAcceptance'>;
     matchedKnowledgeRefs: Array<{
@@ -1788,6 +1790,7 @@ export class PersonalApprovalAgentService {
         finalOpinion: null,
         feedbackAt: null,
         distilledRuleId: null,
+        snapshotHash: input.snapshotHash || '',
         createdAt: ledgerTs,
         updatedAt: ledgerTs,
       });
@@ -1795,6 +1798,7 @@ export class PersonalApprovalAgentService {
 
     return {
       ledgerId,
+      ...(input.snapshotHash ? { snapshotHash: input.snapshotHash } : {}),
       item,
       profile: {
         agentName: profile.agentName,

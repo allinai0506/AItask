@@ -1124,7 +1124,7 @@ test('Acceptance 12 (Round 3 Audit Regression): P0-1 contract-vs-invoice, P0-2 h
       }],
     });
     assert.equal(wbBasic.hasVerifiedInvoiceFromAttachments(spoofedDry.attachments), false);
-    assert.match(spoofedDry.diff.evidenceSummary, /已核验发票：否/);
+    assert.match(spoofedDry.diff.evidenceSummary, /已识别发票结构：否/);
 
     // === P0-2 & P1-2: Unified field auth + mapping across formal pre-review & live dry-run ===
     wbBasic.importWorkflowManifest({

@@ -340,6 +340,9 @@ export function generateThinE9LoaderScript(params: {
     if (payload.workflowId && locator.workflowId && String(payload.workflowId) !== locator.workflowId) {
       return { ok: false, reason: '当前流程已变化，已取消回填以防写错流程' };
     }
+    if (payload.formId && locator.formId && String(payload.formId) !== locator.formId) {
+      return { ok: false, reason: '当前表单已变化，已取消回填以防写错单据' };
+    }
     if (payload.nodeId && locator.nodeId && String(payload.nodeId) !== locator.nodeId) {
       return { ok: false, reason: '当前节点已变化，已取消回填' };
     }
@@ -354,26 +357,46 @@ export function generateThinE9LoaderScript(params: {
     }
     var fieldId = String(payload.remarkFieldId || activeRemarkFieldId || 'remark').trim();
     var wf = getWf();
-    var existing = '';
-    if (wf && typeof wf.getFieldValue === 'function') {
-      try { existing = String(wf.getFieldValue(fieldId) || '').trim(); } catch (_e) {}
-    }
+    var readBackField = function () {
+      var val = '';
+      if (wf && typeof wf.getFieldValue === 'function') {
+        try { val = String(wf.getFieldValue(fieldId) || '').trim(); } catch (_e) {}
+      }
+      var inputEl = locateCommentInput(fieldId);
+      if (!val && inputEl) val = String(inputEl.value || '').trim();
+      return val;
+    };
+    var existing = readBackField();
     var el = locateCommentInput(fieldId);
-    if (!existing && el) existing = String(el.value || '').trim();
     if (existing && payload.overwriteConfirmed !== true) {
       return { ok: false, code: 'OVERWRITE_CONFIRM_REQUIRED', reason: '签批栏已有内容，需人工确认覆盖后才能回填', existingLength: existing.length };
     }
+    var attempted = false;
     if (wf && typeof wf.changeFieldValue === 'function') {
+      attempted = true;
       try {
-        wf.changeFieldValue(fieldId, { value: opinion });
-        return { ok: true, method: 'WfForm.changeFieldValue' };
+        var ret = wf.changeFieldValue(fieldId, { value: opinion });
+        var explicitFail = ret === false || (ret && typeof ret === 'object' && ret.ok === false);
+        if (!explicitFail && readBackField() === opinion) {
+          return { ok: true, verifiedReadBack: true, method: 'WfForm.changeFieldValue' };
+        }
       } catch (_e) {}
     }
     if (el) {
+      attempted = true;
       el.value = opinion;
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
-      return { ok: true, method: 'comment_input_draft' };
+      if (String(el.value || '').trim() === opinion) {
+        return { ok: true, verifiedReadBack: true, method: 'comment_input_draft' };
+      }
+    }
+    if (attempted) {
+      return {
+        ok: false,
+        code: 'WRITE_NOT_VERIFIED',
+        reason: '已尝试写入但签批意见栏内容未发生预期变化，未记录为已采纳，请复制草稿人工粘贴',
+      };
     }
     return { ok: false, reason: '未定位到泛微签批意见框，请复制草稿后人工粘贴' };
   }

@@ -26,7 +26,14 @@ import {
   buildPaymentRuleInputFromContext,
 } from '../connectors/weaverE9SetupAssistant';
 import { WeaverOaService } from '../connectors/weaverOaService';
-import { normalizeAmountToYuan, type E9WorkbenchService } from '../connectors/e9WorkbenchService';
+import {
+  buildInvoiceEvidenceFindings,
+  computeE9DecisionSnapshotHash,
+  isDocumentTerminalOrReadonly,
+  normalizeAmountToYuan,
+  validateLiveRequestIdentity,
+  type E9WorkbenchService,
+} from '../connectors/e9WorkbenchService';
 import { HAFlowDatabase } from '../db/database';
 import { KnowledgeHubService } from '../knowledge/knowledgeService';
 import { SecurityService } from '../security/auditAndRbac';
@@ -427,11 +434,13 @@ export function createPersonalApprovalRouter(deps: {
       const clientNodeId = typeof b.nodeId === 'string' ? b.nodeId.trim() : '';
       const clientProcessId = resolvedProcessId;
       const clientFormId = resolvedFormId;
+      let serverLiveRequestId = '';
       let serverLiveNodeId = '';
       let serverLiveWorkflowId = '';
       let serverLiveFormId = '';
+      let serverLiveOaStatus = '';
       let autoEnrichedFromE9 = false;
-      let bindingMismatchCode: 'WORKFLOW_REQUEST_MISMATCH' | 'FORM_REQUEST_MISMATCH' | null = null;
+      let bindingMismatchCode: 'REQUEST_ID_MISMATCH' | 'WORKFLOW_REQUEST_MISMATCH' | 'FORM_REQUEST_MISMATCH' | null = null;
       let bindingMismatchMessage: string | undefined;
       let rawAttRefs: Array<{
         fileId: string;
@@ -442,6 +451,7 @@ export function createPersonalApprovalRouter(deps: {
         tableName?: string;
         rowIndex?: number;
       }> = [];
+      let allowedAttRefsForSnapshot: typeof rawAttRefs = [];
       let blockedHiddenAttachmentCount = 0;
       let probedAttachmentCount: number | undefined;
       let hasAccessibleAttachment: boolean | undefined;
@@ -473,21 +483,31 @@ export function createPersonalApprovalRouter(deps: {
           if (detailRes.ok && detailRes.workflow) {
             autoEnrichedFromE9 = true;
             const wf = detailRes.workflow;
+            serverLiveRequestId = String(wf.requestId || '').trim();
             serverLiveWorkflowId = String(wf.workflowId || '').trim();
             serverLiveFormId = String(wf.formId || '').trim();
-            // P0-3 Scenario A: Enforce strict workflowId / formId binding against the live E9 document!
-            if (clientProcessId && serverLiveWorkflowId && clientProcessId !== serverLiveWorkflowId) {
-              bindingMismatchCode = 'WORKFLOW_REQUEST_MISMATCH';
-              bindingMismatchMessage = `单据 #${rawExternalId} 实际归属流程（#${serverLiveWorkflowId}）与页面上报流程（#${clientProcessId}）不一致，已阻止套用错误流程规则与附件核验。`;
-            } else if (clientFormId && serverLiveFormId && clientFormId !== serverLiveFormId) {
-              bindingMismatchCode = 'FORM_REQUEST_MISMATCH';
-              bindingMismatchMessage = `单据 #${rawExternalId} 实际表单（${serverLiveFormId}）与页面上报表单（${clientFormId}）不一致，已阻止套用错误表单规则与附件核验。`;
+            serverLiveOaStatus = String(wf.status || '').trim();
+            // P0-2: Enforce strict requestId / workflowId / formId binding via the single shared validator!
+            const identityCheck = validateLiveRequestIdentity({
+              expectedRequestId: rawExternalId,
+              actualRequestId: serverLiveRequestId,
+              expectedWorkflowId: clientProcessId || undefined,
+              actualWorkflowId: serverLiveWorkflowId,
+              expectedFormId: clientFormId || undefined,
+              actualFormId: serverLiveFormId,
+            });
+            if (!identityCheck.ok) {
+              bindingMismatchCode = identityCheck.code as
+                | 'REQUEST_ID_MISMATCH'
+                | 'WORKFLOW_REQUEST_MISMATCH'
+                | 'FORM_REQUEST_MISMATCH';
+              bindingMismatchMessage = identityCheck.reason;
             } else {
               if (!resolvedProcessId && serverLiveWorkflowId) resolvedProcessId = serverLiveWorkflowId;
               if (!resolvedProcessName && wf.workflowName) resolvedProcessName = wf.workflowName;
               if (!resolvedFormId && serverLiveFormId) resolvedFormId = serverLiveFormId;
               if (!resolvedIsBill && wf.isBill) resolvedIsBill = wf.isBill;
-              if (!resolvedOaStatus && wf.status) resolvedOaStatus = wf.status;
+              if (serverLiveOaStatus) resolvedOaStatus = serverLiveOaStatus;
               if (wf.currentNodeId) serverLiveNodeId = String(wf.currentNodeId).trim();
               if (Array.isArray(wf.mainTableFields)) {
                 for (const f of wf.mainTableFields) {
@@ -670,123 +690,33 @@ export function createPersonalApprovalRouter(deps: {
         }
       }
 
-      // PHASE 3 & 4 (P0-4): Filter attachments strictly by node & fieldSpecs hidden permissions
-      // BEFORE issuing ANY probeAttachments or downloadAttachment/verifyAttachmentBufferOrLive request!
-      // Hidden attachments MUST produce 0 probe requests and 0 download requests.
-      if (!bindingMismatchCode && rawAttRefs.length > 0 && weaverOaService) {
-        const hiddenForAtt = new Set<string>(effectiveNodeHiddenIds);
-        const physToSemForAtt = new Map<string, string[]>();
-        const activeMap = effectiveMappingForExtract?.fieldMap || {};
-        const activeSpecs = lockedBundle?.fieldSpecs || {};
-        for (const [sem, physRaw] of Object.entries(activeMap)) {
-          const phys = String(physRaw || '').trim();
-          if (phys) {
-            const arr = physToSemForAtt.get(phys) || [];
-            arr.push(sem);
-            physToSemForAtt.set(phys, arr);
-          }
-          if (activeSpecs[sem]?.visibility === 'hidden') {
-            hiddenForAtt.add(sem);
-            if (phys) hiddenForAtt.add(phys);
-          }
-        }
-        const allowedAttRefs = rawAttRefs.filter((ref) => {
-          const fName = String(ref.fieldName || '').trim();
-          const fLabel = String(ref.fieldLabel || '').trim();
-          if (fName && hiddenForAtt.has(fName)) {
-            blockedHiddenAttachmentCount += 1;
-            return false;
-          }
-          if (fLabel && hiddenForAtt.has(fLabel)) {
-            blockedHiddenAttachmentCount += 1;
-            return false;
-          }
-          if (fName) {
-            const mappedSems = physToSemForAtt.get(fName) || [];
-            if (mappedSems.some((sem) => hiddenForAtt.has(sem))) {
-              blockedHiddenAttachmentCount += 1;
-              return false;
-            }
-          }
-          if (!nodePermissionConfirmed && hiddenForAtt.size > 0 && !fName) {
-            blockedHiddenAttachmentCount += 1;
-            return false;
-          }
-          return true;
+      // PHASE 3 & 4 (P0-4 / P1-1): Delegate attachment filtering, probing, download & verification
+      // to the SINGLE shared pipeline on E9WorkbenchService (100% parity with workbench dry-run!).
+      // Hidden attachments trigger ZERO probe requests and ZERO download requests.
+      if (!bindingMismatchCode && rawAttRefs.length > 0 && weaverOaService && e9Workbench) {
+        const collected = await e9Workbench.collectAuthorizedAttachmentEvidence({
+          auth: req.auth!,
+          requestId: rawExternalId,
+          rawAttRefs,
+          hiddenFieldIds: effectiveNodeHiddenIds,
+          fieldMap: effectiveMappingForExtract?.fieldMap || {},
+          fieldSpecs: lockedBundle?.fieldSpecs || {},
+          nodePermissionConfirmed,
         });
-
-        if (allowedAttRefs.length > 0) {
-          const fileIds = allowedAttRefs.map((a) => a.fileId).filter(Boolean).slice(0, 12);
-          try {
-            const probeRes = await weaverOaService.probeAttachments({
-              fileIds,
-              actorId: req.auth!.user.id,
-              actorName: req.auth!.user.name,
-            });
-            if (probeRes.ok && Array.isArray(probeRes.items)) {
-              probedAttachmentCount = probeRes.items.filter((it) => it.status === 'accessible').length;
-              hasAccessibleAttachment = probedAttachmentCount > 0;
-              resolvedEvidenceCount = probedAttachmentCount;
-              resolvedEvidenceItems = probeRes.items.map((it) => {
-                const ref = allowedAttRefs.find((a) => a.fileId === it.fileId);
-                const isUnauthorized = Boolean(it.reason && /无权|未授权|403|401/.test(it.reason));
-                return {
-                  id: it.fileId,
-                  name: ref?.fileName || ref?.fieldLabel || `泛微附件 #${it.fileId}`,
-                  category: ref?.fieldLabel || undefined,
-                  url: it.status === 'accessible'
-                    ? `/api/connectors/weaver-oa/attachments/${encodeURIComponent(it.fileId)}/download`
-                    : null,
-                  authorized: !isUnauthorized,
-                  readStatus: it.status === 'accessible'
-                    ? 'ok'
-                    : isUnauthorized
-                      ? 'unauthorized'
-                      : it.status === 'missing'
-                        ? 'failed'
-                        : 'unknown',
-                };
-              });
-              if (probeRes.items.some((it) => it.status === 'accessible')) {
-                resolvedEvidenceStatus = 'available';
-              } else if (probeRes.items.every((it) => it.status === 'missing')) {
-                resolvedEvidenceStatus = 'missing';
-              } else {
-                resolvedEvidenceStatus = 'unknown';
-              }
-            }
-          } catch {
-            // Fail-closed: leave evidenceStatus unknown
-          }
-          if (e9Workbench) {
-            const boundIds = allowedAttRefs.map((a) => a.fileId).filter(Boolean);
-            const verifyTargets = allowedAttRefs.filter((a) => Boolean(a.fileId)).slice(0, 6);
-            verifiedAttachmentItems = await Promise.all(
-              verifyTargets.map((ref) => {
-                const labelText = `${ref.fileName || ''} ${ref.fieldLabel || ''}`;
-                const category: 'invoice' | 'contract' | 'acceptance' | 'other' = /发票|invoice|税票|电子票/i.test(labelText)
-                  ? 'invoice'
-                  : /合同|agreement|contract/i.test(labelText)
-                    ? 'contract'
-                    : /验收|acceptance/i.test(labelText)
-                      ? 'acceptance'
-                      : 'other';
-                return e9Workbench.verifyAttachmentBufferOrLive({
-                  auth: req.auth!,
-                  requestId: rawExternalId,
-                  fileId: ref.fileId,
-                  fileName: ref.fileName || undefined,
-                  fieldId: ref.fieldName || ref.fieldLabel || 'attachment',
-                  boundFileIdsForRequest: boundIds,
-                  category,
-                });
-              })
-            );
-          }
-        } else if (blockedHiddenAttachmentCount > 0) {
-          resolvedEvidenceCount = 0;
-          resolvedEvidenceStatus = 'unauthorized';
+        allowedAttRefsForSnapshot = collected.allowedAttRefs;
+        blockedHiddenAttachmentCount = collected.blockedHiddenAttachmentCount;
+        probedAttachmentCount = collected.probedAttachmentCount;
+        hasAccessibleAttachment = collected.hasAccessibleAttachment;
+        if (collected.resolvedEvidenceCount !== undefined) {
+          resolvedEvidenceCount = collected.resolvedEvidenceCount;
         }
+        if (collected.resolvedEvidenceItems) {
+          resolvedEvidenceItems = collected.resolvedEvidenceItems;
+        }
+        if (collected.resolvedEvidenceStatus) {
+          resolvedEvidenceStatus = collected.resolvedEvidenceStatus;
+        }
+        verifiedAttachmentItems = collected.verifiedAttachmentItems;
       }
 
       const isDryRun = b.dryRun === true;
@@ -942,6 +872,22 @@ export function createPersonalApprovalRouter(deps: {
           nextAction: '请刷新泛微流程页面或人工核对页面显示值与 E9 REST 返回值，确认一致后再审批。',
         });
       }
+      // P0-4: Terminal/archived documents must be blocked regardless of nodeId match!
+      const isTerminalDocument = isDocumentTerminalOrReadonly(resolvedOaStatus);
+      if (isTerminalDocument) {
+        guardFindings.push({
+          code: 'DOCUMENT_TERMINAL_STATE',
+          label: '单据生命周期状态校验',
+          status: 'warning',
+          detail: `单据当前业务状态为「${resolvedOaStatus}」，已归档/办结/撤销或作废，禁止生成通过建议或回填审批意见。`,
+          nextAction: '请在泛微 OA 中确认单据状态；历史归档单据仅支持只读查阅。',
+        });
+      }
+      // P0-3 / P1-1: Shared invoice honesty findings (abnormal invoices block even on low-amount/generic forms;
+      // local-text-only invoices stay explicitly unverified without tax-bureau verification).
+      if (verifiedAttachmentItems.length > 0) {
+        guardFindings.push(...buildInvoiceEvidenceFindings(verifiedAttachmentItems));
+      }
       if (guardFindings.length > 0) {
         const mergedFindings = [...guardFindings, ...(formValidationReport?.findings || [])];
         const hasIssue = mergedFindings.some((f) => f.status === 'missing' || f.status === 'warning');
@@ -951,9 +897,11 @@ export function createPersonalApprovalRouter(deps: {
           overallStatus: hasIssue ? 'needs_action' : hasUnverified ? 'unverified' : 'pass',
           summary: bindingMismatchMessage
             ? bindingMismatchMessage
-            : dataConflicts.length > 0
-              ? `页面数据与服务端 REST 数据不一致（${dataConflicts.map((c) => c.label).join('、')}），已禁止判定通过，请刷新或人工核对。`
-              : guardFindings.map((g) => g.detail).join('；'),
+            : isTerminalDocument
+              ? `单据当前业务状态为「${resolvedOaStatus}」，已归档/办结/撤销或作废，禁止建议通过或回填意见。`
+              : dataConflicts.length > 0
+                ? `页面数据与服务端 REST 数据不一致（${dataConflicts.map((c) => c.label).join('、')}），已禁止判定通过，请刷新或人工核对。`
+                : guardFindings.map((g) => g.detail).join('；'),
           findings: mergedFindings,
         };
       }
@@ -962,6 +910,7 @@ export function createPersonalApprovalRouter(deps: {
       // opinion draft, reason, ledger row, and backfill text ALL share ONE final decision!
       const shouldForceMustReview = Boolean(
         bindingMismatchCode ||
+        isTerminalDocument ||
         blockedHiddenAttachmentCount > 0 ||
         dataConflicts.length > 0 ||
         (formValidationReport && formValidationReport.overallStatus !== 'pass')
@@ -971,6 +920,7 @@ export function createPersonalApprovalRouter(deps: {
             forceMustReview: true,
             riskFlags: [
               ...(bindingMismatchCode ? ['流程单据绑定不一致'] : []),
+              ...(isTerminalDocument ? ['单据已归档/终态'] : []),
               ...(blockedHiddenAttachmentCount > 0 ? ['受限附件已拦截'] : []),
               ...(dataConflicts.length > 0 ? ['页面与服务端数据不一致'] : []),
               ...(formValidationReport && formValidationReport.overallStatus !== 'pass' ? ['确定性规则未通过'] : []),
@@ -982,11 +932,34 @@ export function createPersonalApprovalRouter(deps: {
                 : '存在待核实风险项，已升级为「必须亲审」。',
             suggestedNote: bindingMismatchMessage
               ? `暂不建议审批：${bindingMismatchMessage}`
-              : formValidationReport?.summary
-                ? `暂不建议直接通过：${formValidationReport.summary}，请核实后再作审批决定。`
-                : '暂不建议直接通过，请人工核实相关要素与附件后再作审批决定。',
+              : isTerminalDocument
+                ? `单据已处于终态（${resolvedOaStatus}），禁止回填审批意见。`
+                : formValidationReport?.summary
+                  ? `暂不建议直接通过：${formValidationReport.summary}，请核实后再作审批决定。`
+                  : '暂不建议直接通过，请人工核实相关要素与附件后再作审批决定。',
           }
         : undefined;
+
+      // P0-1: Bind this decision to a deterministic server-side business snapshot hash (exact parity with checkBackfillPermission!)
+      const snapshotHash =
+        autoEnrichedFromE9 && !bindingMismatchCode
+          ? computeE9DecisionSnapshotHash({
+              requestId: serverLiveRequestId || rawExternalId,
+              workflowId: serverLiveWorkflowId || resolvedProcessId,
+              formId: serverLiveFormId || resolvedFormId,
+              nodeId: serverLiveNodeId,
+              oaStatus: serverLiveOaStatus,
+              userId: req.auth!.user.id,
+              configVersion: lockedManifest?.configVersion || '',
+              fields: mappedFields,
+              fieldSpecs: lockedBundle?.fieldSpecs || {},
+              attachments: allowedAttRefsForSnapshot.map((a) => ({
+                fileId: a.fileId,
+                fieldName: a.fieldName,
+                fileName: a.fileName,
+              })),
+            })
+          : undefined;
 
       const result = await approvalAgent.evaluateExternalItem(
         req.auth!,
@@ -1014,6 +987,7 @@ export function createPersonalApprovalRouter(deps: {
           formFields: Object.keys(mappedFields).length > 0 ? mappedFields : undefined,
           useAi: Boolean(b.useAi),
           persistLedger: !isDryRun,
+          snapshotHash,
           deterministicGuard,
         },
         knowledgeRefs
@@ -1021,6 +995,7 @@ export function createPersonalApprovalRouter(deps: {
 
       res.json({
         ...result,
+        ...(snapshotHash ? { snapshotHash } : {}),
         bindingMode,
         dryRun: isDryRun,
         ledgerWritten: !isDryRun,

@@ -407,7 +407,7 @@ test('P0-2: Four-layer invoice verification rejects unissued invoice application
       }],
     });
     assert.equal(wb.hasVerifiedInvoiceFromAttachments(dry.attachments), false);
-    assert.match(dry.diff.evidenceSummary, /已核验发票：否/);
+    assert.match(dry.diff.evidenceSummary, /已识别发票结构：否/);
   } finally {
     env.cleanup();
   }

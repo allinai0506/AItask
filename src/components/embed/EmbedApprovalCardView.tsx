@@ -40,6 +40,7 @@ interface EmbedApprovalContext {
   sourceSystem: string;
   processId: string;
   processName: string;
+  formId?: string;
   formName: string;
   applicant: string;
   amountWan: string;
@@ -71,6 +72,7 @@ interface KnowledgeRefItem {
 
 interface EmbedPreReviewResponse {
   ledgerId?: string;
+  snapshotHash?: string;
   bindingMode?: string;
   activeProcessVersion?: string | null;
   activeRuleVersion?: string | null;
@@ -309,6 +311,7 @@ export function EmbedApprovalCardView() {
             sourceSystem: ctx.sourceSystem.trim() || '泛微OA',
             processId: ctx.processId.trim() || undefined,
             processName: ctx.processName.trim() || undefined,
+            formId: ctx.formId?.trim() || undefined,
             formName: ctx.formName.trim() || undefined,
             applicant: ctx.applicant.trim() || undefined,
             amountWan: ctx.amountWan.trim() !== '' ? Number(ctx.amountWan) : null,
@@ -437,6 +440,7 @@ export function EmbedApprovalCardView() {
     active: boolean;
     requestId: string;
     workflowId: string;
+    formId: string;
     nodeId: string;
     userId: string;
     configVersion: string;
@@ -446,6 +450,7 @@ export function EmbedApprovalCardView() {
     active: false,
     requestId: '',
     workflowId: '',
+    formId: '',
     nodeId: '',
     userId: '',
     configVersion: '',
@@ -512,6 +517,7 @@ export function EmbedApprovalCardView() {
           active: true,
           requestId: loc.requestId,
           workflowId: loc.workflowId,
+          formId: loc.formId,
           nodeId: loc.nodeId,
           userId: loc.userId,
           configVersion: String(manifest.configVersion || ''),
@@ -629,7 +635,8 @@ export function EmbedApprovalCardView() {
           sourceSystem: 'weaver_oa_e9',
           processId: String(loc.workflowId ?? '').trim(),
           processName: String(ff.processName ?? '').trim(),
-          formName: String(loc.formId ?? '').trim(),
+          formId: String(loc.formId ?? '').trim(),
+          formName: String(ff.formName ?? '').trim(),
           applicant: String(ff.applicant ?? '').trim(),
           amountWan: '',
           // Keep amountYuan empty for v2 field-values so the server converts strictly via the locked mapping unit (yuan/wan/unknown).
@@ -663,15 +670,19 @@ export function EmbedApprovalCardView() {
           setV2OverwritePrompt(null);
           const pending = pendingBackfillFeedbackRef.current;
           pendingBackfillFeedbackRef.current = null;
-          if (pending && pending.ledgerId) {
-            void apiRequest(`/approval-agent/embed-ledger/${encodeURIComponent(pending.ledgerId)}/feedback`, {
-              method: 'POST',
-              body: { action: pending.action, finalOpinion: pending.opinion },
-            }).then(() => {
-              setReportedAction(pending.action);
-            }).catch(() => {});
+          if (res.verifiedReadBack !== false) {
+            if (pending && pending.ledgerId) {
+              void apiRequest(`/approval-agent/embed-ledger/${encodeURIComponent(pending.ledgerId)}/feedback`, {
+                method: 'POST',
+                body: { action: pending.action, finalOpinion: pending.opinion },
+              }).then(() => {
+                setReportedAction(pending.action);
+              }).catch(() => {});
+            }
+            showNotice('意见草稿已回填并回读确认，请在泛微 OA 中人工核对并提交审批（未自动提交）', 'success');
+          } else {
+            showNotice('未完成签批栏回读确认，暂未记录为已采纳，请人工核对意见内容', 'warning');
           }
-          showNotice('已回填签批意见草稿，请人工核对后提交', 'success');
         } else if (res.code === 'OVERWRITE_CONFIRM_REQUIRED') {
           pendingBackfillFeedbackRef.current = null;
           setV2OverwritePrompt({
@@ -748,6 +759,7 @@ export function EmbedApprovalCardView() {
       context.title,
       context.processId,
       context.processName,
+      context.formId,
       context.amountWan,
       context.amountYuan,
       context.evidenceCount,
@@ -865,8 +877,11 @@ export function EmbedApprovalCardView() {
             body: JSON.stringify({
               requestId: v2MetaRef.current.requestId,
               workflowId: v2MetaRef.current.workflowId,
+              formId: v2MetaRef.current.formId || undefined,
               nodeId: v2MetaRef.current.nodeId,
               configVersion: v2MetaRef.current.configVersion,
+              ledgerId: result?.ledgerId || undefined,
+              snapshotHash: result?.snapshotHash || undefined,
             }),
           });
           if (!resp.ok) {
@@ -875,11 +890,18 @@ export function EmbedApprovalCardView() {
             showNotice('无法实时校验当前节点写权限，已阻止意见回填', 'warning');
             return;
           }
-          const check = (await resp.json()) as { allowed?: boolean; reason?: string };
+          const check = (await resp.json()) as { allowed?: boolean; code?: string; reason?: string; shouldReReview?: boolean };
           if (!check.allowed) {
             pendingBackfillFeedbackRef.current = null;
             setV2OverwritePrompt(null);
-            showNotice(check.reason || '当前单据或节点不允许回填意见', 'warning');
+            if (check.shouldReReview) {
+              setOpinionDraft('');
+              lastReviewedKeyRef.current = '';
+              showNotice(check.reason || '单据状态或关键数据已变化，旧意见已作废，正在重新核验', 'warning');
+              void runPreReview(context, false);
+            } else {
+              showNotice(check.reason || '当前单据或节点不允许回填意见', 'warning');
+            }
             return;
           }
         } catch {
@@ -888,7 +910,7 @@ export function EmbedApprovalCardView() {
           showNotice('实时校验当前节点写权限失败，已阻止意见回填', 'warning');
           return;
         }
-        // P1-2: Defer adoption feedback strictly until host returns haflow:fill-opinion-result { ok: true }!
+        // P1-2: Defer adoption feedback strictly until host returns haflow:fill-opinion-result { ok: true, verifiedReadBack: true }!
         pendingBackfillFeedbackRef.current = result?.ledgerId
           ? { ledgerId: result.ledgerId, action: classifyAdoptionAction(text), opinion: text }
           : null;
@@ -901,6 +923,7 @@ export function EmbedApprovalCardView() {
               ledgerId: result?.ledgerId || undefined,
               requestId: v2MetaRef.current.requestId,
               workflowId: v2MetaRef.current.workflowId,
+              formId: v2MetaRef.current.formId || undefined,
               nodeId: v2MetaRef.current.nodeId,
               userId: v2MetaRef.current.userId,
               configVersion: v2MetaRef.current.configVersion,
@@ -1406,12 +1429,12 @@ export function EmbedApprovalCardView() {
                     {reportedAction && (
                       <div className="text-[11px] text-[#465B78] flex items-center justify-between pt-0.5">
                         <span>
-                          已记录采纳反馈：
+                          草稿动作已记录：
                           <strong className="text-[#0D306F]">
                             {reportedAction === 'adopted_direct'
-                              ? '直接采纳'
+                              ? '直接采纳草稿（待泛微人工提交）'
                               : reportedAction === 'adopted_edited'
-                                ? '改写后采纳'
+                                ? '改写后采纳草稿（待泛微人工提交）'
                                 : '已忽略'}
                           </strong>
                         </span>

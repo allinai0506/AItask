@@ -273,6 +273,8 @@ export function createE9WorkbenchRouter(deps: E9WorkbenchRouterDeps): Router {
         formId: typeof b.formId === 'string' ? b.formId : undefined,
         nodeId: typeof b.nodeId === 'string' ? b.nodeId : undefined,
         configVersion: typeof b.configVersion === 'string' ? b.configVersion : undefined,
+        ledgerId: typeof b.ledgerId === 'string' ? b.ledgerId : undefined,
+        snapshotHash: typeof b.snapshotHash === 'string' ? b.snapshotHash : undefined,
       });
       res.json(check);
     } catch (err) { handleErr(err, res); }
