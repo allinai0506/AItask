@@ -453,56 +453,92 @@ export function summarizeAttachmentCheck(
  *   - Any local-text-only invoice without trusted tax-bureau verification emits an honest `unverified` finding
  *     so unverified local text parsing NEVER backs an unqualified final approval claim.
  */
+export const E9_MAX_PROBE_ATTACHMENTS = 12;
+export const E9_MAX_VERIFY_ATTACHMENTS = 6;
+
 export function buildInvoiceEvidenceFindings(
   items: E9AttachmentVerificationItem[],
   options?: { allowUnverifiedNoticeOnly?: boolean }
 ): WeaverFormValidationFindingView[] {
   const findings: WeaverFormValidationFindingView[] = [];
+  const isCapSkipped = (it: E9AttachmentVerificationItem) =>
+    it.status === 'unverified' && /超出单次(?:内容核验|附件探测)上限/.test(String(it.reason || ''));
+
   const invoiceCandidates = items.filter((it) => it.category === 'invoice' || it.voucherType === 'tax_invoice');
-  if (invoiceCandidates.length === 0) return findings;
-
-  const abnormal = invoiceCandidates.filter(
-    (it) =>
-      it.status === 'verified_text' &&
-      (it.issuedStatus === 'invalidated' ||
-        it.issuedStatus === 'unissued' ||
-        it.documentKind === 'unconfirmed_voucher' ||
-        it.documentKind === 'contract_like')
+  const otherUnverified = items.filter(
+    (it) => !(it.category === 'invoice' || it.voucherType === 'tax_invoice') && it.status !== 'verified_text'
   );
-  if (abnormal.length > 0) {
-    findings.push({
-      code: 'INVOICE_ABNORMAL_OR_UNVERIFIED',
-      label: '发票状态与有效性核验',
-      status: 'warning',
-      detail: `检测到 ${abnormal.length} 份异常或未确认已开具的发票附件：${abnormal.map((a) => `${a.fileName || a.fileId}（${a.reason}）`).join('；')}`,
-      nextAction: '请人工核验发票真实状态、开票日期及是否已作废/红冲/尚未开具后再作审批决定。',
-    });
-    return findings;
+
+  if (invoiceCandidates.length > 0) {
+    const abnormal = invoiceCandidates.filter(
+      (it) =>
+        it.status === 'verified_text' &&
+        (it.issuedStatus === 'invalidated' ||
+          it.issuedStatus === 'unissued' ||
+          it.documentKind === 'unconfirmed_voucher' ||
+          it.documentKind === 'contract_like')
+    );
+    if (abnormal.length > 0) {
+      findings.push({
+        code: 'INVOICE_ABNORMAL_OR_UNVERIFIED',
+        label: '发票状态与有效性核验',
+        status: 'warning',
+        detail: `检测到 ${abnormal.length} 份异常或未确认已开具的发票附件：${abnormal.map((a) => `${a.fileName || a.fileId}（${a.reason}）`).join('；')}`,
+        nextAction: '请人工核验发票真实状态、开票日期及是否已作废/红冲/尚未开具后再作审批决定。',
+      });
+    }
+
+    const unreadableInvoices = invoiceCandidates.filter((it) => it.status !== 'verified_text' && !isCapSkipped(it));
+    if (unreadableInvoices.length > 0) {
+      findings.push({
+        code: 'INVOICE_EVIDENCE_UNVERIFIED',
+        label: '发票附件可读性与核验',
+        status: 'unverified',
+        detail: `共有 ${unreadableInvoices.length} 份发票附件未能完成核验：${unreadableInvoices.map((a) => `${a.fileName || a.fileId}（${a.status}：${a.reason}）`).join('；')}`,
+        nextAction: '请确认当前用户对该发票附件的读取权限或稍后重试核验，未核验前需人工复核。',
+      });
+    }
+
+    if (abnormal.length === 0) {
+      const structureOnly = invoiceCandidates.filter(
+        (it) => it.status === 'verified_text' && it.documentKind === 'verified_invoice' && it.authenticityStatus !== 'tax_authority_verified'
+      );
+      if (structureOnly.length > 0 && !options?.allowUnverifiedNoticeOnly) {
+        findings.push({
+          code: 'INVOICE_STATUS_UNCONFIRMED',
+          label: '发票真实性与状态查验',
+          status: 'unverified',
+          detail: `已识别发票票面结构（${structureOnly.map((a) => a.fileName || a.fileId).join('、')}），但当前未接入税务查验或可信状态接口，发票真伪与当前有效状态未确认。`,
+          nextAction: '请通过税务查验平台或企业财务系统复核发票真实状态后再决定是否审批通过。',
+        });
+      }
+    }
   }
 
-  const unreadable = invoiceCandidates.filter((it) => it.status !== 'verified_text');
-  if (unreadable.length > 0) {
+  // P0-1: Unreadable / revoked / failed generic attachments can NEVER clear risks or allow suggest_approve!
+  const unreadableOthers = otherUnverified.filter((it) => !isCapSkipped(it));
+  if (unreadableOthers.length > 0) {
     findings.push({
-      code: 'INVOICE_EVIDENCE_UNVERIFIED',
-      label: '发票附件可读性与核验',
+      code: 'ATTACHMENT_EVIDENCE_UNVERIFIED',
+      label: '附件可读性与风险核验',
       status: 'unverified',
-      detail: `共有 ${unreadable.length} 份发票附件未能完成核验：${unreadable.map((a) => `${a.fileName || a.fileId}（${a.status}：${a.reason}）`).join('；')}`,
-      nextAction: '请确认当前用户对该发票附件的读取权限或稍后重试核验，未核验前需人工复核。',
+      detail: `共有 ${unreadableOthers.length} 份附件无法读取或完成核验（无法排除发票异常或解除已知风险）：${unreadableOthers.map((a) => `${a.fileName || a.fileId}（${a.status}：${a.reason}）`).join('；')}`,
+      nextAction: '请确认当前用户对该附件的读取权限并人工复核附件内容，证据不可读前不得建议直接通过。',
     });
   }
 
-  const structureOnly = invoiceCandidates.filter(
-    (it) => it.status === 'verified_text' && it.documentKind === 'verified_invoice' && it.authenticityStatus !== 'tax_authority_verified'
-  );
-  if (structureOnly.length > 0 && !options?.allowUnverifiedNoticeOnly) {
+  // P0-2: Attachments skipped by probe/verify resource caps MUST block unqualified suggest_approve!
+  const skippedByCap = items.filter(isCapSkipped);
+  if (skippedByCap.length > 0) {
     findings.push({
-      code: 'INVOICE_STATUS_UNCONFIRMED',
-      label: '发票真实性与状态查验',
+      code: 'ATTACHMENT_VERIFICATION_INCOMPLETE',
+      label: '附件核验完整性',
       status: 'unverified',
-      detail: `已识别发票票面结构（${structureOnly.map((a) => a.fileName || a.fileId).join('、')}），但当前未接入税务查验或可信状态接口，发票真伪与当前有效状态未确认。`,
-      nextAction: '请通过税务查验平台或企业财务系统复核发票真实状态后再决定是否审批通过。',
+      detail: `单次核验受资源上限保护（最多探测 ${E9_MAX_PROBE_ATTACHMENTS} 份、核验正文 ${E9_MAX_VERIFY_ATTACHMENTS} 份），仍有 ${skippedByCap.length} 份授权附件未完成内容核验：${skippedByCap.map((a) => `${a.fileName || a.fileId}（${a.reason}）`).join('；')}`,
+      nextAction: '请人工打开泛微 OA 查看未核验附件，确认无作废/异常发票或其他风险后再审批。',
     });
   }
+
   return findings;
 }
 
@@ -3099,7 +3135,8 @@ export class E9WorkbenchService {
       | undefined;
     let resolvedEvidenceStatus: 'available' | 'missing' | 'unauthorized' | 'unknown' | undefined;
 
-    const fileIds = allowedAttRefs.map((a) => a.fileId).filter(Boolean).slice(0, 12);
+    const allRefsWithId = allowedAttRefs.filter((a) => Boolean(a.fileId));
+    const fileIds = allRefsWithId.map((a) => a.fileId).slice(0, E9_MAX_PROBE_ATTACHMENTS);
     if (fileIds.length > 0) {
       try {
         const probeRes = await weaver.probeAttachments({
@@ -3146,19 +3183,22 @@ export class E9WorkbenchService {
       }
     }
 
-    const boundIds = allowedAttRefs.map((a) => a.fileId).filter(Boolean);
-    const verifyTargets = allowedAttRefs.filter((a) => Boolean(a.fileId)).slice(0, 6);
-    const verifiedAttachmentItems = await Promise.all(
-      verifyTargets.map((ref) => {
-        const labelText = `${ref.fileName || ''} ${ref.fieldLabel || ''}`;
-        const category: 'invoice' | 'contract' | 'acceptance' | 'other' = /发票|invoice|税票|电子票/i.test(labelText)
-          ? 'invoice'
-          : /合同|agreement|contract/i.test(labelText)
-            ? 'contract'
-            : /验收|acceptance/i.test(labelText)
-              ? 'acceptance'
-              : 'other';
-        return this.verifyAttachmentBufferOrLive({
+    const boundIds = allRefsWithId.map((a) => a.fileId);
+    const classifyAttachmentCategory = (ref: (typeof allRefsWithId)[number]): 'invoice' | 'contract' | 'acceptance' | 'other' => {
+      const labelText = `${ref.fileName || ''} ${ref.fieldLabel || ''}`;
+      return /发票|invoice|税票|电子票/i.test(labelText)
+        ? 'invoice'
+        : /合同|agreement|contract/i.test(labelText)
+          ? 'contract'
+          : /验收|acceptance/i.test(labelText)
+            ? 'acceptance'
+            : 'other';
+    };
+    const verifyTargets = allRefsWithId.slice(0, E9_MAX_VERIFY_ATTACHMENTS);
+    const skippedTargets = allRefsWithId.slice(E9_MAX_VERIFY_ATTACHMENTS);
+    const verifiedTargets = await Promise.all(
+      verifyTargets.map((ref) =>
+        this.verifyAttachmentBufferOrLive({
           auth: params.auth,
           requestId: params.requestId,
           fileId: ref.fileId,
@@ -3166,10 +3206,30 @@ export class E9WorkbenchService {
           fieldId: ref.fieldName || ref.fieldLabel || 'attachment',
           detailRowIndex: ref.rowIndex !== undefined ? String(ref.rowIndex) : undefined,
           boundFileIdsForRequest: boundIds,
-          category,
-        });
-      })
+          category: classifyAttachmentCategory(ref),
+        })
+      )
     );
+    // P0-2: Never silently drop attachments beyond probe/verify caps — explicitly mark them unverified!
+    const skippedItems: E9AttachmentVerificationItem[] = skippedTargets.map((ref, idx) => {
+      const globalIdx = E9_MAX_VERIFY_ATTACHMENTS + idx;
+      const beyondProbeCap = globalIdx >= E9_MAX_PROBE_ATTACHMENTS;
+      return {
+        fileId: ref.fileId,
+        fileIdKind: 'unknown',
+        fileName: ref.fileName || ref.fileId,
+        fieldId: ref.fieldName || ref.fieldLabel || 'attachment',
+        detailRowIndex: ref.rowIndex !== undefined ? String(ref.rowIndex) : undefined,
+        category: classifyAttachmentCategory(ref),
+        status: 'unverified',
+        boundToRequestId: params.requestId,
+        reason: beyondProbeCap
+          ? `超出单次附件探测上限（${E9_MAX_PROBE_ATTACHMENTS} 份），尚未探测或核验内容`
+          : `超出单次内容核验上限（${E9_MAX_VERIFY_ATTACHMENTS} 份），尚未读取核验内容`,
+        verifiedAt: nowTimestamp(),
+      };
+    });
+    const verifiedAttachmentItems = [...verifiedTargets, ...skippedItems];
 
     const attachmentCheck = summarizeAttachmentCheck('pre_review', verifiedAttachmentItems, blockedHiddenAttachmentCount);
     // Keep resolvedEvidenceCount consistent with real verified/readable state when downloads report 403/404.

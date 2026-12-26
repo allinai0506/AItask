@@ -5,6 +5,8 @@ export const E9_REQUIRED_BACKFILL_CAPABILITIES = [
   'receipt_attempt_binding',
 ] as const;
 
+export const E9_MAX_OPINION_LENGTH = 4000;
+
 export function normalizeOpinionText(raw: unknown): string {
   return String(raw ?? '').replace(/\r\n?/g, '\n').trim();
 }

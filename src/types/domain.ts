@@ -3767,7 +3767,8 @@ export type E9AttachmentVerificationStatus =
   | 'empty_text'
   | 'unsupported_format'
   | 'missing'
-  | 'wrong_binding';
+  | 'wrong_binding'
+  | 'unverified';
 
 export type E9CapabilityStatus = 'pass' | 'warning' | 'fail' | 'unverified' | 'external_env_required';
 

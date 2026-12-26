@@ -16,7 +16,7 @@ import {
 import { WorkflowEngine } from '../connectors/connectorAndWorkflowEngine';
 import type { WeaverOaService } from '../connectors/weaverOaService';
 import { HAFlowDatabase } from '../db/database';
-import { computeSha256Hex, normalizeOpinionText } from '../connectors/e9LoaderContract';
+import { E9_MAX_OPINION_LENGTH, computeSha256Hex, normalizeOpinionText } from '../connectors/e9LoaderContract';
 import { nowTimestamp, todayIso } from '../db/seedBootstrap';
 import { EnterpriseLLMClient, LLMConfigurationError } from '../llm/llmClient';
 import { AuthContext, SecurityService } from '../security/auditAndRbac';
@@ -1788,8 +1788,8 @@ export class PersonalApprovalAgentService {
         riskFlags: item.riskFlags || [],
         matchedRuleIds: item.matchedRuleId ? [item.matchedRuleId] : [],
         knowledgeRefsCount: (knowledgeRefs || []).length,
-        suggestedNote: String(item.suggestedNote || '').slice(0, 1000),
-        reason: String(item.reason || '').slice(0, 1000),
+        suggestedNote: String(item.suggestedNote || '').slice(0, E9_MAX_OPINION_LENGTH),
+        reason: String(item.reason || '').slice(0, E9_MAX_OPINION_LENGTH),
         feedbackAction: null,
         finalOpinion: null,
         feedbackAt: null,
@@ -1833,6 +1833,7 @@ export class PersonalApprovalAgentService {
       attemptId?: string;
       opinionHash?: string;
       requestId?: string;
+      reviseAfterAdoption?: boolean;
     }
   ): EmbedPreReviewLedgerEntry {
     const existing = this.db.getEmbedPreReviewLedgerById(ledgerId);
@@ -1847,20 +1848,39 @@ export class PersonalApprovalAgentService {
       throw new Error('反馈类型必须为 adopted_direct、adopted_edited 或 ignored');
     }
     const isAdoption = action === 'adopted_direct' || action === 'adopted_edited';
+    const wasAlreadyAdopted = existing.feedbackAction === 'adopted_direct' || existing.feedbackAction === 'adopted_edited';
+
+    // Ledger-2: Already-adopted record can NEVER be downgraded to 'ignored'.
+    if (!isAdoption && wasAlreadyAdopted) {
+      throw Object.assign(new Error('该预审记录已完成有效回填采纳，不能变更为「忽略」'), {
+        statusCode: 409,
+        code: 'ALREADY_ADOPTED',
+      });
+    }
+
     if (isAdoption && input.verifiedReadBack === false) {
       throw Object.assign(new Error('未完成 WfForm 回读确认，禁止计为采纳'), {
         statusCode: 400,
         code: 'WRITE_NOT_VERIFIED',
       });
     }
-    const finalOpinionRaw = input.finalOpinion !== undefined && input.finalOpinion !== null
-      ? normalizeOpinionText(input.finalOpinion).slice(0, 1000)
-      : null;
-    const finalOpinion = finalOpinionRaw ? finalOpinionRaw : null;
+
+    // Ledger-3: NEVER silently truncate finalOpinion before hashing! Enforce explicit unified cap.
+    const finalOpinionNormalized = input.finalOpinion !== undefined && input.finalOpinion !== null
+      ? normalizeOpinionText(input.finalOpinion)
+      : '';
+    if (finalOpinionNormalized.length > E9_MAX_OPINION_LENGTH) {
+      throw Object.assign(new Error(`审批意见长度（${finalOpinionNormalized.length} 字）超过上限 ${E9_MAX_OPINION_LENGTH} 字，已拒绝截断保存`), {
+        statusCode: 400,
+        code: 'OPINION_TOO_LONG',
+      });
+    }
+    const finalOpinion = finalOpinionNormalized ? finalOpinionNormalized : null;
 
     let adoptedAttemptId: string | null = null;
     let adoptedOpinionHash: string | null = null;
     let effectiveAction: EmbedPreReviewFeedbackAction = action;
+    let isAuditedRevision = false;
 
     if (isAdoption && existing.snapshotVersion === 'v2') {
       if (input.verifiedReadBack !== true) {
@@ -1895,15 +1915,18 @@ export class PersonalApprovalAgentService {
           code: 'OPINION_HASH_MISMATCH',
         });
       }
-      // Idempotency / duplicate adoption guard
-      if (existing.feedbackAction === 'adopted_direct' || existing.feedbackAction === 'adopted_edited') {
+      // Idempotency / duplicate adoption / explicit post-adoption revision
+      if (wasAlreadyAdopted) {
         if (existing.adoptedAttemptId === attemptId && existing.adoptedOpinionHash === computedOpinionHash) {
           return existing;
         }
-        throw Object.assign(new Error('该预审记录已完成一次有效采纳，禁止重复计数或覆盖'), {
-          statusCode: 409,
-          code: 'DUPLICATE_ADOPTION',
-        });
+        if (input.reviseAfterAdoption !== true) {
+          throw Object.assign(new Error('该预审记录已完成一次有效采纳，禁止重复计数或覆盖'), {
+            statusCode: 409,
+            code: 'DUPLICATE_ADOPTION',
+          });
+        }
+        isAuditedRevision = true;
       }
       // Derive honest classification from exact normalized text vs suggested note
       const normSuggested = normalizeOpinionText(existing.suggestedNote || '');
@@ -1929,8 +1952,10 @@ export class PersonalApprovalAgentService {
       auth,
       'System',
       ledgerId,
-      '记录外部预审采纳反馈',
-      `${auth.user.name} 对外部预审台账 ${ledgerId}（${existing.externalId}）反馈：${effectiveAction}${adoptedAttemptId ? `（attemptId=${adoptedAttemptId}）` : ''}。`
+      isAuditedRevision ? '修订外部预审采纳意见' : '记录外部预审采纳反馈',
+      isAuditedRevision
+        ? `${auth.user.name} 修订外部预审台账 ${ledgerId}（${existing.externalId}）采纳意见：${existing.feedbackAction} -> ${effectiveAction}（prevAttemptId=${existing.adoptedAttemptId || '-'} -> attemptId=${adoptedAttemptId}，prevHash=${(existing.adoptedOpinionHash || '').slice(0, 12)} -> hash=${(adoptedOpinionHash || '').slice(0, 12)}，原意见「${(existing.finalOpinion || '').slice(0, 60)}」-> 新意见「${(finalOpinion || '').slice(0, 60)}」）。`
+        : `${auth.user.name} 对外部预审台账 ${ledgerId}（${existing.externalId}）反馈：${effectiveAction}${adoptedAttemptId ? `（attemptId=${adoptedAttemptId}）` : ''}。`
     );
     return updated;
   }

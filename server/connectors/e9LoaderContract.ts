@@ -23,6 +23,7 @@ export const E9_REQUIRED_BACKFILL_CAPABILITIES = [
   'authoritative_wfform_readback',
   'receipt_attempt_binding',
 ] as const;
+export const E9_MAX_OPINION_LENGTH = 4000;
 export type E9BackfillCapability = (typeof E9_REQUIRED_BACKFILL_CAPABILITIES)[number];
 
 export type E9BridgeMode = 'iframe_drawer' | 'side_by_side';
@@ -374,6 +375,7 @@ export function generateThinE9LoaderScript(params: {
     AUTO_OPEN: Boolean(params.autoOpen),
     MOBILE_ADAPTIVE: params.mobileAdaptive !== false,
     SSO_PROVIDER_URL: ssoUrl,
+    MAX_OPINION_LENGTH: E9_MAX_OPINION_LENGTH,
   };
 
   return `/**
@@ -782,6 +784,10 @@ export function generateThinE9LoaderScript(params: {
       done(out);
     }
     if (!opinion) return finish({ ok: false, verifiedReadBack: false, code: 'EMPTY_OPINION', reason: '意见草稿为空' });
+    var maxOpinionLen = (typeof CONFIG !== 'undefined' && Number(CONFIG.MAX_OPINION_LENGTH) > 0) ? Number(CONFIG.MAX_OPINION_LENGTH) : 4000;
+    if (opinion.length > maxOpinionLen) {
+      return finish({ ok: false, verifiedReadBack: false, code: 'OPINION_TOO_LONG', reason: '审批意见超过 ' + maxOpinionLen + ' 字上限，已阻止写入以保证台账完整记录' });
+    }
     var computedOpinionHash = sha256Hex(opinion);
     if (receiptBase.opinionHash && receiptBase.opinionHash !== computedOpinionHash) {
       return finish({ ok: false, verifiedReadBack: false, code: 'OPINION_HASH_MISMATCH', reason: '回填意见指纹不一致，已阻止写入' });

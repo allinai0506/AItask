@@ -1118,6 +1118,7 @@ export function createPersonalApprovalRouter(deps: {
         attemptId: typeof b.attemptId === 'string' ? b.attemptId : undefined,
         opinionHash: typeof b.opinionHash === 'string' ? b.opinionHash : undefined,
         requestId: typeof b.requestId === 'string' ? b.requestId : undefined,
+        reviseAfterAdoption: b.reviseAfterAdoption === true,
       });
       res.json({ entry });
     } catch (err) {

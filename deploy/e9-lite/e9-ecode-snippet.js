@@ -35,7 +35,8 @@
   "DEFAULT_TAB": "approval",
   "AUTO_OPEN": false,
   "MOBILE_ADAPTIVE": true,
-  "SSO_PROVIDER_URL": ""
+  "SSO_PROVIDER_URL": "",
+  "MAX_OPINION_LENGTH": 4000
 };
   if (!CONFIG.ENABLED) return;
 
@@ -426,6 +427,10 @@
       done(out);
     }
     if (!opinion) return finish({ ok: false, verifiedReadBack: false, code: 'EMPTY_OPINION', reason: '意见草稿为空' });
+    var maxOpinionLen = (typeof CONFIG !== 'undefined' && Number(CONFIG.MAX_OPINION_LENGTH) > 0) ? Number(CONFIG.MAX_OPINION_LENGTH) : 4000;
+    if (opinion.length > maxOpinionLen) {
+      return finish({ ok: false, verifiedReadBack: false, code: 'OPINION_TOO_LONG', reason: '审批意见超过 ' + maxOpinionLen + ' 字上限，已阻止写入以保证台账完整记录' });
+    }
     var computedOpinionHash = sha256Hex(opinion);
     if (receiptBase.opinionHash && receiptBase.opinionHash !== computedOpinionHash) {
       return finish({ ok: false, verifiedReadBack: false, code: 'OPINION_HASH_MISMATCH', reason: '回填意见指纹不一致，已阻止写入' });

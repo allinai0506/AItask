@@ -320,6 +320,11 @@ sequenceDiagram
   - 试跑与预审诚实输出附件检查计数：`尝试 X 份，成功读取 Y 份，无权 Z 份，未核验 W 份（已识别发票结构：是/否...）`；隐藏附件保持 0 探测、0 下载。
   - 覆写已有签批原文时，宿主仅在内存签发一次性 `overwriteChallengeId` 与原文 SHA-256 `overwriteBaselineHash`（5 分钟 TTL，取消即销毁，不向日志或后端上传原文），仅当原文逐字完全一致时允许覆写；等长替换、追加、删改或切单均会被拒绝。
   - 采纳台账仅在收到 `verifiedReadBack === true` 且 `attemptId`、`ledgerId`、单据身份与 `opinionHash` 全部匹配的回执后落库（区分 `adopted_direct` / `adopted_edited`）；同一 `(attemptId, opinionHash)` 幂等，异次重复采纳返回 HTTP `409 DUPLICATE_ADOPTION`。写入 E9 草稿成功但回传台账失败时，界面明确提示两者状态差异，不伪造未写入或已入账。
+- **第八轮审核加固（证据失权阻断、超上限显式未核验、统一 4000 字上限与台账一致性）**：
+  - 通用附件失权/不可读（非发票标签）显式产出 `ATTACHMENT_EVIDENCE_UNVERIFIED`（`status: 'unverified'`），单次探测上限（`12`）或内容核验上限（`6`）以外的附件显式产出 `ATTACHMENT_VERIFICATION_INCOMPLETE`（`status: 'unverified'`），一律阻断 `suggest_approve`；证据失去读取权限不会清除已知风险。
+  - 统一前后端与薄加载器意见长度上限 `E9_MAX_OPINION_LENGTH = 4000`，严禁哈希前静默截断，超限在写入 `WfForm` 前与入库前均拒绝并返回 `OPINION_TOO_LONG`。
+  - 回填校验期间锁定意见文本框并在每次异步等待后复核 `opinionDraftRef` 与待写文本一致性，不一致即取消回填；自动重新预审统一走 `scheduleAutoReReview` 与在途键去重，单次变更仅创建一条台账记录。
+  - 已采纳台账记录禁止改为 `ignored`（HTTP `409 ALREADY_ADOPTED` 且界面禁用「忽略」按钮）；用户修改意见并经权威读回确认后，客户端显式携带 `reviseAfterAdoption: true` 同步更新原台账行并写入只追加审计日志（不新增重复采纳行）。
 - **旧版加载器降级与一次性 IT 升级说明**：
   - 未升级至 `v2.1.0`（或缺少上述 4 项必需能力）的旧版宿主（如 `v1`、`062e8ef4`、`3b539cc2`）在发任何写入消息之前即自动降级为**只读建议 + 手动复制**（0 次 `fill-opinion` / `fill-opinion-request`，不记录采纳）。
   - **已上线客户升级路径**：仅需客户 IT 一次性替换 Ecode 中的薄加载器脚本为同源 `deploy/e9-lite/e9-ecode-snippet.js`（`v2.1.0`），无需改动任何已配置流程映射、规则或重做业务培训；新增/调整流程继续保持零代码配置。
