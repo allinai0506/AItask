@@ -311,9 +311,16 @@ export function createPersonalApprovalRouter(deps: {
         }
       }
 
-      // Apply saved Weaver E9 field mapping strictly:
-      // 1. Prefer locked published binding from e9Workbench when present.
-      // 2. Exact workflowId match in legacy mapping table.
+      // Include optional detailFields pushed by v2 host loader without clobbering main table values
+      if (b.detailFields && typeof b.detailFields === 'object' && !Array.isArray(b.detailFields)) {
+        rawFormFields.detailFields = b.detailFields;
+      }
+
+      // Apply saved Weaver E9 field mapping & locked published rules strictly:
+      // 1. Prefer exact immutable locked published binding from e9Workbench when present.
+      //    If an active binding exists (or kill-switch / gray-exclusion / unmapped identity blocks it),
+      //    NEVER bypass it by falling back to legacy mappings!
+      // 2. Otherwise fall back to exact workflowId match in legacy mapping table.
       // 3. NEVER silently fall back to formId! Same formId only produces reuseRecommendation;
       //    legacy fallback is allowed ONLY when caller explicitly sends legacyMode: true.
       const allowLegacyFormFallback = b.legacyMode === true;
@@ -325,28 +332,45 @@ export function createPersonalApprovalRouter(deps: {
             formId: resolvedFormId || undefined,
           })
         : null;
-      const exactMapping = db && resolvedProcessId ? db.getWeaverFieldMapping(resolvedProcessId) : null;
+      const lockedBundle =
+        e9Workbench && resolvedProcessId && lockedManifest?.allowed
+          ? e9Workbench.getLockedExecutionBundle(resolvedProcessId)
+          : null;
+      const hasWorkbenchBinding = Boolean(
+        e9Workbench && resolvedProcessId && (lockedBundle || lockedManifest?.bindingMode === 'blocked' || lockedManifest?.bindingMode === 'kill_switch' || lockedManifest?.bindingMode === 'gray_excluded')
+      );
+
+      const exactMapping = !hasWorkbenchBinding && db && resolvedProcessId ? db.getWeaverFieldMapping(resolvedProcessId) : null;
       const formCandidateMapping =
-        !exactMapping && db && resolvedFormId
+        !hasWorkbenchBinding && !exactMapping && db && resolvedFormId
           ? db.findWeaverFieldMappingByFormId(resolvedFormId, resolvedIsBill || undefined)
           : null;
       const formFallbackMapping = allowLegacyFormFallback ? formCandidateMapping : null;
       const savedMapping = exactMapping || formFallbackMapping;
-      const bindingMode: 'locked_published' | 'legacy_exact' | 'legacy_form_fallback' | 'unconfigured' =
-        lockedManifest?.allowed
+
+      const bindingMode: 'locked_published' | 'legacy_exact' | 'legacy_form_fallback' | 'blocked' | 'gray_excluded' | 'kill_switch' | 'unconfigured' =
+        lockedBundle
           ? 'locked_published'
-          : exactMapping
-            ? 'legacy_exact'
-            : formFallbackMapping
-              ? 'legacy_form_fallback'
-              : 'unconfigured';
-      const mappingMatchedBy: 'workflow_id' | 'form_id_fallback' | null = exactMapping
+          : lockedManifest?.bindingMode === 'kill_switch'
+            ? 'kill_switch'
+            : lockedManifest?.bindingMode === 'gray_excluded'
+              ? 'gray_excluded'
+              : lockedManifest?.bindingMode === 'blocked'
+                ? 'blocked'
+                : exactMapping
+                  ? 'legacy_exact'
+                  : formFallbackMapping
+                    ? 'legacy_form_fallback'
+                    : 'unconfigured';
+      const mappingMatchedBy: 'workflow_id' | 'form_id_fallback' | null = lockedBundle
         ? 'workflow_id'
-        : formFallbackMapping
-          ? 'form_id_fallback'
-          : null;
+        : exactMapping
+          ? 'workflow_id'
+          : formFallbackMapping
+            ? 'form_id_fallback'
+            : null;
       const reuseRecommendation =
-        !savedMapping && formCandidateMapping
+        !lockedBundle && !savedMapping && formCandidateMapping
           ? {
               sourceWorkflowId: formCandidateMapping.workflowId,
               sourceWorkflowName: formCandidateMapping.workflowName,
@@ -354,8 +378,27 @@ export function createPersonalApprovalRouter(deps: {
               reason: `发现同表单（formId=${resolvedFormId}）历史配置，仅推荐克隆复用；运行时默认不自动套用。`,
             }
           : lockedManifest?.reuseRecommendation || null;
-      const mappedFields = applyFieldMappingToObject(rawFormFields, savedMapping);
-      if (resolvedAmountYuan === null && mappedFields.amount !== undefined) {
+
+      // Apply either the exact immutable locked fieldMap OR legacy savedMapping
+      const effectiveMappingForExtract = lockedBundle
+        ? {
+            workflowId: lockedBundle.binding.workflowId,
+            workflowName: resolvedProcessName || lockedBundle.binding.workflowId,
+            processCode: `e9.process.${lockedBundle.binding.workflowId}`,
+            formKind: lockedBundle.formKind,
+            fieldMap: lockedBundle.fieldMap,
+            detailTables: lockedBundle.detailTables,
+            attachmentFieldIds: lockedBundle.attachmentFieldIds,
+            remarkFieldId: lockedBundle.remarkFieldId,
+            formId: resolvedFormId,
+            isBill: resolvedIsBill,
+            clonedFromWorkflowId: '',
+            updatedBy: lockedBundle.binding.publishedBy,
+            updatedAt: lockedBundle.binding.publishedAt,
+          }
+        : savedMapping;
+      const mappedFields = applyFieldMappingToObject(rawFormFields, effectiveMappingForExtract);
+      if (!lockedBundle && resolvedAmountYuan === null && mappedFields.amount !== undefined) {
         const parsedAmt = Number(String(mappedFields.amount).replace(/[,，￥¥元\s]/g, ''));
         if (Number.isFinite(parsedAmt)) {
           resolvedAmountYuan = parsedAmt;
@@ -363,7 +406,7 @@ export function createPersonalApprovalRouter(deps: {
         }
       }
 
-      // Determine & run deterministic E9 form validation rules when formKind matches
+      // Determine & run deterministic E9 form validation rules
       const explicitFormKind =
         b.formKind === 'employee_expense' || b.formKind === 'expense_payment' ? b.formKind : null;
       const mappedFormKind =
@@ -378,22 +421,55 @@ export function createPersonalApprovalRouter(deps: {
         (/费用款项支付|付款申请|对公付款/.test(`${resolvedProcessName} ${title}`) ? 'expense_payment' : null);
 
       const isDryRun = b.dryRun === true;
-      // CRITICAL: Accessible attachment count (e.g. a readable contract PDF) MUST NEVER satisfy invoice verification!
-      // Only accept explicit invoice verification flag supplied by verified invoice parser/OCR rows.
-      const explicitVerifiedInvoice =
-        b.hasVerifiedInvoice === true
-          ? true
-          : b.hasVerifiedInvoice === false
-            ? false
-            : undefined;
+      // CRITICAL SECURITY GUARD:
+      // 1. Accessible attachment count (e.g. readable contract PDF) MUST NEVER satisfy invoice verification!
+      // 2. Client-supplied b.hasVerifiedInvoice === true MUST NEVER be trusted!
+      //    Only server-verified invoice evidence (or explicit negative false) may be passed.
+      const serverVerifiedInvoice: boolean | undefined =
+        b.hasVerifiedInvoice === false ? false : undefined;
 
       let formValidationReport: E9FormValidationReport | undefined;
-      if (inferredFormKind === 'expense_payment') {
+      if (lockedBundle && e9Workbench) {
+        // Formal pre-review executes the EXACT immutable locked rule bundle using the SINGLE shared evaluator!
+        const sharedEval = e9Workbench.evaluateWithRuleBundle({
+          formKind: lockedBundle.formKind,
+          rules: lockedBundle.rules,
+          fieldSpecs: lockedBundle.fieldSpecs,
+          rawFields: mappedFields,
+          amountYuan: resolvedAmountYuan,
+          paperAttachmentCount: probedAttachmentCount,
+          hasVerifiedInvoice: serverVerifiedInvoice,
+          nodeId: typeof b.nodeId === 'string' ? b.nodeId : undefined,
+        });
+        formValidationReport = sharedEval.report;
+        if (resolvedAmountYuan === null) {
+          const normAmt = sharedEval.normalizedFields.amount ?? sharedEval.normalizedFields.currentPaymentYuan;
+          if (typeof normAmt === 'number' && Number.isFinite(normAmt)) {
+            resolvedAmountYuan = normAmt;
+            if (resolvedAmountWan === null) resolvedAmountWan = Number((normAmt / 10000).toFixed(4));
+          }
+        }
+      } else if (bindingMode === 'blocked' || bindingMode === 'kill_switch' || bindingMode === 'gray_excluded') {
+        // Fail-closed: surface blocking reason clearly instead of falling back to legacy rules
+        formValidationReport = {
+          formKind: 'expense_payment',
+          overallStatus: 'unverified',
+          summary: lockedManifest?.reason || '当前流程运行配置已停用、被拦截或不在灰度范围内（Fail-Closed）。',
+          findings: [
+            {
+              code: `WORKBENCH_${bindingMode.toUpperCase()}`,
+              label: '运行配置访问门禁',
+              status: 'unverified',
+              detail: lockedManifest?.reason || '未授权下发已发布规则快照，已拒绝回退至旧版规则。',
+            },
+          ],
+        };
+      } else if (inferredFormKind === 'expense_payment') {
         const ruleInput = buildPaymentRuleInputFromContext({
           fields: mappedFields,
           amountYuan: resolvedAmountYuan,
           invoiceCount: undefined,
-          hasVerifiedInvoice: explicitVerifiedInvoice,
+          hasVerifiedInvoice: serverVerifiedInvoice,
         });
         const hasSignalData =
           ruleInput.paymentType !== undefined ||
@@ -465,22 +541,40 @@ export function createPersonalApprovalRouter(deps: {
         bindingMode,
         dryRun: isDryRun,
         ledgerWritten: !isDryRun,
-        ...(reuseRecommendation ? { reuseRecommendation } : {}),
-        ...(formValidationReport ? { formValidationReport } : {}),
-        ...(savedMapping
+        ...(lockedBundle
           ? {
-              appliedFieldMapping: {
-                workflowId: savedMapping.workflowId,
-                workflowName: savedMapping.workflowName,
-                formKind: savedMapping.formKind,
-                formId: savedMapping.formId || undefined,
-                matchedBy: mappingMatchedBy || 'workflow_id',
-                mappedFieldCount: Object.keys(savedMapping.fieldMap).length,
-              },
+              activeProcessVersion: lockedBundle.binding.processVersion,
+              activeRuleVersion: lockedBundle.binding.ruleVersion,
+              activeSnapshotId: lockedBundle.binding.snapshotId,
             }
           : {}),
+        ...(reuseRecommendation ? { reuseRecommendation } : {}),
+        ...(formValidationReport ? { formValidationReport } : {}),
+        ...(lockedBundle
+          ? {
+              appliedFieldMapping: {
+                workflowId: lockedBundle.binding.workflowId,
+                workflowName: resolvedProcessName || lockedBundle.binding.workflowId,
+                formKind: lockedBundle.formKind,
+                formId: resolvedFormId || undefined,
+                matchedBy: 'workflow_id' as const,
+                mappedFieldCount: Object.keys(lockedBundle.fieldMap).length,
+              },
+            }
+          : savedMapping
+            ? {
+                appliedFieldMapping: {
+                  workflowId: savedMapping.workflowId,
+                  workflowName: savedMapping.workflowName,
+                  formKind: savedMapping.formKind,
+                  formId: savedMapping.formId || undefined,
+                  matchedBy: mappingMatchedBy || 'workflow_id',
+                  mappedFieldCount: Object.keys(savedMapping.fieldMap).length,
+                },
+              }
+            : {}),
         ...(autoEnrichedFromE9 ? { autoEnrichedFromE9: true } : {}),
-        ...(hasAccessibleAttachment === true && explicitVerifiedInvoice === undefined
+        ...(hasAccessibleAttachment === true && serverVerifiedInvoice === undefined
           ? { invoiceVerificationNote: '已检测到可读附件，但未通过发票内容核验；可读合同或通用附件不会满足发票规则。' }
           : {}),
       });

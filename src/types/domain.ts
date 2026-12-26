@@ -3936,6 +3936,7 @@ export interface E9StructuredRuleItem {
   expectedValue?: string | number | boolean | string[];
   params?: Record<string, unknown>;
   requiredFields?: string[];
+  policyRef?: string;
   sourceOrigin?: 'builtin' | 'template' | 'consultant' | 'legacy';
 }
 
@@ -3970,6 +3971,7 @@ export interface E9DryRunResult {
   id: string;
   workflowId: string;
   mode: 'synthetic' | 'masked_replay' | 'live_e9_readonly';
+  targetMode?: 'candidate' | 'active';
   sampleLabel: string;
   overallStatus: 'pass' | 'needs_action' | 'unverified';
   decision: PersonalApprovalDecision;
@@ -4125,6 +4127,7 @@ export interface E9RuntimeManifestResponse {
   dependencyGraphHash?: string;
   remarkFieldId?: string;
   commentWritable?: boolean;
+  nodePermissionStatus?: 'writable' | 'readonly' | 'unregistered_readonly';
   allowedFieldReadPlan: Array<{
     semanticKey: string;
     physicalFieldId: string;

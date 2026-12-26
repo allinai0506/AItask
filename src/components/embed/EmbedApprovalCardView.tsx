@@ -53,6 +53,9 @@ interface EmbedApprovalContext {
   paymentReviewMode: boolean;
   isOverdue: boolean;
   formFields?: Record<string, unknown>;
+  detailFields?: Record<string, unknown>;
+  attachmentRefs?: unknown[];
+  nodeId?: string;
 }
 
 interface KnowledgeRefItem {
@@ -67,6 +70,9 @@ interface KnowledgeRefItem {
 
 interface EmbedPreReviewResponse {
   ledgerId?: string;
+  bindingMode?: string;
+  activeProcessVersion?: string | null;
+  activeRuleVersion?: string | null;
   item: PersonalApprovalPreReviewItem;
   profile: {
     agentName: string;
@@ -313,6 +319,9 @@ export function EmbedApprovalCardView() {
             paymentReviewMode: ctx.paymentReviewMode,
             isOverdue: ctx.isOverdue,
             formFields: ctx.formFields,
+            detailFields: ctx.detailFields,
+            attachmentRefs: ctx.attachmentRefs,
+            nodeId: ctx.nodeId,
             useAi,
           },
         });
@@ -623,6 +632,12 @@ export function EmbedApprovalCardView() {
           paymentReviewMode: false,
           isOverdue: false,
           formFields: ff,
+          detailFields:
+            p.detailFields && typeof p.detailFields === 'object' && !Array.isArray(p.detailFields)
+              ? (p.detailFields as Record<string, unknown>)
+              : undefined,
+          attachmentRefs: Array.isArray(p.attachmentRefs) ? p.attachmentRefs : undefined,
+          nodeId: String(loc.nodeId ?? '').trim() || undefined,
         };
         setContext(incoming);
         setShowEditor(false);
@@ -723,6 +738,9 @@ export function EmbedApprovalCardView() {
       context.content,
       context.priority,
       context.isOverdue,
+      context.formFields,
+      context.detailFields,
+      context.nodeId,
     ]);
     if (lastReviewedKeyRef.current === key) return;
     lastReviewedKeyRef.current = key;
@@ -1189,9 +1207,11 @@ export function EmbedApprovalCardView() {
                         <span className="font-semibold text-[#0D306F]">
                           {result.formValidationReport.formKind === 'employee_expense'
                             ? '报销表单自动核验'
-                            : '付款表单自动核验'}
+                            : '付款/流程规则自动核验'}
                         </span>
                         <span className="text-[10.5px] text-[#697D9B]">
+                          {result.activeProcessVersion ? `锁定版本 ${result.activeProcessVersion.startsWith('v') ? result.activeProcessVersion : `v${result.activeProcessVersion}`}` : ''}
+                          {result.activeProcessVersion && result.appliedFieldMapping ? ' · ' : ''}
                           {result.autoEnrichedFromE9 ? '已自动读取泛微单据' : ''}
                           {result.autoEnrichedFromE9 && result.appliedFieldMapping ? ' · ' : ''}
                           {result.appliedFieldMapping ? `已套用映射 ${result.appliedFieldMapping.workflowId}` : ''}

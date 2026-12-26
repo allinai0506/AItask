@@ -4,14 +4,18 @@ import {
   ClipboardCopy,
   Layers,
   Play,
+  Plus,
   Power,
   RefreshCw,
   RotateCcw,
+  Search,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
+  Trash2,
   Upload,
 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiRequest } from '../../services/apiClient';
 import type {
   E9AmountUnit,
@@ -37,6 +41,7 @@ import {
 } from '../shared/ui';
 
 type WorkbenchTab = 'inventory' | 'mapping' | 'rules' | 'batches';
+type FormKind = 'expense_payment' | 'employee_expense' | 'generic';
 
 interface OverviewPayload {
   control: E9GlobalControlState;
@@ -57,12 +62,65 @@ interface OverviewPayload {
   latestDiagnostic: E9CapabilityDiagnosticReport | null;
 }
 
+interface TemplateLibraryItem {
+  id: string;
+  name: string;
+  category: string;
+  formKind: FormKind;
+  description: string;
+}
+
+interface OrgDirectoryPayload {
+  users: Array<{ id: string; name: string; email: string; title: string; departmentId: string; active: boolean }>;
+  departments: Array<{ id: string; name: string; code: string; parentDepartmentId?: string | null }>;
+}
+
+interface WorkflowDetailPayload {
+  inventory: E9WorkflowInventoryItem | null;
+  formKind: FormKind;
+  remarkFieldId: string;
+  mappingEntries: E9FieldMappingEntry[];
+  rules: E9StructuredRuleItem[];
+  mappingAssetVersion: string | null;
+  mappingPublishedVersion: string | null;
+  ruleAssetVersion: string | null;
+  rulePublishedVersion: string | null;
+  processAssetVersion: string | null;
+  processPublishedVersion: string | null;
+  activeBinding: {
+    processVersion: string;
+    ruleVersion: string | null;
+    mappingVersion: string;
+    status: string;
+  } | null;
+  versionHistory: Array<{
+    version: string;
+    status: string;
+    changeReason: string;
+    createdAt: string;
+    createdBy: string;
+  }>;
+  fieldCandidates: {
+    workflowId: string;
+    candidates: E9FieldMappingEntry[];
+  };
+}
+
+interface DiscoverResponse {
+  discovered: boolean;
+  mode: 'authorized_api' | 'external_env_required';
+  message: string;
+  importedCount: number;
+  updatedCount: number;
+}
+
 const STATUS_BADGE: Record<string, string> = {
   pass: 'bg-[#ECFDF5] text-[#065F46] border-[#A7F3D0]',
   published: 'bg-[#ECFDF5] text-[#065F46] border-[#A7F3D0]',
   gray: 'bg-[#EFF6FF] text-[#1D4ED8] border-[#BFDBFE]',
   draft: 'bg-[#F8FAFC] text-[#475569] border-[#CBD5E1]',
   warning: 'bg-[#FFFBEB] text-[#92400E] border-[#FDE68A]',
+  missing: 'bg-[#FEF2F2] text-[#991B1B] border-[#FECACA]',
   unverified: 'bg-[#FFFBEB] text-[#92400E] border-[#FDE68A]',
   external_env_required: 'bg-[#FFF7ED] text-[#9A3412] border-[#FDBA74]',
   fail: 'bg-[#FEF2F2] text-[#991B1B] border-[#FECACA]',
@@ -75,6 +133,7 @@ const STATUS_BADGE: Record<string, string> = {
 const STATUS_LABEL: Record<string, string> = {
   pass: '通过',
   warning: '关注',
+  missing: '待补项',
   fail: '阻断',
   unverified: '未核验',
   external_env_required: '外部环境待验证',
@@ -82,6 +141,8 @@ const STATUS_LABEL: Record<string, string> = {
   gray: '灰度中',
   draft: '草稿',
   validated: '已验证',
+  frozen: '已冻结',
+  rolled_back: '已回滚',
   stopped: '已停用',
   drift_blocked: '漂移已停用',
   disabled: '已禁用',
@@ -106,6 +167,7 @@ const DEFAULT_RULES: E9StructuredRuleItem[] = [
     enabled: true,
     immutable: true,
     action: 'block',
+    policyRef: '财务内控红线',
     description: '可读合同附件、文件名或大模型猜测均不得放行发票核验。',
     sourceOrigin: 'builtin',
   },
@@ -115,6 +177,7 @@ const DEFAULT_RULES: E9StructuredRuleItem[] = [
     layer: 'workflow_node',
     enabled: true,
     action: 'must_review',
+    policyRef: '合同付款管理规定',
     sourceOrigin: 'builtin',
   },
   {
@@ -123,9 +186,37 @@ const DEFAULT_RULES: E9StructuredRuleItem[] = [
     layer: 'global_fallback',
     enabled: true,
     action: 'warn',
+    policyRef: '分级授权审批表',
     params: { threshold: 50000 },
     sourceOrigin: 'consultant',
   },
+];
+
+const RULE_OPERATORS: Array<{ value: NonNullable<E9StructuredRuleItem['operator']>; label: string; needsValue: boolean }> = [
+  { value: 'gt', label: '大于', needsValue: true },
+  { value: 'gte', label: '大于等于', needsValue: true },
+  { value: 'lt', label: '小于', needsValue: true },
+  { value: 'lte', label: '小于等于', needsValue: true },
+  { value: 'eq', label: '等于', needsValue: true },
+  { value: 'neq', label: '不等于', needsValue: true },
+  { value: 'contains', label: '包含', needsValue: true },
+  { value: 'is_empty', label: '为空', needsValue: false },
+  { value: 'not_empty', label: '非空', needsValue: false },
+  { value: 'is_true', label: '为真 / 是', needsValue: false },
+  { value: 'is_false', label: '为假 / 否', needsValue: false },
+];
+
+const BUSINESS_FIELDS: Array<{ value: string; label: string }> = [
+  { value: 'amount', label: '本次付款/报销金额' },
+  { value: 'paymentType', label: '付款类型' },
+  { value: 'hasContract', label: '是否有合同' },
+  { value: 'contractAmountYuan', label: '合同总金额' },
+  { value: 'historicalPaidYuan', label: '历史已付金额' },
+  { value: 'bankAccount', label: '收款银行账号' },
+  { value: 'paymentRemark', label: '付款备注' },
+  { value: 'vendorName', label: '供应商/收款方' },
+  { value: 'department', label: '申请部门' },
+  { value: 'crmCode', label: 'CRM编号' },
 ];
 
 export interface E9ImplementationWorkbenchPanelProps {
@@ -145,177 +236,391 @@ export function E9ImplementationWorkbenchPanel({
   const [overview, setOverview] = useState<OverviewPayload | null>(null);
   const [inventory, setInventory] = useState<E9WorkflowInventoryItem[]>([]);
   const [groups, setGroups] = useState<E9WorkflowGroupSuggestion[]>([]);
+  const [templates, setTemplates] = useState<TemplateLibraryItem[]>([]);
+  const [orgDir, setOrgDir] = useState<OrgDirectoryPayload>({ users: [], departments: [] });
   const [batches, setBatches] = useState<E9WorkflowBatch[]>([]);
   const [migrations, setMigrations] = useState<E9LegacyMigrationRecord[]>([]);
   const [dryRuns, setDryRuns] = useState<E9DryRunResult[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ tone: 'success' | 'warning' | 'error'; text: string } | null>(null);
 
-  // Inventory filters & import
+  // Inventory filters, discover & offline import
   const [search, setSearch] = useState('');
   const [driftOnly, setDriftOnly] = useState(false);
+  const [discoverResult, setDiscoverResult] = useState<DiscoverResponse | null>(null);
+  const [showOfflineImport, setShowOfflineImport] = useState(false);
+  const [quickWfName, setQuickWfName] = useState('');
+  const [quickWfCategory, setQuickWfCategory] = useState('财务资金');
+  const [quickWfId, setQuickWfId] = useState('');
+  const [quickWfStatus, setQuickWfStatus] = useState<'active' | 'disabled'>('active');
   const [manifestText, setManifestText] = useState(
-    '101,对公含票付款申请,财务资金,-42,1,active\n102,采购预付款流程,采购管理,-43,1,active'
+    '301,差旅费对公支付申请,财务资金,-42,1,active\n302,采购预付款流程,采购管理,-43,1,active'
   );
 
-  // Loader guide modal/panel
+  // Loader guide
   const [showLoaderGuide, setShowLoaderGuide] = useState(false);
-  const [loaderData, setLoaderData] = useState<{ script: string; guide: { installSteps: string[]; disableSteps: string[]; patchHonestyNote: string } } | null>(null);
+  const [loaderData, setLoaderData] = useState<{
+    script: string;
+    guide: { installSteps: string[]; disableSteps: string[]; patchHonestyNote: string };
+  } | null>(null);
 
-  // Mapping editor
+  // Selected workflow detail & mapping editor
   const [selectedWfId, setSelectedWfId] = useState('');
-  const [formKind, setFormKind] = useState<'expense_payment' | 'employee_expense'>('expense_payment');
+  const [wfSearch, setWfSearch] = useState('');
+  const [wfDetail, setWfDetail] = useState<WorkflowDetailPayload | null>(null);
+  const [selectedTemplateId, setSelectedTemplateId] = useState('expense_payment');
+  const [formKind, setFormKind] = useState<FormKind>('expense_payment');
   const [mappingRows, setMappingRows] = useState<E9FieldMappingEntry[]>(DEFAULT_MAPPING_ROWS);
   const [remarkFieldId, setRemarkFieldId] = useState('remark');
+  const [showAdvancedFieldInput, setShowAdvancedFieldInput] = useState(false);
 
-  // Rules & dry run
+  // Rules & custom rule builder
   const [rules, setRules] = useState<E9StructuredRuleItem[]>(DEFAULT_RULES);
+  const [newRuleName, setNewRuleName] = useState('');
+  const [newRuleField, setNewRuleField] = useState('amount');
+  const [newRuleOp, setNewRuleOp] = useState<NonNullable<E9StructuredRuleItem['operator']>>('gt');
+  const [newRuleVal, setNewRuleVal] = useState('50000');
+  const [newRuleAction, setNewRuleAction] = useState<NonNullable<E9StructuredRuleItem['action']>>('warn');
+  const [newRuleLayer, setNewRuleLayer] = useState<NonNullable<E9StructuredRuleItem['layer']>>('workflow_node');
+  const [newRulePolicyRef, setNewRulePolicyRef] = useState('');
+  const [newRuleNodeId, setNewRuleNodeId] = useState('');
+
+  // Dry run
   const [dryMode, setDryMode] = useState<'synthetic' | 'masked_replay' | 'live_e9_readonly'>('synthetic');
-  const [dryAmount, setDryAmount] = useState('68000');
+  const [dryTargetMode, setDryTargetMode] = useState<'candidate' | 'active'>('candidate');
+  const [dryRequestId, setDryRequestId] = useState('');
+  const [dryAmount, setDryAmount] = useState('60000');
   const [dryPayType, setDryPayType] = useState('含票付款');
   const [dryHasContract, setDryHasContract] = useState<'yes' | 'no'>('yes');
   const [dryContractAmt, setDryContractAmt] = useState('100000');
   const [dryHistPaid, setDryHistPaid] = useState('');
   const [dryResult, setDryResult] = useState<E9DryRunResult | null>(null);
 
-  // Batch freeze
+  // Batch freeze & real org directory picker
   const [batchName, setBatchName] = useState('第一批：对公付款试点流程');
   const [selectedBatchWfIds, setSelectedBatchWfIds] = useState<string[]>([]);
-  const [grayUserIdsText, setGrayUserIdsText] = useState('');
+  const [selectedGrayUserIds, setSelectedGrayUserIds] = useState<string[]>([]);
+  const [selectedGrayDeptIds, setSelectedGrayDeptIds] = useState<string[]>([]);
+
+  const showNotice = useCallback((tone: 'success' | 'warning' | 'error', text: string) => {
+    setNotice({ tone, text });
+    if (tone === 'success') onSuccess?.(text);
+    if (tone === 'error') onError?.(new Error(text));
+  }, [onError, onSuccess]);
 
   const loadAll = useCallback(async () => {
     try {
-      const [ov, inv, gr, bt, dr] = await Promise.all([
+      const [ov, inv, gr, tpl, bt, dr] = await Promise.all([
         apiRequest<OverviewPayload>('/e9-workbench/overview'),
-        apiRequest<{ items: E9WorkflowInventoryItem[] }>(`/e9-workbench/inventory?driftOnly=${driftOnly ? 'true' : 'false'}${search ? `&search=${encodeURIComponent(search)}` : ''}`),
+        apiRequest<{ items: E9WorkflowInventoryItem[] }>(
+          `/e9-workbench/inventory?driftOnly=${driftOnly ? 'true' : 'false'}${search ? `&search=${encodeURIComponent(search)}` : ''}`
+        ),
         apiRequest<{ groups: E9WorkflowGroupSuggestion[] }>('/e9-workbench/groups/suggest'),
+        apiRequest<{ templates: TemplateLibraryItem[] }>('/e9-workbench/templates'),
         apiRequest<{ items: E9WorkflowBatch[] }>('/e9-workbench/batches'),
         apiRequest<{ items: E9DryRunResult[] }>('/e9-workbench/dry-runs'),
       ]);
       setOverview(ov);
       setInventory(inv.items || []);
       setGroups(gr.groups || []);
+      setTemplates(tpl.templates || []);
       setBatches(bt.items || []);
       setDryRuns(dr.items || []);
       if (!selectedWfId && inv.items && inv.items.length > 0) {
         setSelectedWfId(inv.items[0].workflowId);
       }
       if (canManage) {
-        const mig = await apiRequest<{ items: E9LegacyMigrationRecord[] }>('/e9-workbench/legacy-migrations');
+        const [mig, org] = await Promise.all([
+          apiRequest<{ items: E9LegacyMigrationRecord[] }>('/e9-workbench/legacy-migrations'),
+          apiRequest<OrgDirectoryPayload>('/e9-workbench/org-directory'),
+        ]);
         setMigrations(mig.items || []);
+        setOrgDir(org);
       }
     } catch (err) {
       onError?.(err);
     }
   }, [canManage, driftOnly, onError, search, selectedWfId]);
 
+  const loadWorkflowDetail = useCallback(async (wfId: string) => {
+    if (!wfId) {
+      setWfDetail(null);
+      return;
+    }
+    try {
+      const d = await apiRequest<WorkflowDetailPayload>(`/e9-workbench/workflows/${encodeURIComponent(wfId)}/detail`);
+      setWfDetail(d);
+      setFormKind(d.formKind || 'expense_payment');
+      setRemarkFieldId(d.remarkFieldId || 'remark');
+      if (d.mappingEntries && d.mappingEntries.length > 0) {
+        setMappingRows(d.mappingEntries);
+      } else if (d.fieldCandidates?.candidates?.length) {
+        setMappingRows(d.fieldCandidates.candidates.filter((c) => c.required || Boolean(c.physicalFieldId)));
+      } else {
+        setMappingRows(DEFAULT_MAPPING_ROWS);
+      }
+      if (d.rules && d.rules.length > 0) {
+        setRules(d.rules);
+      } else {
+        setRules(DEFAULT_RULES);
+      }
+    } catch (err) {
+      onError?.(err);
+    }
+  }, [onError]);
+
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (selectedWfId) {
+      void loadWorkflowDetail(selectedWfId);
+    }
+  }, [selectedWfId, loadWorkflowDetail]);
 
   const runAction = async (key: string, fn: () => Promise<void>) => {
     setBusy(key);
     try {
       await fn();
       await loadAll();
+      if (selectedWfId) {
+        await loadWorkflowDetail(selectedWfId);
+      }
     } catch (err) {
-      onError?.(err);
+      const msg = err instanceof Error ? err.message : String(err);
+      showNotice('error', msg);
     } finally {
       setBusy(null);
     }
   };
 
+  const selectedWorkflow = useMemo(
+    () => inventory.find((i) => i.workflowId === selectedWfId) || null,
+    [inventory, selectedWfId]
+  );
+
+  const filteredWorkflowOptions = useMemo(() => {
+    const q = wfSearch.trim().toLowerCase();
+    if (!q) return inventory;
+    return inventory.filter((it) =>
+      `${it.workflowName} ${it.categoryName} ${it.workflowId}`.toLowerCase().includes(q)
+    );
+  }, [inventory, wfSearch]);
+
+  const schemaFields = selectedWorkflow?.fieldsSnapshot || [];
+  const schemaNodes = selectedWorkflow?.nodesSnapshot || [];
+
+  // ---- Control Plane Handlers (NO JSON.stringify!) ----
+
   const handleToggleKillSwitch = () => runAction('kill', async () => {
     const next = !overview?.control.killSwitchEnabled;
     await apiRequest('/e9-workbench/kill-switch', {
       method: 'POST',
-      body: JSON.stringify({
+      body: {
         enabled: next,
         reason: next ? '实施工作台手动触发全局紧急停用' : '核查完毕，恢复下发锁定运行配置',
-      }),
+      },
     });
-    onSuccess?.(next ? '已启用全局紧急停用，全部运行配置立即停止下发' : '已解除全局紧急停用');
+    showNotice('success', next ? '已启用全局紧急停用，全部运行配置立即停止下发' : '已解除全局紧急停用');
   });
 
   const handleOpenLoaderGuide = () => runAction('loader', async () => {
-    const data = await apiRequest<{ script: string; guide: { installSteps: string[]; disableSteps: string[]; patchHonestyNote: string } }>('/e9-workbench/loader');
+    const data = await apiRequest<{
+      script: string;
+      guide: { installSteps: string[]; disableSteps: string[]; patchHonestyNote: string };
+    }>('/e9-workbench/loader');
     setLoaderData(data);
     setShowLoaderGuide((v) => !v);
   });
 
   const handleRunDiagnostics = () => runAction('diag', async () => {
-    await apiRequest('/e9-workbench/diagnostics/run', { method: 'POST', body: JSON.stringify({}) });
-    onSuccess?.('已完成分项能力体检（连通性就绪不代表全部业务能力已通过）');
+    await apiRequest('/e9-workbench/diagnostics/run', { method: 'POST', body: {} });
+    showNotice('success', '已完成分项能力体检（连通性就绪不代表全部业务能力已通过）');
+  });
+
+  const handleDiscoverWorkflows = () => runAction('discover', async () => {
+    const res = await apiRequest<DiscoverResponse>('/e9-workbench/inventory/discover', {
+      method: 'POST',
+      body: {},
+    });
+    setDiscoverResult(res);
+    showNotice(res.mode === 'external_env_required' ? 'warning' : 'success', res.message);
+  });
+
+  const handleQuickAddWorkflow = () => runAction('quick-add', async () => {
+    const name = quickWfName.trim();
+    if (!name) throw new Error('请填写流程名称');
+    const wfId = quickWfId.trim() || String(Date.now()).slice(-6);
+    const res = await apiRequest<{ importedCount: number; updatedCount: number }>('/e9-workbench/inventory/import', {
+      method: 'POST',
+      body: {
+        items: [
+          {
+            workflowId: wfId,
+            workflowName: name,
+            categoryName: quickWfCategory.trim() || '综合办公',
+            e9Status: quickWfStatus,
+          },
+        ],
+        sourceMode: 'manifest_import',
+        hasAuthoritativeBaseline: false,
+        reportedTotal: null,
+      },
+    });
+    setSelectedWfId(wfId);
+    setQuickWfName('');
+    setQuickWfId('');
+    showNotice(
+      'success',
+      `已录入流程「${name}」（新增 ${res.importedCount} / 更新 ${res.updatedCount}；离线录入不作为权威基线）`
+    );
   });
 
   const handleImportManifest = () => runAction('import', async () => {
     const lines = manifestText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    const items = lines.map((line) => {
-      const parts = line.split(/[,，\t]/).map((s) => s.trim());
-      return {
-        workflowId: parts[0] || '',
-        workflowName: parts[1] || parts[0] || '',
-        categoryName: parts[2] || '未分类',
-        formId: parts[3] || '',
-        isBill: parts[4] || '',
-        e9Status: (parts[5] === 'disabled' ? 'disabled' : parts[5] === 'historical' ? 'historical' : 'active') as 'active' | 'disabled' | 'historical',
-      };
-    }).filter((x) => x.workflowId);
-    const res = await apiRequest<{ importedCount: number; updatedCount: number; duplicateInBatchCount: number }>('/e9-workbench/inventory/import', {
-      method: 'POST',
-      body: JSON.stringify({ items, sourceMode: 'manifest_import', hasAuthoritativeBaseline: true, reportedTotal: items.length }),
-    });
-    onSuccess?.(`清单导入完成：新增 ${res.importedCount} 条，更新 ${res.updatedCount} 条，批内去重 ${res.duplicateInBatchCount} 条`);
+    const items = lines
+      .map((line) => {
+        const parts = line.split(/[,，\t]/).map((s) => s.trim());
+        return {
+          workflowId: parts[0] || '',
+          workflowName: parts[1] || parts[0] || '',
+          categoryName: parts[2] || '未分类',
+          formId: parts[3] || '',
+          isBill: parts[4] || '',
+          e9Status: (parts[5] === 'disabled' ? 'disabled' : parts[5] === 'historical' ? 'historical' : 'active') as 'active' | 'disabled' | 'historical',
+        };
+      })
+      .filter((x) => x.workflowId);
+    if (items.length === 0) throw new Error('请至少输入一行有效的流程记录');
+    const res = await apiRequest<{ importedCount: number; updatedCount: number; duplicateInBatchCount: number }>(
+      '/e9-workbench/inventory/import',
+      {
+        method: 'POST',
+        body: {
+          items,
+          sourceMode: 'manifest_import',
+          hasAuthoritativeBaseline: false,
+          reportedTotal: items.length,
+        },
+      }
+    );
+    showNotice(
+      'success',
+      `离线清单导入完成：新增 ${res.importedCount} 条，更新 ${res.updatedCount} 条，批内去重 ${res.duplicateInBatchCount} 条（非权威基线）`
+    );
+  });
+
+  const handleApplyTemplate = () => runAction('apply-tpl', async () => {
+    if (!selectedWfId) throw new Error('请先选择一条目标流程');
+    const res = await apiRequest<{ template: TemplateLibraryItem; updatedCount: number }>(
+      '/e9-workbench/templates/apply',
+      {
+        method: 'POST',
+        body: { workflowIds: [selectedWfId], templateId: selectedTemplateId },
+      }
+    );
+    showNotice('success', `已应用「${res.template.name}」模板并智能推荐字段与默认规则（仅更新草稿）`);
   });
 
   const handleSaveMapping = () => runAction('save-map', async () => {
     if (!selectedWfId) throw new Error('请先选择一条流程');
-    const wf = inventory.find((i) => i.workflowId === selectedWfId);
-    const res = await apiRequest<{ blockingIssues: string[] }>(`/e9-workbench/workflows/${encodeURIComponent(selectedWfId)}/field-mapping`, {
+    const res = await apiRequest<{
+      blockingIssues: string[];
+      createdNewVersion?: boolean;
+      version?: string;
+      publishedVersion?: string | null;
+    }>(`/e9-workbench/workflows/${encodeURIComponent(selectedWfId)}/field-mapping`, {
       method: 'POST',
-      body: JSON.stringify({
-        workflowName: wf?.workflowName || selectedWfId,
-        formId: wf?.formId || '',
-        isBill: wf?.isBill || '',
+      body: {
+        workflowName: selectedWorkflow?.workflowName || selectedWfId,
+        formId: selectedWorkflow?.formId || '',
+        isBill: selectedWorkflow?.isBill || '',
         formKind,
         entries: mappingRows,
         remarkFieldId,
-      }),
+      },
     });
-    onSuccess?.(
+    const verNote = res.createdNewVersion && res.publishedVersion
+      ? `（已基于线上 ${res.publishedVersion} 自动创建新草稿版本 ${res.version}，发布前不影响线上版本）`
+      : res.version ? `（草稿版本 ${res.version}）` : '';
+    showNotice(
+      res.blockingIssues.length > 0 ? 'warning' : 'success',
       res.blockingIssues.length > 0
-        ? `已保存草稿，但存在 ${res.blockingIssues.length} 项阻断提醒：${res.blockingIssues[0]}`
-        : '已保存字段映射与流程配置草稿'
+        ? `已保存草稿${verNote}，但存在 ${res.blockingIssues.length} 项阻断提醒：${res.blockingIssues[0]}`
+        : `已保存字段映射与流程配置草稿${verNote}`
     );
   });
 
   const handleRunLegacyMigration = () => runAction('mig', async () => {
-    const res = await apiRequest<{ migration: E9LegacyMigrationRecord }>('/e9-workbench/legacy-migrations/run', { method: 'POST', body: JSON.stringify({}) });
-    onSuccess?.(`旧版映射迁移完成（仅生成候选草稿）：迁移 ${res.migration.migratedItems.length} 条，幂等跳过 ${res.migration.skippedItems.length} 条`);
+    const res = await apiRequest<{ migration: E9LegacyMigrationRecord }>('/e9-workbench/legacy-migrations/run', {
+      method: 'POST',
+      body: {},
+    });
+    showNotice(
+      'success',
+      `旧版映射迁移完成（仅生成候选草稿）：迁移 ${res.migration.migratedItems.length} 条，幂等跳过 ${res.migration.skippedItems.length} 条`
+    );
   });
 
   const handleRollbackMigration = (id: string) => runAction(`mig-rb-${id}`, async () => {
-    await apiRequest(`/e9-workbench/legacy-migrations/${encodeURIComponent(id)}/rollback`, { method: 'POST', body: JSON.stringify({}) });
-    onSuccess?.('已回滚候选草稿迁移，原旧版映射表保持完整未变');
+    await apiRequest(`/e9-workbench/legacy-migrations/${encodeURIComponent(id)}/rollback`, {
+      method: 'POST',
+      body: {},
+    });
+    showNotice('success', '已回滚候选草稿迁移，原旧版映射表保持完整未变');
   });
+
+  const handleAddCustomRule = () => {
+    const opMeta = RULE_OPERATORS.find((o) => o.value === newRuleOp);
+    const label = newRuleName.trim() || `${BUSINESS_FIELDS.find((f) => f.value === newRuleField)?.label || newRuleField} ${opMeta?.label || ''} ${opMeta?.needsValue ? newRuleVal : ''}`.trim();
+    const ruleCode = `CUSTOM_${Date.now().toString(36).toUpperCase()}`;
+    const nextRule: E9StructuredRuleItem = {
+      ruleCode,
+      name: label,
+      layer: newRuleLayer,
+      enabled: true,
+      action: newRuleAction,
+      policyRef: newRulePolicyRef.trim() || undefined,
+      conditionField: newRuleField,
+      operator: newRuleOp,
+      expectedValue: opMeta?.needsValue ? newRuleVal : undefined,
+      nodeIds: newRuleNodeId ? [newRuleNodeId] : undefined,
+      sourceOrigin: 'consultant',
+    };
+    setRules((prev) => [...prev, nextRule]);
+    setNewRuleName('');
+    setNewRulePolicyRef('');
+    showNotice('warning', `已添加规则「${label}」到编辑区，请点击「保存规则包草稿」生效`);
+  };
 
   const handleSaveRules = () => runAction('save-rules', async () => {
     if (!selectedWfId) throw new Error('请先选择一条流程');
-    await apiRequest(`/e9-workbench/workflows/${encodeURIComponent(selectedWfId)}/rules`, {
+    const res = await apiRequest<{
+      createdNewVersion?: boolean;
+      version?: string;
+      publishedVersion?: string | null;
+    }>(`/e9-workbench/workflows/${encodeURIComponent(selectedWfId)}/rules`, {
       method: 'POST',
-      body: JSON.stringify({ formKind, rules }),
+      body: { formKind, rules },
     });
-    onSuccess?.('已保存 3 层结构化业务规则包（硬性护栏不可关闭或降级）');
+    const verNote = res.createdNewVersion && res.publishedVersion
+      ? `（已基于线上 ${res.publishedVersion} 自动创建新草稿版本 ${res.version}，发布前不影响线上版本）`
+      : res.version ? `（草稿版本 ${res.version}）` : '';
+    showNotice('success', `已保存 3 层结构化业务规则包${verNote}`);
   });
 
   const handleDryRun = () => runAction('dry-run', async () => {
     if (!selectedWfId) throw new Error('请先选择一条流程');
     const res = await apiRequest<{ result: E9DryRunResult }>('/e9-workbench/dry-run', {
       method: 'POST',
-      body: JSON.stringify({
+      body: {
         workflowId: selectedWfId,
         mode: dryMode,
+        targetMode: dryTargetMode,
+        requestId: dryMode === 'live_e9_readonly' ? dryRequestId.trim() || undefined : undefined,
         formKind,
-        sampleLabel: `${dryMode} · 界面试跑`,
+        sampleLabel: `${dryMode} · ${dryTargetMode === 'active' ? '生效锁定版本' : '候选草稿版本'}`,
         rawFields: {
           amount: Number(dryAmount) || 0,
           currentPaymentYuan: Number(dryAmount) || 0,
@@ -324,46 +629,63 @@ export function E9ImplementationWorkbenchPanel({
           contractAmountYuan: dryHasContract === 'yes' ? Number(dryContractAmt) || 0 : undefined,
           historicalPaidYuan: dryHistPaid.trim() !== '' ? Number(dryHistPaid) : undefined,
         },
-      }),
+      },
     });
     setDryResult(res.result);
-    onSuccess?.('试跑完成：严格隔离运行，未写入正式预审台账或 ROI');
+    showNotice('success', '试跑完成：严格隔离运行，未写入正式预审台账或 ROI');
   });
 
   const handleFreezeBatch = () => runAction('freeze', async () => {
     const ids = selectedBatchWfIds.length > 0 ? selectedBatchWfIds : selectedWfId ? [selectedWfId] : [];
     if (ids.length === 0) throw new Error('请先勾选至少一条待发布流程');
-    const grayUserIds = grayUserIdsText.split(/[,，;\s]+/).map((s) => s.trim()).filter(Boolean);
+    const grayScope: { userIds?: string[]; departmentIds?: string[] } = {};
+    if (selectedGrayUserIds.length > 0) grayScope.userIds = selectedGrayUserIds;
+    if (selectedGrayDeptIds.length > 0) grayScope.departmentIds = selectedGrayDeptIds;
     const res = await apiRequest<{ batch: E9WorkflowBatch }>('/e9-workbench/batches/freeze', {
       method: 'POST',
-      body: JSON.stringify({
-        batchName,
-        workflowIds: ids,
-        grayScope: grayUserIds.length > 0 ? { userIds: grayUserIds } : {},
-      }),
+      body: { batchName, workflowIds: ids, grayScope },
     });
-    onSuccess?.(`已冻结批次 ${res.batch.id}（通过 ${res.batch.validationSummary.passed} / 阻断 ${res.batch.validationSummary.blocked}）`);
+    showNotice(
+      res.batch.validationSummary.blocked > 0 ? 'warning' : 'success',
+      `已冻结批次 ${res.batch.id}（通过 ${res.batch.validationSummary.passed} / 阻断 ${res.batch.validationSummary.blocked}）`
+    );
   });
 
   const handlePublishBatch = (batch: E9WorkflowBatch) => runAction(`pub-${batch.id}`, async () => {
     await apiRequest(`/e9-workbench/batches/${encodeURIComponent(batch.id)}/publish`, {
       method: 'POST',
-      body: JSON.stringify({ expectedConcurrencyToken: batch.concurrencyToken }),
+      body: { expectedConcurrencyToken: batch.concurrencyToken },
     });
-    onSuccess?.(`批次 ${batch.batchName} 已整批原子发布并锁定生效`);
+    showNotice('success', `批次 ${batch.batchName} 已整批原子发布并锁定生效`);
   });
 
   const handleRollbackBatch = (batchId: string) => runAction(`rb-${batchId}`, async () => {
-    await apiRequest(`/e9-workbench/batches/${encodeURIComponent(batchId)}/rollback`, { method: 'POST', body: JSON.stringify({}) });
-    onSuccess?.(`已回滚批次 ${batchId}（首次发布回滚至停用状态，不改动泛微业务数据）`);
+    await apiRequest(`/e9-workbench/batches/${encodeURIComponent(batchId)}/rollback`, {
+      method: 'POST',
+      body: {},
+    });
+    showNotice('success', `已回滚批次 ${batchId}（不改动泛微业务数据）`);
+  });
+
+  const handleRollbackWorkflow = (wfId: string) => runAction(`rb-wf-${wfId}`, async () => {
+    const res = await apiRequest<{ status: 'disabled' | 'restored'; binding?: { processVersion?: string } | null }>(
+      `/e9-workbench/workflows/${encodeURIComponent(wfId)}/rollback`,
+      { method: 'POST', body: {} }
+    );
+    showNotice(
+      'success',
+      res.status === 'restored'
+        ? `已将流程 #${wfId} 回滚至上一稳定版本 ${res.binding?.processVersion || ''}`
+        : `流程 #${wfId} 为首次发布，已回滚至停用状态`
+    );
   });
 
   const handleStopWorkflow = (wfId: string) => runAction(`stop-${wfId}`, async () => {
     await apiRequest(`/e9-workbench/workflows/${encodeURIComponent(wfId)}/stop`, {
       method: 'POST',
-      body: JSON.stringify({ reason: '顾问在实施工作台执行单流程定向停用' }),
+      body: { reason: '顾问在实施工作台执行单流程定向停用' },
     });
-    onSuccess?.(`已定向停用流程 #${wfId}`);
+    showNotice('success', `已定向停用流程 #${wfId}`);
   });
 
   const m = overview?.metrics;
@@ -386,7 +708,7 @@ export function E9ImplementationWorkbenchPanel({
               )}
             </div>
             <p className="text-xs text-[#465B78]">
-              IT 一次性安装极简加载器后，顾问全程通过界面完成 300+ 条流程盘点、映射、规则、试跑与灰度发布；仅做只读核验与人工确认回填意见草稿，绝不调用审批/付款/提交接口。
+              IT 一次性安装极简加载器后，顾问全程通过下拉与点选完成流程发现、映射、规则、试跑与灰度发布；仅做只读核验与人工确认回填意见草稿，绝不调用审批/付款/提交接口。
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -416,13 +738,31 @@ export function E9ImplementationWorkbenchPanel({
           </div>
         </div>
 
+        {notice && (
+          <div
+            role={notice.tone === 'error' ? 'alert' : 'status'}
+            className={`px-3 py-2 rounded-lg border text-xs flex items-center justify-between gap-2 ${
+              notice.tone === 'success'
+                ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]'
+                : notice.tone === 'error'
+                  ? 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
+                  : 'bg-[#FFFBEB] border-[#FDE68A] text-[#92400E]'
+            }`}
+          >
+            <span>{notice.text}</span>
+            <button type="button" onClick={() => setNotice(null)} className="text-[11px] underline shrink-0 cursor-pointer">
+              关闭
+            </button>
+          </div>
+        )}
+
         <div className="grid grid-cols-2 md:grid-cols-6 gap-2 pt-2 border-t border-[#E6EEF8] text-xs">
           <div className="rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] px-3 py-2">
             <div className="text-[#64748B]">已盘点流程</div>
             <div className="text-base font-semibold text-[#0F2544] tabular-nums">
               {m?.totalInventory ?? 0}
               {!m?.hasAuthoritativeBaseline && (
-                <span className="ml-1 text-[10px] font-normal text-[#9A3412]">基准未知</span>
+                <span className="ml-1 text-[10px] font-normal text-[#9A3412]">非权威基准</span>
               )}
             </div>
           </div>
@@ -463,7 +803,7 @@ export function E9ImplementationWorkbenchPanel({
               type="button"
               onClick={() => {
                 void navigator.clipboard?.writeText(loaderData.script);
-                onSuccess?.('已复制统一极简加载器脚本 v2.0.0');
+                showNotice('success', '已复制统一极简加载器脚本 v2.0.0');
               }}
               className={btnPrimary}
             >
@@ -476,7 +816,7 @@ export function E9ImplementationWorkbenchPanel({
         <div className="flex flex-wrap items-center gap-1.5 pt-1">
           {([
             { id: 'inventory', label: '体检与盘点' },
-            { id: 'mapping', label: '分组与字段映射' },
+            { id: 'mapping', label: '分组、模板与字段映射' },
             { id: 'rules', label: '规则与试跑' },
             { id: 'batches', label: '批次与灰度发布' },
           ] as const).map((it) => (
@@ -530,12 +870,18 @@ export function E9ImplementationWorkbenchPanel({
 
           <Card className="p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-sm font-semibold text-[#0D306F]">流程清单导入与台账（支持 300+ 条稳定 ID 对账）</div>
-              <div className="flex items-center gap-2">
+              <div className="text-sm font-semibold text-[#0D306F]">流程自动发现与盘点台账</div>
+              <div className="flex flex-wrap items-center gap-2">
+                {canManage && (
+                  <button type="button" onClick={() => void handleDiscoverWorkflows()} disabled={busy !== null} className={btnPrimary}>
+                    <Search className="w-3.5 h-3.5" />
+                    {busy === 'discover' ? '正在发现...' : '从 E9 自动发现授权流程'}
+                  </button>
+                )}
                 <input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="按流程名/编号检索..."
+                  placeholder="按流程名称/分类检索..."
                   className={`${inputCls} w-48`}
                 />
                 <label className="text-xs text-[#465B78] flex items-center gap-1 cursor-pointer">
@@ -545,32 +891,83 @@ export function E9ImplementationWorkbenchPanel({
               </div>
             </div>
 
+            {discoverResult && (
+              <div className={`rounded-lg border px-3 py-2 text-xs ${discoverResult.mode === 'external_env_required' ? 'bg-[#FFF7ED] border-[#FDBA74] text-[#9A3412]' : 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]'}`}>
+                <strong>{discoverResult.mode === 'external_env_required' ? '外部环境待验证：' : '已连接 E9：'}</strong>
+                {discoverResult.message}
+              </div>
+            )}
+
             {canManage && (
-              <div className="rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] p-3 space-y-2">
-                <div className="text-xs font-medium text-[#334155]">快速导入标准流程清单（每行：流程ID,流程名称,分类,formId,isBill,状态）</div>
-                <textarea
-                  rows={3}
-                  value={manifestText}
-                  onChange={(e) => setManifestText(e.target.value)}
-                  className={`${inputCls} w-full font-mono text-xs`}
-                />
-                <button type="button" onClick={() => void handleImportManifest()} disabled={busy !== null} className={btnPrimary}>
-                  <Upload className="w-3.5 h-3.5" />
-                  校验去重并导入清单
-                </button>
+              <div className="rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] p-3 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-[#334155]">快速新增单条流程（无需编写格式文本，离线录入不标记为权威基线）</span>
+                  <button
+                    type="button"
+                    onClick={() => setShowOfflineImport((v) => !v)}
+                    className="text-[11px] text-[#21569E] hover:underline cursor-pointer"
+                  >
+                    {showOfflineImport ? '收起批量离线清单导入' : '展开批量离线清单导入（非权威基线）'}
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-5 gap-2 items-end text-xs">
+                  <Field label="流程名称">
+                    <input value={quickWfName} onChange={(e) => setQuickWfName(e.target.value)} placeholder="如 对公合同付款申请" className={`${inputCls} w-full`} />
+                  </Field>
+                  <Field label="业务分类">
+                    <select value={quickWfCategory} onChange={(e) => setQuickWfCategory(e.target.value)} className={`${selectCls} w-full`}>
+                      <option value="财务资金">财务资金</option>
+                      <option value="采购管理">采购管理</option>
+                      <option value="法务合同">法务合同</option>
+                      <option value="人力资源">人力资源</option>
+                      <option value="综合办公">综合办公</option>
+                    </select>
+                  </Field>
+                  <Field label="流程编号（可选）">
+                    <input value={quickWfId} onChange={(e) => setQuickWfId(e.target.value)} placeholder="留空自动生成" className={`${inputCls} w-full`} />
+                  </Field>
+                  <Field label="E9 状态">
+                    <select value={quickWfStatus} onChange={(e) => setQuickWfStatus(e.target.value as 'active' | 'disabled')} className={`${selectCls} w-full`}>
+                      <option value="active">启用</option>
+                      <option value="disabled">已停用</option>
+                    </select>
+                  </Field>
+                  <button type="button" onClick={() => void handleQuickAddWorkflow()} disabled={busy !== null} className={btnSecondary}>
+                    <Plus className="w-3.5 h-3.5" />
+                    新增流程记录
+                  </button>
+                </div>
+
+                {showOfflineImport && (
+                  <div className="pt-2 border-t border-[#E2E8F0] space-y-2">
+                    <div className="text-[11px] text-[#64748B]">
+                      离线导入仅用于试点准备与对账预览，系统严格保持「非权威基线」标记，绝不冒充实机全库总数。每行格式：流程ID,流程名称,分类,formId,isBill,状态
+                    </div>
+                    <textarea
+                      rows={3}
+                      value={manifestText}
+                      onChange={(e) => setManifestText(e.target.value)}
+                      className={`${inputCls} w-full font-mono text-xs`}
+                    />
+                    <button type="button" onClick={() => void handleImportManifest()} disabled={busy !== null} className={btnPrimary}>
+                      <Upload className="w-3.5 h-3.5" />
+                      校验去重并导入离线清单
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
             {inventory.length === 0 ? (
-              <EmptyBox title="暂无流程清单" desc="请通过标准流程清单导入（严禁按实例列表推测总流程数）。" />
+              <EmptyBox title="暂无流程清单" desc="请点击「从 E9 自动发现授权流程」或通过下方快速新增/离线导入开始配置。" />
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-xs text-left border-collapse">
                   <thead>
                     <tr className="bg-[#F4F7FB] text-[#465B78] border-b border-[#DCE5F2]">
-                      <th className="p-2">流程 ID</th>
                       <th className="p-2">流程名称</th>
                       <th className="p-2">分类/分组</th>
+                      <th className="p-2">来源</th>
                       <th className="p-2">状态</th>
                       <th className="p-2">漂移</th>
                       <th className="p-2">线上版本</th>
@@ -581,9 +978,12 @@ export function E9ImplementationWorkbenchPanel({
                   <tbody>
                     {inventory.map((wf) => (
                       <tr key={wf.workflowId} className="border-b border-[#EEF2F6] hover:bg-[#F8FAFC]">
-                        <td className="p-2 font-mono">{wf.workflowId}</td>
-                        <td className="p-2 font-medium text-[#0F2544]">{wf.workflowName}</td>
+                        <td className="p-2">
+                          <div className="font-medium text-[#0F2544]">{wf.workflowName}</div>
+                          <div className="text-[10px] text-[#94A3B8]">编号 #{wf.workflowId}</div>
+                        </td>
                         <td className="p-2 text-[#465B78]">{wf.categoryName || wf.groupId || '未分组'}</td>
+                        <td className="p-2 text-[#64748B]">{wf.discoverySource === 'authorized_api' ? 'E9自动发现' : '离线导入'}</td>
                         <td className="p-2">
                           <span className={`px-2 py-0.5 text-[10px] rounded border ${STATUS_BADGE[wf.publishStatus] || STATUS_BADGE.unconfigured}`}>
                             {STATUS_LABEL[wf.publishStatus] || wf.publishStatus}
@@ -601,22 +1001,31 @@ export function E9ImplementationWorkbenchPanel({
                         </td>
                         <td className="p-2 font-mono">{wf.activeVersion || '-'}</td>
                         <td className="p-2 text-[#465B78]">{wf.exceptionReason || wf.nextStepHint}</td>
-                        <td className="p-2 whitespace-nowrap space-x-1.5">
+                        <td className="p-2 whitespace-nowrap space-x-2">
                           <button
                             type="button"
                             onClick={() => { setSelectedWfId(wf.workflowId); setTab('mapping'); }}
-                            className="text-[#21569E] hover:underline"
+                            className="text-[#21569E] hover:underline cursor-pointer"
                           >
                             配置
                           </button>
                           {canManage && wf.activeBindingStatus === 'active' && (
-                            <button
-                              type="button"
-                              onClick={() => void handleStopWorkflow(wf.workflowId)}
-                              className="text-[#991B1B] hover:underline"
-                            >
-                              停用
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => void handleRollbackWorkflow(wf.workflowId)}
+                                className="text-[#92400E] hover:underline cursor-pointer"
+                              >
+                                回滚
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleStopWorkflow(wf.workflowId)}
+                                className="text-[#991B1B] hover:underline cursor-pointer"
+                              >
+                                停用
+                              </button>
+                            </>
                           )}
                         </td>
                       </tr>
@@ -629,26 +1038,24 @@ export function E9ImplementationWorkbenchPanel({
         </div>
       )}
 
-      {/* Tab 2: Grouping & Field Mapping */}
+      {/* Tab 2: Grouping, Templates & Field Mapping */}
       {tab === 'mapping' && (
         <div className="space-y-4">
           <Card className="p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-sm font-semibold text-[#0D306F]">模板优先聚类建议（仅推荐模板，绝不跨流程盲目复制字段 ID）</div>
+              <div className="text-sm font-semibold text-[#0D306F]">模板库与聚类建议（7 类标准业务模板 · 不盲目复制物理字段 ID）</div>
               {canManage && (
                 <button type="button" onClick={() => void handleRunLegacyMigration()} disabled={busy !== null} className={btnSecondary}>
                   迁移旧版字段映射为候选草稿
                 </button>
               )}
             </div>
-            {groups.length === 0 ? (
-              <EmptyBox title="暂无分组建议" desc="请先在「体检与盘点」导入流程清单。" />
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {groups.length > 0 && (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
                 {groups.map((g) => (
-                  <div key={g.groupId} className="rounded-lg border border-[#DCE5F2] p-3 bg-[#F8FAFC] space-y-1 text-xs">
+                  <div key={g.groupId} className="rounded-lg border border-[#DCE5F2] p-2.5 bg-[#F8FAFC] space-y-0.5 text-xs">
                     <div className="font-semibold text-[#0D306F]">{g.groupName}（{g.workflowIds.length} 条）</div>
-                    <div className="text-[#465B78]">{g.similarityReason}</div>
+                    <div className="text-[11px] text-[#465B78]">{g.similarityReason}</div>
                   </div>
                 ))}
               </div>
@@ -660,7 +1067,7 @@ export function E9ImplementationWorkbenchPanel({
                   <div key={mig.id} className="flex items-center justify-between rounded border border-[#E2E8F0] px-2.5 py-1.5">
                     <span>{mig.id} · 迁移 {mig.migratedItems.length} 条 · 状态：{mig.status === 'applied' ? '已生成草稿' : '已回滚'}</span>
                     {canManage && mig.status === 'applied' && (
-                      <button type="button" onClick={() => void handleRollbackMigration(mig.id)} className="text-[#991B1B] hover:underline inline-flex items-center gap-1">
+                      <button type="button" onClick={() => void handleRollbackMigration(mig.id)} className="text-[#991B1B] hover:underline inline-flex items-center gap-1 cursor-pointer">
                         <RotateCcw className="w-3 h-3" />
                         回滚草稿
                       </button>
@@ -672,23 +1079,70 @@ export function E9ImplementationWorkbenchPanel({
           </Card>
 
           <Card className="p-4 space-y-3">
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+              <Field label="筛选流程">
+                <input value={wfSearch} onChange={(e) => setWfSearch(e.target.value)} placeholder="按名称/分类检索" className={`${inputCls} w-full`} />
+              </Field>
               <Field label="选择目标流程">
                 <select value={selectedWfId} onChange={(e) => setSelectedWfId(e.target.value)} className={`${selectCls} w-full`}>
                   <option value="">请选择流程</option>
-                  {inventory.map((it) => (
-                    <option key={it.workflowId} value={it.workflowId}>{it.workflowId} · {it.workflowName}</option>
+                  {filteredWorkflowOptions.map((it) => (
+                    <option key={it.workflowId} value={it.workflowId}>
+                      {it.workflowName}（{it.categoryName || '未分类'}）
+                    </option>
                   ))}
                 </select>
               </Field>
-              <Field label="业务单据模板">
-                <select value={formKind} onChange={(e) => setFormKind(e.target.value as 'expense_payment' | 'employee_expense')} className={`${selectCls} w-full`}>
-                  <option value="expense_payment">费用款项支付</option>
-                  <option value="employee_expense">员工通用费用报销</option>
+              <Field label="套用业务模板（7 类）">
+                <select value={selectedTemplateId} onChange={(e) => setSelectedTemplateId(e.target.value)} className={`${selectCls} w-full`}>
+                  {templates.map((t) => (
+                    <option key={t.id} value={t.id}>{t.name}（{t.category}）</option>
+                  ))}
                 </select>
               </Field>
-              <Field label="签批意见栏字段编号">
-                <input value={remarkFieldId} onChange={(e) => setRemarkFieldId(e.target.value)} className={`${inputCls} w-full`} />
+              <div className="flex items-end gap-2">
+                {canManage && (
+                  <button type="button" onClick={() => void handleApplyTemplate()} disabled={busy !== null || !selectedWfId} className={`${btnSecondary} w-full justify-center`}>
+                    <Sparkles className="w-3.5 h-3.5" />
+                    应用模板并推荐字段
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {selectedWorkflow && (
+              <div className="flex flex-wrap items-center gap-3 text-[11px] px-3 py-2 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-[#475569]">
+                <span>已自动识别表单信息（只读）：</span>
+                <span className="px-2 py-0.5 rounded bg-white border border-[#DCE5F2]">表单 {selectedWorkflow.formId || '待同步'}</span>
+                <span className="px-2 py-0.5 rounded bg-white border border-[#DCE5F2]">单据标识 {selectedWorkflow.isBill === '1' ? '标准表单' : selectedWorkflow.isBill || '待识别'}</span>
+                <span>草稿版本：<strong>{wfDetail?.mappingAssetVersion || '未保存'}</strong></span>
+                <span>线上锁定版本：<strong>{wfDetail?.mappingPublishedVersion || '未发布'}</strong></span>
+                <label className="ml-auto inline-flex items-center gap-1 cursor-pointer text-[#21569E]">
+                  <input type="checkbox" checked={showAdvancedFieldInput} onChange={(e) => setShowAdvancedFieldInput(e.target.checked)} />
+                  高级：手动输入字段编号
+                </label>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              <Field label="签批意见栏（优先从节点字段选择）">
+                {schemaFields.length > 0 && !showAdvancedFieldInput ? (
+                  <select value={remarkFieldId} onChange={(e) => setRemarkFieldId(e.target.value)} className={`${selectCls} w-full`}>
+                    <option value="remark">默认签批意见栏（remark）</option>
+                    {schemaFields.map((f) => (
+                      <option key={f.fieldId} value={f.fieldId}>{f.fieldLabel || f.fieldName}（{f.fieldType}）</option>
+                    ))}
+                  </select>
+                ) : (
+                  <input value={remarkFieldId} onChange={(e) => setRemarkFieldId(e.target.value)} placeholder="默认为 remark" className={`${inputCls} w-full`} />
+                )}
+              </Field>
+              <Field label="当前单据规则模板类型">
+                <select value={formKind} onChange={(e) => setFormKind(e.target.value as FormKind)} className={`${selectCls} w-full`}>
+                  <option value="expense_payment">费用款项支付</option>
+                  <option value="employee_expense">员工通用费用报销</option>
+                  <option value="generic">通用审批 / 其他流程</option>
+                </select>
               </Field>
             </div>
 
@@ -696,9 +1150,9 @@ export function E9ImplementationWorkbenchPanel({
               <table className="w-full text-xs text-left border-collapse">
                 <thead>
                   <tr className="bg-[#F4F7FB] text-[#465B78] border-b border-[#DCE5F2]">
-                    <th className="p-2">业务语义</th>
-                    <th className="p-2">泛微字段编号</th>
-                    <th className="p-2">来源</th>
+                    <th className="p-2">业务含义</th>
+                    <th className="p-2">对应 E9 表单字段</th>
+                    <th className="p-2">数据来源</th>
                     <th className="p-2">金额单位</th>
                     <th className="p-2">可见性</th>
                     <th className="p-2">必填</th>
@@ -709,16 +1163,45 @@ export function E9ImplementationWorkbenchPanel({
                     <tr key={row.semanticKey} className="border-b border-[#EEF2F6]">
                       <td className="p-2 font-medium text-[#0F2544]">{row.semanticLabel}</td>
                       <td className="p-2">
-                        <input
-                          value={row.physicalFieldId}
-                          onChange={(e) => {
-                            const next = [...mappingRows];
-                            next[idx] = { ...row, physicalFieldId: e.target.value };
-                            setMappingRows(next);
-                          }}
-                          placeholder="如 field10004"
-                          className={`${inputCls} w-36 font-mono text-xs`}
-                        />
+                        {schemaFields.length > 0 && !showAdvancedFieldInput ? (
+                          <select
+                            aria-label={`${row.semanticLabel}对应字段`}
+                            value={row.physicalFieldId}
+                            onChange={(e) => {
+                              const fid = e.target.value;
+                              const meta = schemaFields.find((f) => f.fieldId === fid);
+                              const next = [...mappingRows];
+                              next[idx] = {
+                                ...row,
+                                physicalFieldId: fid,
+                                source: meta?.isDetail ? 'wfform_detail' : row.source,
+                                tableMark: meta?.tableMark || row.tableMark,
+                              };
+                              setMappingRows(next);
+                            }}
+                            className={`${selectCls} min-w-[180px]`}
+                          >
+                            <option value="">-- 请下拉选择表单字段 --</option>
+                            {row.semanticKey === 'title' && <option value="requestname">单据标题（系统默认）</option>}
+                            {schemaFields.map((f) => (
+                              <option key={f.fieldId} value={f.fieldId}>
+                                {f.fieldLabel || f.fieldName}（{f.isDetail ? '明细' : '主表'} · {f.fieldType}）
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <input
+                            aria-label={`${row.semanticLabel}对应字段`}
+                            value={row.physicalFieldId}
+                            onChange={(e) => {
+                              const next = [...mappingRows];
+                              next[idx] = { ...row, physicalFieldId: e.target.value };
+                              setMappingRows(next);
+                            }}
+                            placeholder={schemaFields.length === 0 ? '未同步字段结构，点选或填写' : '字段编号'}
+                            className={`${inputCls} w-44 font-mono text-xs`}
+                          />
+                        )}
                       </td>
                       <td className="p-2">
                         <select
@@ -750,7 +1233,9 @@ export function E9ImplementationWorkbenchPanel({
                             <option value="wan">万元</option>
                             <option value="unknown">未明确（阻断）</option>
                           </select>
-                        ) : <span className="text-[#94A3B8]">-</span>}
+                        ) : (
+                          <span className="text-[#94A3B8]">-</span>
+                        )}
                       </td>
                       <td className="p-2">
                         <select
@@ -775,7 +1260,20 @@ export function E9ImplementationWorkbenchPanel({
             </div>
 
             {canManage && (
-              <div className="flex justify-end">
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (wfDetail?.fieldCandidates?.candidates?.length) {
+                      setMappingRows(wfDetail.fieldCandidates.candidates.filter((c) => c.required || Boolean(c.physicalFieldId)));
+                      showNotice('success', '已按字段中文语义自动推荐映射，请核对后保存');
+                    }
+                  }}
+                  className={btnSecondary}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  智能推荐映射
+                </button>
                 <button type="button" onClick={() => void handleSaveMapping()} disabled={busy !== null} className={btnPrimary}>
                   保存字段映射草稿
                 </button>
@@ -792,42 +1290,89 @@ export function E9ImplementationWorkbenchPanel({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="space-y-0.5">
                 <div className="text-sm font-semibold text-[#0D306F]">3 层结构化业务规则（硬性护栏 &gt; 流程节点规则 &gt; 全局默认）</div>
-                <p className="text-xs text-[#465B78]">红线护栏不可关闭或降级；未知规则编码按 Fail-Closed 标为「未核验」，禁用脚本表达式。</p>
+                <p className="text-xs text-[#465B78]">
+                  编辑已发布流程的规则时，系统会自动基于线上版本创建新草稿版本，发布前绝不影响线上正在审批的单据。
+                </p>
               </div>
-              {canManage && (
-                <button type="button" onClick={() => void handleSaveRules()} disabled={busy !== null} className={btnPrimary}>
-                  保存规则包草稿
-                </button>
-              )}
+              <div className="flex items-center gap-2">
+                <select aria-label="规则目标流程" value={selectedWfId} onChange={(e) => setSelectedWfId(e.target.value)} className={selectCls}>
+                  <option value="">选择流程</option>
+                  {inventory.map((it) => (
+                    <option key={it.workflowId} value={it.workflowId}>{it.workflowName}</option>
+                  ))}
+                </select>
+                {canManage && (
+                  <button type="button" onClick={() => void handleSaveRules()} disabled={busy !== null} className={btnPrimary}>
+                    保存规则包草稿
+                  </button>
+                )}
+              </div>
             </div>
+
+            {wfDetail && (
+              <div className="flex flex-wrap items-center gap-3 text-[11px] px-3 py-2 rounded-lg bg-[#F4F7FB] border border-[#DCE5F2] text-[#1E3A5F]">
+                <span>规则草稿版本：<strong>{wfDetail.ruleAssetVersion || '未保存'}</strong></span>
+                <span>线上规则锁定版本：<strong>{wfDetail.rulePublishedVersion || '未发布'}</strong></span>
+                <span>流程生效版本：<strong>{wfDetail.activeBinding?.processVersion || '未生效'}</strong></span>
+                {wfDetail.rulePublishedVersion && wfDetail.ruleAssetVersion !== wfDetail.rulePublishedVersion && (
+                  <span className="px-2 py-0.5 rounded bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E] font-medium">
+                    存在未发布草稿，不影响线上
+                  </span>
+                )}
+              </div>
+            )}
+
             <div className="space-y-2">
               {rules.map((r, idx) => (
                 <div key={r.ruleCode} className="rounded-lg border border-[#DCE5F2] p-3 flex flex-wrap items-center justify-between gap-2 bg-white text-xs">
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-2 font-semibold text-[#0F2544]">
+                  <div className="space-y-0.5 min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2 font-semibold text-[#0F2544]">
                       {r.immutable ? <ShieldAlert className="w-3.5 h-3.5 text-[#991B1B]" /> : <ShieldCheck className="w-3.5 h-3.5 text-[#21569E]" />}
                       <span>{r.name}</span>
                       <span className="px-1.5 py-0.5 rounded bg-[#F1F5F9] text-[#475569] text-[10px]">
                         {r.layer === 'hard_guardrail' ? '硬性护栏（不可改）' : r.layer === 'workflow_node' ? '流程节点规则' : '全局兜底'}
                       </span>
+                      {r.policyRef && (
+                        <span className="px-1.5 py-0.5 rounded bg-[#EFF6FF] text-[#1D4ED8] text-[10px]">
+                          依据：{r.policyRef}
+                        </span>
+                      )}
                     </div>
-                    <div className="text-[11px] text-[#64748B] font-mono">{r.ruleCode}</div>
+                    {r.conditionField && r.operator && (
+                      <div className="text-[11px] text-[#465B78]">
+                        条件：{BUSINESS_FIELDS.find((f) => f.value === r.conditionField)?.label || r.conditionField} {RULE_OPERATORS.find((o) => o.value === r.operator)?.label || r.operator} {r.expectedValue !== undefined ? String(r.expectedValue) : ''}
+                      </div>
+                    )}
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     {r.ruleCode === 'PARAM_APPROVAL_THRESHOLD' && (
-                      <label className="inline-flex items-center gap-1">
-                        阈值(元)：
+                      <>
+                        <label className="inline-flex items-center gap-1">
+                          阈值(元)：
+                          <input
+                            aria-label="审批阈值(元)"
+                            type="number"
+                            value={Number(r.params?.threshold ?? 50000)}
+                            onChange={(e) => {
+                              const next = [...rules];
+                              next[idx] = { ...r, params: { ...(r.params || {}), threshold: Number(e.target.value) || 0 } };
+                              setRules(next);
+                            }}
+                            className={`${inputCls} w-28`}
+                          />
+                        </label>
                         <input
-                          type="number"
-                          value={Number(r.params?.threshold ?? 50000)}
+                          aria-label="阈值制度依据"
+                          value={r.policyRef || ''}
                           onChange={(e) => {
                             const next = [...rules];
-                            next[idx] = { ...r, params: { ...(r.params || {}), threshold: Number(e.target.value) || 0 } };
+                            next[idx] = { ...r, policyRef: e.target.value };
                             setRules(next);
                           }}
-                          className={`${inputCls} w-28`}
+                          placeholder="制度依据"
+                          className={`${inputCls} w-32`}
                         />
-                      </label>
+                      </>
                     )}
                     <label className="inline-flex items-center gap-1 cursor-pointer">
                       <input
@@ -842,22 +1387,94 @@ export function E9ImplementationWorkbenchPanel({
                       />
                       启用
                     </label>
+                    {!r.immutable && r.sourceOrigin === 'consultant' && r.ruleCode !== 'PARAM_APPROVAL_THRESHOLD' && (
+                      <button
+                        type="button"
+                        aria-label={`删除规则${r.name}`}
+                        onClick={() => setRules((prev) => prev.filter((item) => item.ruleCode !== r.ruleCode))}
+                        className="p-1 text-[#991B1B] hover:bg-red-50 rounded cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
             </div>
+
+            {canManage && (
+              <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-2 text-xs">
+                <div className="font-semibold text-[#0D306F]">零代码新增自定义业务规则（禁用脚本表达式）</div>
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
+                  <Field label="规则名称">
+                    <input value={newRuleName} onChange={(e) => setNewRuleName(e.target.value)} placeholder="如 超额需法务会签" className={`${inputCls} w-full`} />
+                  </Field>
+                  <Field label="业务字段">
+                    <select value={newRuleField} onChange={(e) => setNewRuleField(e.target.value)} className={`${selectCls} w-full`}>
+                      {BUSINESS_FIELDS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
+                    </select>
+                  </Field>
+                  <Field label="比较条件">
+                    <select value={newRuleOp} onChange={(e) => setNewRuleOp(e.target.value as NonNullable<E9StructuredRuleItem['operator']>)} className={`${selectCls} w-full`}>
+                      {RULE_OPERATORS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                    </select>
+                  </Field>
+                  <Field label="比较值">
+                    <input value={newRuleVal} onChange={(e) => setNewRuleVal(e.target.value)} disabled={!RULE_OPERATORS.find((o) => o.value === newRuleOp)?.needsValue} className={`${inputCls} w-full`} />
+                  </Field>
+                  <Field label="命中动作">
+                    <select value={newRuleAction} onChange={(e) => setNewRuleAction(e.target.value as NonNullable<E9StructuredRuleItem['action']>)} className={`${selectCls} w-full`}>
+                      <option value="block">阻断并标记待补项</option>
+                      <option value="must_review">强制人工亲审</option>
+                      <option value="warn">关注提醒</option>
+                      <option value="pass_note">说明并放行</option>
+                    </select>
+                  </Field>
+                  <Field label="规则层级">
+                    <select value={newRuleLayer} onChange={(e) => setNewRuleLayer(e.target.value as NonNullable<E9StructuredRuleItem['layer']>)} className={`${selectCls} w-full`}>
+                      <option value="workflow_node">流程节点规则</option>
+                      <option value="global_fallback">全局兜底</option>
+                    </select>
+                  </Field>
+                  <Field label="制度依据（Policy Ref）">
+                    <input value={newRulePolicyRef} onChange={(e) => setNewRulePolicyRef(e.target.value)} placeholder="如 财务管理制度第3章" className={`${inputCls} w-full`} />
+                  </Field>
+                  <Field label="适用节点（可选）">
+                    <select value={newRuleNodeId} onChange={(e) => setNewRuleNodeId(e.target.value)} className={`${selectCls} w-full`}>
+                      <option value="">全部节点</option>
+                      {schemaNodes.map((n) => <option key={n.nodeId} value={n.nodeId}>{n.nodeName || n.nodeId}</option>)}
+                    </select>
+                  </Field>
+                </div>
+                <button type="button" onClick={handleAddCustomRule} className={btnSecondary}>
+                  <Plus className="w-3.5 h-3.5" />
+                  添加到规则清单
+                </button>
+              </div>
+            )}
           </Card>
 
           <Card className="p-4 space-y-3">
             <div className="text-sm font-semibold text-[#0D306F]">无副作用模拟试跑（绝不写入正式台账 / ROI / 通知 / OA）</div>
-            <div className="grid grid-cols-2 md:grid-cols-6 gap-2 text-xs">
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs">
+              <Field label="试跑版本目标">
+                <select value={dryTargetMode} onChange={(e) => setDryTargetMode(e.target.value as 'candidate' | 'active')} className={`${selectCls} w-full`}>
+                  <option value="candidate">试跑候选草稿</option>
+                  <option value="active">试跑线上生效锁定版本</option>
+                </select>
+              </Field>
               <Field label="试跑模式">
                 <select value={dryMode} onChange={(e) => setDryMode(e.target.value as 'synthetic' | 'masked_replay' | 'live_e9_readonly')} className={`${selectCls} w-full`}>
                   <option value="synthetic">合成样本</option>
                   <option value="masked_replay">脱敏回放</option>
-                  <option value="live_e9_readonly">实机只读抽样</option>
+                  <option value="live_e9_readonly">实机只读抽样（需 E9 凭据）</option>
                 </select>
               </Field>
+              {dryMode === 'live_e9_readonly' && (
+                <Field label="E9 真实流程单号">
+                  <input value={dryRequestId} onChange={(e) => setDryRequestId(e.target.value)} placeholder="如 90001" className={`${inputCls} w-full`} />
+                </Field>
+              )}
               <Field label="本次金额(元)">
                 <input value={dryAmount} onChange={(e) => setDryAmount(e.target.value)} className={`${inputCls} w-full`} />
               </Field>
@@ -891,22 +1508,32 @@ export function E9ImplementationWorkbenchPanel({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="font-semibold text-[#0D306F]">
                     试跑结论：{dryResult.overallStatus === 'pass' ? '通过' : dryResult.overallStatus === 'unverified' ? '未核验' : '需人工复核'}
-                    （LLM 状态：{dryResult.llmStatus === 'unverified_not_configured' ? '未配置大模型（确定性规则正常运行）' : dryResult.llmStatus}）
+                    （LLM：{dryResult.llmStatus === 'unverified_not_configured' ? '未配置大模型（确定性规则正常运行）' : dryResult.llmStatus}）
                   </div>
                   <span className="text-[#065F46] font-medium">台账隔离：未写入正式台账</span>
                 </div>
                 <div className="space-y-1">
-                  {dryResult.findings.map((f) => (
-                    <div key={f.code} className="flex items-start justify-between gap-2 rounded bg-white border border-[#E2E8F0] px-2.5 py-1.5">
-                      <div>
-                        <span className="font-medium text-[#0F2544]">{f.label}</span>
-                        <span className="ml-2 text-[#465B78]">{f.detail}</span>
+                  {dryResult.findings.map((f) => {
+                    const diffRow = dryResult.diff.ruleChanges.find((rc) => rc.code === f.code);
+                    return (
+                      <div key={f.code} className="flex items-start justify-between gap-2 rounded bg-white border border-[#E2E8F0] px-2.5 py-1.5">
+                        <div className="space-y-0.5">
+                          <div>
+                            <span className="font-medium text-[#0F2544]">{f.label}</span>
+                            <span className="ml-2 text-[#465B78]">{f.detail}</span>
+                          </div>
+                          {diffRow?.liveStatus && (
+                            <div className="text-[10px] text-[#64748B]">
+                              候选结果：{STATUS_LABEL[diffRow.candidateStatus] || diffRow.candidateStatus} · 线上生效结果：{STATUS_LABEL[diffRow.liveStatus] || diffRow.liveStatus}
+                            </div>
+                          )}
+                        </div>
+                        <span className={`shrink-0 px-1.5 py-0.5 rounded border text-[10px] ${STATUS_BADGE[f.status] || STATUS_BADGE.unverified}`}>
+                          {STATUS_LABEL[f.status] || f.status}
+                        </span>
                       </div>
-                      <span className={`shrink-0 px-1.5 py-0.5 rounded border text-[10px] ${STATUS_BADGE[f.status] || STATUS_BADGE.unverified}`}>
-                        {STATUS_LABEL[f.status] || f.status}
-                      </span>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -923,34 +1550,83 @@ export function E9ImplementationWorkbenchPanel({
           {canManage && (
             <Card className="p-4 space-y-3">
               <div className="text-sm font-semibold text-[#0D306F]">新建并冻结发布批次（原子事务 · 幂等重试 · 并发防覆盖）</div>
+              <Field label="批次名称">
+                <input value={batchName} onChange={(e) => setBatchName(e.target.value)} className={`${inputCls} w-full max-w-md`} />
+              </Field>
+
+              <div className="space-y-1.5 text-xs">
+                <div className="font-medium text-[#334155]">勾选本次发布流程</div>
+                <div className="flex flex-wrap gap-2">
+                  {inventory.map((wf) => {
+                    const checked = selectedBatchWfIds.includes(wf.workflowId);
+                    return (
+                      <label key={wf.workflowId} className={`px-2.5 py-1 rounded border cursor-pointer ${checked ? 'border-[#0D306F] bg-[#EFF6FF] text-[#0D306F]' : 'border-[#CBD5E1] bg-white'}`}>
+                        <input
+                          type="checkbox"
+                          className="mr-1.5"
+                          checked={checked}
+                          onChange={(e) => {
+                            setSelectedBatchWfIds(e.target.checked
+                              ? [...selectedBatchWfIds, wf.workflowId]
+                              : selectedBatchWfIds.filter((x) => x !== wf.workflowId));
+                          }}
+                        />
+                        {wf.workflowName}（{wf.activeVersion ? `线上 ${wf.activeVersion}` : '未发布'}）
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                <Field label="批次名称">
-                  <input value={batchName} onChange={(e) => setBatchName(e.target.value)} className={`${inputCls} w-full`} />
-                </Field>
-                <Field label="灰度用户 ID（留空=全量）">
-                  <input value={grayUserIdsText} onChange={(e) => setGrayUserIdsText(e.target.value)} placeholder="如 u-exec,u-fin（逗号分隔）" className={`${inputCls} w-full`} />
-                </Field>
+                <div className="rounded-lg border border-[#E2E8F0] p-2.5 space-y-1.5">
+                  <div className="font-medium text-[#334155]">灰度人员范围（不勾选 = 全员）</div>
+                  <div className="max-h-36 overflow-y-auto space-y-1">
+                    {orgDir.users.map((u) => {
+                      const checked = selectedGrayUserIds.includes(u.id);
+                      return (
+                        <label key={u.id} className="flex items-center gap-2 px-1.5 py-1 rounded hover:bg-[#F8FAFC] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              setSelectedGrayUserIds(e.target.checked
+                                ? [...selectedGrayUserIds, u.id]
+                                : selectedGrayUserIds.filter((id) => id !== u.id));
+                            }}
+                          />
+                          <span className="font-medium text-[#0F2544]">{u.name}</span>
+                          <span className="text-[#64748B]">{u.title || u.email}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-[#E2E8F0] p-2.5 space-y-1.5">
+                  <div className="font-medium text-[#334155]">灰度部门范围（不勾选 = 全部门）</div>
+                  <div className="max-h-36 overflow-y-auto space-y-1">
+                    {orgDir.departments.map((d) => {
+                      const checked = selectedGrayDeptIds.includes(d.id);
+                      return (
+                        <label key={d.id} className="flex items-center gap-2 px-1.5 py-1 rounded hover:bg-[#F8FAFC] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              setSelectedGrayDeptIds(e.target.checked
+                                ? [...selectedGrayDeptIds, d.id]
+                                : selectedGrayDeptIds.filter((id) => id !== d.id));
+                            }}
+                          />
+                          <span className="font-medium text-[#0F2544]">{d.name}</span>
+                          <span className="text-[#64748B]">{d.code}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
-              <div className="flex flex-wrap gap-2 text-xs">
-                {inventory.map((wf) => {
-                  const checked = selectedBatchWfIds.includes(wf.workflowId);
-                  return (
-                    <label key={wf.workflowId} className={`px-2.5 py-1 rounded border cursor-pointer ${checked ? 'border-[#0D306F] bg-[#EFF6FF] text-[#0D306F]' : 'border-[#CBD5E1] bg-white'}`}>
-                      <input
-                        type="checkbox"
-                        className="mr-1.5"
-                        checked={checked}
-                        onChange={(e) => {
-                          setSelectedBatchWfIds(e.target.checked
-                            ? [...selectedBatchWfIds, wf.workflowId]
-                            : selectedBatchWfIds.filter((x) => x !== wf.workflowId));
-                        }}
-                      />
-                      {wf.workflowId} · {wf.workflowName}
-                    </label>
-                  );
-                })}
-              </div>
+
               <button type="button" onClick={() => void handleFreezeBatch()} disabled={busy !== null} className={btnPrimary}>
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 校验并冻结批次
@@ -969,7 +1645,7 @@ export function E9ImplementationWorkbenchPanel({
                     <div className="space-y-0.5">
                       <div className="font-semibold text-[#0F2544]">{bt.batchName}（{bt.id}）</div>
                       <div className="text-[#465B78]">
-                        状态：{bt.status} · 流程数：{bt.targetWorkflowIds.length} · 通过：{bt.validationSummary.passed} · 阻断：{bt.validationSummary.blocked}
+                        状态：{STATUS_LABEL[bt.status] || bt.status} · 流程数：{bt.targetWorkflowIds.length} · 通过：{bt.validationSummary.passed} · 阻断：{bt.validationSummary.blocked}
                       </div>
                       {bt.failureReason && <div className="text-[#991B1B]">{bt.failureReason}</div>}
                     </div>

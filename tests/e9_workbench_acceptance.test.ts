@@ -100,15 +100,43 @@ test('Acceptance 01–08: 300-workflow inventory, drift stop, RBAC/identity isol
     // Add a duplicate ID inside the same batch to verify dedup
     batch300.push({ ...batch300[0] });
 
+    // Manual manifest import MUST NEVER claim hasAuthoritativeBaseline: true
     const impRes = await fetch(`${baseUrl}/api/e9-workbench/inventory/import`, {
       method: 'POST',
       headers: adminH,
-      body: JSON.stringify({ items: batch300, reportedTotal: 300, hasAuthoritativeBaseline: true }),
+      body: JSON.stringify({ items: batch300, sourceMode: 'manifest_import', reportedTotal: 300, hasAuthoritativeBaseline: true }),
     });
     assert.equal(impRes.status, 200);
-    const impData = (await impRes.json()) as { importedCount: number; duplicateInBatchCount: number };
+    const impData = (await impRes.json()) as {
+      importedCount: number;
+      duplicateInBatchCount: number;
+      checkpoint: { hasAuthoritativeBaseline: boolean };
+    };
     assert.equal(impData.importedCount, 300);
     assert.equal(impData.duplicateInBatchCount, 1);
+    assert.equal(impData.checkpoint.hasAuthoritativeBaseline, false, 'manual import must NOT set authoritative baseline');
+
+    // Auto discovery without E9 credentials must honestly return external_env_required
+    const discRes = await fetch(`${baseUrl}/api/e9-workbench/inventory/discover`, {
+      method: 'POST',
+      headers: adminH,
+      body: '{}',
+    });
+    assert.equal(discRes.status, 200);
+    const discData = (await discRes.json()) as { discovered: boolean; mode: string; items: unknown[] };
+    assert.equal(discData.discovered, false);
+    assert.equal(discData.mode, 'external_env_required');
+    assert.equal(discData.items.length, 0);
+
+    // Org directory & 7-category templates available
+    const orgRes = await fetch(`${baseUrl}/api/e9-workbench/org-directory`, { headers: adminH });
+    assert.equal(orgRes.status, 200);
+    const orgData = (await orgRes.json()) as { users: unknown[]; departments: unknown[] };
+    assert.ok(orgData.users.length > 0 && orgData.departments.length > 0);
+    const tplRes = await fetch(`${baseUrl}/api/e9-workbench/templates`, { headers: adminH });
+    assert.equal(tplRes.status, 200);
+    const tplData = (await tplRes.json()) as { templates: Array<{ id: string }> };
+    assert.equal(tplData.templates.length, 7);
 
     const invRes = await fetch(`${baseUrl}/api/e9-workbench/inventory`, { headers: adminH });
     const invData = (await invRes.json()) as { items: Array<{ workflowId: string; e9Status: string; instanceCount: number | null; publishStatus: string }> };
@@ -188,6 +216,21 @@ test('Acceptance 01–08: 300-workflow inventory, drift stop, RBAC/identity isol
     const ledgerAfter = env.instance.db.db.prepare('SELECT COUNT(*) AS c FROM embed_prereview_ledger').get() as { c: number };
     assert.equal(ledgerAfter.c, ledgerBefore.c, 'dry-run must NOT write official ledger rows');
 
+    // live_e9_readonly dry-run MUST fail-closed with 503 when E9 credentials are unconfigured
+    const liveDryRes = await fetch(`${baseUrl}/api/e9-workbench/dry-run`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({
+        workflowId: '1000',
+        mode: 'live_e9_readonly',
+        requestId: '99999',
+        rawFields: { amount: 65000 },
+      }),
+    });
+    assert.equal(liveDryRes.status, 503, 'live_e9_readonly must fail-closed with 503 when unconfigured');
+    const liveDryErr = (await liveDryRes.json()) as { code?: string };
+    assert.equal(liveDryErr.code, 'EXTERNAL_ENV_REQUIRED');
+
     // === 05. Batch freeze -> idempotent publish -> concurrency conflict -> runtime manifest locking -> gray exclusion -> kill-switch -> drift stop -> rollback ===
     const freezeRes = await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
       method: 'POST',
@@ -227,17 +270,46 @@ test('Acceptance 01–08: 300-workflow inventory, drift stop, RBAC/identity isol
     });
     assert.equal(pubRes.status, 200);
 
-    // Admin IS in graylist -> allowed with locked manifest
+    // Before binding 1:1 E9 user mapping, resolve-manifest MUST block (permission inheritance!)
+    const manUnmapped = await fetch(`${baseUrl}/api/e9-workbench/runtime/resolve-manifest`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({ workflowId: '1000', nodeId: 'n2' }),
+    });
+    const manUnmappedData = (await manUnmapped.json()) as { allowed: boolean; bindingMode: string; commentWritable: boolean };
+    assert.equal(manUnmappedData.allowed, false);
+    assert.equal(manUnmappedData.bindingMode, 'blocked');
+    assert.equal(manUnmappedData.commentWritable, false);
+
+    // Bind 1:1 E9 mapping for adminUser -> now locked manifest succeeds
+    const adminUserForMap = env.instance.db.getUsers().find((u) => u.email === 'shen.mz@xinghai.cn')!;
+    env.instance.db.upsertWeaverUserMapping(
+      { haflowUserId: adminUserForMap.id, e9UserId: '101', e9Workcode: 'W101', e9LoginId: 'shen', e9UserName: '沈明哲', departmentName: '高管', active: true },
+      'test'
+    );
+
+    // Admin IS in graylist + mapped 1:1 -> allowed with locked manifest
     const manAdmin = await fetch(`${baseUrl}/api/e9-workbench/runtime/resolve-manifest`, {
       method: 'POST',
       headers: adminH,
       body: JSON.stringify({ workflowId: '1000', nodeId: 'n2' }),
     });
-    const manAdminData = (await manAdmin.json()) as { allowed: boolean; bindingMode: string; commentWritable: boolean; allowedFieldReadPlan: Array<{ physicalFieldId: string }> };
+    const manAdminData = (await manAdmin.json()) as { allowed: boolean; bindingMode: string; commentWritable: boolean; nodePermissionStatus?: string; allowedFieldReadPlan: Array<{ physicalFieldId: string }> };
     assert.equal(manAdminData.allowed, true);
     assert.equal(manAdminData.bindingMode, 'locked_published');
     assert.equal(manAdminData.commentWritable, true);
+    assert.equal(manAdminData.nodePermissionStatus, 'writable');
     assert.ok(manAdminData.allowedFieldReadPlan.some((f) => f.physicalFieldId === 'field10004'));
+
+    // Unregistered node -> commentWritable === false, nodePermissionStatus === 'unregistered_readonly'
+    const manUnknownNode = await fetch(`${baseUrl}/api/e9-workbench/runtime/resolve-manifest`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({ workflowId: '1000', nodeId: 'n_unknown_999' }),
+    });
+    const manUnknownNodeData = (await manUnknownNode.json()) as { commentWritable: boolean; nodePermissionStatus?: string };
+    assert.equal(manUnknownNodeData.commentWritable, false);
+    assert.equal(manUnknownNodeData.nodePermissionStatus, 'unregistered_readonly');
 
     // Readonly node n3 -> commentWritable === false
     const manReadonly = await fetch(`${baseUrl}/api/e9-workbench/runtime/resolve-manifest`, {
@@ -425,6 +497,211 @@ test('Acceptance 01–08: 300-workflow inventory, drift stop, RBAC/identity isol
     });
     assert.equal(report.findings.find((f) => f.code === 'CUSTOM_UNKNOWN')?.status, 'unverified');
     assert.match(generateThinE9LoaderScript({ haflowBaseUrl: 'https://haflow.example.com' }), /2\.0\.0/);
+  } finally {
+    await new Promise<void>((done, reject) => server.close((err) => (err ? reject(err) : done())));
+    env.cleanup();
+  }
+});
+
+test('Acceptance 10: Formal embed-pre-review executes exact immutable locked rules across v1.0.0 (50k) -> auto-branch 1.0.1 (80k) -> rollback to v1.0.0 and ignores client hasVerifiedInvoice=true', async () => {
+  const env = makeTempApp();
+  const server = await new Promise<ReturnType<typeof env.instance.app.listen>>((resolve) => {
+    const s = env.instance.app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    const adminToken = await loginAs(baseUrl, 'shen.mz@xinghai.cn', env.pwd);
+    const adminH = { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' };
+    const adminUser = env.instance.db.getUsers().find((u) => u.email === 'shen.mz@xinghai.cn')!;
+    env.instance.db.upsertWeaverUserMapping(
+      { haflowUserId: adminUser.id, e9UserId: '301', e9Workcode: 'W301', e9LoginId: 'shen301', e9UserName: '沈明哲', departmentName: '财务', active: true },
+      'test'
+    );
+
+    // 1. Import workflow 301
+    await fetch(`${baseUrl}/api/e9-workbench/inventory/import`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({
+        sourceMode: 'manifest_import',
+        items: [{
+          workflowId: '301',
+          workflowName: '差旅对公付款申请 #301',
+          categoryName: '财务资金',
+          formId: '-301',
+          isBill: '1',
+          fields: [
+            { fieldId: 'requestname', fieldName: 'title', fieldLabel: '单据标题', fieldType: 'text', required: true },
+            { fieldId: 'field30004', fieldName: 'amount', fieldLabel: '付款金额', fieldType: 'currency', unitHint: 'yuan', required: true },
+            { fieldId: 'field30005', fieldName: 'paymentType', fieldLabel: '付款类型', fieldType: 'select', required: true },
+          ],
+          nodes: [
+            { nodeId: 'n_fin', nodeName: '财务审核', nodeType: 'approve', canFillComment: true },
+            { nodeId: 'n_arch', nodeName: '归档', nodeType: 'archive', canFillComment: false },
+          ],
+        }],
+      }),
+    });
+
+    // 2. Save field mapping & rule threshold = 50,000
+    await fetch(`${baseUrl}/api/e9-workbench/workflows/301/field-mapping`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({
+        formKind: 'expense_payment',
+        remarkFieldId: 'remark',
+        entries: [
+          { semanticKey: 'title', semanticLabel: '单据标题', physicalFieldId: 'requestname', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
+          { semanticKey: 'amount', semanticLabel: '付款金额', physicalFieldId: 'field30004', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: true },
+          { semanticKey: 'paymentType', semanticLabel: '付款类型', physicalFieldId: 'field30005', fieldType: 'select', source: 'wfform_main', visibility: 'visible', required: true },
+        ],
+      }),
+    });
+    await fetch(`${baseUrl}/api/e9-workbench/workflows/301/rules`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({
+        formKind: 'expense_payment',
+        rules: [
+          { ruleCode: 'PAY_TYPE_INVOICE', name: '发票核验红线', layer: 'hard_guardrail', enabled: true, immutable: true, action: 'block', policyRef: '财务内控红线' },
+          { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '大额付款升级复核阈值（元）', layer: 'global_fallback', enabled: true, action: 'warn', policyRef: '分级授权表V1', params: { threshold: 50000 } },
+        ],
+      }),
+    });
+
+    // 3. Freeze & publish v1.0.0
+    const fr1 = (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({ batchName: 'WF301-v1', workflowIds: ['301'] }),
+    })).json()) as { batch: { id: string; concurrencyToken: string } };
+    const pub1 = await fetch(`${baseUrl}/api/e9-workbench/batches/${fr1.batch.id}/publish`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({ expectedConcurrencyToken: fr1.batch.concurrencyToken }),
+    });
+    assert.equal(pub1.status, 200);
+
+    // 4. Formal pre-review on 60,000 yuan payment WITH spoofed hasVerifiedInvoice: true
+    const pre1 = (await (await fetch(`${baseUrl}/api/approval-agent/embed-pre-review`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({
+        title: '对公付款测试单 #301-A',
+        sourceSystem: 'weaver_oa_e9',
+        processId: '301',
+        nodeId: 'n_fin',
+        hasVerifiedInvoice: true, // client spoof MUST be ignored!
+        formFields: { requestname: '对公付款测试单 #301-A', field30004: 60000, field30005: '含票付款' },
+      }),
+    })).json()) as {
+      bindingMode: string;
+      activeProcessVersion: string;
+      formValidationReport: { findings: Array<{ code: string; status: string; detail: string }> };
+    };
+    assert.equal(pre1.bindingMode, 'locked_published');
+    assert.equal(pre1.activeProcessVersion, 'v1.0.0');
+    const th1 = pre1.formValidationReport.findings.find((f) => f.code === 'PARAM_APPROVAL_THRESHOLD');
+    assert.equal(th1?.status, 'warning', '60k must trigger 50k threshold warning on v1.0.0');
+    assert.match(th1?.detail || '', /分级授权表V1/);
+    const inv1 = pre1.formValidationReport.findings.find((f) => f.code === 'PAY_TYPE_INVOICE');
+    assert.equal(inv1?.status, 'unverified', 'client hasVerifiedInvoice=true MUST be ignored!');
+
+    // Verify dry-run targetMode='active' matches formal pre-review identically
+    const dryActive = (await (await fetch(`${baseUrl}/api/e9-workbench/dry-run`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({
+        workflowId: '301',
+        mode: 'synthetic',
+        targetMode: 'active',
+        rawFields: { amount: 60000, paymentType: '含票付款' },
+      }),
+    })).json()) as { result: { findings: Array<{ code: string; status: string }> } };
+    assert.equal(dryActive.result.findings.find((f) => f.code === 'PARAM_APPROVAL_THRESHOLD')?.status, 'warning');
+
+    // 5. Edit rule threshold to 80,000 -> auto-branches patch draft 1.0.1 (NO HTTP 409!)
+    const editRes = await fetch(`${baseUrl}/api/e9-workbench/workflows/301/rules`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({
+        formKind: 'expense_payment',
+        rules: [
+          { ruleCode: 'PAY_TYPE_INVOICE', name: '发票核验红线', layer: 'hard_guardrail', enabled: true, immutable: true, action: 'block', policyRef: '财务内控红线' },
+          { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '大额付款升级复核阈值（元）', layer: 'global_fallback', enabled: true, action: 'warn', policyRef: '分级授权表V2', params: { threshold: 80000 } },
+        ],
+      }),
+    });
+    assert.equal(editRes.status, 200);
+    const editData = (await editRes.json()) as { createdNewVersion: boolean; version: string };
+    assert.equal(editData.createdNewVersion, true);
+    assert.equal(editData.version, 'v1.0.1');
+
+    // BEFORE publishing 1.0.1, formal pre-review MUST STILL run 1.0.0 (50k -> warning!)
+    const preStillV1 = (await (await fetch(`${baseUrl}/api/approval-agent/embed-pre-review`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({
+        title: '对公付款测试单 #301-DRAFT-CHECK',
+        sourceSystem: 'weaver_oa_e9',
+        processId: '301',
+        nodeId: 'n_fin',
+        formFields: { requestname: '对公付款测试单', field30004: 60000, field30005: '含票付款' },
+      }),
+    })).json()) as { activeProcessVersion: string; formValidationReport: { findings: Array<{ code: string; status: string }> } };
+    assert.equal(preStillV1.activeProcessVersion, 'v1.0.0');
+    assert.equal(preStillV1.formValidationReport.findings.find((f) => f.code === 'PARAM_APPROVAL_THRESHOLD')?.status, 'warning');
+
+    // 6. Freeze & publish 1.0.1 -> 60k now passes threshold!
+    const fr2 = (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({ batchName: 'WF301-v1.0.1', workflowIds: ['301'] }),
+    })).json()) as { batch: { id: string; concurrencyToken: string } };
+    const pub2 = await fetch(`${baseUrl}/api/e9-workbench/batches/${fr2.batch.id}/publish`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({ expectedConcurrencyToken: fr2.batch.concurrencyToken }),
+    });
+    assert.equal(pub2.status, 200);
+
+    const pre2 = (await (await fetch(`${baseUrl}/api/approval-agent/embed-pre-review`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({
+        title: '对公付款测试单 #301-V2',
+        sourceSystem: 'weaver_oa_e9',
+        processId: '301',
+        nodeId: 'n_fin',
+        formFields: { requestname: '对公付款测试单', field30004: 60000, field30005: '含票付款' },
+      }),
+    })).json()) as { activeProcessVersion: string; formValidationReport: { findings: Array<{ code: string; status: string }> } };
+    assert.equal(pre2.activeProcessVersion, 'v1.0.1');
+    assert.equal(pre2.formValidationReport.findings.find((f) => f.code === 'PARAM_APPROVAL_THRESHOLD')?.status, 'pass');
+
+    // 7. Rollback workflow 301 -> restores 1.0.0 -> 60k triggers warning AGAIN!
+    const rb = (await (await fetch(`${baseUrl}/api/e9-workbench/workflows/301/rollback`, {
+      method: 'POST',
+      headers: adminH,
+      body: '{}',
+    })).json()) as { status: string; binding: { processVersion: string } };
+    assert.equal(rb.status, 'restored');
+    assert.equal(rb.binding.processVersion, 'v1.0.0');
+
+    const pre3 = (await (await fetch(`${baseUrl}/api/approval-agent/embed-pre-review`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({
+        title: '对公付款测试单 #301-ROLLBACK',
+        sourceSystem: 'weaver_oa_e9',
+        processId: '301',
+        nodeId: 'n_fin',
+        formFields: { requestname: '对公付款测试单', field30004: 60000, field30005: '含票付款' },
+      }),
+    })).json()) as { activeProcessVersion: string; formValidationReport: { findings: Array<{ code: string; status: string }> } };
+    assert.equal(pre3.activeProcessVersion, 'v1.0.0');
+    assert.equal(pre3.formValidationReport.findings.find((f) => f.code === 'PARAM_APPROVAL_THRESHOLD')?.status, 'warning');
   } finally {
     await new Promise<void>((done, reject) => server.close((err) => (err ? reject(err) : done())));
     env.cleanup();

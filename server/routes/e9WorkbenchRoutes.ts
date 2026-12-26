@@ -128,16 +128,25 @@ export function createE9WorkbenchRouter(deps: E9WorkbenchRouterDeps): Router {
     } catch (err) { handleErr(err, res); }
   });
 
+  router.post('/e9-workbench/inventory/discover', security.requireAuth, async (req, res) => {
+    try {
+      if (!requireConfigAdmin(req, res, '从泛微 E9 自动发现授权流程')) return;
+      const result = await e9Workbench.discoverAuthorizedWorkflows(req.auth!);
+      res.json(result);
+    } catch (err) { handleErr(err, res); }
+  });
+
   router.post('/e9-workbench/inventory/import', security.requireAuth, (req, res) => {
     try {
       if (!requireConfigAdmin(req, res, '导入或扫描流程清单')) return;
       const b = req.body || {};
+      const sourceMode = b.sourceMode === 'authorized_api' ? 'authorized_api' : 'manifest_import';
       const result = e9Workbench.importWorkflowManifest({
         items: Array.isArray(b.items) ? b.items : [],
-        sourceMode: b.sourceMode === 'authorized_api' ? 'authorized_api' : 'manifest_import',
+        sourceMode,
         previewOnly: Boolean(b.previewOnly),
         reportedTotal: typeof b.reportedTotal === 'number' ? b.reportedTotal : null,
-        hasAuthoritativeBaseline: Boolean(b.hasAuthoritativeBaseline),
+        hasAuthoritativeBaseline: sourceMode === 'authorized_api' && Boolean(b.hasAuthoritativeBaseline),
         checkpointId: typeof b.checkpointId === 'string' ? b.checkpointId : undefined,
         pageCursor: typeof b.pageCursor === 'number' ? b.pageCursor : 1,
         pageSize: typeof b.pageSize === 'number' ? b.pageSize : 50,
@@ -145,6 +154,33 @@ export function createE9WorkbenchRouter(deps: E9WorkbenchRouterDeps): Router {
         actor: { id: req.auth!.user.id, name: req.auth!.user.name },
       });
       res.json(result);
+    } catch (err) { handleErr(err, res); }
+  });
+
+  router.get('/e9-workbench/org-directory', security.requireAuth, (req, res) => {
+    try {
+      if (!requireConfigAdmin(req, res, '查看灰度发布组织目录')) return;
+      res.json(e9Workbench.getOrgDirectory());
+    } catch (err) { handleErr(err, res); }
+  });
+
+  router.get('/e9-workbench/templates', security.requireAuth, (_req, res) => {
+    try {
+      res.json({ templates: e9Workbench.getWorkflowTemplateLibrary() });
+    } catch (err) { handleErr(err, res); }
+  });
+
+  router.post('/e9-workbench/templates/apply', security.requireAuth, (req, res) => {
+    try {
+      if (!requireConfigAdmin(req, res, '批量套用流程模板')) return;
+      const b = req.body || {};
+      const workflowIds = Array.isArray(b.workflowIds) ? b.workflowIds.map((x: unknown) => String(x)).filter(Boolean) : [];
+      const templateId = String(b.templateId || '').trim();
+      res.json(e9Workbench.applyTemplateToWorkflows({
+        workflowIds,
+        templateId,
+        actor: { id: req.auth!.user.id, name: req.auth!.user.name },
+      }));
     } catch (err) { handleErr(err, res); }
   });
 
@@ -164,16 +200,24 @@ export function createE9WorkbenchRouter(deps: E9WorkbenchRouterDeps): Router {
     } catch (err) { handleErr(err, res); }
   });
 
+  router.get('/e9-workbench/workflows/:workflowId/detail', security.requireAuth, (req, res) => {
+    try {
+      res.json(e9Workbench.getWorkflowDetail(req.params.workflowId));
+    } catch (err) { handleErr(err, res); }
+  });
+
   router.post('/e9-workbench/workflows/:workflowId/field-mapping', security.requireAuth, (req, res) => {
     try {
       if (!requireConfigAdmin(req, res, '保存字段映射草稿')) return;
       const b = req.body || {};
+      const formKind: 'expense_payment' | 'employee_expense' | 'generic' =
+        b.formKind === 'employee_expense' ? 'employee_expense' : b.formKind === 'generic' ? 'generic' : 'expense_payment';
       const result = e9Workbench.saveWorkflowFieldMappingDraft({
         workflowId: req.params.workflowId,
         workflowName: typeof b.workflowName === 'string' ? b.workflowName : undefined,
         formId: typeof b.formId === 'string' ? b.formId : undefined,
         isBill: typeof b.isBill === 'string' ? b.isBill : undefined,
-        formKind: b.formKind === 'employee_expense' ? 'employee_expense' : 'expense_payment',
+        formKind,
         entries: Array.isArray(b.entries) ? b.entries : [],
         remarkFieldId: typeof b.remarkFieldId === 'string' ? b.remarkFieldId : undefined,
         actor: { id: req.auth!.user.id, name: req.auth!.user.name },
@@ -186,9 +230,11 @@ export function createE9WorkbenchRouter(deps: E9WorkbenchRouterDeps): Router {
     try {
       if (!requireConfigAdmin(req, res, '保存 3 层结构化业务规则')) return;
       const b = req.body || {};
+      const formKind: 'expense_payment' | 'employee_expense' | 'generic' =
+        b.formKind === 'employee_expense' ? 'employee_expense' : b.formKind === 'generic' ? 'generic' : 'expense_payment';
       const result = e9Workbench.saveWorkflowRuleBundleDraft({
         workflowId: req.params.workflowId,
-        formKind: b.formKind === 'employee_expense' ? 'employee_expense' : 'expense_payment',
+        formKind,
         rules: Array.isArray(b.rules) ? b.rules : [],
         actor: { id: req.auth!.user.id, name: req.auth!.user.name },
       });
@@ -214,12 +260,22 @@ export function createE9WorkbenchRouter(deps: E9WorkbenchRouterDeps): Router {
   router.post('/e9-workbench/dry-run', security.requireAuth, async (req, res) => {
     try {
       const b = req.body || {};
+      const formKind: 'employee_expense' | 'expense_payment' | 'generic' | undefined =
+        b.formKind === 'employee_expense'
+          ? 'employee_expense'
+          : b.formKind === 'expense_payment'
+            ? 'expense_payment'
+            : b.formKind === 'generic'
+              ? 'generic'
+              : undefined;
       const result = await e9Workbench.runDryRun({
         auth: req.auth!,
         workflowId: String(b.workflowId || ''),
         mode: b.mode === 'masked_replay' || b.mode === 'live_e9_readonly' ? b.mode : 'synthetic',
+        targetMode: b.targetMode === 'active' ? 'active' : 'candidate',
+        requestId: typeof b.requestId === 'string' ? b.requestId : undefined,
         sampleLabel: typeof b.sampleLabel === 'string' ? b.sampleLabel : undefined,
-        formKind: b.formKind === 'employee_expense' ? 'employee_expense' : b.formKind === 'expense_payment' ? 'expense_payment' : undefined,
+        formKind,
         rawFields: b.rawFields && typeof b.rawFields === 'object' ? (b.rawFields as Record<string, unknown>) : {},
         unitOverrides: b.unitOverrides && typeof b.unitOverrides === 'object' ? b.unitOverrides : undefined,
         attachments: Array.isArray(b.attachments) ? b.attachments : undefined,

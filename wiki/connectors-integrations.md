@@ -76,6 +76,7 @@ Evidence:
   - `WeaverOaService.downloadAttachment` 与 `documentParser` 统一 8MB（`MAX_DOCUMENT_BYTES`）上限，下载链接附加 `f_weaver_belongto_userid`，出站遵循 `redirect: 'manual'`；`hasVerifiedInvoiceFromAttachments` 拒绝把普通合同附件计为已验发票。
   - `server/agents/weaverE9FormRules.ts` 中 `PAY_CONTRACT_CAP` 缺历史已付金额时返回 `unverified`（不再默 0）；`PAY_TYPE_INVOICE` 仅认 `hasVerifiedInvoice === true`；`evaluateConfiguredRuleBundle` 按 `hard_guardrail > workflow_node > global_fallback` 执行且禁止 `eval`。
   - `personalApprovalRoutes.ts` 移除默认 `formId` 静默回退（返回 `reuseRecommendation`，仅显式 `legacyMode: true` 走 `legacy_form_fallback`），隔离试跑仅写 `e9_dry_run_records`。
+  - **审核整改闭环（统一评估、零代码与 Fail-Closed）**：正式预审（`POST /api/approval-agent/embed-pre-review`）存在已发布锁定绑定时直接经 `E9WorkbenchService.evaluateWithRuleBundle` 执行 `e9_workflow_active_bindings` 不可变快照（与 `dry-run` `targetMode: 'active'` 同源），绑定为阻断/停机/灰度排除时严格 Fail-Closed，并一律忽略客户端自报的 `hasVerifiedInvoice: true`；`POST /api/e9-workbench/inventory/discover` 无凭据返回 `external_env_required` 且手工导入永不标记 `hasAuthoritativeBaseline: true`；`live_e9_readonly` 试跑无凭据返回 HTTP 503 `EXTERNAL_ENV_REQUIRED`；`resolveRuntimeManifest` 对无本人映射返回 `bindingMode: 'blocked'`、对未登记/缺失节点标 `unregistered_readonly`（禁回填）、剔除 `hidden` 字段；编辑已发布资产自动创建 patch 草稿版本（`v1.0.1`），`E9ImplementationWorkbenchPanel.tsx` 全量移除双重 `JSON.stringify` 并接入组织通讯录灰度点选、7 类模板库与结构化规则构建器。
 
 Evidence:
 - `db/migrations/042_e9_nocode_workbench.sql`、`server/connectors/e9LoaderContract.ts`、`server/connectors/e9WorkbenchService.ts`、`server/routes/e9WorkbenchRoutes.ts`

@@ -431,6 +431,7 @@ export interface StructuredBundleRule {
   immutable?: boolean;
   nodeIds?: string[];
   action?: 'block' | 'must_review' | 'warn' | 'pass_note';
+  policyRef?: string;
   conditionField?: string;
   operator?:
     | 'eq'
@@ -504,7 +505,7 @@ function evalStructuredPredicate(
  * on top of deterministic form rules. ZERO eval/new Function; unknown rules fail-closed as unverified.
  */
 export function evaluateConfiguredRuleBundle(params: {
-  formKind: 'employee_expense' | 'expense_payment';
+  formKind: 'employee_expense' | 'expense_payment' | 'generic';
   baseReport: E9FormValidationReport;
   rules: StructuredBundleRule[];
   fields: Record<string, unknown>;
@@ -538,20 +539,21 @@ export function evaluateConfiguredRuleBundle(params: {
     if (code === 'PARAM_APPROVAL_THRESHOLD') {
       const th = Number(rule.params?.threshold);
       const amt = Number(params.amountYuan ?? params.fields.currentPaymentYuan ?? params.fields.amountYuan ?? params.fields.amount ?? NaN);
+      const cite = rule.policyRef ? `（依据：${rule.policyRef}）` : '';
       if (Number.isFinite(th) && th > 0 && Number.isFinite(amt)) {
         findings.push(
           amt > th
             ? {
                 code: 'PARAM_APPROVAL_THRESHOLD',
                 label: rule.name || '客户配置审批阈值',
-                status: 'warning',
-                detail: `金额 ${amt} 元超过配置阈值 ${th} 元，须人工升级复核。`,
+                status: rule.action === 'block' ? 'missing' : 'warning',
+                detail: `金额 ${amt} 元超过配置阈值 ${th} 元，须人工升级复核。${cite}`,
               }
             : {
                 code: 'PARAM_APPROVAL_THRESHOLD',
                 label: rule.name || '客户配置审批阈值',
                 status: 'pass',
-                detail: `金额 ${amt} 元未超过配置阈值 ${th} 元。`,
+                detail: `金额 ${amt} 元未超过配置阈值 ${th} 元。${cite}`,
               }
         );
       } else {
@@ -559,7 +561,7 @@ export function evaluateConfiguredRuleBundle(params: {
           code: 'PARAM_APPROVAL_THRESHOLD',
           label: rule.name || '客户配置审批阈值',
           status: 'unverified',
-          detail: '缺少可信金额或阈值参数，无法执行阈值核验（Fail-Closed）。',
+          detail: `缺少可信金额或阈值参数，无法执行阈值核验（Fail-Closed）。${cite}`,
         });
       }
       continue;
@@ -579,13 +581,14 @@ export function evaluateConfiguredRuleBundle(params: {
 
     // Safe structured predicate rule (no eval / no JS expressions)
     if (rule.conditionField && rule.operator) {
+      const cite = rule.policyRef ? `（依据：${rule.policyRef}）` : '';
       const hit = evalStructuredPredicate(rule.operator, params.fields[rule.conditionField], rule.expectedValue);
       if (hit === null) {
         findings.push({
           code,
           label: rule.name || code,
           status: 'unverified',
-          detail: `结构化规则「${rule.name || code}」依赖字段「${rule.conditionField}」缺失或不可比较，返回未核验。`,
+          detail: `结构化规则「${rule.name || code}」依赖字段「${rule.conditionField}」缺失或不可比较，返回未核验。${cite}`,
         });
       } else if (hit) {
         const mappedStatus: E9FormRuleStatus =
@@ -594,14 +597,14 @@ export function evaluateConfiguredRuleBundle(params: {
           code,
           label: rule.name || code,
           status: mappedStatus,
-          detail: rule.description || `命中规则「${rule.name || code}」（${rule.conditionField} ${rule.operator}）。`,
+          detail: `${rule.description || `命中规则「${rule.name || code}」（${rule.conditionField} ${rule.operator}）。`}${cite}`,
         });
       } else {
         findings.push({
           code,
           label: rule.name || code,
           status: 'pass',
-          detail: `未触发「${rule.name || code}」。`,
+          detail: `未触发「${rule.name || code}」。${cite}`,
         });
       }
       continue;
@@ -631,7 +634,7 @@ export function evaluateConfiguredRuleBundle(params: {
   const hasIssue = finalFindings.some((f) => f.status === 'missing' || f.status === 'warning');
   const hasUnverified = finalFindings.some((f) => f.status === 'unverified');
   return {
-    formKind: params.formKind,
+    formKind: params.formKind === 'generic' ? 'expense_payment' : params.formKind,
     overallStatus: hasIssue ? 'needs_action' : hasUnverified ? 'unverified' : 'pass',
     summary: hasIssue
       ? '配置规则核验存在阻断/风险项，需人工复核。'
