@@ -276,9 +276,9 @@ test('Round 6 P0-1: decision snapshot binding blocks stale backfill across amoun
     assert.equal((await checkBackfill(adminHeaders)).code, 'SNAPSHOT_STALE');
     liveState.contractAmount = '100.00';
 
-    // 7. Visible attachment added -> SNAPSHOT_STALE
+    // 7. Visible attachment added -> ATTACHMENT_EVIDENCE_CHANGED
     liveState.attachments = [{ fileId: 'F-NEW-1', fileName: '补充说明.pdf', fieldName: 'field006', fieldLabel: '公开附件' }];
-    assert.equal((await checkBackfill(adminHeaders)).code, 'SNAPSHOT_STALE');
+    assert.equal((await checkBackfill(adminHeaders)).code, 'ATTACHMENT_EVIDENCE_CHANGED');
     liveState.attachments = [];
 
     // 8. Missing snapshotHash when ledgerId provided -> SNAPSHOT_STALE
@@ -422,7 +422,7 @@ test('Round 6 P0-2: requestId and formId mismatches are blocked across dry-run, 
 
     // (c) Static contract check on EmbedApprovalCardView.tsx
     const cardSrc = fs.readFileSync(path.resolve('src/components/embed/EmbedApprovalCardView.tsx'), 'utf8');
-    assert.ok(cardSrc.includes("formId: String(loc.formId ?? '').trim()"), 'v2 context must set dedicated formId');
+    assert.ok(cardSrc.includes("formId: String(loc.formId ?? prev?.formId ?? '').trim()"), 'v2 context must set dedicated formId');
     assert.ok(cardSrc.includes('formId: ctx.formId?.trim() || undefined'), 'runPreReview must send formId');
     assert.ok(cardSrc.includes('ledgerId: result?.ledgerId || undefined'), 'check-backfill must send ledgerId');
     assert.ok(cardSrc.includes('snapshotHash: result?.snapshotHash || undefined'), 'check-backfill must send snapshotHash');
@@ -696,7 +696,7 @@ test('Round 6 P1-1: dry-run(live_e9_readonly) and formal embed-pre-review share 
 
 test('Round 6 P1-2: both e9LoaderContract.ts and e9-ecode-snippet.js execute fillCommentDraftSafely with formId guard and read-back verification', () => {
   const extractFillFn = (sourceText: string): string => {
-    const start = sourceText.indexOf('function fillCommentDraftSafely(payload)');
+    const start = sourceText.indexOf('function fillCommentDraftSafely(payload, done)');
     assert.ok(start >= 0, 'fillCommentDraftSafely must exist');
     const end = sourceText.indexOf('function showToast(', start);
     assert.ok(end > start, 'end boundary must exist');
@@ -720,9 +720,22 @@ test('Round 6 P1-2: both e9LoaderContract.ts and e9-ecode-snippet.js execute fil
       payloadFormId?: string;
     }) => {
       let currentVal = '';
+      let capturedResult: { ok: boolean; code?: string; verifiedReadBack?: boolean; method?: string } | null = null;
       const sandbox = {
         activeConfigVersion: 'v1',
         activeRemarkFieldId: 'remark',
+        activeReadPlan: [],
+        pendingOverwrites: {},
+        OVERWRITE_CHALLENGE_TTL_MS: 5 * 60 * 1000,
+        READBACK_RETRY_DELAYS_MS: [0],
+        makeId: (p: string) => `${p}-1`,
+        normalizeOpinionText: (t: unknown) => String(t ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim(),
+        sha256Hex: (t: string) => `h:${t}`,
+        verifyReceiptBase: (p: { attemptId?: string; opinionHash?: string }) => ({ attemptId: p?.attemptId || 't1', opinionHash: p?.opinionHash || '' }),
+        clearPendingOverwrites: () => {},
+        readAuthoritativeWfComment: () => ({ ok: true, value: currentVal }),
+        readAllowedFieldsWithState: () => ({ readErrorCount: 0, pageBaselineHash: '', formFields: {}, detailFields: {}, attachmentRefs: [], pageBaseline: {} }),
+        setTimeout: (fn: () => void) => { fn(); return 0; },
         readMinimalLocator: () => ({
           requestId: '90301',
           workflowId: '301',
@@ -740,10 +753,13 @@ test('Round 6 P1-2: both e9LoaderContract.ts and e9-ecode-snippet.js execute fil
             return opts.changeReturn;
           },
         }),
+        __capture: (res: { ok: boolean; code?: string; verifiedReadBack?: boolean; method?: string }) => {
+          capturedResult = res;
+        },
         Event: class Event { constructor(public type: string) {} },
       };
       vm.createContext(sandbox);
-      return vm.runInContext(
+      vm.runInContext(
         `${fnCode}\nfillCommentDraftSafely(${JSON.stringify({
           requestId: '90301',
           workflowId: '301',
@@ -752,15 +768,17 @@ test('Round 6 P1-2: both e9LoaderContract.ts and e9-ecode-snippet.js execute fil
           userId: 'u1',
           configVersion: 'v1',
           opinion: '同意流转',
-        })});`,
+        })}, __capture);`,
         sandbox
-      ) as { ok: boolean; code?: string; verifiedReadBack?: boolean; method?: string };
+      );
+      assert.ok(capturedResult, `${s.name}: fillCommentDraftSafely must invoke done callback`);
+      return capturedResult as { ok: boolean; code?: string; verifiedReadBack?: boolean; method?: string };
     };
 
     // (a) explicit false return without update
     const rFalse = runScenario({ changeReturn: false, updatesValue: false });
     assert.equal(rFalse.ok, false, `${s.name}: changeFieldValue returning false must fail`);
-    assert.equal(rFalse.code, 'WRITE_NOT_VERIFIED');
+    assert.equal(rFalse.code, 'WFFORM_WRITE_REJECTED');
 
     // (b) undefined return that silently leaves field unchanged
     const rSilent = runScenario({ changeReturn: undefined, updatesValue: false });

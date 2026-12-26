@@ -132,7 +132,7 @@ test('TDD-03: Thin single-version loader v2.0.0 excludes bundled field mappings,
     ],
   });
 
-  assert.match(snippet, /2\.0\.0/, 'loader must advertise version 2.0.0');
+  assert.match(snippet, /2\.1\.0/, 'loader must advertise version 2.1.0');
   assert.match(snippet, /haflow:locate-request/, 'loader must use minimal-locator postMessage v2 handshake');
   assert.equal(snippet.includes('field10004'), false, 'thin loader must NOT bundle workflow field IDs');
   assert.equal(snippet.includes('WORKFLOW_FIELD_MAPS'), false, 'thin loader must NOT bundle WORKFLOW_FIELD_MAPS');

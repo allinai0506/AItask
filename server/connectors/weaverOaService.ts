@@ -1790,7 +1790,7 @@ export class WeaverOaService {
     actorId: string;
     actorName: string;
   }): Promise<
-    | { ok: true; contentType: string; fileName: string; body: Buffer }
+    | { ok: true; contentType: string; fileName: string; body: Buffer; contentVersion?: string }
     | { ok: false; status: number; mode: 'external_env_required' | 'url_blocked' | 'disabled' | 'remote_error'; message: string }
   > {
     const fileId = String(params.fileId || '').trim();
@@ -1857,11 +1857,14 @@ export class WeaverOaService {
         result: '成功',
         detail: `fileId=${fileId}，fileName=${fileName}，bytes=${arrBuf.byteLength}。`,
       });
+      const contentVersionRaw = resp.headers.get('etag') || resp.headers.get('x-content-version') || '';
+      const contentVersion = contentVersionRaw.trim() || undefined;
       return {
         ok: true,
         contentType,
         fileName,
         body: Buffer.from(arrBuf),
+        ...(contentVersion ? { contentVersion } : {}),
       };
     } catch (err) {
       return {

@@ -2209,6 +2209,10 @@ export class HAFlowDatabase {
       feedbackAt: r.feedback_at ? String(r.feedback_at) : null,
       distilledRuleId: r.distilled_rule_id ? String(r.distilled_rule_id) : null,
       snapshotHash: r.snapshot_hash ? String(r.snapshot_hash) : '',
+      snapshotVersion: r.snapshot_version ? String(r.snapshot_version) : '',
+      snapshotPayloadJson: r.snapshot_payload_json ? String(r.snapshot_payload_json) : '',
+      adoptedAttemptId: r.adopted_attempt_id ? String(r.adopted_attempt_id) : null,
+      adoptedOpinionHash: r.adopted_opinion_hash ? String(r.adopted_opinion_hash) : null,
       createdAt: String(r.created_at || ''),
       updatedAt: String(r.updated_at || ''),
     };
@@ -2221,8 +2225,9 @@ export class HAFlowDatabase {
            id, user_id, source_system, external_id, title, process_type, amount,
            decision, confidence, risk_flags_json, matched_rule_ids_json, knowledge_refs_count,
            suggested_note, reason, feedback_action, final_opinion, feedback_at, distilled_rule_id,
-           snapshot_hash, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           snapshot_hash, snapshot_version, snapshot_payload_json, adopted_attempt_id, adopted_opinion_hash,
+           created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         entry.id,
@@ -2244,6 +2249,10 @@ export class HAFlowDatabase {
         entry.feedbackAt,
         entry.distilledRuleId,
         entry.snapshotHash || '',
+        entry.snapshotVersion || '',
+        entry.snapshotPayloadJson || '',
+        entry.adoptedAttemptId ?? null,
+        entry.adoptedOpinionHash ?? null,
         entry.createdAt,
         entry.updatedAt
       );
@@ -2261,14 +2270,26 @@ export class HAFlowDatabase {
     finalOpinion: string | null;
     feedbackAt: string;
     updatedAt: string;
+    adoptedAttemptId?: string | null;
+    adoptedOpinionHash?: string | null;
   }): EmbedPreReviewLedgerEntry | null {
     this.db
       .prepare(
         `UPDATE embed_prereview_ledger
-         SET feedback_action = ?, final_opinion = ?, feedback_at = ?, updated_at = ?
+         SET feedback_action = ?, final_opinion = ?, feedback_at = ?, updated_at = ?,
+             adopted_attempt_id = COALESCE(?, adopted_attempt_id),
+             adopted_opinion_hash = COALESCE(?, adopted_opinion_hash)
          WHERE id = ?`
       )
-      .run(params.feedbackAction, params.finalOpinion, params.feedbackAt, params.updatedAt, params.id);
+      .run(
+        params.feedbackAction,
+        params.finalOpinion,
+        params.feedbackAt,
+        params.updatedAt,
+        params.adoptedAttemptId ?? null,
+        params.adoptedOpinionHash ?? null,
+        params.id
+      );
     return this.getEmbedPreReviewLedgerById(params.id);
   }
 

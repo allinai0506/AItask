@@ -751,7 +751,7 @@ test('Round 5 P1-1: schema_source stays independent from discovery_source and fo
 
 test('Round 5 P1-2: EmbedApprovalCardView defers v2 adoption feedback strictly until host returns ok=true and clears on cancel', () => {
   const cardSrc = fs.readFileSync(path.resolve('src/components/embed/EmbedApprovalCardView.tsx'), 'utf8');
-  assert.ok(cardSrc.includes('pendingBackfillFeedbackRef'), 'must track pending backfill feedback');
+  assert.ok(cardSrc.includes('activeAttemptRef'), 'must track atomic receipt-bound backfill attempt');
   assert.ok(cardSrc.includes('/api/e9-workbench/runtime/check-backfill'), 'must re-check live backfill permission before postMessage');
   // Verify the v2 postMessage block does NOT call reportLedgerFeedback prematurely
   const reqIdx = cardSrc.indexOf("type: 'haflow:fill-opinion-request'");
@@ -761,6 +761,6 @@ test('Round 5 P1-2: EmbedApprovalCardView defers v2 adoption feedback strictly u
   // Verify loader scripts validate workflowId before filling
   const loaderContract = fs.readFileSync(path.resolve('server/connectors/e9LoaderContract.ts'), 'utf8');
   const snippet = fs.readFileSync(path.resolve('deploy/e9-lite/e9-ecode-snippet.js'), 'utf8');
-  assert.ok(loaderContract.includes('payload.workflowId && locator.workflowId'));
-  assert.ok(snippet.includes('payload.workflowId && locator.workflowId'));
+  assert.ok(loaderContract.includes('payload.workflowId && (!locator.workflowId || String(payload.workflowId) !== locator.workflowId)'));
+  assert.ok(snippet.includes('payload.workflowId && (!locator.workflowId || String(payload.workflowId) !== locator.workflowId)'));
 });

@@ -2624,6 +2624,10 @@ export interface EmbedPreReviewLedgerEntry {
   feedbackAt: string | null;
   distilledRuleId: string | null;
   snapshotHash?: string;
+  snapshotVersion?: string;
+  snapshotPayloadJson?: string;
+  adoptedAttemptId?: string | null;
+  adoptedOpinionHash?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -3971,6 +3975,8 @@ export interface E9AttachmentVerificationItem {
   invoiceEvidenceFields?: string[];
   status: E9AttachmentVerificationStatus;
   sizeBytes?: number;
+  contentSha256?: string;
+  contentVersion?: string;
   truncated?: boolean;
   snippet?: string;
   sourceCitation?: string;
@@ -4153,7 +4159,9 @@ export interface E9RuntimeManifestResponse {
   bindingMode: 'locked_published' | 'legacy_form_fallback' | 'blocked' | 'unconfigured' | 'kill_switch' | 'gray_excluded';
   reason: string;
   protocolVersion: string;
+  protocolRevision?: string;
   loaderVersion: string;
+  requiredBackfillCapabilities?: string[];
   configEpoch: number;
   workflowId: string;
   nodeId?: string;

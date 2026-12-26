@@ -298,24 +298,37 @@ sequenceDiagram
 
 ---
 
-## 八、泛微 E9 零代码实施工作台与单版本薄加载器 `v2.0.0`
+## 八、泛微 E9 零代码实施工作台与单版本薄加载器 `v2.1.0`
 
-面向管理 **300+ 条 OA 流程**的实施场景，系统已升级为「IT 一次标准安装 + 顾问零代码配置」模式：新增第 301 条流程无需修改安装包、无需重新发布 Ecode。
+面向管理 **300+ 条 OA 流程**的实施场景，系统已升级为「IT 一次标准安装 + 顾问零代码配置」模式：新增第 301 条流程无需修改安装包、无需重新发布 Ecode。当前协议修订号为 **`2026-12-e9-r7`**（`protocolVersion: '2.0'`、`loaderVersion: '2.1.0'`）。
 
 ### 8.1 核心变更与边界
 
-- **单版本薄加载器 `v2.0.0`**（`server/connectors/e9LoaderContract.ts`、`deploy/e9-lite/e9-ecode-snippet.js`）：
+- **单版本薄加载器 `v2.1.0`**（`server/connectors/e9LoaderContract.ts`、`deploy/e9-lite/e9-ecode-snippet.js`）：
   - 仅含基础服务地址、协议版本与安全通讯框架，**不内置**任何流程映射、业务规则、密钥或灰度名单，也不做全页 DOM 盲扫。
   - `server/connectors/weaverE9SetupAssistant.ts#generatePrefilledEcodeSnippet` 直接委托 `generateThinE9LoaderScript()` 生成唯一同源版本脚本。
-  - 严格只读辅助：仅通过 `WfForm` 接口读取服务端已锁定下发白名单内的字段；SPA 路由切换立即发送 `haflow:context-reset` 清空上下文；只读节点禁止回填；若签批意见框已有内容，回填前必须经过用户显式确认；**严禁**调用审批执行、付款、自动提交、退回等任何业务写接口。
-- **`postMessage` v2 最小定位握手**（`EmbedApprovalCardView.tsx`）：
-  - 宿主发送 `haflow:locate-request`（仅含 `workflowId`、`nodeId`、`requestId`、`formId` 等最小定位信息，携带 `protocolVersion: '2.0'` 与 `correlationId`）。
+  - 严格只读辅助：仅通过 `WfForm` 接口读取服务端已锁定下发白名单内的字段；SPA 路由切换立即发送 `haflow:context-reset` 清空上下文；只读节点禁止回填；**严禁**调用审批执行、付款、自动提交、退回等任何业务写接口。
+  - **权威模型读写（零 DOM 回退）**：仅经 `WfForm.changeFieldValue` 写入当前页签批意见草稿（单次写入调用），并通过有界只读重试（`[0, 100, 250, 450]ms`）经 `WfForm.getFieldValue` 核验全文；**不再**回退到 DOM `<textarea>` 写入或读取，避免表面显示与表单模型脱节。写后若仍无法确认全文，提示人工核对且不自动重写或回滚。
+- **`postMessage` v2 最小定位握手与能力协商**（`EmbedApprovalCardView.tsx`、`src/utils/e9Protocol.ts`）：
+  - 宿主发送 `haflow:locate-request`（仅含 `workflowId`、`nodeId`、`requestId`、`formId`、`protocolVersion: '2.0'`、`loaderVersion: '2.1.0'`、`protocolRevision: '2026-12-e9-r7'` 与能力列表 `capabilities`）。
+  - 必需的 4 项回填能力：`page_state_reread`、`overwrite_baseline_match`、`authoritative_wfform_readback`、`receipt_attempt_binding`。
   - 卡片调用 `POST /api/e9-workbench/runtime/resolve-manifest` 仅查询**已发布锁定**的配置清单、全局停机开关与灰度名单。
-  - 卡片回传 `haflow:field-read-plan`，宿主按白名单读回 `haflow:field-values`，卡片完成规则预审并在用户点击后发送 `haflow:fill-opinion-request`。
-  - 旧版 v1 协议（`haflow:approval-context` / `haflow:fill-opinion`）暂作兼容保留供 `e9_embed_e2e.spec.ts` 使用。
-- **零代码实施工作台与数据库表**（`db/migrations/042_e9_nocode_workbench.sql`、`server/connectors/e9WorkbenchService.ts`、`server/routes/e9WorkbenchRoutes.ts`、`src/components/modules/E9ImplementationWorkbenchPanel.tsx`）：
+  - 卡片回传 `haflow:field-read-plan`，宿主按白名单读回 `haflow:field-values`（含未保存页面值基线 `pageBaseline` / `pageBaselineHash` 及显式 `hidden`/`read_error`/`missing`/`empty`/`value` 状态）。
+  - 用户点击回填前，卡片先发 `haflow:reread-page-request` 实时重读页面状态，再调 `POST /api/e9-workbench/runtime/check-backfill` 核验快照；宿主在真正调用 `WfForm.changeFieldValue` 前再同步复核一次页面基线。
+- **决策快照 v2、附件内容摘要与精确覆写绑定**（`db/migrations/045_e9_snapshot_v2_and_attempt.sql`、`server/connectors/e9WorkbenchService.ts`）：
+  - 预审快照持久化 `snapshot_version = 'v2'`、`snapshot_payload_json`、`adopted_attempt_id` 与 `adopted_opinion_hash`，绑定服务端字段、未保存页面值基线（精确分值规范化）以及当前本人权限下附件的 `contentSha256`、可选 `contentVersion`/`etag`、读取状态与发票分类。
+  - 试跑与预审诚实输出附件检查计数：`尝试 X 份，成功读取 Y 份，无权 Z 份，未核验 W 份（已识别发票结构：是/否...）`；隐藏附件保持 0 探测、0 下载。
+  - 覆写已有签批原文时，宿主仅在内存签发一次性 `overwriteChallengeId` 与原文 SHA-256 `overwriteBaselineHash`（5 分钟 TTL，取消即销毁，不向日志或后端上传原文），仅当原文逐字完全一致时允许覆写；等长替换、追加、删改或切单均会被拒绝。
+  - 采纳台账仅在收到 `verifiedReadBack === true` 且 `attemptId`、`ledgerId`、单据身份与 `opinionHash` 全部匹配的回执后落库（区分 `adopted_direct` / `adopted_edited`）；同一 `(attemptId, opinionHash)` 幂等，异次重复采纳返回 HTTP `409 DUPLICATE_ADOPTION`。写入 E9 草稿成功但回传台账失败时，界面明确提示两者状态差异，不伪造未写入或已入账。
+- **旧版加载器降级与一次性 IT 升级说明**：
+  - 未升级至 `v2.1.0`（或缺少上述 4 项必需能力）的旧版宿主（如 `v1`、`062e8ef4`、`3b539cc2`）在发任何写入消息之前即自动降级为**只读建议 + 手动复制**（0 次 `fill-opinion` / `fill-opinion-request`，不记录采纳）。
+  - **已上线客户升级路径**：仅需客户 IT 一次性替换 Ecode 中的薄加载器脚本为同源 `deploy/e9-lite/e9-ecode-snippet.js`（`v2.1.0`），无需改动任何已配置流程映射、规则或重做业务培训；新增/调整流程继续保持零代码配置。
+  - **回滚与应急路径**：支持全局应急停机开关（Kill-Switch）、单流程停用/回滚与加载器 `ENABLED = false` 10 秒关闭；历史已写入的 `embed_prereview_ledger` 采纳记录**不会**被批量改写或追溯重算。
+  - **采纳统计口径**：手动复制仅写剪贴板，不计入自动回填采纳率；仅带权威 `WfForm` 读回校验与 `attemptId`/`opinionHash` 绑定的 v2 回执计入自动采纳。
+- **零代码实施工作台与数据库表**（`db/migrations/042_e9_nocode_workbench.sql`、`db/migrations/045_e9_snapshot_v2_and_attempt.sql`、`server/connectors/e9WorkbenchService.ts`、`server/routes/e9WorkbenchRoutes.ts`、`src/components/modules/E9ImplementationWorkbenchPanel.tsx`）：
   - 在「系统管理 → 连接器详情（泛微 OA）→ 实施工作台」提供 4 个顾问向导页签：`体检与盘点`、`分组与字段映射`（含存量映射迁移与回滚）、`规则与试跑`（三层规则编辑 + 3 模式隔离试跑，不写正式台账）、`批次与灰度发布`（冻结批次、幂等键、并发冲突 409、原子发布、按流程/批次停用与回滚）。
   - 全局应急停机开关（Kill-Switch）优先拦截所有运行时 manifest 解析。
 - **遗留参考文件定位说明**：
+  - `deploy/e9-lite/e9-mock-host.html` 与 `tests/browser/e9_embed_e2e.spec.ts`：沿用旧版 v1 协议（`haflow:approval-context` / `haflow:fill-opinion`）用于历史联调对照；在 v2.1.0 下 `EmbedApprovalCardView.tsx` 已移除 v1 写入旁路，旧宿主仅作只读建议预览，后续需在带 Chromium 的 CI 环境迁移至 v2.1.0 宿主回归。
   - `deploy/e9-lite/e9-field-probe.js`：仅供特殊排查场景可选使用的只读字段诊断工具，常规实施无需顾问打开 F12 执行。
   - `deploy/e9-lite/l3-headless-pre-review-example.ts`：旧版 L3 服务端集成参考样例（默认安全预演），非当前零代码实施工作台必需路径。

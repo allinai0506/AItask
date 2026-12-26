@@ -42,7 +42,14 @@ import {
   buildExpenseRuleInputFromContext,
   buildPaymentRuleInputFromContext,
 } from './weaverE9SetupAssistant';
-import { E9_LOADER_VERSION, E9_PROTOCOL_VERSION } from './e9LoaderContract';
+import {
+  E9_LOADER_VERSION,
+  E9_PROTOCOL_REVISION,
+  E9_PROTOCOL_VERSION,
+  E9_REQUIRED_BACKFILL_CAPABILITIES,
+  computeE9PageBaselineHash,
+  type E9PageBaselinePayload,
+} from './e9LoaderContract';
 import type { WeaverOaService } from './weaverOaService';
 
 const httpErr = (msg: string, statusCode: number, extra?: Record<string, unknown>) =>
@@ -303,10 +310,146 @@ export function computeE9DecisionSnapshotHash(params: {
   return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 32);
 }
 
+export interface E9AttachmentEvidenceDigest {
+  requestId: string;
+  fieldId: string;
+  detailRowIndex: string;
+  fileId: string;
+  fileName: string;
+  status: string;
+  sizeBytes: number | null;
+  contentSha256: string;
+  contentVersion: string;
+  documentKind: string;
+  issuedStatus: string;
+  authenticityStatus: string;
+}
+
+export interface E9AttachmentCheckSummary {
+  phase: 'pre_review' | 'confirm_recheck' | 'dry_run';
+  attemptedCount: number;
+  readableCount: number;
+  unauthorizedCount: number;
+  missingCount: number;
+  unverifiedCount: number;
+  hiddenBlockedCount: number;
+  checkedAt: string;
+}
+
+export interface E9SnapshotV2Payload {
+  version: 'v2';
+  requestId: string;
+  workflowId: string;
+  formId: string;
+  nodeId: string;
+  oaStatus: string;
+  userId: string;
+  configVersion: string;
+  pageBaselineHash: string;
+  serverFieldsHash: string;
+  attachments: E9AttachmentEvidenceDigest[];
+}
+
+export function buildAttachmentEvidenceSnapshot(
+  items: E9AttachmentVerificationItem[],
+  requestId: string
+): E9AttachmentEvidenceDigest[] {
+  return (items || [])
+    .map((a) => ({
+      requestId: String(a.boundToRequestId || requestId || '').trim(),
+      fieldId: String(a.fieldId || '').trim(),
+      detailRowIndex: String(a.detailRowIndex || '').trim(),
+      fileId: String(a.fileId || '').trim(),
+      fileName: String(a.fileName || '').trim(),
+      status: String(a.status || '').trim(),
+      sizeBytes: typeof a.sizeBytes === 'number' ? a.sizeBytes : null,
+      contentSha256: String(a.contentSha256 || '').trim(),
+      contentVersion: String(a.contentVersion || '').trim(),
+      documentKind: String(a.documentKind || '').trim(),
+      issuedStatus: String(a.issuedStatus || '').trim(),
+      authenticityStatus: String(a.authenticityStatus || '').trim(),
+    }))
+    .sort((a, b) =>
+      `${a.fieldId}:${a.detailRowIndex}:${a.fileId}:${a.fileName}`.localeCompare(
+        `${b.fieldId}:${b.detailRowIndex}:${b.fileId}:${b.fileName}`
+      )
+    );
+}
+
+export function computeE9DecisionSnapshotV2(params: {
+  requestId: string;
+  workflowId: string;
+  formId?: string;
+  nodeId?: string;
+  oaStatus?: string;
+  userId: string;
+  configVersion?: string;
+  pageBaselineHash?: string;
+  fields: Record<string, unknown>;
+  fieldSpecs?: Record<string, Record<string, unknown>>;
+  verifiedAttachments?: E9AttachmentVerificationItem[];
+}): { snapshotHash: string; snapshotVersion: 'v2'; payload: E9SnapshotV2Payload } {
+  const serverFieldsHash = computeE9DecisionSnapshotHash({
+    requestId: params.requestId,
+    workflowId: params.workflowId,
+    formId: params.formId,
+    nodeId: params.nodeId,
+    oaStatus: params.oaStatus,
+    userId: params.userId,
+    configVersion: params.configVersion,
+    fields: params.fields,
+    fieldSpecs: params.fieldSpecs,
+    attachments: [],
+  });
+  const payload: E9SnapshotV2Payload = {
+    version: 'v2',
+    requestId: String(params.requestId || '').trim(),
+    workflowId: String(params.workflowId || '').trim(),
+    formId: String(params.formId || '').trim(),
+    nodeId: String(params.nodeId || '').trim(),
+    oaStatus: String(params.oaStatus || '').trim(),
+    userId: String(params.userId || '').trim(),
+    configVersion: String(params.configVersion || '').trim(),
+    pageBaselineHash: String(params.pageBaselineHash || '').trim(),
+    serverFieldsHash,
+    attachments: buildAttachmentEvidenceSnapshot(params.verifiedAttachments || [], params.requestId),
+  };
+  const snapshotHash = crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 32);
+  return { snapshotHash, snapshotVersion: 'v2', payload };
+}
+
+export function summarizeAttachmentCheck(
+  phase: E9AttachmentCheckSummary['phase'],
+  items: E9AttachmentVerificationItem[],
+  hiddenBlockedCount: number
+): E9AttachmentCheckSummary {
+  let readableCount = 0;
+  let unauthorizedCount = 0;
+  let missingCount = 0;
+  let unverifiedCount = 0;
+  for (const it of items || []) {
+    if (it.status === 'verified_text') readableCount += 1;
+    else if (it.status === 'unauthorized') unauthorizedCount += 1;
+    else if (it.status === 'missing') missingCount += 1;
+    else unverifiedCount += 1;
+  }
+  return {
+    phase,
+    attemptedCount: (items || []).length,
+    readableCount,
+    unauthorizedCount,
+    missingCount,
+    unverifiedCount,
+    hiddenBlockedCount,
+    checkedAt: nowTimestamp(),
+  };
+}
+
 /**
  * Shared invoice-evidence honesty guard used identically by BOTH dry-run and formal pre-review (P0-3 / P1-1).
  *   - Any abnormal/void/invalid/unissued/future-dated invoice candidate emits a blocking `warning` finding
  *     regardless of workflow `formKind` or whether `PAY_INVOICE_REQUIRED` is enabled.
+ *   - Any invoice attachment that could not be read/verified (403/404/timeout/empty/etc.) emits an explicit `unverified` finding.
  *   - Any local-text-only invoice without trusted tax-bureau verification emits an honest `unverified` finding
  *     so unverified local text parsing NEVER backs an unqualified final approval claim.
  */
@@ -335,6 +478,17 @@ export function buildInvoiceEvidenceFindings(
       nextAction: '请人工核验发票真实状态、开票日期及是否已作废/红冲/尚未开具后再作审批决定。',
     });
     return findings;
+  }
+
+  const unreadable = invoiceCandidates.filter((it) => it.status !== 'verified_text');
+  if (unreadable.length > 0) {
+    findings.push({
+      code: 'INVOICE_EVIDENCE_UNVERIFIED',
+      label: '发票附件可读性与核验',
+      status: 'unverified',
+      detail: `共有 ${unreadable.length} 份发票附件未能完成核验：${unreadable.map((a) => `${a.fileName || a.fileId}（${a.status}：${a.reason}）`).join('；')}`,
+      nextAction: '请确认当前用户对该发票附件的读取权限或稍后重试核验，未核验前需人工复核。',
+    });
   }
 
   const structureOnly = invoiceCandidates.filter(
@@ -2187,6 +2341,7 @@ export class E9WorkbenchService {
     simulatedPayload?: {
       httpStatus?: number;
       contentType?: string;
+      contentVersion?: string;
       buffer?: Buffer;
       timedOut?: boolean;
       isLoginPage?: boolean;
@@ -2218,6 +2373,7 @@ export class E9WorkbenchService {
     }
 
     let contentType = '';
+    let contentVersion = '';
     let buffer: Buffer | undefined;
 
     if (input.simulatedPayload) {
@@ -2231,6 +2387,7 @@ export class E9WorkbenchService {
         return { ...baseItem, status: 'unauthorized', reason: '当前用户无权读取该附件' };
       }
       contentType = String(input.simulatedPayload.contentType || '');
+      contentVersion = String(input.simulatedPayload.contentVersion || '').trim();
       if (input.simulatedPayload.isLoginPage || contentType.toLowerCase().includes('text/html')) {
         return { ...baseItem, status: 'login_page', reason: '上游返回登录页/HTML 页面而非文件流，拒绝视为可读附件' };
       }
@@ -2270,6 +2427,7 @@ export class E9WorkbenchService {
         return { ...baseItem, status: 'timeout', reason: dl.message };
       }
       contentType = dl.contentType;
+      contentVersion = String(dl.contentVersion || '').trim();
       buffer = dl.body;
       baseItem.fileName = dl.fileName || baseItem.fileName;
     }
@@ -2277,10 +2435,13 @@ export class E9WorkbenchService {
     if (!buffer || buffer.length === 0) {
       return { ...baseItem, status: 'empty_text', reason: '附件内容为空' };
     }
+    const contentSha256 = crypto.createHash('sha256').update(buffer).digest('hex');
     if (buffer.length > MAX_DOCUMENT_BYTES) {
       return {
         ...baseItem,
         sizeBytes: buffer.length,
+        contentSha256,
+        ...(contentVersion ? { contentVersion } : {}),
         truncated: true,
         status: 'overflow',
         reason: `附件体积 ${(buffer.length / (1024 * 1024)).toFixed(2)}MB 超过统一解析上限 ${MAX_DOCUMENT_BYTES / (1024 * 1024)}MB。`,
@@ -2291,12 +2452,21 @@ export class E9WorkbenchService {
       const parsed = await parseUploadedDocument({ fileName: baseItem.fileName, buffer });
       const text = parsed.text.trim();
       if (!text) {
-        return { ...baseItem, sizeBytes: buffer.length, status: 'empty_text', reason: '未提取到有效文本' };
+        return {
+          ...baseItem,
+          sizeBytes: buffer.length,
+          contentSha256,
+          ...(contentVersion ? { contentVersion } : {}),
+          status: 'empty_text',
+          reason: '未提取到有效文本',
+        };
       }
       const authenticity = analyzeInvoiceAuthenticity(text);
       return {
         ...baseItem,
         sizeBytes: buffer.length,
+        contentSha256,
+        ...(contentVersion ? { contentVersion } : {}),
         status: 'verified_text',
         documentKind: authenticity.documentKind,
         voucherType: authenticity.voucherType,
@@ -2690,7 +2860,9 @@ export class E9WorkbenchService {
     const wfId = String(params.workflowId || '').trim();
     const base = {
       protocolVersion: ctrl.protocolVersion,
-      loaderVersion: ctrl.activeLoaderVersion,
+      protocolRevision: E9_PROTOCOL_REVISION,
+      loaderVersion: E9_LOADER_VERSION,
+      requiredBackfillCapabilities: Array.from(E9_REQUIRED_BACKFILL_CAPABILITIES),
       configEpoch: ctrl.configEpoch,
       workflowId: wfId,
       nodeId: params.nodeId,
@@ -2896,6 +3068,7 @@ export class E9WorkbenchService {
     }>;
     resolvedEvidenceStatus?: 'available' | 'missing' | 'unauthorized' | 'unknown';
     verifiedAttachmentItems: E9AttachmentVerificationItem[];
+    attachmentCheck: E9AttachmentCheckSummary;
   }> {
     const { allowedAttRefs, blockedHiddenAttachmentCount } = this.filterAllowedAttachmentRefs(params);
     const weaver = this.envProvider.getWeaverOaService?.();
@@ -2907,6 +3080,7 @@ export class E9WorkbenchService {
           ? { resolvedEvidenceCount: 0, resolvedEvidenceStatus: 'unauthorized' as const }
           : {}),
         verifiedAttachmentItems: [],
+        attachmentCheck: summarizeAttachmentCheck('pre_review', [], blockedHiddenAttachmentCount),
       };
     }
 
@@ -2961,6 +3135,8 @@ export class E9WorkbenchService {
             resolvedEvidenceStatus = 'available';
           } else if (probeRes.items.every((it) => it.status === 'missing')) {
             resolvedEvidenceStatus = 'missing';
+          } else if (probeRes.items.some((it) => Boolean(it.reason && /无权|未授权|403|401/.test(it.reason)))) {
+            resolvedEvidenceStatus = 'unauthorized';
           } else {
             resolvedEvidenceStatus = 'unknown';
           }
@@ -2988,11 +3164,20 @@ export class E9WorkbenchService {
           fileId: ref.fileId,
           fileName: ref.fileName || undefined,
           fieldId: ref.fieldName || ref.fieldLabel || 'attachment',
+          detailRowIndex: ref.rowIndex !== undefined ? String(ref.rowIndex) : undefined,
           boundFileIdsForRequest: boundIds,
           category,
         });
       })
     );
+
+    const attachmentCheck = summarizeAttachmentCheck('pre_review', verifiedAttachmentItems, blockedHiddenAttachmentCount);
+    // Keep resolvedEvidenceCount consistent with real verified/readable state when downloads report 403/404.
+    if (resolvedEvidenceStatus === 'available' && attachmentCheck.readableCount === 0 && attachmentCheck.unauthorizedCount > 0) {
+      resolvedEvidenceStatus = 'unauthorized';
+      resolvedEvidenceCount = 0;
+      hasAccessibleAttachment = false;
+    }
 
     return {
       allowedAttRefs,
@@ -3003,6 +3188,7 @@ export class E9WorkbenchService {
       resolvedEvidenceItems,
       resolvedEvidenceStatus,
       verifiedAttachmentItems,
+      attachmentCheck,
     };
   }
 
@@ -3019,6 +3205,10 @@ export class E9WorkbenchService {
     configVersion?: string;
     ledgerId?: string;
     snapshotHash?: string;
+    pageBaselineHash?: string;
+    pageBaseline?: E9PageBaselinePayload;
+    isOverwriteConfirm?: boolean;
+    overwriteBaselineHash?: string;
   }): Promise<{
     allowed: boolean;
     code?: string;
@@ -3027,6 +3217,7 @@ export class E9WorkbenchService {
     currentNodeId?: string;
     workflowId: string;
     commentWritable: boolean;
+    attachmentCheck?: E9AttachmentCheckSummary;
   }> {
     const reqId = String(params.requestId || '').trim();
     const wfId = String(params.workflowId || '').trim();
@@ -3039,8 +3230,9 @@ export class E9WorkbenchService {
       return { allowed: false, code: 'WORKFLOW_ID_REQUIRED', reason: '缺少流程 ID，已阻止意见回填。', workflowId: '', commentWritable: false };
     }
 
-    // Resolve authoritative expected snapshot hash from ledger when ledgerId is supplied
+    // Resolve authoritative expected snapshot v2 from ledger when ledgerId is supplied
     let expectedSnapshotHash = String(params.snapshotHash || '').trim();
+    let expectedSnapshotV2: E9SnapshotV2Payload | null = null;
     if (ledgerId) {
       const ledgerRow = this.db.getEmbedPreReviewLedgerById(ledgerId);
       if (!ledgerRow) {
@@ -3082,6 +3274,27 @@ export class E9WorkbenchService {
           commentWritable: false,
         };
       }
+      if (ledgerRow.snapshotVersion !== 'v2' || !ledgerRow.snapshotPayloadJson) {
+        return {
+          allowed: false,
+          code: 'SNAPSHOT_VERSION_OUTDATED',
+          reason: '该预审记录由旧版快照格式生成，缺少页面基线与附件内容指纹，请重新核验后再回填。',
+          shouldReReview: true,
+          workflowId: wfId,
+          commentWritable: false,
+        };
+      }
+      const parsedV2 = safeJson<E9SnapshotV2Payload | null>(ledgerRow.snapshotPayloadJson, null);
+      if (!parsedV2 || parsedV2.version !== 'v2') {
+        return {
+          allowed: false,
+          code: 'SNAPSHOT_VERSION_OUTDATED',
+          reason: '预审快照明细无法校验，请重新核验后再回填。',
+          shouldReReview: true,
+          workflowId: wfId,
+          commentWritable: false,
+        };
+      }
       if (!expectedSnapshotHash || expectedSnapshotHash !== ledgerRow.snapshotHash) {
         return {
           allowed: false,
@@ -3093,6 +3306,46 @@ export class E9WorkbenchService {
         };
       }
       expectedSnapshotHash = ledgerRow.snapshotHash;
+      expectedSnapshotV2 = parsedV2;
+
+      // P0-1: Verify unsaved page baseline hash before even trusting the card state
+      if (expectedSnapshotV2.pageBaselineHash) {
+        const clientPageHash = String(params.pageBaselineHash || '').trim();
+        const computedFromBody = params.pageBaseline ? computeE9PageBaselineHash(params.pageBaseline) : '';
+        if (params.pageBaseline && Number(params.pageBaseline.readErrorCount || 0) > 0) {
+          return {
+            allowed: false,
+            code: 'PAGE_STATE_UNVERIFIABLE',
+            reason: '当前页面存在读取异常的授权字段，无法确认页面内容与预审一致，已阻止回填并需重新核验。',
+            shouldReReview: true,
+            workflowId: wfId,
+            commentWritable: false,
+          };
+        }
+        if (!clientPageHash && !computedFromBody) {
+          return {
+            allowed: false,
+            code: 'PAGE_BASELINE_REQUIRED',
+            reason: '缺少当前页面授权字段基线指纹，无法确认未保存修改，请重新核验后再回填。',
+            shouldReReview: true,
+            workflowId: wfId,
+            commentWritable: false,
+          };
+        }
+        if (
+          (clientPageHash && clientPageHash !== expectedSnapshotV2.pageBaselineHash) ||
+          (computedFromBody && computedFromBody !== expectedSnapshotV2.pageBaselineHash)
+        ) {
+          return {
+            allowed: false,
+            code: 'PAGE_STATE_CHANGED',
+            reason: '检测到当前页面字段值（含未保存修改）与预审时不一致，旧意见已作废，请重新核验。',
+            shouldReReview: true,
+            workflowId: wfId,
+            commentWritable: false,
+          };
+        }
+      }
     }
 
     const invForCheck = this.getInventoryItem(wfId);
@@ -3105,7 +3358,7 @@ export class E9WorkbenchService {
       nodeId: string;
       oaStatus: string;
       rawFields: Record<string, unknown>;
-      rawAttRefs: Array<{ fileId: string; fileName?: string; fieldName?: string; fieldLabel?: string }>;
+      rawAttRefs: Array<{ fileId: string; fileName?: string; fieldName?: string; fieldLabel?: string; tableName?: string; rowIndex?: number }>;
     } | null = null;
 
     const weaver = this.envProvider.getWeaverOaService?.();
@@ -3230,8 +3483,9 @@ export class E9WorkbenchService {
       };
     }
 
-    // P0-1: Verify live business data snapshot hash against the snapshot bound at pre-review time!
-    if (liveWorkflowForSnapshot && expectedSnapshotHash) {
+    // P0-1 & P0-2: Verify live business snapshot v2 (fields + identity + version + attachment content digests & live self-readability!)
+    let confirmAttachmentCheck: E9AttachmentCheckSummary | undefined;
+    if (liveWorkflowForSnapshot && expectedSnapshotV2) {
       const lockedBundle = this.getLockedExecutionBundle(wfId, params.auth);
       const fieldMap = lockedBundle?.fieldMap || {};
       const fieldSpecs = lockedBundle?.fieldSpecs || {};
@@ -3243,14 +3497,21 @@ export class E9WorkbenchService {
         allowSemanticKeys: false,
       });
       const nodePolicy = this.resolveNodeFieldPolicy(wfId, liveWorkflowForSnapshot.nodeId || undefined);
-      const { allowedAttRefs } = this.filterAllowedAttachmentRefs({
+
+      // Re-run the exact shared attachment evidence pipeline under current user's auth.
+      // Hidden attachments trigger ZERO probe requests and ZERO download requests!
+      const liveAttCollected = await this.collectAuthorizedAttachmentEvidence({
+        auth: params.auth,
+        requestId: liveWorkflowForSnapshot.requestId,
         rawAttRefs: liveWorkflowForSnapshot.rawAttRefs,
         hiddenFieldIds: nodePolicy.hiddenFieldIds,
         fieldMap,
         fieldSpecs,
         nodePermissionConfirmed: nodePolicy.nodePermissionConfirmed,
       });
-      const liveSnapshotHash = computeE9DecisionSnapshotHash({
+      confirmAttachmentCheck = { ...liveAttCollected.attachmentCheck, phase: 'confirm_recheck' };
+
+      const liveV2 = computeE9DecisionSnapshotV2({
         requestId: liveWorkflowForSnapshot.requestId,
         workflowId: liveWorkflowForSnapshot.workflowId,
         formId: liveWorkflowForSnapshot.formId,
@@ -3258,23 +3519,67 @@ export class E9WorkbenchService {
         oaStatus: liveWorkflowForSnapshot.oaStatus,
         userId: params.auth.user.id,
         configVersion: manifest.configVersion || '',
+        pageBaselineHash: expectedSnapshotV2.pageBaselineHash,
         fields: extract.mappedFields,
         fieldSpecs,
-        attachments: allowedAttRefs.map((a) => ({
-          fileId: a.fileId,
-          fieldName: a.fieldName,
-          fileName: a.fileName,
-        })),
+        verifiedAttachments: liveAttCollected.verifiedAttachmentItems,
       });
-      if (liveSnapshotHash !== expectedSnapshotHash) {
+
+      if (liveV2.payload.serverFieldsHash !== expectedSnapshotV2.serverFieldsHash) {
         return {
           allowed: false,
           code: 'SNAPSHOT_STALE',
-          reason: '预审后单据的关键业务数据、附件或配置版本已发生变化，旧审批意见已失效，请重新核验。',
+          reason: '预审后单据的关键业务数据、状态、节点或配置版本已发生变化，旧审批意见已失效，请重新核验。',
           shouldReReview: true,
           workflowId: wfId,
           currentNodeId: effectiveNodeId,
           commentWritable: false,
+          attachmentCheck: confirmAttachmentCheck,
+        };
+      }
+
+      const prevAttJson = JSON.stringify(expectedSnapshotV2.attachments || []);
+      const currAttJson = JSON.stringify(liveV2.payload.attachments || []);
+      if (prevAttJson !== currAttJson) {
+        const prevMap = new Map(
+          (expectedSnapshotV2.attachments || []).map((a) => [`${a.fieldId}:${a.detailRowIndex}:${a.fileId}`, a])
+        );
+        let lostAccess = false;
+        for (const curr of liveV2.payload.attachments || []) {
+          const prev = prevMap.get(`${curr.fieldId}:${curr.detailRowIndex}:${curr.fileId}`);
+          if (
+            prev &&
+            prev.status === 'verified_text' &&
+            (curr.status === 'unauthorized' || curr.status === 'missing')
+          ) {
+            lostAccess = true;
+            break;
+          }
+        }
+        return {
+          allowed: false,
+          code: lostAccess ? 'ATTACHMENT_ACCESS_LOST' : 'ATTACHMENT_EVIDENCE_CHANGED',
+          reason: lostAccess
+            ? '预审依据附件的读取权限已变更或文件已不可访问（403/404），旧审批意见已失效，请重新核验。'
+            : '预审后附件列表、文件内容指纹、版本或核验状态已发生变化（或当前不可验证），旧审批意见已失效，请重新核验。',
+          shouldReReview: true,
+          workflowId: wfId,
+          currentNodeId: effectiveNodeId,
+          commentWritable: false,
+          attachmentCheck: confirmAttachmentCheck,
+        };
+      }
+
+      if (liveV2.snapshotHash !== expectedSnapshotHash) {
+        return {
+          allowed: false,
+          code: 'SNAPSHOT_STALE',
+          reason: '预审后单据综合快照已发生变化，旧审批意见已失效，请重新核验。',
+          shouldReReview: true,
+          workflowId: wfId,
+          currentNodeId: effectiveNodeId,
+          commentWritable: false,
+          attachmentCheck: confirmAttachmentCheck,
         };
       }
     } else if (liveWorkflowForSnapshot && ledgerId && !expectedSnapshotHash) {
@@ -3291,10 +3596,11 @@ export class E9WorkbenchService {
 
     return {
       allowed: true,
-      reason: '实时校验通过，单据身份、状态、数据快照及节点写权限一致，允许回填意见草稿。',
+      reason: '实时校验通过，单据身份、状态、页面与服务端数据快照、附件内容及节点写权限一致，允许回填意见草稿。',
       workflowId: wfId,
       currentNodeId: effectiveNodeId,
       commentWritable: true,
+      ...(confirmAttachmentCheck ? { attachmentCheck: confirmAttachmentCheck } : {}),
     };
   }
 
@@ -4346,7 +4652,10 @@ export class E9WorkbenchService {
         liveStatus: liveEvalRes ? (liveByCode.get(f.code) || null) : null,
       })),
       evidenceSummary: sanitizedAttachments.length > 0
-        ? `共核验 ${sanitizedAttachments.length} 份附件（已识别发票结构：${hasVerifiedInvoice ? '是，未连税务查验' : '否'}${blockedHiddenAttachmentCount > 0 ? `，拦截受限附件 ${blockedHiddenAttachmentCount} 份` : ''}）`
+        ? (() => {
+            const attSum = summarizeAttachmentCheck('dry_run', sanitizedAttachments, blockedHiddenAttachmentCount);
+            return `尝试 ${attSum.attemptedCount} 份，成功读取 ${attSum.readableCount} 份，无权 ${attSum.unauthorizedCount} 份，未核验 ${attSum.missingCount + attSum.unverifiedCount} 份（已识别发票结构：${hasVerifiedInvoice ? '是，未连税务查验' : '否'}${blockedHiddenAttachmentCount > 0 ? `，拦截受限附件 ${blockedHiddenAttachmentCount} 份` : ''}）`;
+          })()
         : blockedHiddenAttachmentCount > 0
           ? `已按节点权限拦截 ${blockedHiddenAttachmentCount} 份受限附件（0 下载/探测请求）`
           : '本次试跑未附带附件',

@@ -16,6 +16,7 @@ import {
 import { WorkflowEngine } from '../connectors/connectorAndWorkflowEngine';
 import type { WeaverOaService } from '../connectors/weaverOaService';
 import { HAFlowDatabase } from '../db/database';
+import { computeSha256Hex, normalizeOpinionText } from '../connectors/e9LoaderContract';
 import { nowTimestamp, todayIso } from '../db/seedBootstrap';
 import { EnterpriseLLMClient, LLMConfigurationError } from '../llm/llmClient';
 import { AuthContext, SecurityService } from '../security/auditAndRbac';
@@ -1180,6 +1181,8 @@ export class PersonalApprovalAgentService {
       useAi?: boolean;
       persistLedger?: boolean;
       snapshotHash?: string;
+      snapshotVersion?: string;
+      snapshotPayloadJson?: string;
       deterministicGuard?: {
         forceMustReview?: boolean;
         reason?: string;
@@ -1199,6 +1202,7 @@ export class PersonalApprovalAgentService {
   ): Promise<{
     ledgerId: string;
     snapshotHash?: string;
+    snapshotVersion?: string;
     item: PersonalApprovalPreReviewItem;
     profile: Pick<PersonalApprovalProfile, 'agentName' | 'enabled' | 'autoApproveMaxAmountWan' | 'requireEvidenceForAcceptance'>;
     matchedKnowledgeRefs: Array<{
@@ -1791,6 +1795,10 @@ export class PersonalApprovalAgentService {
         feedbackAt: null,
         distilledRuleId: null,
         snapshotHash: input.snapshotHash || '',
+        snapshotVersion: input.snapshotVersion || '',
+        snapshotPayloadJson: input.snapshotPayloadJson || '',
+        adoptedAttemptId: null,
+        adoptedOpinionHash: null,
         createdAt: ledgerTs,
         updatedAt: ledgerTs,
       });
@@ -1799,6 +1807,7 @@ export class PersonalApprovalAgentService {
     return {
       ledgerId,
       ...(input.snapshotHash ? { snapshotHash: input.snapshotHash } : {}),
+      ...(input.snapshotVersion ? { snapshotVersion: input.snapshotVersion } : {}),
       item,
       profile: {
         agentName: profile.agentName,
@@ -1817,7 +1826,14 @@ export class PersonalApprovalAgentService {
   public recordEmbedFeedback(
     auth: AuthContext,
     ledgerId: string,
-    input: { action: string; finalOpinion?: string | null }
+    input: {
+      action: string;
+      finalOpinion?: string | null;
+      verifiedReadBack?: unknown;
+      attemptId?: string;
+      opinionHash?: string;
+      requestId?: string;
+    }
   ): EmbedPreReviewLedgerEntry {
     const existing = this.db.getEmbedPreReviewLedgerById(ledgerId);
     if (!existing) {
@@ -1830,17 +1846,81 @@ export class PersonalApprovalAgentService {
     if (action !== 'adopted_direct' && action !== 'adopted_edited' && action !== 'ignored') {
       throw new Error('反馈类型必须为 adopted_direct、adopted_edited 或 ignored');
     }
+    const isAdoption = action === 'adopted_direct' || action === 'adopted_edited';
+    if (isAdoption && input.verifiedReadBack === false) {
+      throw Object.assign(new Error('未完成 WfForm 回读确认，禁止计为采纳'), {
+        statusCode: 400,
+        code: 'WRITE_NOT_VERIFIED',
+      });
+    }
     const finalOpinionRaw = input.finalOpinion !== undefined && input.finalOpinion !== null
-      ? String(input.finalOpinion).trim().slice(0, 1000)
+      ? normalizeOpinionText(input.finalOpinion).slice(0, 1000)
       : null;
     const finalOpinion = finalOpinionRaw ? finalOpinionRaw : null;
+
+    let adoptedAttemptId: string | null = null;
+    let adoptedOpinionHash: string | null = null;
+    let effectiveAction: EmbedPreReviewFeedbackAction = action;
+
+    if (isAdoption && existing.snapshotVersion === 'v2') {
+      if (input.verifiedReadBack !== true) {
+        throw Object.assign(new Error('缺少宿主 WfForm 权威回读确认（verifiedReadBack: true），禁止计为采纳'), {
+          statusCode: 400,
+          code: 'WRITE_NOT_VERIFIED',
+        });
+      }
+      const attemptId = String(input.attemptId || '').trim();
+      if (!attemptId || attemptId.length < 4 || attemptId.length > 128) {
+        throw Object.assign(new Error('缺少有效的回填尝试编号（attemptId），禁止计为采纳'), {
+          statusCode: 400,
+          code: 'ATTEMPT_ID_REQUIRED',
+        });
+      }
+      if (input.requestId && existing.externalId && String(input.requestId).trim() !== existing.externalId) {
+        throw Object.assign(new Error('采纳回执单据 ID 与台账不一致，已拒绝记录'), {
+          statusCode: 400,
+          code: 'REQUEST_ID_MISMATCH',
+        });
+      }
+      if (!finalOpinion) {
+        throw Object.assign(new Error('采纳反馈缺少实际写入意见全文（finalOpinion）'), {
+          statusCode: 400,
+          code: 'FINAL_OPINION_REQUIRED',
+        });
+      }
+      const computedOpinionHash = computeSha256Hex(finalOpinion);
+      if (input.opinionHash && String(input.opinionHash).trim() !== computedOpinionHash) {
+        throw Object.assign(new Error('采纳意见指纹（opinionHash）与全文不一致，已拒绝记录'), {
+          statusCode: 400,
+          code: 'OPINION_HASH_MISMATCH',
+        });
+      }
+      // Idempotency / duplicate adoption guard
+      if (existing.feedbackAction === 'adopted_direct' || existing.feedbackAction === 'adopted_edited') {
+        if (existing.adoptedAttemptId === attemptId && existing.adoptedOpinionHash === computedOpinionHash) {
+          return existing;
+        }
+        throw Object.assign(new Error('该预审记录已完成一次有效采纳，禁止重复计数或覆盖'), {
+          statusCode: 409,
+          code: 'DUPLICATE_ADOPTION',
+        });
+      }
+      // Derive honest classification from exact normalized text vs suggested note
+      const normSuggested = normalizeOpinionText(existing.suggestedNote || '');
+      effectiveAction = normSuggested && finalOpinion === normSuggested ? 'adopted_direct' : 'adopted_edited';
+      adoptedAttemptId = attemptId;
+      adoptedOpinionHash = computedOpinionHash;
+    }
+
     const ts = nowTimestamp();
     const updated = this.db.updateEmbedPreReviewFeedback({
       id: ledgerId,
-      feedbackAction: action,
+      feedbackAction: effectiveAction,
       finalOpinion,
       feedbackAt: ts,
       updatedAt: ts,
+      adoptedAttemptId,
+      adoptedOpinionHash,
     });
     if (!updated) {
       throw new Error('NOT_FOUND:预审台账更新失败');
@@ -1850,7 +1930,7 @@ export class PersonalApprovalAgentService {
       'System',
       ledgerId,
       '记录外部预审采纳反馈',
-      `${auth.user.name} 对外部预审台账 ${ledgerId}（${existing.externalId}）反馈：${action}。`
+      `${auth.user.name} 对外部预审台账 ${ledgerId}（${existing.externalId}）反馈：${effectiveAction}${adoptedAttemptId ? `（attemptId=${adoptedAttemptId}）` : ''}。`
     );
     return updated;
   }

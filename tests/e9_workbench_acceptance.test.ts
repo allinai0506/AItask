@@ -499,7 +499,7 @@ test('Acceptance 01–08: 300-workflow inventory, drift stop, RBAC/identity isol
       fields: {},
     });
     assert.equal(report.findings.find((f) => f.code === 'CUSTOM_UNKNOWN')?.status, 'unverified');
-    assert.match(generateThinE9LoaderScript({ haflowBaseUrl: 'https://haflow.example.com' }), /2\.0\.0/);
+    assert.match(generateThinE9LoaderScript({ haflowBaseUrl: 'https://haflow.example.com' }), /2\.1\.0/);
   } finally {
     await new Promise<void>((done, reject) => server.close((err) => (err ? reject(err) : done())));
     env.cleanup();

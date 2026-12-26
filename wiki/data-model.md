@@ -44,10 +44,11 @@ Evidence:
 - **025（Phase 3 P1）**：兼职部门与汇报线与内外协（`users.secondary_department_ids_json / direct_manager_id / employment_type`）、角色定向部门覆盖（`user_roles.scope_department_ids_json`）、角色/权限互斥规则（`sod_conflict_rules`）
 - **026（Phase 3 P2）**：Agent OBO 密级上限与开关（`agents.max_confidentiality_level / enforce_caller_obo`）、知识文档密级（`knowledge_documents.confidentiality_level`）
 - **031（嵌入预审台账）**：`embed_prereview_ledger` 记录每次外部/嵌入审批副驾预审快照、采纳反馈（`adopted_direct / adopted_edited / ignored`）、最终意见与沉淀规则关联（见 [[personal-approval-agent]]）
+- **045（E9 决策快照 v2 与采纳回执绑定）**：为 `embed_prereview_ledger` 增加 `snapshot_version`、`snapshot_payload_json`、`adopted_attempt_id` 与 `adopted_opinion_hash`，支持未保存页面值基线、附件摘要复核与幂等采纳校验（不回写历史记录）
 
 Evidence:
 - `db/migrations/001` ~ `db/migrations/026_enterprise_rbac_phase3_p2.sql`
-- `db/migrations/031_embed_prereview_ledger.sql`
+- `db/migrations/031_embed_prereview_ledger.sql`、`db/migrations/045_e9_snapshot_v2_and_attempt.sql`
 - `tests/enterprise_rbac_phase1.test.ts` ~ `tests/enterprise_rbac_phase3_p2.test.ts`
 
 ## 需要知道的结构性事实

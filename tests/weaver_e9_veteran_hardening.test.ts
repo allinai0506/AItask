@@ -350,11 +350,11 @@ test('E9 field-mapping formId fallback, clone-to-new-version, and batch JSON/CSV
       grayWorkflowIds?: string[];
       grayUserIds?: string[];
     };
-    assert.equal(kitData.loaderVersion, '2.0.0');
+    assert.equal(kitData.loaderVersion, '2.1.0');
     assert.equal(kitData.protocolVersion, '2.0');
     assert.deepEqual(kitData.grayWorkflowIds, ['105', '106']);
     assert.deepEqual(kitData.grayUserIds, ['1', '88']);
-    assert.ok(kitData.prefilledSnippet.includes('2.0.0'));
+    assert.ok(kitData.prefilledSnippet.includes('2.1.0'));
     assert.ok(kitData.prefilledSnippet.includes('haflow:locate-request'));
     assert.ok(kitData.prefilledSnippet.includes('/custom/haflow/embed-ticket-bridge.jsp'));
     assert.ok(!kitData.prefilledSnippet.includes('扫描全表字段'), 'thin loader must not include full-DOM field scan');
@@ -391,7 +391,7 @@ test('generatePrefilledEcodeSnippet safely escapes untrusted script-breaking str
   assert.ok(!snippet.includes('javascript:alert(1)'));
   assert.ok(!snippet.includes('field1'), 'thin loader must not embed field mappings');
   assert.ok(!snippet.includes('"-99"'), 'thin loader must not embed formId mappings');
-  assert.ok(snippet.includes('2.0.0'));
+  assert.ok(snippet.includes('2.1.0'));
 });
 
 test('getWorkflowRequest parses formid/isbill and triggers embed-pre-review form_id_fallback automatically', async () => {

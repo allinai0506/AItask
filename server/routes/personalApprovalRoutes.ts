@@ -28,12 +28,14 @@ import {
 import { WeaverOaService } from '../connectors/weaverOaService';
 import {
   buildInvoiceEvidenceFindings,
-  computeE9DecisionSnapshotHash,
+  computeE9DecisionSnapshotV2,
   isDocumentTerminalOrReadonly,
   normalizeAmountToYuan,
   validateLiveRequestIdentity,
+  type E9AttachmentCheckSummary,
   type E9WorkbenchService,
 } from '../connectors/e9WorkbenchService';
+import { computeE9PageBaselineHash, type E9PageBaselinePayload } from '../connectors/e9LoaderContract';
 import { HAFlowDatabase } from '../db/database';
 import { KnowledgeHubService } from '../knowledge/knowledgeService';
 import { SecurityService } from '../security/auditAndRbac';
@@ -456,6 +458,20 @@ export function createPersonalApprovalRouter(deps: {
       let probedAttachmentCount: number | undefined;
       let hasAccessibleAttachment: boolean | undefined;
       let verifiedAttachmentItems: Array<Awaited<ReturnType<NonNullable<typeof e9Workbench>['verifyAttachmentBufferOrLive']>>> = [];
+      let preReviewAttachmentCheck: E9AttachmentCheckSummary | undefined;
+      const clientPageBaseline =
+        b.pageBaseline && typeof b.pageBaseline === 'object' && !Array.isArray(b.pageBaseline)
+          ? (b.pageBaseline as E9PageBaselinePayload)
+          : undefined;
+      const clientPageBaselineHash =
+        typeof b.pageBaselineHash === 'string' && b.pageBaselineHash.trim()
+          ? b.pageBaselineHash.trim()
+          : clientPageBaseline
+            ? computeE9PageBaselineHash(clientPageBaseline)
+            : '';
+      const serverComputedPageBaselineHash = clientPageBaseline
+        ? computeE9PageBaselineHash(clientPageBaseline)
+        : clientPageBaselineHash;
 
       // PHASE 1: Fetch authoritative live E9 document metadata & raw attachment references ONLY.
       // CRITICAL (P0-4): NEVER call probeAttachments or download/verify attachments before
@@ -717,6 +733,7 @@ export function createPersonalApprovalRouter(deps: {
           resolvedEvidenceStatus = collected.resolvedEvidenceStatus;
         }
         verifiedAttachmentItems = collected.verifiedAttachmentItems;
+        preReviewAttachmentCheck = collected.attachmentCheck;
       }
 
       const isDryRun = b.dryRun === true;
@@ -940,10 +957,10 @@ export function createPersonalApprovalRouter(deps: {
           }
         : undefined;
 
-      // P0-1: Bind this decision to a deterministic server-side business snapshot hash (exact parity with checkBackfillPermission!)
-      const snapshotHash =
+      // P0-1 & P0-2: Bind this decision to a deterministic server-side v2 snapshot (fields + page baseline + attachment SHA-256 digests!)
+      const snapshotV2 =
         autoEnrichedFromE9 && !bindingMismatchCode
-          ? computeE9DecisionSnapshotHash({
+          ? computeE9DecisionSnapshotV2({
               requestId: serverLiveRequestId || rawExternalId,
               workflowId: serverLiveWorkflowId || resolvedProcessId,
               formId: serverLiveFormId || resolvedFormId,
@@ -951,15 +968,15 @@ export function createPersonalApprovalRouter(deps: {
               oaStatus: serverLiveOaStatus,
               userId: req.auth!.user.id,
               configVersion: lockedManifest?.configVersion || '',
+              pageBaselineHash: serverComputedPageBaselineHash,
               fields: mappedFields,
               fieldSpecs: lockedBundle?.fieldSpecs || {},
-              attachments: allowedAttRefsForSnapshot.map((a) => ({
-                fileId: a.fileId,
-                fieldName: a.fieldName,
-                fileName: a.fileName,
-              })),
+              verifiedAttachments: verifiedAttachmentItems,
             })
           : undefined;
+      const snapshotHash = snapshotV2?.snapshotHash;
+      const snapshotVersion = snapshotV2?.snapshotVersion;
+      const snapshotPayloadJson = snapshotV2 ? JSON.stringify(snapshotV2.payload) : undefined;
 
       const result = await approvalAgent.evaluateExternalItem(
         req.auth!,
@@ -988,6 +1005,8 @@ export function createPersonalApprovalRouter(deps: {
           useAi: Boolean(b.useAi),
           persistLedger: !isDryRun,
           snapshotHash,
+          snapshotVersion,
+          snapshotPayloadJson,
           deterministicGuard,
         },
         knowledgeRefs
@@ -996,6 +1015,9 @@ export function createPersonalApprovalRouter(deps: {
       res.json({
         ...result,
         ...(snapshotHash ? { snapshotHash } : {}),
+        ...(snapshotVersion ? { snapshotVersion } : {}),
+        ...(serverComputedPageBaselineHash ? { pageBaselineHash: serverComputedPageBaselineHash } : {}),
+        ...(preReviewAttachmentCheck ? { attachmentCheck: preReviewAttachmentCheck } : {}),
         bindingMode,
         dryRun: isDryRun,
         ledgerWritten: !isDryRun,
@@ -1092,11 +1114,24 @@ export function createPersonalApprovalRouter(deps: {
       const entry = approvalAgent.recordEmbedFeedback(req.auth!, req.params.id, {
         action: String(b.action || ''),
         finalOpinion: typeof b.finalOpinion === 'string' ? b.finalOpinion : null,
+        verifiedReadBack: b.verifiedReadBack,
+        attemptId: typeof b.attemptId === 'string' ? b.attemptId : undefined,
+        opinionHash: typeof b.opinionHash === 'string' ? b.opinionHash : undefined,
+        requestId: typeof b.requestId === 'string' ? b.requestId : undefined,
       });
       res.json({ entry });
     } catch (err) {
       if (err instanceof Error && err.message.startsWith('NOT_FOUND:')) {
         res.status(404).json({ error: err.message.slice('NOT_FOUND:'.length) });
+        return;
+      }
+      if (err && typeof err === 'object' && 'statusCode' in err) {
+        const sc = Number((err as { statusCode?: number }).statusCode);
+        const code = (err as { code?: string }).code;
+        res.status(sc >= 400 && sc < 600 ? sc : 400).json({
+          error: err instanceof Error ? err.message : String(err),
+          ...(code ? { code } : {}),
+        });
         return;
       }
       if (err instanceof Error && /权限不足/.test(err.message)) {

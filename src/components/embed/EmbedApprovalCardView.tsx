@@ -30,6 +30,11 @@ import type {
   WeaverFormValidationReportView,
 } from '../../types/domain';
 import { isPackEnabled } from '../../utils/capabilities';
+import {
+  computeSha256Hex,
+  hasRequiredE9BackfillCapabilities,
+  normalizeOpinionText,
+} from '../../utils/e9Protocol';
 import { btnPrimary, btnSecondary, inputCls } from '../shared/ui';
 import { ReadOnlyPaymentPreReviewCard } from './ReadOnlyPaymentPreReviewCard';
 
@@ -58,6 +63,8 @@ interface EmbedApprovalContext {
   detailFields?: Record<string, unknown>;
   attachmentRefs?: unknown[];
   nodeId?: string;
+  pageBaseline?: Record<string, unknown>;
+  pageBaselineHash?: string;
 }
 
 interface KnowledgeRefItem {
@@ -73,6 +80,8 @@ interface KnowledgeRefItem {
 interface EmbedPreReviewResponse {
   ledgerId?: string;
   snapshotHash?: string;
+  snapshotVersion?: string;
+  pageBaselineHash?: string;
   bindingMode?: string;
   activeProcessVersion?: string | null;
   activeRuleVersion?: string | null;
@@ -242,6 +251,8 @@ export function EmbedApprovalCardView() {
   const [loginBusy, setLoginBusy] = useState(false);
 
   const [context, setContext] = useState<EmbedApprovalContext>(initialQuery.ctx);
+  const contextRef = useRef<EmbedApprovalContext>(initialQuery.ctx);
+  contextRef.current = context;
   const [showEditor, setShowEditor] = useState(!initialQuery.hasSeed);
   const [reviewing, setReviewing] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
@@ -329,6 +340,8 @@ export function EmbedApprovalCardView() {
             detailFields: ctx.detailFields,
             attachmentRefs: ctx.attachmentRefs,
             nodeId: ctx.nodeId,
+            pageBaseline: ctx.pageBaseline,
+            pageBaselineHash: ctx.pageBaselineHash,
             useAi,
           },
         });
@@ -431,10 +444,42 @@ export function EmbedApprovalCardView() {
 
   // v2 protocol session state (minimal locator -> locked manifest -> allowed fields)
   const v2CorrelationRef = useRef<string>('');
-  const pendingBackfillFeedbackRef = useRef<{
+  const v2CapabilitiesRef = useRef<{
+    loaderVersion: string;
+    protocolRevision: string;
+    capabilities: string[];
+    hasFullBackfillCaps: boolean;
+    protocolKind: 'unknown' | 'v1' | 'v2_legacy' | 'v2_capable';
+  }>({
+    loaderVersion: '',
+    protocolRevision: '',
+    capabilities: [],
+    hasFullBackfillCaps: false,
+    protocolKind: 'unknown',
+  });
+  const [hostUpgradeNotice, setHostUpgradeNotice] = useState<string | null>(null);
+  const [backfillBusy, setBackfillBusy] = useState(false);
+  const activeAttemptRef = useRef<{
+    attemptId: string;
+    correlationId: string;
     ledgerId: string;
-    action: EmbedPreReviewFeedbackAction;
+    requestId: string;
+    workflowId: string;
+    formId: string;
+    nodeId: string;
+    remarkFieldId: string;
+    opinionHash: string;
     opinion: string;
+    action: EmbedPreReviewFeedbackAction;
+    expiresAt: number;
+    timerId: number | null;
+    consumed: boolean;
+  } | null>(null);
+  const pendingRereadRef = useRef<{
+    rereadId: string;
+    correlationId: string;
+    resolve: (data: Record<string, unknown> | null) => void;
+    timerId: number;
   } | null>(null);
   const v2MetaRef = useRef<{
     active: boolean;
@@ -467,7 +512,89 @@ export function EmbedApprovalCardView() {
     formId: string;
     userId: string;
   } | null>(null);
-  const [v2OverwritePrompt, setV2OverwritePrompt] = useState<{ opinion: string; existingLength: number } | null>(null);
+  const [v2OverwritePrompt, setV2OverwritePrompt] = useState<{
+    opinion: string;
+    existingLength: number;
+    overwriteChallengeId: string;
+    overwriteBaselineHash: string;
+  } | null>(null);
+  const v2OverwritePromptRef = useRef(v2OverwritePrompt);
+  v2OverwritePromptRef.current = v2OverwritePrompt;
+
+  const clearActiveAttempt = useCallback(() => {
+    const cur = activeAttemptRef.current;
+    if (cur?.timerId) window.clearTimeout(cur.timerId);
+    activeAttemptRef.current = null;
+  }, []);
+
+  const clearPendingReread = useCallback(() => {
+    const cur = pendingRereadRef.current;
+    if (cur) {
+      window.clearTimeout(cur.timerId);
+      cur.resolve(null);
+      pendingRereadRef.current = null;
+    }
+  }, []);
+
+  const notifyHostOverwriteCancel = useCallback(
+    (challengeId?: string) => {
+      const origin = resolveReplyOrigin();
+      if (!isInIframe || !origin || !v2CorrelationRef.current) return;
+      try {
+        window.parent.postMessage(
+          {
+            type: 'haflow:overwrite-cancel',
+            protocolVersion: '2.0',
+            correlationId: v2CorrelationRef.current,
+            payload: challengeId ? { overwriteChallengeId: challengeId } : {},
+          },
+          origin
+        );
+      } catch {
+        // ignore postMessage errors
+      }
+    },
+    [isInIframe, resolveReplyOrigin]
+  );
+
+  const buildV2ContextFromPayload = useCallback((p: Record<string, unknown>, prev?: EmbedApprovalContext): EmbedApprovalContext => {
+    const loc = (p.locator || {}) as Record<string, unknown>;
+    const ff = (p.formFields && typeof p.formFields === 'object' ? p.formFields : {}) as Record<string, unknown>;
+    const reqId = String(loc.requestId ?? prev?.externalId ?? '').trim();
+    return {
+      externalId: reqId,
+      title: String(ff.title ?? prev?.title ?? `泛微流程单 #${reqId}`).trim(),
+      content: String(ff.content ?? '').trim(),
+      sourceSystem: 'weaver_oa_e9',
+      processId: String(loc.workflowId ?? prev?.processId ?? '').trim(),
+      processName: String(ff.processName ?? '').trim(),
+      formId: String(loc.formId ?? prev?.formId ?? '').trim(),
+      formName: String(ff.formName ?? '').trim(),
+      applicant: String(ff.applicant ?? '').trim(),
+      amountWan: '',
+      // Keep amountYuan empty for v2 field-values so the server converts strictly via the locked mapping unit (yuan/wan/unknown).
+      amountYuan: '',
+      priority: '',
+      evidenceCount: Array.isArray(p.attachmentRefs) ? p.attachmentRefs.length : 0,
+      contactOwner: '',
+      returnUrl: '',
+      oaStatus: '',
+      paymentReviewMode: false,
+      isOverdue: false,
+      formFields: ff,
+      detailFields:
+        p.detailFields && typeof p.detailFields === 'object' && !Array.isArray(p.detailFields)
+          ? (p.detailFields as Record<string, unknown>)
+          : undefined,
+      attachmentRefs: Array.isArray(p.attachmentRefs) ? p.attachmentRefs : undefined,
+      nodeId: String(loc.nodeId ?? '').trim() || undefined,
+      pageBaseline:
+        p.pageBaseline && typeof p.pageBaseline === 'object' && !Array.isArray(p.pageBaseline)
+          ? (p.pageBaseline as Record<string, unknown>)
+          : undefined,
+      pageBaselineHash: typeof p.pageBaselineHash === 'string' ? p.pageBaselineHash.trim() : undefined,
+    };
+  }, []);
 
   const resolveV2Locate = useCallback(
     async (loc: {
@@ -595,10 +722,14 @@ export function EmbedApprovalCardView() {
           v2AbortRef.current.abort();
           v2AbortRef.current = null;
         }
+        clearActiveAttempt();
+        clearPendingReread();
         v2CorrelationRef.current = '';
         v2MetaRef.current = { ...v2MetaRef.current, active: false, configVersion: '', commentWritable: false };
         setV2OverwritePrompt(null);
         setResult(null);
+        setOpinionDraft('');
+        setBackfillBusy(false);
         lastReviewedKeyRef.current = '';
         return;
       }
@@ -606,9 +737,25 @@ export function EmbedApprovalCardView() {
       // ---- postMessage v2: minimal locator -> server-resolved locked manifest -> field read plan ----
       if (msg.type === 'haflow:locate-request' && msg.protocolVersion === '2.0' && msg.correlationId && msg.payload) {
         const corrId = msg.correlationId;
+        clearActiveAttempt();
+        clearPendingReread();
         v2CorrelationRef.current = corrId;
         setTrustedParentOrigin(event.origin);
         const p = msg.payload;
+        const caps = Array.isArray(p.capabilities) ? p.capabilities.map((x) => String(x || '').trim()) : [];
+        const hasFull = hasRequiredE9BackfillCapabilities(caps);
+        v2CapabilitiesRef.current = {
+          loaderVersion: String(p.loaderVersion || (msg as Record<string, unknown>).loaderVersion || '').trim(),
+          protocolRevision: String(p.protocolRevision || (msg as Record<string, unknown>).protocolRevision || '').trim(),
+          capabilities: caps,
+          hasFullBackfillCaps: hasFull,
+          protocolKind: hasFull ? 'v2_capable' : 'v2_legacy',
+        };
+        setHostUpgradeNotice(
+          hasFull
+            ? null
+            : '检测到旧版泛微 E9 加载器（缺少写前重读、覆盖原文绑定或 WfForm 权威回读能力），已自动降级为只读建议 + 人工复制，请联系 IT 一次性升级全局 Ecode 加载器至 v2.1.0。'
+        );
         const loc = {
           corrId,
           origin: event.origin,
@@ -627,35 +774,26 @@ export function EmbedApprovalCardView() {
         if (msg.correlationId !== v2CorrelationRef.current) return; // discard stale correlationId
         const p = msg.payload;
         const loc = (p.locator || {}) as Record<string, unknown>;
-        const ff = (p.formFields && typeof p.formFields === 'object' ? p.formFields : {}) as Record<string, unknown>;
-        const incoming: EmbedApprovalContext = {
-          externalId: String(loc.requestId ?? '').trim(),
-          title: String(ff.title ?? `泛微流程单 #${String(loc.requestId ?? '')}`).trim(),
-          content: String(ff.content ?? '').trim(),
-          sourceSystem: 'weaver_oa_e9',
-          processId: String(loc.workflowId ?? '').trim(),
-          processName: String(ff.processName ?? '').trim(),
-          formId: String(loc.formId ?? '').trim(),
-          formName: String(ff.formName ?? '').trim(),
-          applicant: String(ff.applicant ?? '').trim(),
-          amountWan: '',
-          // Keep amountYuan empty for v2 field-values so the server converts strictly via the locked mapping unit (yuan/wan/unknown).
-          amountYuan: '',
-          priority: '',
-          evidenceCount: Array.isArray(p.attachmentRefs) ? p.attachmentRefs.length : 0,
-          contactOwner: '',
-          returnUrl: '',
-          oaStatus: '',
-          paymentReviewMode: false,
-          isOverdue: false,
-          formFields: ff,
-          detailFields:
-            p.detailFields && typeof p.detailFields === 'object' && !Array.isArray(p.detailFields)
-              ? (p.detailFields as Record<string, unknown>)
-              : undefined,
-          attachmentRefs: Array.isArray(p.attachmentRefs) ? p.attachmentRefs : undefined,
-          nodeId: String(loc.nodeId ?? '').trim() || undefined,
-        };
+        if (Array.isArray(loc.capabilities)) {
+          const caps = loc.capabilities.map((x) => String(x || '').trim());
+          const hasFull = hasRequiredE9BackfillCapabilities(caps);
+          v2CapabilitiesRef.current = {
+            loaderVersion: String(loc.loaderVersion || v2CapabilitiesRef.current.loaderVersion || '').trim(),
+            protocolRevision: String(loc.protocolRevision || v2CapabilitiesRef.current.protocolRevision || '').trim(),
+            capabilities: caps,
+            hasFullBackfillCaps: hasFull,
+            protocolKind: hasFull ? 'v2_capable' : 'v2_legacy',
+          };
+          setHostUpgradeNotice(
+            hasFull
+              ? null
+              : '检测到旧版泛微 E9 加载器（缺少写前重读、覆盖原文绑定或 WfForm 权威回读能力），已自动降级为只读建议 + 人工复制，请联系 IT 一次性升级全局 Ecode 加载器至 v2.1.0。'
+          );
+        }
+        const incoming = buildV2ContextFromPayload(p);
+        clearActiveAttempt();
+        clearPendingReread();
+        setV2OverwritePrompt(null);
         setContext(incoming);
         setShowEditor(false);
         lastReviewedKeyRef.current = '';
@@ -663,43 +801,106 @@ export function EmbedApprovalCardView() {
         return;
       }
 
-      // ---- postMessage v2: fill result (incl. overwrite confirm & readonly block) ----
-      if (msg.type === 'haflow:fill-opinion-result' && msg.protocolVersion === '2.0' && msg.payload) {
-        const res = msg.payload;
-        if (res.ok) {
-          setV2OverwritePrompt(null);
-          const pending = pendingBackfillFeedbackRef.current;
-          pendingBackfillFeedbackRef.current = null;
-          if (res.verifiedReadBack !== false) {
-            if (pending && pending.ledgerId) {
-              void apiRequest(`/approval-agent/embed-ledger/${encodeURIComponent(pending.ledgerId)}/feedback`, {
-                method: 'POST',
-                body: { action: pending.action, finalOpinion: pending.opinion },
-              }).then(() => {
-                setReportedAction(pending.action);
-              }).catch(() => {});
-            }
-            showNotice('意见草稿已回填并回读确认，请在泛微 OA 中人工核对并提交审批（未自动提交）', 'success');
-          } else {
-            showNotice('未完成签批栏回读确认，暂未记录为已采纳，请人工核对意见内容', 'warning');
-          }
-        } else if (res.code === 'OVERWRITE_CONFIRM_REQUIRED') {
-          pendingBackfillFeedbackRef.current = null;
-          setV2OverwritePrompt({
-            opinion: opinionDraftRef.current.trim(),
-            existingLength: Number(res.existingLength || 0),
-          });
-          showNotice('签批栏已有内容，请确认是否覆盖', 'warning');
-        } else {
-          pendingBackfillFeedbackRef.current = null;
-          showNotice(String(res.reason || '未执行意见草稿回填'), 'warning');
-        }
+      // ---- postMessage v2: pre-backfill live page reread result ----
+      if (msg.type === 'haflow:reread-page-result' && msg.protocolVersion === '2.0' && msg.correlationId && msg.payload) {
+        if (msg.correlationId !== v2CorrelationRef.current) return;
+        const pending = pendingRereadRef.current;
+        if (!pending || pending.correlationId !== msg.correlationId) return;
+        const rid = String(msg.payload.rereadId || '');
+        if (pending.rereadId && rid !== pending.rereadId) return;
+        window.clearTimeout(pending.timerId);
+        pendingRereadRef.current = null;
+        pending.resolve(msg.payload);
         return;
       }
 
-      // ---- postMessage v1 compatibility ----
+      // ---- postMessage v2: fill result (strict attemptId + identity + opinionHash + verifiedReadBack === true) ----
+      if (msg.type === 'haflow:fill-opinion-result' && msg.protocolVersion === '2.0' && msg.payload) {
+        const res = msg.payload;
+        const attempt = activeAttemptRef.current;
+        // Reject stale, duplicate, missing-attempt, or cross-bill receipts strictly!
+        if (!attempt || attempt.consumed || Date.now() > attempt.expiresAt) return;
+        if (!msg.correlationId || msg.correlationId !== attempt.correlationId) return;
+        if (String(res.attemptId || '') !== attempt.attemptId) return;
+        if (attempt.ledgerId && String(res.ledgerId || '') !== attempt.ledgerId) return;
+        if (attempt.requestId && String(res.requestId || '') !== attempt.requestId) return;
+        if (attempt.workflowId && String(res.workflowId || '') !== attempt.workflowId) return;
+        if (attempt.formId && res.formId && String(res.formId) !== attempt.formId) return;
+        if (attempt.nodeId && String(res.nodeId || '') !== attempt.nodeId) return;
+        if (attempt.remarkFieldId && String(res.remarkFieldId || '') !== attempt.remarkFieldId) return;
+        if (String(res.opinionHash || '') !== attempt.opinionHash) return;
+
+        // Consume this attempt atomically (idempotent against duplicate receipts).
+        attempt.consumed = true;
+        if (attempt.timerId) window.clearTimeout(attempt.timerId);
+        activeAttemptRef.current = null;
+        setBackfillBusy(false);
+
+        if (res.ok === true && res.verifiedReadBack === true) {
+          setV2OverwritePrompt(null);
+          if (attempt.ledgerId) {
+            void apiRequest(`/approval-agent/embed-ledger/${encodeURIComponent(attempt.ledgerId)}/feedback`, {
+              method: 'POST',
+              skipCache: true,
+              body: {
+                action: attempt.action,
+                finalOpinion: attempt.opinion,
+                verifiedReadBack: true,
+                attemptId: attempt.attemptId,
+                opinionHash: attempt.opinionHash,
+                requestId: attempt.requestId || undefined,
+              },
+            })
+              .then(() => {
+                setReportedAction(attempt.action);
+                showNotice('意见草稿已通过 WfForm 回填并回读确认，请在泛微 OA 中人工核对并提交审批（未自动提交）', 'success');
+              })
+              .catch(() => {
+                showNotice('草稿已写入并经 WfForm 回读确认，但采纳记录保存失败（未重复写入泛微 OA）', 'warning');
+              });
+          } else {
+            showNotice('意见草稿已通过 WfForm 回填并回读确认，请在泛微 OA 中人工核对并提交审批（未自动提交）', 'success');
+          }
+          return;
+        }
+        if (res.code === 'OVERWRITE_CONFIRM_REQUIRED' && typeof res.overwriteChallengeId === 'string' && typeof res.overwriteBaselineHash === 'string') {
+          setV2OverwritePrompt({
+            opinion: attempt.opinion,
+            existingLength: Number(res.existingLength || 0),
+            overwriteChallengeId: res.overwriteChallengeId,
+            overwriteBaselineHash: res.overwriteBaselineHash,
+          });
+          showNotice('签批栏已有内容，请确认是否覆盖当前原文', 'warning');
+          return;
+        }
+        if (res.shouldReReview === true) {
+          setV2OverwritePrompt(null);
+          setOpinionDraft('');
+          lastReviewedKeyRef.current = '';
+          const freshCtx = res.pageBaseline ? buildV2ContextFromPayload(res, contextRef.current) : contextRef.current;
+          if (res.pageBaseline) setContext(freshCtx);
+          showNotice(String(res.reason || '页面状态或单据信息已变化，旧意见已作废，正在按最新值重新核验'), 'warning');
+          void runPreReview(freshCtx, false);
+          return;
+        }
+        setV2OverwritePrompt(null);
+        showNotice(String(res.reason || '未完成 WfForm 权威回读确认，未计为采纳，请人工核对或复制草稿'), 'warning');
+        return;
+      }
+
+      // ---- postMessage v1 compatibility (read-only downgrade — NEVER allows write bypass!) ----
       if (msg.type === 'haflow:approval-context' && msg.payload) {
         const p = msg.payload;
+        v2CapabilitiesRef.current = {
+          loaderVersion: '1.0',
+          protocolRevision: 'legacy-v1',
+          capabilities: [],
+          hasFullBackfillCaps: false,
+          protocolKind: 'v1',
+        };
+        setHostUpgradeNotice(
+          '当前宿主页面使用旧版 v1 协议，不支持写前重读、覆盖原文校验与 WfForm 权威回读，已自动降级为只读建议 + 人工复制；请联系 IT 一次性升级全局 Ecode 加载器至 v2.1.0。'
+        );
         const incoming: EmbedApprovalContext = {
           externalId: String(p.externalId ?? p.requestid ?? '').trim(),
           title: String(p.title ?? '').trim(),
@@ -739,7 +940,7 @@ export function EmbedApprovalCardView() {
         setShowEditor(false);
         lastReviewedKeyRef.current = '';
         if (incoming.title) {
-          showNotice(`已接收来自 ${incoming.sourceSystem} 的审批单据`, 'info');
+          showNotice(`已接收来自 ${incoming.sourceSystem} 的审批单据（旧版宿主只读模式）`, 'info');
         }
       }
     };
@@ -747,9 +948,24 @@ export function EmbedApprovalCardView() {
     window.addEventListener('message', onMessage);
     return () => {
       window.removeEventListener('message', onMessage);
+      clearActiveAttempt();
+      clearPendingReread();
       if (v2AbortRef.current) v2AbortRef.current.abort();
     };
-  }, [booting, isInIframe, approvalPackEnabled, exchangeEmbedTicket, isTrustedHostOrigin, resolveReplyOrigin, resolveV2Locate, showNotice]);
+  }, [
+    booting,
+    isInIframe,
+    approvalPackEnabled,
+    buildV2ContextFromPayload,
+    clearActiveAttempt,
+    clearPendingReread,
+    exchangeEmbedTicket,
+    isTrustedHostOrigin,
+    resolveReplyOrigin,
+    resolveV2Locate,
+    runPreReview,
+    showNotice,
+  ]);
 
   // Automatically trigger deterministic pre-review once authenticated and context has a title
   useEffect(() => {
@@ -775,6 +991,7 @@ export function EmbedApprovalCardView() {
       context.formFields,
       context.detailFields,
       context.nodeId,
+      context.pageBaselineHash,
     ]);
     if (lastReviewedKeyRef.current === key) return;
     lastReviewedKeyRef.current = key;
@@ -840,122 +1057,233 @@ export function EmbedApprovalCardView() {
   );
 
   const classifyAdoptionAction = (finalText: string): EmbedPreReviewFeedbackAction => {
-    const initialSuggested = (result?.item.suggestedNote || '').trim();
-    return finalText.trim() === initialSuggested ? 'adopted_direct' : 'adopted_edited';
+    const initialSuggested = normalizeOpinionText(result?.item.suggestedNote || '');
+    return normalizeOpinionText(finalText) === initialSuggested ? 'adopted_direct' : 'adopted_edited';
   };
 
   const handleCopyOpinion = async () => {
-    const text = opinionDraft.trim();
+    const text = normalizeOpinionText(opinionDraft);
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
-      showNotice('已复制建议审批意见', 'success');
-      void reportLedgerFeedback(classifyAdoptionAction(text), text);
+      // Manual copy NEVER counts as verified OA backfill adoption.
+      showNotice('已复制建议审批意见（人工复制不计为自动回填采纳）', 'success');
     } catch {
       showNotice('浏览器未授予剪贴板权限，请手动全选复制', 'warning');
     }
   };
 
+  const requestHostPageReread = useCallback(
+    (targetOrigin: string, corrId: string): Promise<Record<string, unknown> | null> => {
+      clearPendingReread();
+      const rereadId = `rr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      return new Promise((resolve) => {
+        const timerId = window.setTimeout(() => {
+          if (pendingRereadRef.current?.rereadId === rereadId) {
+            pendingRereadRef.current = null;
+            resolve(null);
+          }
+        }, 4000);
+        pendingRereadRef.current = { rereadId, correlationId: corrId, resolve, timerId };
+        window.parent.postMessage(
+          {
+            type: 'haflow:reread-page-request',
+            protocolVersion: '2.0',
+            correlationId: corrId,
+            payload: { rereadId },
+          },
+          targetOrigin
+        );
+      });
+    },
+    [clearPendingReread]
+  );
+
   const handleFillToHost = async (overwriteConfirmed = false) => {
-    const text = opinionDraft.trim();
+    const text = normalizeOpinionText(opinionDraft);
     if (!text) {
       showNotice('请先生成或填写审批意见', 'warning');
       return;
     }
     const targetOrigin = resolveReplyOrigin();
-    if (isInIframe && targetOrigin) {
-      if (v2MetaRef.current.active && v2CorrelationRef.current) {
-        // P0-3 Scenario B: Re-verify live server request/workflow/node/version write permission BEFORE posting backfill!
-        const token = getMemoryAuthToken();
-        try {
-          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-          if (token) headers.Authorization = `Bearer ${token}`;
-          const resp = await fetch('/api/e9-workbench/runtime/check-backfill', {
-            method: 'POST',
-            headers,
-            credentials: 'same-origin',
-            body: JSON.stringify({
-              requestId: v2MetaRef.current.requestId,
-              workflowId: v2MetaRef.current.workflowId,
-              formId: v2MetaRef.current.formId || undefined,
-              nodeId: v2MetaRef.current.nodeId,
-              configVersion: v2MetaRef.current.configVersion,
-              ledgerId: result?.ledgerId || undefined,
-              snapshotHash: result?.snapshotHash || undefined,
-            }),
-          });
-          if (!resp.ok) {
-            pendingBackfillFeedbackRef.current = null;
-            setV2OverwritePrompt(null);
-            showNotice('无法实时校验当前节点写权限，已阻止意见回填', 'warning');
-            return;
-          }
-          const check = (await resp.json()) as { allowed?: boolean; code?: string; reason?: string; shouldReReview?: boolean };
-          if (!check.allowed) {
-            pendingBackfillFeedbackRef.current = null;
-            setV2OverwritePrompt(null);
-            if (check.shouldReReview) {
-              setOpinionDraft('');
-              lastReviewedKeyRef.current = '';
-              showNotice(check.reason || '单据状态或关键数据已变化，旧意见已作废，正在重新核验', 'warning');
-              void runPreReview(context, false);
-            } else {
-              showNotice(check.reason || '当前单据或节点不允许回填意见', 'warning');
-            }
-            return;
-          }
-        } catch {
-          pendingBackfillFeedbackRef.current = null;
-          setV2OverwritePrompt(null);
-          showNotice('实时校验当前节点写权限失败，已阻止意见回填', 'warning');
-          return;
-        }
-        // P1-2: Defer adoption feedback strictly until host returns haflow:fill-opinion-result { ok: true, verifiedReadBack: true }!
-        pendingBackfillFeedbackRef.current = result?.ledgerId
-          ? { ledgerId: result.ledgerId, action: classifyAdoptionAction(text), opinion: text }
-          : null;
-        window.parent.postMessage(
-          {
-            type: 'haflow:fill-opinion-request',
-            protocolVersion: '2.0',
-            correlationId: v2CorrelationRef.current,
-            payload: {
-              ledgerId: result?.ledgerId || undefined,
-              requestId: v2MetaRef.current.requestId,
-              workflowId: v2MetaRef.current.workflowId,
-              formId: v2MetaRef.current.formId || undefined,
-              nodeId: v2MetaRef.current.nodeId,
-              userId: v2MetaRef.current.userId,
-              configVersion: v2MetaRef.current.configVersion,
-              remarkFieldId: v2MetaRef.current.remarkFieldId,
-              opinion: text,
-              overwriteConfirmed,
-            },
-          },
-          targetOrigin
-        );
+    if (!isInIframe || !targetOrigin) {
+      void handleCopyOpinion();
+      return;
+    }
+
+    // P0-4: Mandatory capability negotiation — downgrade old loaders (v1 / 062e8ef4 / 3b539cc2) BEFORE sending any write command!
+    if (!v2MetaRef.current.active || !v2CorrelationRef.current || !v2CapabilitiesRef.current.hasFullBackfillCaps) {
+      setV2OverwritePrompt(null);
+      showNotice(
+        hostUpgradeNotice ||
+          '当前泛微 E9 加载器缺少写前重读、覆盖原文绑定或 WfForm 权威回读能力，已禁止自动回填；请点击「复制」人工粘贴，并联系 IT 升级加载器至 v2.1.0。',
+        'warning'
+      );
+      return;
+    }
+
+    if (backfillBusy) return;
+    const overwriteSnap = overwriteConfirmed ? v2OverwritePromptRef.current : null;
+    if (overwriteConfirmed && (!overwriteSnap || !overwriteSnap.overwriteChallengeId || normalizeOpinionText(overwriteSnap.opinion) !== text)) {
+      notifyHostOverwriteCancel(overwriteSnap?.overwriteChallengeId);
+      setV2OverwritePrompt(null);
+      showNotice('待覆盖的意见草稿已变化或覆盖确认已失效，请重新点击回填', 'warning');
+      return;
+    }
+
+    const corrId = v2CorrelationRef.current;
+    const meta = v2MetaRef.current;
+    const expectedPageHash = String(result?.pageBaselineHash || context.pageBaselineHash || '').trim();
+    setBackfillBusy(true);
+
+    // P0-1: Re-read current page state BEFORE server check-backfill!
+    const reread = await requestHostPageReread(targetOrigin, corrId);
+    if (!reread) {
+      setBackfillBusy(false);
+      notifyHostOverwriteCancel(overwriteSnap?.overwriteChallengeId);
+      setV2OverwritePrompt(null);
+      showNotice('未能重读当前页面授权字段（超时），已停止回填并禁止计为采纳', 'warning');
+      return;
+    }
+    const reLoc = (reread.locator || {}) as Record<string, unknown>;
+    const freshPageHash = typeof reread.pageBaselineHash === 'string' ? reread.pageBaselineHash.trim() : '';
+    const readErrCount = Number(reread.readErrorCount || 0);
+    const locatorMismatch =
+      (meta.requestId && String(reLoc.requestId || '').trim() !== meta.requestId) ||
+      (meta.workflowId && String(reLoc.workflowId || '').trim() !== meta.workflowId) ||
+      (meta.formId && String(reLoc.formId || '').trim() !== meta.formId) ||
+      (meta.nodeId && String(reLoc.nodeId || '').trim() !== meta.nodeId);
+
+    if (readErrCount > 0 || locatorMismatch || (expectedPageHash && freshPageHash !== expectedPageHash)) {
+      setBackfillBusy(false);
+      notifyHostOverwriteCancel(overwriteSnap?.overwriteChallengeId);
+      setV2OverwritePrompt(null);
+      setOpinionDraft('');
+      lastReviewedKeyRef.current = '';
+      const freshCtx = buildV2ContextFromPayload(reread, context);
+      setContext(freshCtx);
+      showNotice(
+        readErrCount > 0
+          ? '重读当前页面字段出现读取错误，旧意见已作废，正在重新核验'
+          : locatorMismatch
+            ? '检测到单据/流程/节点已变更，旧意见已作废，正在重新核验'
+            : '检测到页面授权字段值（含未保存修改）已变化，旧意见已作废，正在按最新值重新核验',
+        'warning'
+      );
+      void runPreReview(freshCtx, false);
+      return;
+    }
+
+    // P0-1 & P0-2: Re-verify live server request/workflow/node/version/pageBaseline/attachment content & readability BEFORE posting backfill!
+    const token = getMemoryAuthToken();
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const resp = await fetch('/api/e9-workbench/runtime/check-backfill', {
+        method: 'POST',
+        headers,
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          requestId: meta.requestId,
+          workflowId: meta.workflowId,
+          formId: meta.formId || undefined,
+          nodeId: meta.nodeId,
+          configVersion: meta.configVersion,
+          ledgerId: result?.ledgerId || undefined,
+          snapshotHash: result?.snapshotHash || undefined,
+          pageBaselineHash: freshPageHash || expectedPageHash || undefined,
+          pageBaseline: reread.pageBaseline || undefined,
+          isOverwriteConfirm: overwriteConfirmed,
+          overwriteBaselineHash: overwriteSnap?.overwriteBaselineHash || undefined,
+        }),
+      });
+      if (!resp.ok) {
+        setBackfillBusy(false);
+        notifyHostOverwriteCancel(overwriteSnap?.overwriteChallengeId);
+        setV2OverwritePrompt(null);
+        showNotice('无法实时校验当前单据、附件与节点写权限，已阻止意见回填', 'warning');
         return;
       }
-      window.parent.postMessage(
-        {
-          type: 'haflow:fill-opinion',
-          version: '1.0',
-          payload: {
-            ledgerId: result?.ledgerId || undefined,
-            externalId: context.externalId || result?.item.targetId || '',
-            decision: result?.item.decision || 'must_review',
-            opinion: text,
-            riskFlags: result?.item.riskFlags || [],
-            matchedRuleName: result?.item.matchedRuleName || null,
-          },
-        },
-        targetOrigin
-      );
-      showNotice('已发送回填指令至宿主 OA 页面，请核对后点击提交', 'success');
-      void reportLedgerFeedback(classifyAdoptionAction(text), text);
-    } else {
-      void handleCopyOpinion();
+      const check = (await resp.json()) as { allowed?: boolean; code?: string; reason?: string; shouldReReview?: boolean };
+      if (!check.allowed) {
+        setBackfillBusy(false);
+        notifyHostOverwriteCancel(overwriteSnap?.overwriteChallengeId);
+        setV2OverwritePrompt(null);
+        if (check.shouldReReview) {
+          setOpinionDraft('');
+          lastReviewedKeyRef.current = '';
+          const freshCtx = buildV2ContextFromPayload(reread, context);
+          setContext(freshCtx);
+          showNotice(check.reason || '单据状态、关键数据或附件已变化，旧意见已作废，正在重新核验', 'warning');
+          void runPreReview(freshCtx, false);
+        } else {
+          showNotice(check.reason || '当前单据或节点不允许回填意见', 'warning');
+        }
+        return;
+      }
+    } catch {
+      setBackfillBusy(false);
+      notifyHostOverwriteCancel(overwriteSnap?.overwriteChallengeId);
+      setV2OverwritePrompt(null);
+      showNotice('实时校验当前单据、附件与节点写权限失败，已阻止意见回填', 'warning');
+      return;
     }
+
+    // Bind attempt strictly to unique attemptId + opinionHash + identity + TTL before sending to host!
+    clearActiveAttempt();
+    const attemptId = `att-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    const opinionHash = computeSha256Hex(text);
+    const ledgerId = result?.ledgerId || '';
+    const action = classifyAdoptionAction(text);
+    const timerId = window.setTimeout(() => {
+      if (activeAttemptRef.current?.attemptId === attemptId && !activeAttemptRef.current.consumed) {
+        activeAttemptRef.current = null;
+        setBackfillBusy(false);
+        showNotice('未在限定时间内收到宿主 WfForm 权威回读回执，未计为采纳，请人工核对签批栏内容', 'warning');
+      }
+    }, 5000);
+    activeAttemptRef.current = {
+      attemptId,
+      correlationId: corrId,
+      ledgerId,
+      requestId: meta.requestId,
+      workflowId: meta.workflowId,
+      formId: meta.formId,
+      nodeId: meta.nodeId,
+      remarkFieldId: meta.remarkFieldId,
+      opinionHash,
+      opinion: text,
+      action,
+      expiresAt: Date.now() + 5000,
+      timerId,
+      consumed: false,
+    };
+
+    window.parent.postMessage(
+      {
+        type: 'haflow:fill-opinion-request',
+        protocolVersion: '2.0',
+        correlationId: corrId,
+        payload: {
+          attemptId,
+          ledgerId: ledgerId || undefined,
+          requestId: meta.requestId,
+          workflowId: meta.workflowId,
+          formId: meta.formId || undefined,
+          nodeId: meta.nodeId,
+          userId: meta.userId,
+          configVersion: meta.configVersion,
+          remarkFieldId: meta.remarkFieldId,
+          opinion: text,
+          opinionHash,
+          expectedPageBaselineHash: freshPageHash || expectedPageHash || undefined,
+          overwriteConfirmed,
+          overwriteChallengeId: overwriteSnap?.overwriteChallengeId || undefined,
+          overwriteBaselineHash: overwriteSnap?.overwriteBaselineHash || undefined,
+        },
+      },
+      targetOrigin
+    );
   };
 
   const handleIgnoreSuggestion = async () => {
@@ -1381,21 +1709,30 @@ export function EmbedApprovalCardView() {
                         {result.aiMessage}
                       </div>
                     )}
+                    {hostUpgradeNotice && (
+                      <div
+                        data-testid="e9-loader-upgrade-notice"
+                        className="text-[11px] text-[#92400E] bg-[#FFFBEB] border border-[#F59E0B] rounded-md px-2.5 py-1.5"
+                      >
+                        {hostUpgradeNotice}
+                      </div>
+                    )}
                     {v2OverwritePrompt && (
                       <div className="text-[11px] text-[#92400E] bg-[#FFFBEB] border border-[#F59E0B] rounded-md px-2.5 py-2 flex items-center justify-between gap-2">
                         <span>泛微签批栏已有 {v2OverwritePrompt.existingLength} 字草稿，确认覆盖吗？</span>
                         <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
+                            disabled={backfillBusy}
                             onClick={() => void handleFillToHost(true)}
-                            className="px-2 py-1 rounded bg-[#B45309] text-white font-medium hover:bg-[#92400E]"
+                            className="px-2 py-1 rounded bg-[#B45309] text-white font-medium hover:bg-[#92400E] disabled:opacity-50"
                           >
                             确认覆盖
                           </button>
                           <button
                             type="button"
                             onClick={() => {
-                              pendingBackfillFeedbackRef.current = null;
+                              notifyHostOverwriteCancel(v2OverwritePrompt.overwriteChallengeId);
                               setV2OverwritePrompt(null);
                             }}
                             className="px-2 py-1 rounded border border-[#CBD5E1] bg-white text-[#334155]"
@@ -1406,11 +1743,23 @@ export function EmbedApprovalCardView() {
                       </div>
                     )}
                     <div className="flex items-center gap-2">
-                      <button type="button" onClick={() => void handleFillToHost(false)} className={`${btnPrimary} flex-1 justify-center`}>
-                        {isInIframe ? <Send className="w-3.5 h-3.5" /> : <ClipboardCheck className="w-3.5 h-3.5" />}
-                        <span>{isInIframe ? '一键回填到泛微 OA' : '复制建议意见'}</span>
-                      </button>
-                      {isInIframe && (
+                      {isInIframe && hostUpgradeNotice ? (
+                        <button type="button" onClick={() => void handleCopyOpinion()} className={`${btnPrimary} flex-1 justify-center`}>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>复制建议意见（只读降级）</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={backfillBusy}
+                          onClick={() => void handleFillToHost(false)}
+                          className={`${btnPrimary} flex-1 justify-center disabled:opacity-50`}
+                        >
+                          {isInIframe ? <Send className="w-3.5 h-3.5" /> : <ClipboardCheck className="w-3.5 h-3.5" />}
+                          <span>{isInIframe ? (backfillBusy ? '校验并回填中...' : '一键回填到泛微 OA') : '复制建议意见'}</span>
+                        </button>
+                      )}
+                      {isInIframe && !hostUpgradeNotice && (
                         <button type="button" onClick={() => void handleCopyOpinion()} className={btnSecondary} title="复制意见">
                           <Copy className="w-3.5 h-3.5" />
                         </button>

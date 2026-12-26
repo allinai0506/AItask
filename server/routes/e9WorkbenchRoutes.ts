@@ -4,7 +4,9 @@ import { E9WorkbenchService } from '../connectors/e9WorkbenchService';
 import {
   buildE9InstallAndDisableGuide,
   E9_LOADER_VERSION,
+  E9_PROTOCOL_REVISION,
   E9_PROTOCOL_VERSION,
+  E9_REQUIRED_BACKFILL_CAPABILITIES,
   generateThinE9LoaderScript,
 } from '../connectors/e9LoaderContract';
 
@@ -61,6 +63,8 @@ export function createE9WorkbenchRouter(deps: E9WorkbenchRouterDeps): Router {
         control,
         loaderVersion: E9_LOADER_VERSION,
         protocolVersion: E9_PROTOCOL_VERSION,
+        protocolRevision: E9_PROTOCOL_REVISION,
+        requiredBackfillCapabilities: Array.from(E9_REQUIRED_BACKFILL_CAPABILITIES),
         canManageConfig: e9Workbench.isConfigAdmin(req.auth!),
         metrics: {
           totalInventory: inventory.length,
@@ -93,6 +97,8 @@ export function createE9WorkbenchRouter(deps: E9WorkbenchRouterDeps): Router {
       res.json({
         loaderVersion: E9_LOADER_VERSION,
         protocolVersion: E9_PROTOCOL_VERSION,
+        protocolRevision: E9_PROTOCOL_REVISION,
+        requiredBackfillCapabilities: Array.from(E9_REQUIRED_BACKFILL_CAPABILITIES),
         script: generateThinE9LoaderScript({ haflowBaseUrl, trustedOrigins }),
         guide: buildE9InstallAndDisableGuide(haflowBaseUrl),
       });
@@ -275,6 +281,10 @@ export function createE9WorkbenchRouter(deps: E9WorkbenchRouterDeps): Router {
         configVersion: typeof b.configVersion === 'string' ? b.configVersion : undefined,
         ledgerId: typeof b.ledgerId === 'string' ? b.ledgerId : undefined,
         snapshotHash: typeof b.snapshotHash === 'string' ? b.snapshotHash : undefined,
+        pageBaselineHash: typeof b.pageBaselineHash === 'string' ? b.pageBaselineHash : undefined,
+        pageBaseline: b.pageBaseline && typeof b.pageBaseline === 'object' ? b.pageBaseline : undefined,
+        isOverwriteConfirm: Boolean(b.isOverwriteConfirm),
+        overwriteBaselineHash: typeof b.overwriteBaselineHash === 'string' ? b.overwriteBaselineHash : undefined,
       });
       res.json(check);
     } catch (err) { handleErr(err, res); }
