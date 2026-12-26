@@ -1179,6 +1179,12 @@ export class PersonalApprovalAgentService {
       formFields?: Record<string, unknown>;
       useAi?: boolean;
       persistLedger?: boolean;
+      deterministicGuard?: {
+        forceMustReview?: boolean;
+        reason?: string;
+        riskFlags?: string[];
+        suggestedNote?: string;
+      };
     },
     knowledgeRefs?: Array<{
       id: string;
@@ -1732,6 +1738,28 @@ export class PersonalApprovalAgentService {
           returnUrl: safeReturnUrl,
           returnUrlNote: safeReturnUrl ? null : '未提供可用的原单授权链接，请在泛微 OA 待办列表中按单号查找。',
         },
+      };
+    }
+
+    // Unified final decision guard (P0-1): MUST execute BEFORE ledger persistence so card,
+    // opinion draft, reason, ledger, backfill content, and downstream learning share ONE decision.
+    if (input.deterministicGuard?.forceMustReview && item.decision !== 'suggest_reject') {
+      const mergedRiskFlags = Array.from(
+        new Set([...(item.riskFlags || []), ...(input.deterministicGuard.riskFlags || [])].filter(Boolean))
+      );
+      const guardReason =
+        input.deterministicGuard.reason ||
+        '存在未通过的确定性规则核验或数据一致性风险，已按安全护栏升级为「必须亲审」。';
+      const guardNote =
+        typeof input.deterministicGuard.suggestedNote === 'string'
+          ? input.deterministicGuard.suggestedNote
+          : '';
+      item = {
+        ...item,
+        decision: 'must_review',
+        reason: guardReason,
+        suggestedNote: guardNote,
+        riskFlags: mergedRiskFlags,
       };
     }
 

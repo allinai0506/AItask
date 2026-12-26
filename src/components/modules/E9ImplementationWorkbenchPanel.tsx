@@ -446,14 +446,15 @@ export function E9ImplementationWorkbenchPanel({
     showNotice('success', '已完成分项能力体检（连通性就绪不代表全部业务能力已通过）');
   });
 
-  const handleDiscoverWorkflows = () => runAction('discover', async () => {
-    const res = await apiRequest<DiscoverResponse>('/e9-workbench/inventory/discover', {
-      method: 'POST',
-      body: {},
+  const handleDiscoverWorkflows = (forceRefreshSchema = false) =>
+    runAction(forceRefreshSchema ? 'discover-refresh' : 'discover', async () => {
+      const res = await apiRequest<DiscoverResponse>('/e9-workbench/inventory/discover', {
+        method: 'POST',
+        body: { forceRefreshSchema },
+      });
+      setDiscoverResult(res);
+      showNotice(res.mode === 'external_env_required' ? 'warning' : 'success', res.message);
     });
-    setDiscoverResult(res);
-    showNotice(res.mode === 'external_env_required' ? 'warning' : 'success', res.message);
-  });
 
   const handleQuickAddWorkflow = () => runAction('quick-add', async () => {
     const name = quickWfName.trim();
@@ -485,21 +486,51 @@ export function E9ImplementationWorkbenchPanel({
   });
 
   const handleImportManifest = () => runAction('import', async () => {
-    const lines = manifestText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    const items = lines
-      .map((line) => {
-        const parts = line.split(/[,，\t]/).map((s) => s.trim());
-        return {
-          workflowId: parts[0] || '',
-          workflowName: parts[1] || parts[0] || '',
-          categoryName: parts[2] || '未分类',
-          formId: parts[3] || '',
-          isBill: parts[4] || '',
-          e9Status: (parts[5] === 'disabled' ? 'disabled' : parts[5] === 'historical' ? 'historical' : 'active') as 'active' | 'disabled' | 'historical',
-        };
-      })
-      .filter((x) => x.workflowId);
-    if (items.length === 0) throw new Error('请至少输入一行有效的流程记录');
+    const raw = manifestText.trim();
+    if (!raw) throw new Error('请输入 CSV/TSV 清单或 JSON 完整流程定义');
+    let items: Array<Record<string, unknown>> = [];
+    if (raw.startsWith('[') || raw.startsWith('{')) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        throw new Error('JSON 格式解析失败，请检查括号与引号');
+      }
+      const arr = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === 'object' && Array.isArray((parsed as { items?: unknown[] }).items)
+          ? (parsed as { items: unknown[] }).items
+          : [parsed];
+      items = arr
+        .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+        .map((obj) => ({
+          workflowId: String(obj.workflowId || '').trim(),
+          workflowName: String(obj.workflowName || obj.workflowId || '').trim(),
+          categoryName: String(obj.categoryName || '未分类').trim(),
+          formId: String(obj.formId || '').trim(),
+          isBill: String(obj.isBill || '').trim(),
+          e9Status: obj.e9Status === 'disabled' ? 'disabled' : obj.e9Status === 'historical' ? 'historical' : 'active',
+          ...(Array.isArray(obj.fields) ? { fields: obj.fields } : {}),
+          ...(Array.isArray(obj.nodes) ? { nodes: obj.nodes } : {}),
+        }))
+        .filter((x) => Boolean(x.workflowId));
+    } else {
+      const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      items = lines
+        .map((line) => {
+          const parts = line.split(/[,，\t]/).map((s) => s.trim());
+          return {
+            workflowId: parts[0] || '',
+            workflowName: parts[1] || parts[0] || '',
+            categoryName: parts[2] || '未分类',
+            formId: parts[3] || '',
+            isBill: parts[4] || '',
+            e9Status: (parts[5] === 'disabled' ? 'disabled' : parts[5] === 'historical' ? 'historical' : 'active') as 'active' | 'disabled' | 'historical',
+          };
+        })
+        .filter((x) => x.workflowId);
+    }
+    if (items.length === 0) throw new Error('未解析到有效的流程记录');
     const res = await apiRequest<{ importedCount: number; updatedCount: number; duplicateInBatchCount: number }>(
       '/e9-workbench/inventory/import',
       {
@@ -889,10 +920,16 @@ export function E9ImplementationWorkbenchPanel({
               <div className="text-sm font-semibold text-[#0D306F]">流程自动发现与盘点台账</div>
               <div className="flex flex-wrap items-center gap-2">
                 {canManage && (
-                  <button type="button" onClick={() => void handleDiscoverWorkflows()} disabled={busy !== null} className={btnPrimary}>
-                    <Search className="w-3.5 h-3.5" />
-                    {busy === 'discover' ? '正在发现...' : '从 E9 自动发现授权流程'}
-                  </button>
+                  <>
+                    <button type="button" onClick={() => void handleDiscoverWorkflows(false)} disabled={busy !== null} className={btnPrimary}>
+                      <Search className="w-3.5 h-3.5" />
+                      {busy === 'discover' ? '正在发现...' : '从 E9 自动发现授权流程'}
+                    </button>
+                    <button type="button" onClick={() => void handleDiscoverWorkflows(true)} disabled={busy !== null} className={btnSecondary} title="强制重新拉取已发现流程的最新样单字段结构">
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      {busy === 'discover-refresh' ? '正在刷新...' : '重新获取字段结构'}
+                    </button>
+                  </>
                 )}
                 <input
                   value={search}
@@ -957,7 +994,7 @@ export function E9ImplementationWorkbenchPanel({
                 {showOfflineImport && (
                   <div className="pt-2 border-t border-[#E2E8F0] space-y-2">
                     <div className="text-[11px] text-[#64748B]">
-                      离线导入仅用于试点准备与对账预览，系统严格保持「非权威基线」标记，绝不冒充实机全库总数。每行格式：流程ID,流程名称,分类,formId,isBill,状态
+                      离线导入仅用于试点准备与对账预览，系统严格保持「非权威基线」标记，绝不冒充实机全库总数。支持每行 CSV/TSV（流程ID,流程名称,分类,formId,isBill,状态），或直接粘贴含 <code>fields</code>/<code>nodes</code> 的完整 JSON 流程定义数组。
                     </div>
                     <textarea
                       rows={3}
@@ -1018,11 +1055,15 @@ export function E9ImplementationWorkbenchPanel({
                                     : 'text-[#64748B]'
                               }`}
                             >
-                              {wf.schemaCompleteness === 'complete_definition'
-                                ? '完整定义'
-                                : wf.schemaCompleteness === 'sample_observed'
-                                  ? '样单观察结构'
-                                  : '待补结构'}
+                              {wf.schemaSource === 'authorized_definition'
+                                ? '授权定义结构'
+                                : wf.schemaSource === 'manifest_import'
+                                  ? '导入定义结构'
+                                  : wf.schemaCompleteness === 'complete_definition'
+                                    ? '完整定义'
+                                    : wf.schemaCompleteness === 'sample_observed'
+                                      ? '样单观察结构'
+                                      : '待补结构'}
                             </div>
                           )}
                         </td>

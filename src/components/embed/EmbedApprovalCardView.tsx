@@ -428,6 +428,11 @@ export function EmbedApprovalCardView() {
 
   // v2 protocol session state (minimal locator -> locked manifest -> allowed fields)
   const v2CorrelationRef = useRef<string>('');
+  const pendingBackfillFeedbackRef = useRef<{
+    ledgerId: string;
+    action: EmbedPreReviewFeedbackAction;
+    opinion: string;
+  } | null>(null);
   const v2MetaRef = useRef<{
     active: boolean;
     requestId: string;
@@ -656,14 +661,26 @@ export function EmbedApprovalCardView() {
         const res = msg.payload;
         if (res.ok) {
           setV2OverwritePrompt(null);
+          const pending = pendingBackfillFeedbackRef.current;
+          pendingBackfillFeedbackRef.current = null;
+          if (pending && pending.ledgerId) {
+            void apiRequest(`/approval-agent/embed-ledger/${encodeURIComponent(pending.ledgerId)}/feedback`, {
+              method: 'POST',
+              body: { action: pending.action, finalOpinion: pending.opinion },
+            }).then(() => {
+              setReportedAction(pending.action);
+            }).catch(() => {});
+          }
           showNotice('已回填签批意见草稿，请人工核对后提交', 'success');
         } else if (res.code === 'OVERWRITE_CONFIRM_REQUIRED') {
+          pendingBackfillFeedbackRef.current = null;
           setV2OverwritePrompt({
             opinion: opinionDraftRef.current.trim(),
             existingLength: Number(res.existingLength || 0),
           });
           showNotice('签批栏已有内容，请确认是否覆盖', 'warning');
         } else {
+          pendingBackfillFeedbackRef.current = null;
           showNotice(String(res.reason || '未执行意见草稿回填'), 'warning');
         }
         return;
@@ -827,7 +844,7 @@ export function EmbedApprovalCardView() {
     }
   };
 
-  const handleFillToHost = (overwriteConfirmed = false) => {
+  const handleFillToHost = async (overwriteConfirmed = false) => {
     const text = opinionDraft.trim();
     if (!text) {
       showNotice('请先生成或填写审批意见', 'warning');
@@ -836,6 +853,45 @@ export function EmbedApprovalCardView() {
     const targetOrigin = resolveReplyOrigin();
     if (isInIframe && targetOrigin) {
       if (v2MetaRef.current.active && v2CorrelationRef.current) {
+        // P0-3 Scenario B: Re-verify live server request/workflow/node/version write permission BEFORE posting backfill!
+        const token = getMemoryAuthToken();
+        try {
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (token) headers.Authorization = `Bearer ${token}`;
+          const resp = await fetch('/api/e9-workbench/runtime/check-backfill', {
+            method: 'POST',
+            headers,
+            credentials: 'same-origin',
+            body: JSON.stringify({
+              requestId: v2MetaRef.current.requestId,
+              workflowId: v2MetaRef.current.workflowId,
+              nodeId: v2MetaRef.current.nodeId,
+              configVersion: v2MetaRef.current.configVersion,
+            }),
+          });
+          if (!resp.ok) {
+            pendingBackfillFeedbackRef.current = null;
+            setV2OverwritePrompt(null);
+            showNotice('无法实时校验当前节点写权限，已阻止意见回填', 'warning');
+            return;
+          }
+          const check = (await resp.json()) as { allowed?: boolean; reason?: string };
+          if (!check.allowed) {
+            pendingBackfillFeedbackRef.current = null;
+            setV2OverwritePrompt(null);
+            showNotice(check.reason || '当前单据或节点不允许回填意见', 'warning');
+            return;
+          }
+        } catch {
+          pendingBackfillFeedbackRef.current = null;
+          setV2OverwritePrompt(null);
+          showNotice('实时校验当前节点写权限失败，已阻止意见回填', 'warning');
+          return;
+        }
+        // P1-2: Defer adoption feedback strictly until host returns haflow:fill-opinion-result { ok: true }!
+        pendingBackfillFeedbackRef.current = result?.ledgerId
+          ? { ledgerId: result.ledgerId, action: classifyAdoptionAction(text), opinion: text }
+          : null;
         window.parent.postMessage(
           {
             type: 'haflow:fill-opinion-request',
@@ -844,6 +900,7 @@ export function EmbedApprovalCardView() {
             payload: {
               ledgerId: result?.ledgerId || undefined,
               requestId: v2MetaRef.current.requestId,
+              workflowId: v2MetaRef.current.workflowId,
               nodeId: v2MetaRef.current.nodeId,
               userId: v2MetaRef.current.userId,
               configVersion: v2MetaRef.current.configVersion,
@@ -854,7 +911,6 @@ export function EmbedApprovalCardView() {
           },
           targetOrigin
         );
-        void reportLedgerFeedback(classifyAdoptionAction(text), text);
         return;
       }
       window.parent.postMessage(
@@ -1308,14 +1364,17 @@ export function EmbedApprovalCardView() {
                         <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
-                            onClick={() => handleFillToHost(true)}
+                            onClick={() => void handleFillToHost(true)}
                             className="px-2 py-1 rounded bg-[#B45309] text-white font-medium hover:bg-[#92400E]"
                           >
                             确认覆盖
                           </button>
                           <button
                             type="button"
-                            onClick={() => setV2OverwritePrompt(null)}
+                            onClick={() => {
+                              pendingBackfillFeedbackRef.current = null;
+                              setV2OverwritePrompt(null);
+                            }}
                             className="px-2 py-1 rounded border border-[#CBD5E1] bg-white text-[#334155]"
                           >
                             取消
@@ -1324,7 +1383,7 @@ export function EmbedApprovalCardView() {
                       </div>
                     )}
                     <div className="flex items-center gap-2">
-                      <button type="button" onClick={() => handleFillToHost(false)} className={`${btnPrimary} flex-1 justify-center`}>
+                      <button type="button" onClick={() => void handleFillToHost(false)} className={`${btnPrimary} flex-1 justify-center`}>
                         {isInIframe ? <Send className="w-3.5 h-3.5" /> : <ClipboardCheck className="w-3.5 h-3.5" />}
                         <span>{isInIframe ? '一键回填到泛微 OA' : '复制建议意见'}</span>
                       </button>

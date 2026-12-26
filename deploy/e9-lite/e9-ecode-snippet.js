@@ -200,6 +200,9 @@
     if (payload.requestId && locator.requestId && String(payload.requestId) !== locator.requestId) {
       return { ok: false, reason: '当前单据已切换，已取消回填以防写错流程' };
     }
+    if (payload.workflowId && locator.workflowId && String(payload.workflowId) !== locator.workflowId) {
+      return { ok: false, reason: '当前流程已变化，已取消回填以防写错流程' };
+    }
     if (payload.nodeId && locator.nodeId && String(payload.nodeId) !== locator.nodeId) {
       return { ok: false, reason: '当前节点已变化，已取消回填' };
     }

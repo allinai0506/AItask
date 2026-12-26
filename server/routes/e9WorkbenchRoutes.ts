@@ -131,7 +131,13 @@ export function createE9WorkbenchRouter(deps: E9WorkbenchRouterDeps): Router {
   router.post('/e9-workbench/inventory/discover', security.requireAuth, async (req, res) => {
     try {
       if (!requireConfigAdmin(req, res, '从泛微 E9 自动发现授权流程')) return;
-      const result = await e9Workbench.discoverAuthorizedWorkflows(req.auth!);
+      const b = req.body || {};
+      const result = await e9Workbench.discoverAuthorizedWorkflows(req.auth!, {
+        forceRefreshSchema: Boolean(b.forceRefreshSchema),
+        ...(typeof b.maxEnrichPerScan === 'number' && Number.isFinite(b.maxEnrichPerScan)
+          ? { maxEnrichPerScan: b.maxEnrichPerScan }
+          : {}),
+      });
       res.json(result);
     } catch (err) { handleErr(err, res); }
   });
@@ -253,6 +259,22 @@ export function createE9WorkbenchRouter(deps: E9WorkbenchRouterDeps): Router {
         formId: typeof b.formId === 'string' ? b.formId : undefined,
       });
       res.json(manifest);
+    } catch (err) { handleErr(err, res); }
+  });
+
+  // Re-verify live request/workflow/node/version binding & write permission immediately before opinion backfill
+  router.post('/e9-workbench/runtime/check-backfill', security.requireAuth, async (req, res) => {
+    try {
+      const b = req.body || {};
+      const check = await e9Workbench.checkBackfillPermission({
+        auth: req.auth!,
+        requestId: String(b.requestId || ''),
+        workflowId: String(b.workflowId || ''),
+        formId: typeof b.formId === 'string' ? b.formId : undefined,
+        nodeId: typeof b.nodeId === 'string' ? b.nodeId : undefined,
+        configVersion: typeof b.configVersion === 'string' ? b.configVersion : undefined,
+      });
+      res.json(check);
     } catch (err) { handleErr(err, res); }
   });
 

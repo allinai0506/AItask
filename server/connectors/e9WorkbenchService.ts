@@ -125,6 +125,12 @@ const ALLOWED_ATTACHMENT_EXTS = new Set(['pdf', 'docx', 'txt', 'md', 'csv', 'log
 const STANDALONE_INVOICE_TITLE_RE = /^(?:【)?(?:电子发票\s*[（(]\s*(?:普通|增值税专用)?发票\s*[）)]|增值税(?:电子)?(?:普通|专用)?发票|全面数字化电子发票|数电票|VAT\s+INVOICE|TAX\s+INVOICE)(?:】)?(?:\s*[（(]\s*(?:联次|发票联|记账联|抵扣联|电子版|普通|专用)[^）)\n]{0,8}[）)])?\s*$/i;
 const CONTRACT_DISQUALIFIER_RE = /(?:^(?:采购|销售|服务|劳务|租赁|技术|工程|框架|补充)?(?:合同|协议书?)|本合同|合同编号|合同正文|协议约定|(?:乙方|甲方|供方|卖方)(?:须|应|需|将)(?:在|于)[^。；\n]{0,30}(?:出具|开具|提供)[^。；\n]{0,20}发票)/m;
 
+const INVOICE_STATUS_FIELD_RE = /(?:发票|单据|票据|开票)状态\s*[：:]\s*([^\n，。；]{1,24})/gi;
+const INVOICE_INVALID_STATUS_VALUE_RE = /(?:已作废|作废|已红冲|红冲|失效|撤回|预览|未开具|尚未开具|草稿|取消|废票|样票|测试|\bVOID\b|\bCANCELLED\b|\bCANCELED\b|\bPREVIEW\b|\bDRAFT\b)/i;
+const INVOICE_VOID_FLAG_TRUE_RE = /(?:作废标志|红冲标志|作废状态|是否作废|是否红冲)\s*[：:]\s*(?:是|Y|YES|TRUE|1|已作废|已红冲)(?=\s|$|[，。；\n])/i;
+const INVOICE_INVALID_STANDALONE_LINE_RE = /^(?:【)?(?:已作废|作废发票|已红冲|红冲发票|开票预览|仅供预览|预览件|尚未开具|未开具|样票|草稿|VOID|CANCELLED|CANCELED|PREVIEW|DRAFT)(?:\s*[\/|、，,\-—]\s*(?:已作废|作废发票|已红冲|红冲发票|开票预览|仅供预览|预览件|尚未开具|未开具|样票|草稿|VOID|CANCELLED|CANCELED|PREVIEW|DRAFT))*(?:】)?\s*$/im;
+const INVOICE_INVALID_HEADER_MARKER_RE = /(?:已作废|作废发票|已红冲|红冲发票|开票预览|仅供预览|预览件|尚未开具|未开具|样票|\bVOID\b|\bCANCELLED\b|\bCANCELED\b|\bPREVIEW\b)/i;
+
 export interface ExtractedInvoiceFields {
   invoiceNumber?: string;
   invoiceCode?: string;
@@ -142,12 +148,14 @@ export interface InvoiceAuthenticityAnalysis {
   documentKind: 'verified_invoice' | 'contract_like' | 'unconfirmed_voucher';
   /** Layer 1: Document/voucher type identification */
   voucherType: 'tax_invoice' | 'contract' | 'non_invoice_voucher' | 'unknown';
-  /** Layer 2: Issued status determined by positive issued-invoice anchors (never keyword blacklists) */
-  issuedStatus: 'issued' | 'unissued' | 'unknown';
+  /** Layer 2: Issued status determined by positive issued-invoice anchors + structured invalidation/date checks */
+  issuedStatus: 'issued' | 'unissued' | 'invalidated' | 'unknown';
   /** Layer 3: Structured fields extracted from face text */
   extractedFields: ExtractedInvoiceFields;
   /** Layer 4: Authenticity verification level (local parsing can never claim tax-bureau verification) */
   authenticityStatus: 'structure_only_not_tax_verified' | 'tax_authority_verified' | 'unverified';
+  /** Explicit multi-stage honesty flag */
+  verificationStage: 'unreadable' | 'text_read' | 'invoice_structure_detected' | 'valid_confirmed' | 'unconfirmed';
   verificationBasis: string;
   evidenceFields: string[];
   reason: string;
@@ -159,11 +167,45 @@ function isPlausibleIssueDate(raw: string): boolean {
   const year = Number(m[1]);
   const month = Number(m[2]);
   const day = Number(m[3]);
-  return year >= 1990 && year <= 2100 && month >= 1 && month <= 12 && day >= 1 && day <= 31;
+  if (year < 1990 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day
+  );
 }
 
-function extractInvoiceFaceFields(text: string): ExtractedInvoiceFields {
+function detectInvoiceInvalidation(text: string, headerLines: string[]): { status: 'invalidated' | 'unissued'; marker: string } | null {
+  for (const m of text.matchAll(INVOICE_STATUS_FIELD_RE)) {
+    const val = String(m[1] || '').trim();
+    if (val && INVOICE_INVALID_STATUS_VALUE_RE.test(val)) {
+      const isUnissued = /(?:预览|未开具|尚未开具|草稿|\bPREVIEW\b|\bDRAFT\b)/i.test(val);
+      return { status: isUnissued ? 'unissued' : 'invalidated', marker: `${m[0].trim()}` };
+    }
+  }
+  const flagMatch = text.match(INVOICE_VOID_FLAG_TRUE_RE);
+  if (flagMatch) {
+    return { status: 'invalidated', marker: flagMatch[0].trim() };
+  }
+  const lineMatch = text.match(INVOICE_INVALID_STANDALONE_LINE_RE);
+  if (lineMatch) {
+    const marker = lineMatch[0].trim();
+    const isUnissued = /(?:预览|未开具|尚未开具|草稿|\bPREVIEW\b|\bDRAFT\b)/i.test(marker);
+    return { status: isUnissued ? 'unissued' : 'invalidated', marker };
+  }
+  for (const line of headerLines) {
+    if (!/[：:]/.test(line) && INVOICE_INVALID_HEADER_MARKER_RE.test(line)) {
+      const isUnissued = /(?:预览|未开具|尚未开具|\bPREVIEW\b)/i.test(line);
+      return { status: isUnissued ? 'unissued' : 'invalidated', marker: line.trim() };
+    }
+  }
+  return null;
+}
+
+function extractInvoiceFaceFields(text: string): { fields: ExtractedInvoiceFields; invalidIssueDateRaw?: string } {
   const out: ExtractedInvoiceFields = {};
+  let invalidIssueDateRaw: string | undefined;
   // Invoice number: 20-digit digital invoice (数电票) or 8-digit traditional VAT invoice (or labeled 8-20 alnum with >=6 digits)
   const invNumMatch = text.match(/(?:发票号码|电子发票号码|数电票号码|invoice\s*(?:no\.?|number))\s*[：:#\s]\s*([A-Z0-9]{8,22})/i);
   if (invNumMatch && /\d{6,}/.test(invNumMatch[1])) {
@@ -174,8 +216,12 @@ function extractInvoiceFaceFields(text: string): ExtractedInvoiceFields {
     out.invoiceCode = invCodeMatch[1];
   }
   const dateMatch = text.match(/(?:开票日期|issue\s*date)\s*[：:\s]\s*(\d{4}[年\-\/\.]\d{1,2}[月\-\/\.]\d{1,2}日?)/i);
-  if (dateMatch && isPlausibleIssueDate(dateMatch[1])) {
-    out.issueDate = dateMatch[1];
+  if (dateMatch) {
+    if (isPlausibleIssueDate(dateMatch[1])) {
+      out.issueDate = dateMatch[1];
+    } else {
+      invalidIssueDateRaw = dateMatch[1];
+    }
   }
   const checkMatch = text.match(/(?:校验码|check\s*code)\s*[：:\s]\s*([0-9A-Za-z]{6,24})/i);
   if (checkMatch) {
@@ -203,15 +249,15 @@ function extractInvoiceFaceFields(text: string): ExtractedInvoiceFields {
   if (taxIdMatches.length > 0) {
     out.taxIds = Array.from(new Set(taxIdMatches));
   }
-  return out;
+  return { fields: out, invalidIssueDateRaw };
 }
 
 /**
- * Four-layer invoice verification (NO keyword blacklists):
+ * Four-layer invoice verification:
  *   1. Voucher type recognition (`voucherType`) — requires standalone invoice face title line, never prose/field values
- *   2. Issued status (`issuedStatus`) — requires positive issued-invoice anchors (invoiceNumber + valid issueDate + monetary/tax anchor)
+ *   2. Issued status (`issuedStatus`) — requires valid real Gregorian calendar date, positive issued-invoice anchors, and rejects explicit void/red-dash/preview/unissued status markers
  *   3. Face field extraction (`extractedFields`)
- *   4. Authenticity verification (`authenticityStatus`) — honestly marks local parsing as structure-only (not tax-bureau verified)
+ *   4. Authenticity verification (`authenticityStatus` & `verificationStage`) — honestly marks local parsing as structure-only (not tax-bureau verified)
  */
 export function analyzeInvoiceAuthenticity(rawText: string): InvoiceAuthenticityAnalysis {
   const text = String(rawText || '').trim();
@@ -222,13 +268,14 @@ export function analyzeInvoiceAuthenticity(rawText: string): InvoiceAuthenticity
       issuedStatus: 'unknown',
       extractedFields: {},
       authenticityStatus: 'unverified',
+      verificationStage: 'unreadable',
       verificationBasis: '正文为空，缺少可核验票面依据。',
       evidenceFields: [],
       reason: '正文为空，无法确认凭证类型与已开票状态。',
     };
   }
 
-  const extractedFields = extractInvoiceFaceFields(text);
+  const { fields: extractedFields, invalidIssueDateRaw } = extractInvoiceFaceFields(text);
   const evidenceFields: string[] = [];
   if (extractedFields.invoiceNumber) evidenceFields.push('invoiceNumber');
   if (extractedFields.invoiceCode) evidenceFields.push('invoiceCode');
@@ -248,6 +295,7 @@ export function analyzeInvoiceAuthenticity(rawText: string): InvoiceAuthenticity
       issuedStatus: 'unknown',
       extractedFields,
       authenticityStatus: 'unverified',
+      verificationStage: 'text_read',
       verificationBasis: '识别为合同/协议文本，未具备已开具发票凭证依据。',
       evidenceFields,
       reason: '正文包含合同或“须出具/开具发票”等约定条款，仅按候选附件处理，不得替代已核验发票。',
@@ -255,11 +303,32 @@ export function analyzeInvoiceAuthenticity(rawText: string): InvoiceAuthenticity
   }
 
   const nonEmptyLines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  // Only inspect leading title lines (first 3 non-empty lines) for an explicit standalone invoice face header
-  const headerLines = nonEmptyLines.slice(0, 3);
+  // Inspect leading title lines (first 5 non-empty lines) for an explicit standalone invoice face header
+  const headerLines = nonEmptyLines.slice(0, 5);
   const hasStandaloneInvoiceTitle = headerLines.some(
     (line) => !/[：:]/.test(line) && STANDALONE_INVOICE_TITLE_RE.test(line)
   );
+
+  // Check explicit structured invalidation / void / preview / unissued markers BEFORE approving any invoice face
+  const invalidMarker = detectInvoiceInvalidation(text, headerLines);
+  if (invalidMarker) {
+    const isInv = invalidMarker.status === 'invalidated';
+    return {
+      documentKind: 'unconfirmed_voucher',
+      voucherType: hasStandaloneInvoiceTitle ? 'tax_invoice' : (evidenceFields.length > 0 ? 'non_invoice_voucher' : 'unknown'),
+      issuedStatus: invalidMarker.status,
+      extractedFields,
+      authenticityStatus: 'unverified',
+      verificationStage: hasStandaloneInvoiceTitle ? 'invoice_structure_detected' : 'text_read',
+      verificationBasis: isInv
+        ? `检测到票面作废/红冲/失效标识（${invalidMarker.marker}），不得作为有效已开具发票。`
+        : `检测到票面未开具/预览/草稿标识（${invalidMarker.marker}），不得作为已开具发票。`,
+      evidenceFields,
+      reason: isInv
+        ? `发票状态异常（${invalidMarker.marker}），已拒绝核验通过。`
+        : `凭证为预览或尚未开具状态（${invalidMarker.marker}），未确认已开票，保持未核验。`,
+    };
+  }
 
   if (!hasStandaloneInvoiceTitle) {
     return {
@@ -268,13 +337,14 @@ export function analyzeInvoiceAuthenticity(rawText: string): InvoiceAuthenticity
       issuedStatus: 'unknown',
       extractedFields,
       authenticityStatus: 'unverified',
+      verificationStage: 'text_read',
       verificationBasis: '正文首部缺少独立的发票票面抬头（仅在字段值或正文中提及票种不构成已开具发票）。',
       evidenceFields,
       reason: '凭证类型未确认为正式发票（首部缺少独立发票抬头），保持未核验。',
     };
   }
 
-  // Layer 2: Issued status strictly by positive issued-invoice anchors (NO keyword blacklist!)
+  // Layer 2: Issued status strictly by positive issued-invoice anchors + valid Gregorian date
   const hasIssuedNumber = Boolean(extractedFields.invoiceNumber);
   const hasIssuedDate = Boolean(extractedFields.issueDate);
   const hasFinancialOrTaxAnchor = Boolean(
@@ -283,6 +353,20 @@ export function analyzeInvoiceAuthenticity(rawText: string): InvoiceAuthenticity
     extractedFields.invoiceCode ||
     (extractedFields.taxIds && extractedFields.taxIds.length > 0)
   );
+
+  if (invalidIssueDateRaw) {
+    return {
+      documentKind: 'unconfirmed_voucher',
+      voucherType: 'tax_invoice',
+      issuedStatus: 'unissued',
+      extractedFields,
+      authenticityStatus: 'unverified',
+      verificationStage: 'invoice_structure_detected',
+      verificationBasis: `开票日期「${invalidIssueDateRaw}」不是有效的公历日期，无法确认已开票状态。`,
+      evidenceFields,
+      reason: `开票日期无效（${invalidIssueDateRaw} 不是有效公历日期），已拒绝核验通过。`,
+    };
+  }
 
   if (!hasIssuedNumber || !hasIssuedDate || !hasFinancialOrTaxAnchor) {
     const missingAnchors: string[] = [];
@@ -295,6 +379,7 @@ export function analyzeInvoiceAuthenticity(rawText: string): InvoiceAuthenticity
       issuedStatus: 'unissued',
       extractedFields,
       authenticityStatus: 'unverified',
+      verificationStage: 'invoice_structure_detected',
       verificationBasis: `已识别发票抬头，但缺少已开票关键凭证依据（缺失：${missingAnchors.join('、')}）。`,
       evidenceFields,
       reason: `虽包含发票抬头，但缺少已开票依据（${missingAnchors.join('、')}），未确认已开票，保持未核验。`,
@@ -309,6 +394,7 @@ export function analyzeInvoiceAuthenticity(rawText: string): InvoiceAuthenticity
     issuedStatus: 'issued',
     extractedFields,
     authenticityStatus: 'structure_only_not_tax_verified',
+    verificationStage: 'invoice_structure_detected',
     verificationBasis: basis,
     evidenceFields,
     reason: `已通过票面结构与已开票要素核验（命中：${evidenceFields.join(', ')}；未连税务局接口核验真伪）。`,
@@ -597,18 +683,29 @@ export class E9WorkbenchService {
       ? String(r.discovery_source)
       : 'manifest_import') as E9WorkflowInventoryItem['discoverySource'];
     const fieldsSnapshot = safeJson<E9InventoryFieldMeta[]>(r.fields_snapshot_json, []);
-    const schemaCompleteness: E9WorkflowInventoryItem['schemaCompleteness'] =
+    const rawSchemaSource = String(r.schema_source || '').trim();
+    const schemaSource: NonNullable<E9WorkflowInventoryItem['schemaSource']> =
       fieldsSnapshot.length === 0
         ? 'missing'
-        : discoverySource === 'manifest_import'
+        : (['sample_observed', 'manifest_import', 'authorized_definition'].includes(rawSchemaSource)
+            ? (rawSchemaSource as NonNullable<E9WorkflowInventoryItem['schemaSource']>)
+            : discoverySource === 'manifest_import'
+              ? 'manifest_import'
+              : 'sample_observed');
+    const schemaCompleteness: E9WorkflowInventoryItem['schemaCompleteness'] =
+      schemaSource === 'missing'
+        ? 'missing'
+        : schemaSource === 'manifest_import' || schemaSource === 'authorized_definition'
           ? 'complete_definition'
           : 'sample_observed';
     const schemaCompletenessNote =
       schemaCompleteness === 'missing'
         ? '尚未获取字段结构（无历史实例流程需通过清单导入或授权定义源补齐）'
-        : schemaCompleteness === 'complete_definition'
-          ? '来自导入的流程定义清单（完整结构）'
-          : '基于历史样单观察提取（已保留空值字段，可能缺少未出现明细或隐藏字段，完整定义需导入清单或接入定义接口）';
+        : schemaSource === 'authorized_definition'
+          ? '来自授权流程定义接口（完整结构）'
+          : schemaSource === 'manifest_import'
+            ? '来自导入的流程定义清单（完整结构）'
+            : '基于历史样单观察提取（已保留空值字段，可能缺少未出现明细或隐藏字段，完整定义需导入清单或接入定义接口）';
     return {
       workflowId: String(r.workflow_id),
       workflowName: String(r.workflow_name || ''),
@@ -617,6 +714,7 @@ export class E9WorkbenchService {
       isBill: String(r.is_bill || ''),
       e9Status: (['active', 'disabled', 'historical'].includes(String(r.e9_status)) ? String(r.e9_status) : 'active') as E9WorkflowInventoryItem['e9Status'],
       discoverySource,
+      schemaSource,
       instanceCount: r.instance_count === null || r.instance_count === undefined ? null : Number(r.instance_count),
       lastInstanceAt: r.last_instance_at ? String(r.last_instance_at) : null,
       ownerId: String(r.owner_id || ''),
@@ -824,16 +922,28 @@ export class E9WorkbenchService {
           }
         }
 
+        const hasIncomingFields = Array.isArray(item.fields) && item.fields.length > 0;
+        const incomingSchemaSource: NonNullable<E9WorkflowInventoryItem['schemaSource']> = hasIncomingFields
+          ? sourceMode === 'manifest_import'
+            ? 'manifest_import'
+            : sourceMode === 'authorized_api'
+              ? (effectiveAuthoritativeBaseline ? 'authorized_definition' : 'sample_observed')
+              : 'sample_observed'
+          : existing?.schemaSource ||
+            (existing && existing.fieldsSnapshot.length > 0
+              ? (existing.discoverySource === 'manifest_import' ? 'manifest_import' : 'sample_observed')
+              : 'missing');
+
         const reconciliationKey = `${wfId}:${item.formId ?? existing?.formId ?? ''}:${item.isBill ?? existing?.isBill ?? ''}`;
         if (!existing) {
           this.db.db.prepare(`
             INSERT INTO e9_workflow_inventory (
-              workflow_id, workflow_name, category_name, form_id, is_bill, e9_status, discovery_source,
+              workflow_id, workflow_name, category_name, form_id, is_bill, e9_status, discovery_source, schema_source,
               instance_count, last_instance_at, owner_id, owner_name, scope_departments_json,
               schema_fingerprint, fields_snapshot_json, nodes_snapshot_json,
               drift_status, drift_details_json, validation_status, publish_status,
               exception_reason, next_step_hint, reconciliation_key, last_seen_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `).run(
             wfId,
             String(item.workflowName || wfId).trim(),
@@ -842,6 +952,7 @@ export class E9WorkbenchService {
             String(item.isBill ?? '').trim(),
             e9Status,
             sourceMode,
+            incomingSchemaSource,
             item.instanceCount === undefined ? null : item.instanceCount,
             item.lastInstanceAt ?? null,
             String(item.ownerId || input.actor.id),
@@ -866,6 +977,7 @@ export class E9WorkbenchService {
           this.db.db.prepare(`
             UPDATE e9_workflow_inventory
             SET workflow_name = ?, category_name = ?, form_id = ?, is_bill = ?, e9_status = ?,
+                schema_source = ?,
                 instance_count = COALESCE(?, instance_count), last_instance_at = COALESCE(?, last_instance_at),
                 schema_fingerprint = ?, fields_snapshot_json = ?, nodes_snapshot_json = ?,
                 drift_status = ?, drift_details_json = ?, publish_status = ?,
@@ -878,6 +990,7 @@ export class E9WorkbenchService {
             String(item.formId ?? existing.formId).trim(),
             String(item.isBill ?? existing.isBill).trim(),
             e9Status,
+            incomingSchemaSource,
             item.instanceCount === undefined ? null : item.instanceCount,
             item.lastInstanceAt ?? null,
             fingerprint,
@@ -1929,6 +2042,7 @@ export class E9WorkbenchService {
         issuedStatus: authenticity.issuedStatus,
         extractedInvoiceFields: authenticity.extractedFields,
         authenticityStatus: authenticity.authenticityStatus,
+        verificationStage: authenticity.verificationStage,
         verificationBasis: authenticity.verificationBasis,
         invoiceEvidenceFields: authenticity.evidenceFields,
         snippet: text.slice(0, 600),
@@ -1954,8 +2068,8 @@ export class E9WorkbenchService {
   /**
    * Determines whether verified attachments satisfy invoice verification.
    * CRITICAL: Filename, field label, contract text, unissued invoice application forms,
-   * or generic keyword mentions MUST NEVER satisfy the invoice rule!
-   * Only positive issued-invoice structural proof (standalone title + invoiceNumber + issueDate + financial/tax anchor) passes.
+   * voided/red-dashed/preview invoices, or invalid calendar dates MUST NEVER satisfy the invoice rule!
+   * Only positive issued-invoice structural proof passes.
    */
   public hasVerifiedInvoiceFromAttachments(items: E9AttachmentVerificationItem[]): boolean {
     return items.some((it) => {
@@ -1963,19 +2077,21 @@ export class E9WorkbenchService {
       if (it.documentKind === 'contract_like' || it.documentKind === 'unconfirmed_voucher') return false;
       if (it.voucherType && it.voucherType !== 'tax_invoice') return false;
       if (it.issuedStatus && it.issuedStatus !== 'issued') return false;
+      // When snippet is available, ALWAYS re-verify strictly so stale/void/invalid-date text can never slip through
+      if (it.snippet) {
+        const recheck = analyzeInvoiceAuthenticity(it.snippet);
+        return recheck.documentKind === 'verified_invoice' && recheck.voucherType === 'tax_invoice' && recheck.issuedStatus === 'issued';
+      }
       if (it.documentKind === 'verified_invoice' && it.issuedStatus === 'issued') {
         const ef = it.extractedInvoiceFields;
         if (ef) {
-          return Boolean(ef.invoiceNumber && ef.issueDate);
+          return Boolean(ef.invoiceNumber && ef.issueDate && isPlausibleIssueDate(ef.issueDate));
         }
         return Array.isArray(it.invoiceEvidenceFields) &&
           it.invoiceEvidenceFields.includes('invoiceNumber') &&
           it.invoiceEvidenceFields.includes('issueDate');
       }
-      // Fallback for callers without full layered analysis: re-verify text strictly via analyzeInvoiceAuthenticity
-      if (!it.snippet) return false;
-      const recheck = analyzeInvoiceAuthenticity(it.snippet);
-      return recheck.voucherType === 'tax_invoice' && recheck.issuedStatus === 'issued';
+      return false;
     });
   }
 
@@ -2422,6 +2538,169 @@ export class E9WorkbenchService {
       nodePermissionStatus,
       allowedFieldReadPlan: visibleAllowedFields,
       reuseRecommendation: null,
+    };
+  }
+
+  /**
+   * Re-verifies live request/workflow/form/node/user/version binding and node write permission
+   * IMMEDIATELY before opinion backfill into the host E9 page (P0-3 Scenario B).
+   */
+  public async checkBackfillPermission(params: {
+    auth: AuthContext;
+    requestId: string;
+    workflowId: string;
+    formId?: string;
+    nodeId?: string;
+    configVersion?: string;
+  }): Promise<{
+    allowed: boolean;
+    code?: string;
+    reason: string;
+    currentNodeId?: string;
+    workflowId: string;
+    commentWritable: boolean;
+  }> {
+    const reqId = String(params.requestId || '').trim();
+    const wfId = String(params.workflowId || '').trim();
+    const clientFormId = String(params.formId || '').trim();
+    const clientNodeId = String(params.nodeId || '').trim();
+    const clientVersion = String(params.configVersion || '').trim();
+
+    if (!wfId) {
+      return { allowed: false, code: 'WORKFLOW_ID_REQUIRED', reason: '缺少流程 ID，已阻止意见回填。', workflowId: '', commentWritable: false };
+    }
+
+    let effectiveNodeId = clientNodeId || undefined;
+    const weaver = this.envProvider.getWeaverOaService?.();
+    const restApiReady = Boolean(weaver && weaver.getPublicConfigResponse().envStatus.restApiReady);
+
+    if (restApiReady && weaver && /^\d{1,20}$/.test(reqId)) {
+      const identity = this.resolveVerifiedSelfWeaverUserId(params.auth);
+      if (!identity.ok || !identity.e9UserId) {
+        return {
+          allowed: false,
+          code: 'WEAVER_IDENTITY_UNMAPPED',
+          reason: identity.reason || '当前用户未绑定唯一泛微 E9 账号，已阻止意见回填。',
+          workflowId: wfId,
+          commentWritable: false,
+        };
+      }
+      try {
+        const liveDetail = await weaver.getWorkflowRequest({
+          requestId: reqId,
+          userId: identity.e9UserId,
+          actorId: params.auth.user.id,
+          actorName: params.auth.user.name,
+        });
+        const wf = liveDetail.workflow;
+        if (!liveDetail.ok || !wf) {
+          return {
+            allowed: false,
+            code: 'LIVE_E9_FETCH_FAILED',
+            reason: '无法实时确认当前单据状态与节点写权限，已按安全策略阻止回填。',
+            workflowId: wfId,
+            commentWritable: false,
+          };
+        }
+        const liveWfId = String(wf.workflowId || '').trim();
+        if (liveWfId && liveWfId !== wfId) {
+          return {
+            allowed: false,
+            code: 'WORKFLOW_REQUEST_MISMATCH',
+            reason: `单据 #${reqId} 实际归属流程（#${liveWfId}）与当前卡片流程（#${wfId}）不一致，已阻止回填。`,
+            workflowId: liveWfId,
+            currentNodeId: String(wf.currentNodeId || '').trim() || undefined,
+            commentWritable: false,
+          };
+        }
+        const liveFormId = String(wf.formId || '').trim();
+        if (clientFormId && liveFormId && clientFormId !== liveFormId) {
+          return {
+            allowed: false,
+            code: 'FORM_REQUEST_MISMATCH',
+            reason: `单据 #${reqId} 实际表单（${liveFormId}）与当前卡片表单（${clientFormId}）不一致，已阻止回填。`,
+            workflowId: wfId,
+            currentNodeId: String(wf.currentNodeId || '').trim() || undefined,
+            commentWritable: false,
+          };
+        }
+        const liveNodeId = String(wf.currentNodeId || '').trim();
+        if (liveNodeId) {
+          effectiveNodeId = liveNodeId;
+          if (clientNodeId && clientNodeId !== liveNodeId) {
+            return {
+              allowed: false,
+              code: 'NODE_CHANGED',
+              reason: `单据已流转至新节点（当前：${liveNodeId}，原页面：${clientNodeId}），请刷新页面重新核验后再回填。`,
+              workflowId: wfId,
+              currentNodeId: liveNodeId,
+              commentWritable: false,
+            };
+          }
+        } else {
+          return {
+            allowed: false,
+            code: 'NODE_UNCONFIRMED',
+            reason: '服务端未能确认单据当前节点，已按安全策略阻止意见回填。',
+            workflowId: wfId,
+            commentWritable: false,
+          };
+        }
+      } catch {
+        return {
+          allowed: false,
+          code: 'LIVE_E9_CHECK_ERROR',
+          reason: '实时校验泛微 E9 节点写权限失败，已按安全策略阻止回填。',
+          workflowId: wfId,
+          commentWritable: false,
+        };
+      }
+    }
+
+    const manifest = this.resolveRuntimeManifest({
+      auth: params.auth,
+      workflowId: wfId,
+      nodeId: effectiveNodeId,
+      formId: clientFormId || undefined,
+    });
+    if (!manifest.allowed) {
+      return {
+        allowed: false,
+        code: manifest.bindingMode === 'kill_switch' ? 'KILL_SWITCH_ACTIVE' : 'RUNTIME_BLOCKED',
+        reason: manifest.reason || '当前流程运行配置未生效或已被拦截，已阻止意见回填。',
+        workflowId: wfId,
+        currentNodeId: effectiveNodeId,
+        commentWritable: false,
+      };
+    }
+    if (clientVersion && manifest.configVersion && clientVersion !== manifest.configVersion) {
+      return {
+        allowed: false,
+        code: 'CONFIG_VERSION_CHANGED',
+        reason: `流程配置版本已更新（当前：${manifest.configVersion}，卡片：${clientVersion}），请刷新重新核验后再回填。`,
+        workflowId: wfId,
+        currentNodeId: effectiveNodeId,
+        commentWritable: false,
+      };
+    }
+    if (!manifest.commentWritable) {
+      return {
+        allowed: false,
+        code: 'NODE_READONLY',
+        reason: manifest.nodePermissionStatus === 'unregistered_readonly'
+          ? `当前节点（${effectiveNodeId || '未知'}）未登记或已失效，默认只读，禁止回填意见。`
+          : `当前节点（${effectiveNodeId || '未知'}）为只读/归档节点，禁止回填意见。`,
+        workflowId: wfId,
+        currentNodeId: effectiveNodeId,
+        commentWritable: false,
+      };
+    }
+    return {
+      allowed: true,
+      reason: '实时校验通过，当前节点允许回填意见草稿。',
+      workflowId: wfId,
+      currentNodeId: effectiveNodeId,
+      commentWritable: true,
     };
   }
 
@@ -3258,6 +3537,25 @@ export class E9WorkbenchService {
       if (!liveDetail.workflow) {
         throw httpErr('未能从泛微 E9 拉取到授权范围内的实机单据（Fail-Closed）', 503, { code: 'LIVE_E9_FETCH_FAILED' });
       }
+      // P0-3 Scenario A: Enforce strict workflowId & formId binding before running rules or persisting dry-run records!
+      const liveWfId = String(liveDetail.workflow.workflowId || '').trim();
+      if (liveWfId && liveWfId !== wfId) {
+        throw httpErr(
+          `单据 #${reqId} 实际归属流程（#${liveWfId}）与所选试跑流程（#${wfId}）不一致，已阻止执行`,
+          409,
+          { code: 'WORKFLOW_REQUEST_MISMATCH', expectedWorkflowId: wfId, actualWorkflowId: liveWfId }
+        );
+      }
+      const invForCheck = this.getInventoryItem(wfId);
+      const expectedFormId = String(invForCheck?.formId || '').trim();
+      const liveFormId = String(liveDetail.workflow.formId || '').trim();
+      if (expectedFormId && liveFormId && expectedFormId !== liveFormId) {
+        throw httpErr(
+          `单据 #${reqId} 实际表单（${liveFormId}）与所选试跑流程表单（${expectedFormId}）不一致，已阻止执行`,
+          409,
+          { code: 'FORM_REQUEST_MISMATCH', expectedFormId, actualFormId: liveFormId }
+        );
+      }
       const liveFields: Record<string, unknown> = {};
       if (Array.isArray(liveDetail.workflow.mainTableFields)) {
         for (const f of liveDetail.workflow.mainTableFields) {
@@ -3332,6 +3630,7 @@ export class E9WorkbenchService {
           issuedStatus: recheck.issuedStatus,
           extractedInvoiceFields: recheck.extractedFields,
           authenticityStatus: recheck.authenticityStatus,
+          verificationStage: recheck.verificationStage,
           verificationBasis: recheck.verificationBasis,
           invoiceEvidenceFields: recheck.evidenceFields,
         };
@@ -3343,6 +3642,7 @@ export class E9WorkbenchService {
         issuedStatus: undefined,
         extractedInvoiceFields: undefined,
         authenticityStatus: 'unverified' as const,
+        verificationStage: 'unconfirmed' as const,
         verificationBasis: undefined,
         invoiceEvidenceFields: undefined,
       };

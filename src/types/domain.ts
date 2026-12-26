@@ -3856,6 +3856,7 @@ export interface E9WorkflowInventoryItem {
   activeBindingStatus?: 'active' | 'stopped' | 'disabled' | null;
   schemaCompleteness?: 'complete_definition' | 'sample_observed' | 'missing';
   schemaCompletenessNote?: string;
+  schemaSource?: 'missing' | 'sample_observed' | 'manifest_import' | 'authorized_definition';
   lastSeenAt: string;
   updatedAt: string;
 }
@@ -3951,7 +3952,8 @@ export interface E9AttachmentVerificationItem {
   category?: 'invoice' | 'contract' | 'acceptance' | 'other';
   documentKind?: 'verified_invoice' | 'contract_like' | 'unconfirmed_voucher' | 'other';
   voucherType?: 'tax_invoice' | 'contract' | 'non_invoice_voucher' | 'unknown';
-  issuedStatus?: 'issued' | 'unissued' | 'unknown';
+  issuedStatus?: 'issued' | 'unissued' | 'invalidated' | 'unknown';
+  verificationStage?: 'unreadable' | 'text_read' | 'invoice_structure_detected' | 'valid_confirmed' | 'unconfirmed';
   extractedInvoiceFields?: {
     invoiceNumber?: string;
     invoiceCode?: string;
