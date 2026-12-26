@@ -2628,6 +2628,7 @@ export interface EmbedPreReviewLedgerEntry {
   snapshotPayloadJson?: string;
   adoptedAttemptId?: string | null;
   adoptedOpinionHash?: string | null;
+  adoptedRevision?: number;
   createdAt: string;
   updatedAt: string;
 }

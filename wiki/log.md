@@ -175,3 +175,8 @@ PR #1 审核发现的 2 处失实表述，逐条对照代码验证后修正：
 
 完成第八轮 7 项问题整改：预付款等通用附件失去读取权限（`403`/不可读）显式产出 `ATTACHMENT_EVIDENCE_UNVERIFIED` 并阻断 `suggest_approve`；保留 `12` 探测 / `6` 核验上限并将超出上限附件显式标为 `ATTACHMENT_VERIFICATION_INCOMPLETE`（`status: 'unverified'`）阻断放行；`EmbedApprovalCardView.tsx` 在回填校验期间禁用意见文本框并在两次异步等待后复核 `opinionDraftRef`；`recordEmbedFeedback` 支持显式 `reviseAfterAdoption: true` 原行修订已采纳记录并写入只追加审计日志（默认异次重复仍返 `409 DUPLICATE_ADOPTION`）；禁止将已采纳记录改为 `ignored`（HTTP `409 ALREADY_ADOPTED` 且界面禁用「忽略」按钮）；前后端与薄加载器统一 `E9_MAX_OPINION_LENGTH = 4000`（移除静默 `1000` 字截断，超限返回 `OPINION_TOO_LONG`）；`EmbedApprovalCardView.tsx` 通过 `scheduleAutoReReview` 与 `inFlightReviewKeyRef` 去重消除自动重审双倍台账记录；同步 `deploy/e9-lite/e9-ecode-snippet.js`、`docs/E9_EMBED_INTEGRATION_GUIDE.md`、`wiki/connectors-integrations.md` 与 `wiki/personal-approval-agent.md`，并新增回归测试 `tests/e9_round8_acceptance.test.ts`。
 
+## [2026-12-26] update | 修复泛微 E9 第九轮审核乱序修订覆盖（P0）、手动重审读旧值（P1）与两项遗留问题
+
+新增迁移 `db/migrations/046_e9_ledger_adoption_revision.sql`（`embed_prereview_ledger.adopted_revision`）与 `HAFlowDatabase.updateEmbedPreReviewFeedbackAtomic`，`recordEmbedFeedback` 校验单调正整数 `revisionSeq` 并通过 SQLite 条件原子更新（`WHERE adopted_revision < ?`）阻断迟到乱序反馈覆盖最新意见（HTTP `409 STALE_REVISION`），同文修订保持幂等不虚增版本；`EmbedApprovalCardView.tsx` 同步递增 `revisionSeq`、忽略 `STALE_REVISION` 不回退界面状态，新增 `handleManualReReview` 让「重新执行规则预审」与「深度 AI 研判」在 `v2.1.0` 宿主内先重读当前页面授权字段（超时/报错 Fail-Closed），并通过 `lastConfirmedBackfillRef` 在页面基线未变且意见相同时跳过重复 `WfForm` 写入与修订；更新 `tests/browser/e9_embed_e2e.spec.ts` 对齐旧版 v1 宿主只读降级断言，新增 `tests/e9_round9_acceptance.test.ts`，同步 `docs/E9_EMBED_INTEGRATION_GUIDE.md`、`wiki/connectors-integrations.md` 与 `wiki/personal-approval-agent.md`。
+
+

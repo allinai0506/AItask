@@ -74,15 +74,12 @@ test('E9 dual-card embed flow: mock host handshake -> approval card backfill -> 
     await frame.locator('#embed-pwd').fill(E9_PASSWORD);
     await frame.locator('button[type="submit"]').click();
 
-    // Auto-pushed approval context runs deterministic pre-review
+    // Auto-pushed legacy v1 approval context runs deterministic pre-review and downgrades to read-only copy mode
     await expect(frame.locator('#embed-opinion')).toBeVisible({ timeout: 10000 });
-    await frame.locator('#embed-opinion').fill('请补齐三方比价单后再提交付款会签（E9 E2E 回归）');
-    await frame.getByRole('button', { name: '一键回填到泛微 OA' }).click();
-
-    await expect(page.locator('#f-remark')).toHaveValue('请补齐三方比价单后再提交付款会签（E9 E2E 回归）', {
-      timeout: 5000,
-    });
-    await expect(frame.getByText('改写后采纳')).toBeVisible({ timeout: 5000 });
+    await expect(frame.getByTestId('e9-loader-upgrade-notice')).toBeVisible({ timeout: 5000 });
+    await expect(frame.getByRole('button', { name: '一键回填到泛微 OA' })).toHaveCount(0);
+    await expect(frame.getByRole('button', { name: '复制建议意见（只读降级）' })).toBeVisible({ timeout: 5000 });
+    await expect(page.locator('#f-remark')).toHaveValue('');
 
     // 2. Switch mock host drawer tab to /embed/docstudio and verify doc-context + quick-check + backfill
     await page.locator('#tab-docstudio').click();
@@ -93,12 +90,12 @@ test('E9 dual-card embed flow: mock host handshake -> approval card backfill -> 
     await frame.getByRole('button', { name: '回填审查意见至宿主 OA' }).click();
     await expect(page.locator('#f-remark')).toHaveValue(/HAFlow 规则速查/, { timeout: 5000 });
 
-    // 3. Verify the edited approval feedback persisted into ROI Ledger tab
+    // 3. Verify the legacy v1 approval pre-review persisted as pending feedback (NOT falsely adopted) in ROI Ledger tab
     await page.goto(`${baseURL}/?module=approvalagent`, { waitUntil: 'networkidle' });
     await page.getByRole('button', { name: '副驾预审台账与 ROI' }).click();
     await expect(page.getByText('估算公式：直接采纳')).toBeVisible({ timeout: 10000 });
-    await expect(page.locator('tbody').getByText('改写采纳').first()).toBeVisible({ timeout: 10000 });
-    await expect(page.locator('tbody').getByText('请补齐三方比价单后再提交付款会签（E9 E2E 回归）')).toBeVisible();
+    await expect(page.locator('tbody').getByText('改写采纳')).toHaveCount(0);
+    await expect(page.locator('tbody tr').first()).toBeVisible({ timeout: 10000 });
 
     expect(consoleErrors).toEqual([]);
     expect(badResponses).toEqual([]);

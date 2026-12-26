@@ -2213,6 +2213,7 @@ export class HAFlowDatabase {
       snapshotPayloadJson: r.snapshot_payload_json ? String(r.snapshot_payload_json) : '',
       adoptedAttemptId: r.adopted_attempt_id ? String(r.adopted_attempt_id) : null,
       adoptedOpinionHash: r.adopted_opinion_hash ? String(r.adopted_opinion_hash) : null,
+      adoptedRevision: Number.isFinite(Number(r.adopted_revision)) ? Number(r.adopted_revision) : 0,
       createdAt: String(r.created_at || ''),
       updatedAt: String(r.updated_at || ''),
     };
@@ -2226,8 +2227,8 @@ export class HAFlowDatabase {
            decision, confidence, risk_flags_json, matched_rule_ids_json, knowledge_refs_count,
            suggested_note, reason, feedback_action, final_opinion, feedback_at, distilled_rule_id,
            snapshot_hash, snapshot_version, snapshot_payload_json, adopted_attempt_id, adopted_opinion_hash,
-           created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           adopted_revision, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         entry.id,
@@ -2253,6 +2254,7 @@ export class HAFlowDatabase {
         entry.snapshotPayloadJson || '',
         entry.adoptedAttemptId ?? null,
         entry.adoptedOpinionHash ?? null,
+        entry.adoptedRevision ?? 0,
         entry.createdAt,
         entry.updatedAt
       );
@@ -2272,13 +2274,15 @@ export class HAFlowDatabase {
     updatedAt: string;
     adoptedAttemptId?: string | null;
     adoptedOpinionHash?: string | null;
+    adoptedRevision?: number;
   }): EmbedPreReviewLedgerEntry | null {
     this.db
       .prepare(
         `UPDATE embed_prereview_ledger
          SET feedback_action = ?, final_opinion = ?, feedback_at = ?, updated_at = ?,
              adopted_attempt_id = COALESCE(?, adopted_attempt_id),
-             adopted_opinion_hash = COALESCE(?, adopted_opinion_hash)
+             adopted_opinion_hash = COALESCE(?, adopted_opinion_hash),
+             adopted_revision = COALESCE(?, adopted_revision)
          WHERE id = ?`
       )
       .run(
@@ -2288,9 +2292,123 @@ export class HAFlowDatabase {
         params.updatedAt,
         params.adoptedAttemptId ?? null,
         params.adoptedOpinionHash ?? null,
+        params.adoptedRevision ?? null,
         params.id
       );
     return this.getEmbedPreReviewLedgerById(params.id);
+  }
+
+  /**
+   * Atomically updates embed_prereview_ledger feedback with SQLite-level optimistic/monotonic revision guard.
+   * Ensures delayed out-of-order HTTP requests can NEVER overwrite newer revisions or downgrade an adopted row to ignored.
+   */
+  public updateEmbedPreReviewFeedbackAtomic(params: {
+    id: string;
+    userId: string;
+    feedbackAction: EmbedPreReviewFeedbackAction;
+    finalOpinion: string | null;
+    feedbackAt: string;
+    updatedAt: string;
+    adoptedAttemptId?: string | null;
+    adoptedOpinionHash?: string | null;
+    mode: 'monotonic_revision' | 'first_adoption' | 'cas_increment' | 'ignore_if_unadopted';
+    nextRevision?: number;
+    expectedRevision?: number;
+  }): { updated: boolean; entry: EmbedPreReviewLedgerEntry | null } {
+    let changes = 0;
+    if (params.mode === 'monotonic_revision') {
+      const nextRev = Math.floor(Number(params.nextRevision ?? 0));
+      const res = this.db
+        .prepare(
+          `UPDATE embed_prereview_ledger
+           SET feedback_action = ?, final_opinion = ?, feedback_at = ?, updated_at = ?,
+               adopted_attempt_id = COALESCE(?, adopted_attempt_id),
+               adopted_opinion_hash = COALESCE(?, adopted_opinion_hash),
+               adopted_revision = ?
+           WHERE id = ? AND user_id = ? AND adopted_revision < ?`
+        )
+        .run(
+          params.feedbackAction,
+          params.finalOpinion,
+          params.feedbackAt,
+          params.updatedAt,
+          params.adoptedAttemptId ?? null,
+          params.adoptedOpinionHash ?? null,
+          nextRev,
+          params.id,
+          params.userId,
+          nextRev
+        );
+      changes = Number(res.changes || 0);
+    } else if (params.mode === 'first_adoption') {
+      const res = this.db
+        .prepare(
+          `UPDATE embed_prereview_ledger
+           SET feedback_action = ?, final_opinion = ?, feedback_at = ?, updated_at = ?,
+               adopted_attempt_id = COALESCE(?, adopted_attempt_id),
+               adopted_opinion_hash = COALESCE(?, adopted_opinion_hash),
+               adopted_revision = 1
+           WHERE id = ? AND user_id = ?
+             AND adopted_revision = 0
+             AND (feedback_action IS NULL OR feedback_action = 'ignored')`
+        )
+        .run(
+          params.feedbackAction,
+          params.finalOpinion,
+          params.feedbackAt,
+          params.updatedAt,
+          params.adoptedAttemptId ?? null,
+          params.adoptedOpinionHash ?? null,
+          params.id,
+          params.userId
+        );
+      changes = Number(res.changes || 0);
+    } else if (params.mode === 'cas_increment') {
+      const expectedRev = Math.floor(Number(params.expectedRevision ?? 0));
+      const res = this.db
+        .prepare(
+          `UPDATE embed_prereview_ledger
+           SET feedback_action = ?, final_opinion = ?, feedback_at = ?, updated_at = ?,
+               adopted_attempt_id = COALESCE(?, adopted_attempt_id),
+               adopted_opinion_hash = COALESCE(?, adopted_opinion_hash),
+               adopted_revision = adopted_revision + 1
+           WHERE id = ? AND user_id = ? AND adopted_revision = ?`
+        )
+        .run(
+          params.feedbackAction,
+          params.finalOpinion,
+          params.feedbackAt,
+          params.updatedAt,
+          params.adoptedAttemptId ?? null,
+          params.adoptedOpinionHash ?? null,
+          params.id,
+          params.userId,
+          expectedRev
+        );
+      changes = Number(res.changes || 0);
+    } else {
+      const res = this.db
+        .prepare(
+          `UPDATE embed_prereview_ledger
+           SET feedback_action = ?, final_opinion = ?, feedback_at = ?, updated_at = ?
+           WHERE id = ? AND user_id = ?
+             AND adopted_revision = 0
+             AND (feedback_action IS NULL OR feedback_action = 'ignored')`
+        )
+        .run(
+          params.feedbackAction,
+          params.finalOpinion,
+          params.feedbackAt,
+          params.updatedAt,
+          params.id,
+          params.userId
+        );
+      changes = Number(res.changes || 0);
+    }
+    return {
+      updated: changes > 0,
+      entry: this.getEmbedPreReviewLedgerById(params.id),
+    };
   }
 
   public markEmbedPreReviewDistilled(params: {

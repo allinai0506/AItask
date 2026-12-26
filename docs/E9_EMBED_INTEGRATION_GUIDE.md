@@ -325,6 +325,10 @@ sequenceDiagram
   - 统一前后端与薄加载器意见长度上限 `E9_MAX_OPINION_LENGTH = 4000`，严禁哈希前静默截断，超限在写入 `WfForm` 前与入库前均拒绝并返回 `OPINION_TOO_LONG`。
   - 回填校验期间锁定意见文本框并在每次异步等待后复核 `opinionDraftRef` 与待写文本一致性，不一致即取消回填；自动重新预审统一走 `scheduleAutoReReview` 与在途键去重，单次变更仅创建一条台账记录。
   - 已采纳台账记录禁止改为 `ignored`（HTTP `409 ALREADY_ADOPTED` 且界面禁用「忽略」按钮）；用户修改意见并经权威读回确认后，客户端显式携带 `reviseAfterAdoption: true` 同步更新原台账行并写入只追加审计日志（不新增重复采纳行）。
+- **第九轮审核加固（修订序号防乱序覆盖、手动重审重读页面与重复回填幂等）**：
+  - 迁移 `db/migrations/046_e9_ledger_adoption_revision.sql` 新增 `adopted_revision`；客户端同步递增发送 `revisionSeq`，服务端通过 SQLite 条件原子更新（`WHERE adopted_revision < ?`）拦截迟到乱序请求并返回 HTTP `409 STALE_REVISION`，杜绝旧意见覆盖最新记录；相同意见文案的重复修订请求保持幂等不递增版本。
+  - 点击卡片右上角「重新执行规则预审」或「深度 AI 研判」时，若处于 `v2.1.0` 宿主 iframe 内，先调用 `haflow:reread-page-request` 实时重读当前页面授权字段（超时或读取错误则 Fail-Closed 中止），再按最新值执行预审。
+  - 回填成功且经 `WfForm` 回读确认后记录 `lastConfirmedBackfillRef`；相同单据、相同节点、相同页面基线与相同意见再次点击回填时，重读确认页面未变后直接跳过重复 `WfForm` 写入与冗余修订。
 - **旧版加载器降级与一次性 IT 升级说明**：
   - 未升级至 `v2.1.0`（或缺少上述 4 项必需能力）的旧版宿主（如 `v1`、`062e8ef4`、`3b539cc2`）在发任何写入消息之前即自动降级为**只读建议 + 手动复制**（0 次 `fill-opinion` / `fill-opinion-request`，不记录采纳）。
   - **已上线客户升级路径**：仅需客户 IT 一次性替换 Ecode 中的薄加载器脚本为同源 `deploy/e9-lite/e9-ecode-snippet.js`（`v2.1.0`），无需改动任何已配置流程映射、规则或重做业务培训；新增/调整流程继续保持零代码配置。

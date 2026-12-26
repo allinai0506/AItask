@@ -1119,6 +1119,8 @@ export function createPersonalApprovalRouter(deps: {
         opinionHash: typeof b.opinionHash === 'string' ? b.opinionHash : undefined,
         requestId: typeof b.requestId === 'string' ? b.requestId : undefined,
         reviseAfterAdoption: b.reviseAfterAdoption === true,
+        revisionSeq: typeof b.revisionSeq === 'number' ? b.revisionSeq : undefined,
+        expectedRevision: typeof b.expectedRevision === 'number' ? b.expectedRevision : undefined,
       });
       res.json({ entry });
     } catch (err) {
@@ -1128,10 +1130,18 @@ export function createPersonalApprovalRouter(deps: {
       }
       if (err && typeof err === 'object' && 'statusCode' in err) {
         const sc = Number((err as { statusCode?: number }).statusCode);
-        const code = (err as { code?: string }).code;
+        const extra = err as {
+          code?: string;
+          currentAdoptedRevision?: number;
+          currentAttemptId?: string | null;
+          currentOpinionHash?: string | null;
+        };
         res.status(sc >= 400 && sc < 600 ? sc : 400).json({
           error: err instanceof Error ? err.message : String(err),
-          ...(code ? { code } : {}),
+          ...(extra.code ? { code: extra.code } : {}),
+          ...(extra.currentAdoptedRevision !== undefined ? { currentAdoptedRevision: extra.currentAdoptedRevision } : {}),
+          ...(extra.currentAttemptId !== undefined ? { currentAttemptId: extra.currentAttemptId } : {}),
+          ...(extra.currentOpinionHash !== undefined ? { currentOpinionHash: extra.currentOpinionHash } : {}),
         });
         return;
       }
