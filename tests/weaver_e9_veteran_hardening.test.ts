@@ -214,8 +214,9 @@ test('E9 field-mapping formId fallback, clone-to-new-version, and batch JSON/CSV
     assert.equal(saveData.item.formId, '-42');
     assert.equal(saveData.item.isBill, '1');
 
-    // 2. Upgraded workflowId=999 (unmapped) falls back cleanly to workflowId=105 via formId=-42
-    const preRes = await fetch(`${baseUrl}/api/approval-agent/embed-pre-review`, {
+    // 2a. Default runtime request for unmapped workflowId=999 MUST NOT silently apply formId=-42 fallback;
+    //     it returns reuseRecommendation only (fail-closed).
+    const defaultPreRes = await fetch(`${baseUrl}/api/approval-agent/embed-pre-review`, {
       method: 'POST',
       headers: authHeaders,
       body: JSON.stringify({
@@ -235,17 +236,51 @@ test('E9 field-mapping formId fallback, clone-to-new-version, and batch JSON/CSV
         },
       }),
     });
+    assert.equal(defaultPreRes.status, 200);
+    const defaultPreData = (await defaultPreRes.json()) as {
+      bindingMode?: string;
+      appliedFieldMapping?: { workflowId: string };
+      reuseRecommendation?: { sourceWorkflowId: string; formId: string };
+    };
+    assert.equal(defaultPreData.appliedFieldMapping, undefined, 'default must NOT silently apply formId fallback');
+    assert.equal(defaultPreData.bindingMode, 'unconfigured');
+    assert.equal(defaultPreData.reuseRecommendation?.sourceWorkflowId, '105');
+
+    // 2b. Explicit legacyMode=true opts into legacy_form_fallback transparently
+    const preRes = await fetch(`${baseUrl}/api/approval-agent/embed-pre-review`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        sourceSystem: 'weaver_oa_e9',
+        externalId: '88001',
+        processId: '999',
+        formId: '-42',
+        isBill: '1',
+        legacyMode: true,
+        title: '供应商季度付款申请',
+        autoEnrichFromE9: false,
+        formFields: {
+          field10004: '12000',
+          field10005: '含票付款',
+          field10006: '是',
+          field10007: '10000',
+          field10009: '这是一个特意写得很长很长很长超过二十个字的银企直联付款备注用于触发提醒',
+        },
+      }),
+    });
     assert.equal(preRes.status, 200);
     const preData = (await preRes.json()) as {
+      bindingMode?: string;
       appliedFieldMapping?: { workflowId: string; matchedBy?: string; formId?: string };
       formValidationReport?: { formKind: string; findings: Array<{ code: string; status: string }> };
     };
+    assert.equal(preData.bindingMode, 'legacy_form_fallback');
     assert.equal(preData.appliedFieldMapping?.workflowId, '105');
     assert.equal(preData.appliedFieldMapping?.matchedBy, 'form_id_fallback');
     assert.equal(preData.formValidationReport?.formKind, 'expense_payment');
     assert.ok(
       preData.formValidationReport?.findings.some((f) => f.status === 'warning' || f.status === 'missing'),
-      'expected form validation finding triggered via formId fallback'
+      'expected form validation finding triggered via explicit legacyMode formId fallback'
     );
 
     // 3. One-click clone to new workflow version
@@ -302,22 +337,29 @@ test('E9 field-mapping formId fallback, clone-to-new-version, and batch JSON/CSV
       ['field20001', 'field20002']
     );
 
-    // 6. Setup kit honors gray release, mobileAdaptive, and SSO bridge URL
+    // 6. Setup kit now outputs the single-version thin loader v2.0.0 (no bundled mappings, graylist, rules, or full-DOM scan)
     const kitRes = await fetch(
       `${baseUrl}/api/connectors/weaver-oa/setup-kit?visualPicker=1&mobileAdaptive=1&grayWorkflowIds=105,106&grayUserIds=1,88&ssoProviderUrl=/custom/haflow/embed-ticket-bridge.jsp`,
       { headers: authHeaders }
     );
     assert.equal(kitRes.status, 200);
-    const kitData = (await kitRes.json()) as { prefilledSnippet: string; grayWorkflowIds?: string[]; grayUserIds?: string[] };
+    const kitData = (await kitRes.json()) as {
+      prefilledSnippet: string;
+      loaderVersion?: string;
+      protocolVersion?: string;
+      grayWorkflowIds?: string[];
+      grayUserIds?: string[];
+    };
+    assert.equal(kitData.loaderVersion, '2.0.0');
+    assert.equal(kitData.protocolVersion, '2.0');
     assert.deepEqual(kitData.grayWorkflowIds, ['105', '106']);
     assert.deepEqual(kitData.grayUserIds, ['1', '88']);
-    assert.ok(kitData.prefilledSnippet.includes('"ENABLED": true'));
-    assert.ok(kitData.prefilledSnippet.includes('getSelectShowName'));
-    assert.ok(kitData.prefilledSnippet.includes('extractDetailRows'));
-    assert.ok(kitData.prefilledSnippet.includes('extractAttachmentRefs'));
-    assert.ok(kitData.prefilledSnippet.includes('扫描全表字段'));
-    assert.ok(kitData.prefilledSnippet.includes('window.innerWidth <= 640'));
+    assert.ok(kitData.prefilledSnippet.includes('2.0.0'));
+    assert.ok(kitData.prefilledSnippet.includes('haflow:locate-request'));
     assert.ok(kitData.prefilledSnippet.includes('/custom/haflow/embed-ticket-bridge.jsp'));
+    assert.ok(!kitData.prefilledSnippet.includes('扫描全表字段'), 'thin loader must not include full-DOM field scan');
+    assert.ok(!kitData.prefilledSnippet.includes('extractDetailRows'), 'thin loader must not bundle legacy detail extraction');
+    assert.ok(!kitData.prefilledSnippet.includes('grayWorkflowIds'), 'thin loader must not bundle graylist');
   });
 });
 
@@ -347,8 +389,9 @@ test('generatePrefilledEcodeSnippet safely escapes untrusted script-breaking str
   });
   assert.ok(!snippet.includes('</script>'));
   assert.ok(!snippet.includes('javascript:alert(1)'));
-  assert.ok(snippet.includes('"SSO_PROVIDER_URL": ""'));
-  assert.ok(snippet.includes('"formId": "-99"'));
+  assert.ok(!snippet.includes('field1'), 'thin loader must not embed field mappings');
+  assert.ok(!snippet.includes('"-99"'), 'thin loader must not embed formId mappings');
+  assert.ok(snippet.includes('2.0.0'));
 });
 
 test('getWorkflowRequest parses formid/isbill and triggers embed-pre-review form_id_fallback automatically', async () => {
@@ -459,7 +502,27 @@ test('getWorkflowRequest parses formid/isbill and triggers embed-pre-review form
       assert.equal(detailData.workflow?.formId, '-42');
       assert.equal(detailData.workflow?.isBill, '1');
 
-      // Caller intentionally omits processId, formId, and isBill -> backend auto-enrich pulls formId and falls back cleanly
+      // Default mode MUST NOT silently apply formId fallback; instead returns reuseRecommendation
+      const defaultPreRes = await fetch(`${baseUrl}/api/approval-agent/embed-pre-review`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          sourceSystem: 'weaver_oa_e9',
+          externalId: '99123',
+          title: '自动补全跨版本付款单',
+        }),
+      });
+      assert.equal(defaultPreRes.status, 200);
+      const defaultPreData = (await defaultPreRes.json()) as {
+        autoEnrichedFromE9?: boolean;
+        appliedFieldMapping?: { workflowId: string; matchedBy?: string; formId?: string } | null;
+        reuseRecommendation?: { sourceWorkflowId?: string; formId?: string } | null;
+      };
+      assert.equal(defaultPreData.autoEnrichedFromE9, true);
+      assert.equal(defaultPreData.appliedFieldMapping ?? null, null, 'default mode must not silently fall back by formId');
+      assert.equal(defaultPreData.reuseRecommendation?.sourceWorkflowId, '105');
+
+      // Explicit legacyMode: true preserves backward-compatible form_id_fallback
       const preRes = await fetch(`${baseUrl}/api/approval-agent/embed-pre-review`, {
         method: 'POST',
         headers: authHeaders,
@@ -467,6 +530,7 @@ test('getWorkflowRequest parses formid/isbill and triggers embed-pre-review form
           sourceSystem: 'weaver_oa_e9',
           externalId: '99123',
           title: '自动补全跨版本付款单',
+          legacyMode: true,
         }),
       });
       assert.equal(preRes.status, 200);

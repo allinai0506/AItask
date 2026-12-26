@@ -1178,6 +1178,7 @@ export class PersonalApprovalAgentService {
       isOverdue?: boolean;
       formFields?: Record<string, unknown>;
       useAi?: boolean;
+      persistLedger?: boolean;
     },
     knowledgeRefs?: Array<{
       id: string;
@@ -1734,30 +1735,35 @@ export class PersonalApprovalAgentService {
       };
     }
 
-    const ledgerId = `epl-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+    const shouldPersistLedger = input.persistLedger !== false;
+    const ledgerId = shouldPersistLedger
+      ? `epl-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`
+      : `dry-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
     const ledgerTs = nowTimestamp();
-    this.db.insertEmbedPreReviewLedger({
-      id: ledgerId,
-      userId: auth.user.id,
-      sourceSystem: item.sourceSystem,
-      externalId,
-      title: item.title.slice(0, 200),
-      processType: String(item.processName || input.formName || '').trim().slice(0, 100),
-      amountWan: item.extractedAmountWan,
-      decision: item.decision,
-      confidence: item.confidence,
-      riskFlags: item.riskFlags || [],
-      matchedRuleIds: item.matchedRuleId ? [item.matchedRuleId] : [],
-      knowledgeRefsCount: (knowledgeRefs || []).length,
-      suggestedNote: String(item.suggestedNote || '').slice(0, 1000),
-      reason: String(item.reason || '').slice(0, 1000),
-      feedbackAction: null,
-      finalOpinion: null,
-      feedbackAt: null,
-      distilledRuleId: null,
-      createdAt: ledgerTs,
-      updatedAt: ledgerTs,
-    });
+    if (shouldPersistLedger) {
+      this.db.insertEmbedPreReviewLedger({
+        id: ledgerId,
+        userId: auth.user.id,
+        sourceSystem: item.sourceSystem,
+        externalId,
+        title: item.title.slice(0, 200),
+        processType: String(item.processName || input.formName || '').trim().slice(0, 100),
+        amountWan: item.extractedAmountWan,
+        decision: item.decision,
+        confidence: item.confidence,
+        riskFlags: item.riskFlags || [],
+        matchedRuleIds: item.matchedRuleId ? [item.matchedRuleId] : [],
+        knowledgeRefsCount: (knowledgeRefs || []).length,
+        suggestedNote: String(item.suggestedNote || '').slice(0, 1000),
+        reason: String(item.reason || '').slice(0, 1000),
+        feedbackAction: null,
+        finalOpinion: null,
+        feedbackAt: null,
+        distilledRuleId: null,
+        createdAt: ledgerTs,
+        updatedAt: ledgerTs,
+      });
+    }
 
     return {
       ledgerId,

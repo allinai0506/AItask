@@ -3749,6 +3749,398 @@ export interface ConfigTemplateUpgradePlan {
   diff: ConfigDiffResult;
 }
 
+// ---- HAFlow × Weaver E9 No-Code Implementation Workbench ----
+export type E9AmountUnit = 'yuan' | 'wan';
+
+export type E9AttachmentVerificationStatus =
+  | 'verified_text'
+  | 'scanned_no_ocr'
+  | 'unauthorized'
+  | 'login_page'
+  | 'timeout'
+  | 'overflow'
+  | 'empty_text'
+  | 'unsupported_format'
+  | 'missing'
+  | 'wrong_binding';
+
+export type E9CapabilityStatus = 'pass' | 'warning' | 'fail' | 'unverified' | 'external_env_required';
+
+export interface E9CapabilityCheckItem {
+  id: string;
+  label: string;
+  status: E9CapabilityStatus;
+  detail: string;
+  nextAction?: string;
+}
+
+export interface E9CapabilityDiagnosticReport {
+  id: string;
+  overallStatus: E9CapabilityStatus;
+  isLiveSite: boolean;
+  summary: string;
+  checks: E9CapabilityCheckItem[];
+  executedBy: string;
+  executedAt: string;
+}
+
+export interface E9InventoryFieldMeta {
+  fieldId: string;
+  fieldName: string;
+  fieldLabel: string;
+  fieldType: string;
+  tableMark?: string;
+  isDetail?: boolean;
+  visibleOnNodes?: string[];
+  required?: boolean;
+  unitHint?: E9AmountUnit | 'unknown';
+  maskedSample?: string;
+}
+
+export interface E9InventoryNodeMeta {
+  nodeId: string;
+  nodeName: string;
+  nodeType?: 'create' | 'approve' | 'archive' | 'other';
+  canFillComment?: boolean;
+  hiddenFieldIds?: string[];
+}
+
+export interface E9DriftDetail {
+  kind: 'field_removed' | 'field_added' | 'field_type_changed' | 'unit_ambiguous' | 'node_visibility_changed' | 'permission_changed';
+  fieldId?: string;
+  fieldLabel?: string;
+  severity: 'blocking' | 'warning';
+  message: string;
+  impactedAssetIds?: string[];
+}
+
+export type E9WorkflowPublishStatus =
+  | 'unconfigured'
+  | 'draft'
+  | 'validated'
+  | 'gray'
+  | 'published'
+  | 'stopped'
+  | 'drift_blocked'
+  | 'disabled';
+
+export interface E9WorkflowInventoryItem {
+  workflowId: string;
+  workflowName: string;
+  categoryName: string;
+  formId: string;
+  isBill: string;
+  e9Status: 'active' | 'disabled' | 'historical';
+  discoverySource: 'authorized_api' | 'manifest_import' | 'instance_observed';
+  instanceCount: number | null;
+  lastInstanceAt: string | null;
+  ownerId: string;
+  ownerName: string;
+  scopeDepartments: string[];
+  groupId: string;
+  templateAssetId: string | null;
+  draftProcessAssetId: string | null;
+  draftMappingAssetId: string | null;
+  draftRuleAssetId: string | null;
+  schemaFingerprint: string;
+  fieldsSnapshot: E9InventoryFieldMeta[];
+  nodesSnapshot: E9InventoryNodeMeta[];
+  driftStatus: 'none' | 'warning' | 'blocking';
+  driftDetails: E9DriftDetail[];
+  validationStatus: 'pending' | 'passed' | 'warning' | 'failed';
+  publishStatus: E9WorkflowPublishStatus;
+  exceptionReason: string;
+  nextStepHint: string;
+  reconciliationKey: string;
+  activeVersion?: string | null;
+  activeBindingStatus?: 'active' | 'stopped' | 'disabled' | null;
+  lastSeenAt: string;
+  updatedAt: string;
+}
+
+export interface E9InventoryScanCheckpoint {
+  id: string;
+  sourceMode: 'authorized_api' | 'manifest_import';
+  status: 'running' | 'completed' | 'paused' | 'failed';
+  pageCursor: number;
+  pageSize: number;
+  scannedCount: number;
+  dedupCount: number;
+  reportedTotal: number | null;
+  hasAuthoritativeBaseline: boolean;
+  errorMessage: string;
+  startedBy: string;
+  startedAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+}
+
+export interface E9WorkflowGroupSuggestion {
+  groupId: string;
+  groupName: string;
+  businessType: 'expense_payment' | 'employee_expense' | 'general_approval';
+  recommendedTemplateKey: string;
+  similarityReason: string;
+  workflowIds: string[];
+  workflowNames: string[];
+  sharedFieldLabels: string[];
+  divergentFieldLabels: string[];
+}
+
+export interface E9FieldMappingEntry {
+  semanticKey: string;
+  semanticLabel: string;
+  physicalFieldId: string;
+  fieldLabel?: string;
+  fieldType: string;
+  source: 'wfform_main' | 'wfform_detail' | 'attachment_field' | 'remark_field' | 'manual_select';
+  visibility: 'visible' | 'readonly' | 'hidden' | 'unknown';
+  unit?: E9AmountUnit | 'unknown';
+  required?: boolean;
+  recommendationReason?: string;
+  maskedSample?: string;
+  normalizedPreview?: string | number | boolean | null;
+  tableMark?: string;
+  enumValues?: string[];
+  blockingIssue?: string;
+}
+
+export type E9StructuredRuleLayer = 'hard_guardrail' | 'workflow_node' | 'global_fallback';
+
+export type E9StructuredRuleOperator =
+  | 'eq'
+  | 'neq'
+  | 'gt'
+  | 'gte'
+  | 'lt'
+  | 'lte'
+  | 'in'
+  | 'not_in'
+  | 'contains'
+  | 'not_empty'
+  | 'is_empty'
+  | 'is_true'
+  | 'is_false';
+
+export interface E9StructuredRuleItem {
+  ruleCode: string;
+  name: string;
+  layer: E9StructuredRuleLayer;
+  enabled: boolean;
+  immutable?: boolean;
+  nodeIds?: string[];
+  description?: string;
+  action: 'block' | 'must_review' | 'warn' | 'pass_note';
+  conditionField?: string;
+  operator?: E9StructuredRuleOperator;
+  expectedValue?: string | number | boolean | string[];
+  params?: Record<string, unknown>;
+  requiredFields?: string[];
+  sourceOrigin?: 'builtin' | 'template' | 'consultant' | 'legacy';
+}
+
+export interface E9AttachmentVerificationItem {
+  fileId: string;
+  fileIdKind: 'imagefileid' | 'docid' | 'unknown';
+  fileName: string;
+  fieldId: string;
+  detailRowIndex?: string;
+  category?: 'invoice' | 'contract' | 'acceptance' | 'other';
+  status: E9AttachmentVerificationStatus;
+  sizeBytes?: number;
+  truncated?: boolean;
+  snippet?: string;
+  sourceCitation?: string;
+  reason: string;
+  boundToRequestId: string;
+  verifiedAt: string;
+}
+
+export interface E9DryRunDiffSummary {
+  fieldChanges: Array<{ key: string; candidate: unknown; live: unknown }>;
+  ruleChanges: Array<{ code: string; candidateStatus: string; liveStatus: string | null }>;
+  evidenceSummary: string;
+  expectedStatus?: string;
+  actualStatus: string;
+  candidateVersion: string;
+  liveVersion: string | null;
+}
+
+export interface E9DryRunResult {
+  id: string;
+  workflowId: string;
+  mode: 'synthetic' | 'masked_replay' | 'live_e9_readonly';
+  sampleLabel: string;
+  overallStatus: 'pass' | 'needs_action' | 'unverified';
+  decision: PersonalApprovalDecision;
+  llmStatus: 'completed' | 'unverified_not_configured' | 'skipped';
+  ledgerWritten: false;
+  findings: WeaverFormValidationFindingView[];
+  attachments: E9AttachmentVerificationItem[];
+  diff: E9DryRunDiffSummary;
+  normalizedFields: Record<string, unknown>;
+  executedBy: string;
+  executedAt: string;
+}
+
+export interface E9GrayScope {
+  workflowIds?: string[];
+  userIds?: string[];
+  departmentIds?: string[];
+}
+
+export interface E9ActiveWorkflowBinding {
+  workflowId: string;
+  batchId: string | null;
+  processAssetId: string;
+  processVersion: string;
+  processContentHash: string;
+  mappingAssetId: string;
+  mappingVersion: string;
+  mappingContentHash: string;
+  ruleAssetId: string | null;
+  ruleVersion: string | null;
+  ruleContentHash: string | null;
+  executionPolicyAssetId: string | null;
+  executionPolicyVersion: string | null;
+  knowledgePolicyAssetId: string | null;
+  knowledgePolicyVersion: string | null;
+  snapshotId: string;
+  dependencyGraphHash: string;
+  validationHash: string;
+  schemaFingerprint: string;
+  allowedFields: Array<{
+    semanticKey: string;
+    physicalFieldId: string;
+    source: string;
+    tableMark?: string;
+    unit?: E9AmountUnit | 'unknown';
+  }>;
+  grayScope: E9GrayScope;
+  status: 'active' | 'stopped' | 'disabled';
+  stopReason: string;
+  isFirstRelease: boolean;
+  publishedBy: string;
+  publishedAt: string;
+  updatedAt: string;
+}
+
+export interface E9FrozenBatchItem {
+  workflowId: string;
+  workflowName: string;
+  processAssetId: string;
+  processVersion: string;
+  processContentHash: string;
+  mappingAssetId: string;
+  mappingVersion: string;
+  mappingContentHash: string;
+  ruleAssetId: string | null;
+  ruleVersion: string | null;
+  ruleContentHash: string | null;
+  executionPolicyAssetId: string | null;
+  executionPolicyVersion: string | null;
+  knowledgePolicyAssetId: string | null;
+  knowledgePolicyVersion: string | null;
+  snapshotId: string;
+  dependencyGraphHash: string;
+  validationHash: string;
+  schemaFingerprint: string;
+  allowedFields: E9ActiveWorkflowBinding['allowedFields'];
+  priorVersion: string | null;
+  priorStatus: string | null;
+  compatibilityCheck: 'ok' | 'warning' | 'blocked';
+}
+
+export interface E9WorkflowBatch {
+  id: string;
+  batchName: string;
+  description: string;
+  status: 'draft' | 'frozen' | 'published' | 'failed_rolled_back' | 'rolled_back';
+  idempotencyKey: string | null;
+  targetWorkflowIds: string[];
+  frozenManifest: E9FrozenBatchItem[];
+  grayScope: E9GrayScope;
+  confirmationNotes: string;
+  validationSummary: {
+    total: number;
+    passed: number;
+    blocked: number;
+    warnings: number;
+  };
+  configEpochAtFreeze: number;
+  concurrencyToken: string;
+  failureReason: string;
+  createdBy: string;
+  createdAt: string;
+  frozenAt: string | null;
+  publishedBy: string | null;
+  publishedAt: string | null;
+  rolledBackBy: string | null;
+  rolledBackAt: string | null;
+  updatedAt: string;
+}
+
+export interface E9GlobalControlState {
+  killSwitchEnabled: boolean;
+  killSwitchReason: string;
+  killSwitchUpdatedBy: string;
+  killSwitchUpdatedAt: string;
+  activeLoaderVersion: string;
+  protocolVersion: string;
+  configEpoch: number;
+  legacyFallbackAllowed: boolean;
+  updatedAt: string;
+}
+
+export interface E9LegacyMigrationRecord {
+  id: string;
+  status: 'applied' | 'rolled_back';
+  migratedItems: Array<{
+    workflowId: string;
+    mappingAssetId: string;
+    processAssetId: string;
+    draftVersion: string;
+  }>;
+  skippedItems: Array<{
+    workflowId: string;
+    reason: string;
+  }>;
+  executedBy: string;
+  executedAt: string;
+  rolledBackBy: string | null;
+  rolledBackAt: string | null;
+}
+
+export interface E9RuntimeManifestResponse {
+  allowed: boolean;
+  bindingMode: 'locked_published' | 'legacy_form_fallback' | 'blocked' | 'unconfigured' | 'kill_switch' | 'gray_excluded';
+  reason: string;
+  protocolVersion: string;
+  loaderVersion: string;
+  configEpoch: number;
+  workflowId: string;
+  nodeId?: string;
+  configVersion?: string;
+  snapshotId?: string;
+  dependencyGraphHash?: string;
+  remarkFieldId?: string;
+  commentWritable?: boolean;
+  allowedFieldReadPlan: Array<{
+    semanticKey: string;
+    physicalFieldId: string;
+    source: string;
+    tableMark?: string;
+    unit?: E9AmountUnit | 'unknown';
+  }>;
+  reuseRecommendation?: {
+    sourceWorkflowId: string;
+    sourceWorkflowName: string;
+    formId: string;
+    reason: string;
+  } | null;
+}
+
+
 
 
 

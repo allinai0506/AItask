@@ -24,6 +24,7 @@ import {
   buildPaymentRuleInputFromContext,
 } from '../connectors/weaverE9SetupAssistant';
 import { WeaverOaService } from '../connectors/weaverOaService';
+import type { E9WorkbenchService } from '../connectors/e9WorkbenchService';
 import { HAFlowDatabase } from '../db/database';
 import { KnowledgeHubService } from '../knowledge/knowledgeService';
 import { SecurityService } from '../security/auditAndRbac';
@@ -37,9 +38,10 @@ export function createPersonalApprovalRouter(deps: {
   knowledgeEnabled?: boolean;
   db?: HAFlowDatabase;
   weaverOaService?: WeaverOaService;
+  e9Workbench?: E9WorkbenchService;
 }): Router {
   const router = Router();
-  const { security, approvalAgent, electronicFence, knowledge, knowledgeEnabled, db, weaverOaService } = deps;
+  const { security, approvalAgent, electronicFence, knowledge, knowledgeEnabled, db, weaverOaService, e9Workbench } = deps;
 
   const handleRuleOwnershipError = (err: unknown, req: express.Request, res: express.Response, verb: string) => {
     if (err instanceof Error && /权限不足/.test(err.message)) {
@@ -309,19 +311,49 @@ export function createPersonalApprovalRouter(deps: {
         }
       }
 
-      // Apply saved Weaver E9 physical -> semantic field mapping automatically.
-      // When E9 admins "Save as new version", workflowId changes while formId stays stable.
+      // Apply saved Weaver E9 field mapping strictly:
+      // 1. Prefer locked published binding from e9Workbench when present.
+      // 2. Exact workflowId match in legacy mapping table.
+      // 3. NEVER silently fall back to formId! Same formId only produces reuseRecommendation;
+      //    legacy fallback is allowed ONLY when caller explicitly sends legacyMode: true.
+      const allowLegacyFormFallback = b.legacyMode === true;
+      const lockedManifest = e9Workbench && resolvedProcessId
+        ? e9Workbench.resolveRuntimeManifest({
+            auth: req.auth!,
+            workflowId: resolvedProcessId,
+            nodeId: typeof b.nodeId === 'string' ? b.nodeId : undefined,
+            formId: resolvedFormId || undefined,
+          })
+        : null;
       const exactMapping = db && resolvedProcessId ? db.getWeaverFieldMapping(resolvedProcessId) : null;
-      const formFallbackMapping =
+      const formCandidateMapping =
         !exactMapping && db && resolvedFormId
           ? db.findWeaverFieldMappingByFormId(resolvedFormId, resolvedIsBill || undefined)
           : null;
+      const formFallbackMapping = allowLegacyFormFallback ? formCandidateMapping : null;
       const savedMapping = exactMapping || formFallbackMapping;
+      const bindingMode: 'locked_published' | 'legacy_exact' | 'legacy_form_fallback' | 'unconfigured' =
+        lockedManifest?.allowed
+          ? 'locked_published'
+          : exactMapping
+            ? 'legacy_exact'
+            : formFallbackMapping
+              ? 'legacy_form_fallback'
+              : 'unconfigured';
       const mappingMatchedBy: 'workflow_id' | 'form_id_fallback' | null = exactMapping
         ? 'workflow_id'
         : formFallbackMapping
           ? 'form_id_fallback'
           : null;
+      const reuseRecommendation =
+        !savedMapping && formCandidateMapping
+          ? {
+              sourceWorkflowId: formCandidateMapping.workflowId,
+              sourceWorkflowName: formCandidateMapping.workflowName,
+              formId: formCandidateMapping.formId || resolvedFormId,
+              reason: `发现同表单（formId=${resolvedFormId}）历史配置，仅推荐克隆复用；运行时默认不自动套用。`,
+            }
+          : lockedManifest?.reuseRecommendation || null;
       const mappedFields = applyFieldMappingToObject(rawFormFields, savedMapping);
       if (resolvedAmountYuan === null && mappedFields.amount !== undefined) {
         const parsedAmt = Number(String(mappedFields.amount).replace(/[,，￥¥元\s]/g, ''));
@@ -345,13 +377,23 @@ export function createPersonalApprovalRouter(deps: {
         (/员工通用费用报销|费用报销/.test(`${resolvedProcessName} ${title}`) ? 'employee_expense' : null) ||
         (/费用款项支付|付款申请|对公付款/.test(`${resolvedProcessName} ${title}`) ? 'expense_payment' : null);
 
+      const isDryRun = b.dryRun === true;
+      // CRITICAL: Accessible attachment count (e.g. a readable contract PDF) MUST NEVER satisfy invoice verification!
+      // Only accept explicit invoice verification flag supplied by verified invoice parser/OCR rows.
+      const explicitVerifiedInvoice =
+        b.hasVerifiedInvoice === true
+          ? true
+          : b.hasVerifiedInvoice === false
+            ? false
+            : undefined;
+
       let formValidationReport: E9FormValidationReport | undefined;
       if (inferredFormKind === 'expense_payment') {
         const ruleInput = buildPaymentRuleInputFromContext({
           fields: mappedFields,
           amountYuan: resolvedAmountYuan,
-          invoiceCount: probedAttachmentCount,
-          hasVerifiedInvoice: hasAccessibleAttachment === true ? true : undefined,
+          invoiceCount: undefined,
+          hasVerifiedInvoice: explicitVerifiedInvoice,
         });
         const hasSignalData =
           ruleInput.paymentType !== undefined ||
@@ -403,11 +445,27 @@ export function createPersonalApprovalRouter(deps: {
           isOverdue: Boolean(b.isOverdue),
           formFields: Object.keys(mappedFields).length > 0 ? mappedFields : undefined,
           useAi: Boolean(b.useAi),
+          persistLedger: !isDryRun,
         },
         knowledgeRefs
       );
+
+      // Monotonic safety guard: deterministic missing/warning/unverified findings CANNOT be downgraded to suggest_approve
+      if (
+        formValidationReport &&
+        formValidationReport.overallStatus !== 'pass' &&
+        result.item.decision === 'suggest_approve'
+      ) {
+        result.item.decision = 'must_review';
+        result.item.reason = `规则核验存在待确认或风险项（${formValidationReport.summary}），已按安全护栏禁止降级为建议通过。`;
+      }
+
       res.json({
         ...result,
+        bindingMode,
+        dryRun: isDryRun,
+        ledgerWritten: !isDryRun,
+        ...(reuseRecommendation ? { reuseRecommendation } : {}),
         ...(formValidationReport ? { formValidationReport } : {}),
         ...(savedMapping
           ? {
@@ -422,6 +480,9 @@ export function createPersonalApprovalRouter(deps: {
             }
           : {}),
         ...(autoEnrichedFromE9 ? { autoEnrichedFromE9: true } : {}),
+        ...(hasAccessibleAttachment === true && explicitVerifiedInvoice === undefined
+          ? { invoiceVerificationNote: '已检测到可读附件，但未通过发票内容核验；可读合同或通用附件不会满足发票规则。' }
+          : {}),
       });
     } catch (err) {
       handleRouteError(err, res);

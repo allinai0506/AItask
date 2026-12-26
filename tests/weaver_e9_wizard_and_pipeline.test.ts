@@ -95,8 +95,10 @@ test('Weaver E9 setup assistant: auto-match avoids guessing duplicate names, inf
     ],
   });
   assert.ok(snippet.includes('https://haflow.example.com'));
-  assert.ok(snippet.includes('field10004'));
-  assert.ok(snippet.includes('VISUAL_FIELD_PICKER": true'));
+  assert.ok(snippet.includes('2.0.0'), 'Must advertise unified thin loader v2.0.0');
+  assert.ok(snippet.includes('haflow:locate-request'), 'Must use postMessage v2 minimal locator handshake');
+  assert.ok(!snippet.includes('field10004'), 'Thin loader must NOT bundle workflow field IDs');
+  assert.ok(!snippet.includes('VISUAL_FIELD_PICKER'), 'Thin loader must NOT bundle visual DOM picker');
   assert.ok(!snippet.includes('</script>'), 'Must escape </script> inside inline JS config');
 });
 
@@ -259,11 +261,13 @@ test('Weaver E9 foolproof onboarding APIs: smart-connect auto-fallback, diagnost
     });
     assert.equal(saveMapRes.status, 200);
 
-    // 5. Setup kit embeds workflow 105 mapping and generates IT handoff checklist
+    // 5. Setup kit returns the single-version thin loader v2.0.0 (no bundled field mappings) and generates IT handoff checklist
     const kitRes = await fetch(`${srv.baseUrl}/api/connectors/weaver-oa/setup-kit?visualPicker=1`, { headers: authHeaders });
     assert.equal(kitRes.status, 200);
-    const kit = (await kitRes.json()) as { prefilledSnippet: string; itHandoffText: string };
-    assert.ok(kit.prefilledSnippet.includes('field10004'));
+    const kit = (await kitRes.json()) as { prefilledSnippet: string; itHandoffText: string; loaderVersion?: string };
+    assert.equal(kit.loaderVersion, '2.0.0');
+    assert.ok(!kit.prefilledSnippet.includes('field10004'), 'thin loader v2.0.0 must not bundle field mappings');
+    assert.ok(kit.prefilledSnippet.includes('haflow:locate-request'));
     assert.ok(kit.itHandoffText.includes('WIZARD-APP-01'));
     assert.ok(kit.itHandoffText.includes('https://oa.wizard-test.example.com'));
 
@@ -286,9 +290,9 @@ test('Weaver E9 foolproof onboarding APIs: smart-connect auto-fallback, diagnost
     assert.equal(pre.autoEnrichedFromE9, true);
     assert.equal(pre.appliedFieldMapping?.workflowId, '105');
     assert.equal(pre.formValidationReport?.formKind, 'expense_payment');
-    assert.equal(pre.formValidationReport?.overallStatus, 'needs_action');
+    assert.equal(pre.formValidationReport?.overallStatus, 'unverified');
     const capFinding = pre.formValidationReport?.findings.find((f) => f.code === 'PAY_CONTRACT_CAP');
-    assert.equal(capFinding?.status, 'warning', '80,000 payment must exceed 50,000 contract cap');
+    assert.equal(capFinding?.status, 'unverified', 'missing historicalPaidYuan must fail-closed as unverified instead of defaulting to 0');
 
     // 7. Offline sandbox preview runs real deterministic rules
     const sbRes = await fetch(`${srv.baseUrl}/api/connectors/weaver-oa/sample-preview`, {

@@ -6,6 +6,7 @@ import { btnDanger, btnPrimary, btnSecondary, Card, EmptyBox, Field, inputCls, s
 import { ConnectorActionTemplatesPanel } from './ConnectorActionTemplatesPanel';
 import { TencentMeetingConfigPanel } from './TencentMeetingConfigPanel';
 import { WeaverOaConfigPanel } from './WeaverOaConfigPanel';
+import { E9ImplementationWorkbenchPanel } from './E9ImplementationWorkbenchPanel';
 
 const PROTOCOLS: ConnectorProtocol[] = [
   'REST API',
@@ -16,7 +17,7 @@ const PROTOCOLS: ConnectorProtocol[] = [
   '文件上传',
 ];
 
-type DetailSection = 'auth' | 'actions' | 'mapping';
+type DetailSection = 'auth' | 'workbench' | 'actions' | 'mapping';
 
 export function resolveNativeAdapter(source: Source): 'weaver_oa' | 'tencent_meeting' | null {
   if (
@@ -177,6 +178,7 @@ export function ConnectorDetailWorkspace({
           {(
             [
               { id: 'auth' as const, label: '连接与鉴权' },
+              ...(nativeAdapter === 'weaver_oa' ? [{ id: 'workbench' as const, label: '实施工作台' }] : []),
               { id: 'actions' as const, label: '动作模板', count: scopedTemplates.length },
               { id: 'mapping' as const, label: '字段映射与联调', count: mappings.length },
             ] as const
@@ -207,6 +209,14 @@ export function ConnectorDetailWorkspace({
           onSuccess={notifySuccess}
           onError={notifyError}
           onNavigateActionTemplates={() => setSection('actions')}
+        />
+      )}
+
+      {section === 'workbench' && nativeAdapter === 'weaver_oa' && (
+        <E9ImplementationWorkbenchPanel
+          canManage={canManageAdmin}
+          onSuccess={notifySuccess}
+          onError={notifyError}
         />
       )}
 

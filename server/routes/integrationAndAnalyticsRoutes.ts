@@ -42,6 +42,11 @@ import {
   parseImportedUserMappingRows,
   WEAVER_FIELD_PRESETS,
 } from '../connectors/weaverE9SetupAssistant';
+import {
+  buildE9InstallAndDisableGuide,
+  E9_LOADER_VERSION,
+  E9_PROTOCOL_VERSION,
+} from '../connectors/e9LoaderContract';
 import { isEmbedOriginAllowed, type EmbedSecurityPolicy } from '../security/embedPolicy';
 import { evaluateOutboundUrlPolicy } from '../connectors/urlPolicy';
 import { HAFlowDatabase, ProductionResetForbiddenError } from '../db/database';
@@ -385,9 +390,9 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
       });
       return;
     }
+    // Business-access identity strictly comes from verified session mapping (never client-supplied userId)
     const result = await weaverOaService.getWorkflowRequest({
       requestId: typeof req.body?.requestId === 'string' ? req.body.requestId : String(req.body?.requestId ?? ''),
-      userId: typeof req.body?.userId === 'string' ? req.body.userId.trim() : undefined,
       actorId: req.auth!.user.id,
       actorName: req.auth!.user.name,
     });
@@ -396,7 +401,6 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
 
   router.post('/connectors/weaver-oa/pull-todos', security.requireAuth, security.requirePermission('signal:write'), wrap(async (req, res) => {
     const result = await weaverOaService.pullToDoWorkflows({
-      userId: typeof req.body?.userId === 'string' ? req.body.userId.trim() : undefined,
       pageNo: req.body?.pageNo !== undefined ? Number(req.body.pageNo) : undefined,
       pageSize: req.body?.pageSize !== undefined ? Number(req.body.pageSize) : undefined,
       workflowId: typeof req.body?.workflowId === 'string' ? req.body.workflowId.trim() : undefined,
@@ -428,7 +432,6 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
       'todo' | 'handled' | 'done' | 'my' | 'forwarded';
     const result = await weaverOaService.pullWorkflowListByCategory({
       category,
-      userId: typeof req.body?.userId === 'string' ? req.body.userId.trim() : undefined,
       pageNo: req.body?.pageNo !== undefined ? Number(req.body.pageNo) : undefined,
       pageSize: req.body?.pageSize !== undefined ? Number(req.body.pageSize) : undefined,
       workflowId: typeof req.body?.workflowId === 'string' ? req.body.workflowId.trim() : undefined,
@@ -456,7 +459,6 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
     }
     const result = await weaverOaService.getWorkflowRequestLogs({
       requestId: typeof req.body?.requestId === 'string' ? req.body.requestId : String(req.body?.requestId ?? ''),
-      userId: typeof req.body?.userId === 'string' ? req.body.userId.trim() : undefined,
       actorId: req.auth!.user.id,
       actorName: req.auth!.user.name,
     });
@@ -469,7 +471,6 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
       : [];
     const result = await weaverOaService.probeAttachments({
       fileIds,
-      userId: typeof req.body?.userId === 'string' ? req.body.userId.trim() : undefined,
       actorId: req.auth!.user.id,
       actorName: req.auth!.user.name,
     });
@@ -479,7 +480,6 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
   router.get('/connectors/weaver-oa/attachments/:fileId/download', security.requireAuth, wrap(async (req, res) => {
     const result = await weaverOaService.downloadAttachment({
       fileId: req.params.fileId,
-      userId: typeof req.query?.userId === 'string' ? req.query.userId.trim() : undefined,
       actorId: req.auth!.user.id,
       actorName: req.auth!.user.name,
     });
@@ -1261,8 +1261,12 @@ export function createIntegrationAndAnalyticsRouter(svc: RouteServices): Router 
       grayWorkflowIds,
       grayUserIds,
       ssoProviderUrl,
+      loaderVersion: E9_LOADER_VERSION,
+      protocolVersion: E9_PROTOCOL_VERSION,
+      installGuide: buildE9InstallAndDisableGuide(haflowOrigin),
       prefilledSnippet: generatePrefilledEcodeSnippet({
         haflowOrigin,
+        trustedOrigins: allowedOrigins,
         fieldMappings,
         visualPickerEnabled,
         grayWorkflowIds,

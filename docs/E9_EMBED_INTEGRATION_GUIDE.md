@@ -296,3 +296,26 @@ sequenceDiagram
   - **仿真宿主页与伴生插件联动**：`deploy/e9-lite/e9-mock-host.html` 新增双卡切换联调页签；`extensions/haflow-bs-copilot/` 新增「免登打开合规审查」按钮（签发 60 秒 `embed_docstudio` 单次票据并带入页面提取的正文摘要）。
   - **Playwright 端到端回归套件（`tests/browser/e9_embed_e2e.spec.ts`）**：自动验证 E9 仿真宿主页握手 → 审批预审与改写意见回填 → 合规速查卡回填 → `副驾预审台账与 ROI` 真实落库闭环，全程零控制台与异常状态码报错。
 
+---
+
+## 八、泛微 E9 零代码实施工作台与单版本薄加载器 `v2.0.0`
+
+面向管理 **300+ 条 OA 流程**的实施场景，系统已升级为「IT 一次标准安装 + 顾问零代码配置」模式：新增第 301 条流程无需修改安装包、无需重新发布 Ecode。
+
+### 8.1 核心变更与边界
+
+- **单版本薄加载器 `v2.0.0`**（`server/connectors/e9LoaderContract.ts`、`deploy/e9-lite/e9-ecode-snippet.js`）：
+  - 仅含基础服务地址、协议版本与安全通讯框架，**不内置**任何流程映射、业务规则、密钥或灰度名单，也不做全页 DOM 盲扫。
+  - `server/connectors/weaverE9SetupAssistant.ts#generatePrefilledEcodeSnippet` 直接委托 `generateThinE9LoaderScript()` 生成唯一同源版本脚本。
+  - 严格只读辅助：仅通过 `WfForm` 接口读取服务端已锁定下发白名单内的字段；SPA 路由切换立即发送 `haflow:context-reset` 清空上下文；只读节点禁止回填；若签批意见框已有内容，回填前必须经过用户显式确认；**严禁**调用审批执行、付款、自动提交、退回等任何业务写接口。
+- **`postMessage` v2 最小定位握手**（`EmbedApprovalCardView.tsx`）：
+  - 宿主发送 `haflow:locate-request`（仅含 `workflowId`、`nodeId`、`requestId`、`formId` 等最小定位信息，携带 `protocolVersion: '2.0'` 与 `correlationId`）。
+  - 卡片调用 `POST /api/e9-workbench/runtime/resolve-manifest` 仅查询**已发布锁定**的配置清单、全局停机开关与灰度名单。
+  - 卡片回传 `haflow:field-read-plan`，宿主按白名单读回 `haflow:field-values`，卡片完成规则预审并在用户点击后发送 `haflow:fill-opinion-request`。
+  - 旧版 v1 协议（`haflow:approval-context` / `haflow:fill-opinion`）暂作兼容保留供 `e9_embed_e2e.spec.ts` 使用。
+- **零代码实施工作台与数据库表**（`db/migrations/042_e9_nocode_workbench.sql`、`server/connectors/e9WorkbenchService.ts`、`server/routes/e9WorkbenchRoutes.ts`、`src/components/modules/E9ImplementationWorkbenchPanel.tsx`）：
+  - 在「系统管理 → 连接器详情（泛微 OA）→ 实施工作台」提供 4 个顾问向导页签：`体检与盘点`、`分组与字段映射`（含存量映射迁移与回滚）、`规则与试跑`（三层规则编辑 + 3 模式隔离试跑，不写正式台账）、`批次与灰度发布`（冻结批次、幂等键、并发冲突 409、原子发布、按流程/批次停用与回滚）。
+  - 全局应急停机开关（Kill-Switch）优先拦截所有运行时 manifest 解析。
+- **遗留参考文件定位说明**：
+  - `deploy/e9-lite/e9-field-probe.js`：仅供特殊排查场景可选使用的只读字段诊断工具，常规实施无需顾问打开 F12 执行。
+  - `deploy/e9-lite/l3-headless-pre-review-example.ts`：旧版 L3 服务端集成参考样例（默认安全预演），非当前零代码实施工作台必需路径。

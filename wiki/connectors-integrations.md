@@ -67,4 +67,20 @@ Evidence:
 - `server/connectors/mappingAndTransaction.ts`、`db/migrations/009_transaction_consistency.sql`
 - `tests/transaction_consistency.test.ts`、`tests/e2e_scenarios.test.ts` Scenario 4
 
+## 泛微 E9 零代码实施工作台、薄加载器 v2.0.0 与身份/附件加固（FACT）
+
+- **数据模型与服务**（迁移 `db/migrations/042_e9_nocode_workbench.sql`）：新增 `e9_global_control`（全局应急停机开关）、`e9_capability_diagnostics`、`e9_inventory_scan_checkpoints`、`e9_workflow_inventory`、`e9_workflow_active_bindings`、`e9_workflow_batches`、`e9_legacy_mapping_migrations` 与 `e9_dry_run_records`。核心服务 `server/connectors/e9WorkbenchService.ts#E9WorkbenchService` 与路由 `server/routes/e9WorkbenchRoutes.ts#createE9WorkbenchRouter` 严格分离配置管理权限（`org:manage`/`connector:manage`）与普通业务访问权限。
+- **单版本薄加载器 v2.0.0 与 `postMessage` v2 最小定位握手**：`server/connectors/e9LoaderContract.ts#generateThinE9LoaderScript` 是唯一脚本生成源（`weaverE9SetupAssistant.ts#generatePrefilledEcodeSnippet` 直接委托），`deploy/e9-lite/e9-ecode-snippet.js` 与之同步。加载器不内置映射、规则、密钥或灰度名单，不做全页 DOM 盲扫，仅经 `WfForm` 读取锁定白名单字段；SPA 路由切换发 `haflow:context-reset`，只读节点禁回填，已有意见覆写需用户确认，零业务写接口调用。`EmbedApprovalCardView.tsx` 支持 `protocolVersion: '2.0'`（`haflow:locate-request` -> `POST /api/e9-workbench/runtime/resolve-manifest` -> `haflow:field-read-plan` -> `haflow:field-values` -> `haflow:fill-opinion-request`），并保留 v1 兼容。
+- **身份、附件与规则硬边界**：
+  - `resolveVerifiedSelfWeaverUserId` 与 `WeaverOaService.resolveEffectiveWeaverUserId` 强校验 1:1 唯一本人映射，拒绝多人共享同一泛微账号；相关路由不再透传客户端伪造的 `userId`。
+  - `WeaverOaService.downloadAttachment` 与 `documentParser` 统一 8MB（`MAX_DOCUMENT_BYTES`）上限，下载链接附加 `f_weaver_belongto_userid`，出站遵循 `redirect: 'manual'`；`hasVerifiedInvoiceFromAttachments` 拒绝把普通合同附件计为已验发票。
+  - `server/agents/weaverE9FormRules.ts` 中 `PAY_CONTRACT_CAP` 缺历史已付金额时返回 `unverified`（不再默 0）；`PAY_TYPE_INVOICE` 仅认 `hasVerifiedInvoice === true`；`evaluateConfiguredRuleBundle` 按 `hard_guardrail > workflow_node > global_fallback` 执行且禁止 `eval`。
+  - `personalApprovalRoutes.ts` 移除默认 `formId` 静默回退（返回 `reuseRecommendation`，仅显式 `legacyMode: true` 走 `legacy_form_fallback`），隔离试跑仅写 `e9_dry_run_records`。
+
+Evidence:
+- `db/migrations/042_e9_nocode_workbench.sql`、`server/connectors/e9LoaderContract.ts`、`server/connectors/e9WorkbenchService.ts`、`server/routes/e9WorkbenchRoutes.ts`
+- `src/components/modules/E9ImplementationWorkbenchPanel.tsx`、`src/components/embed/EmbedApprovalCardView.tsx`、`deploy/e9-lite/e9-ecode-snippet.js`
+- `tests/e9_workbench_tdd.test.ts`、`tests/e9_workbench_acceptance.test.ts`、`tests/browser/e9_workbench_e2e.spec.ts`
+
 相关页面：[[goal-agent-and-skills]]、[[risk-monitoring]]、[[architecture]]、[[gotchas]]
+

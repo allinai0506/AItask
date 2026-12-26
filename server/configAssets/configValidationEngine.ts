@@ -100,7 +100,10 @@ export const E9_RULE_REQUIRED_FIELDS: Record<string, string[]> = {
   PAY_RATIO_CHECK: ['contractAmountYuan', 'amount', 'paymentRatio'],
   PAY_OUTSOURCING_CRM: ['isOutsourcing', 'crmCode'],
   PAY_BANK_ACCOUNT: ['bankAccount'],
-  PAY_INVOICE_MATCH: ['paymentType', 'invoiceCount'],
+  PAY_TYPE_INVOICE: ['paymentType'],
+  PAY_INVOICE_MATCH: ['paymentType'],
+  PAY_REMARK_LEN: ['paymentRemark'],
+  PARAM_APPROVAL_THRESHOLD: ['amount'],
 };
 
 const PLACEHOLDER_RE = /^\{\{[a-zA-Z0-9_.-]+\}\}$/;
@@ -719,16 +722,28 @@ export function runFiveLayerValidation(
         : evaluateExpensePaymentRules(rawInput as Parameters<typeof evaluateExpensePaymentRules>[0]);
 
       const findings = [...report.findings];
-      // Apply configurable approval threshold check if present
-      const maxAutoWan = Number(thresholds.approvalThresholdYuan ?? thresholds.maxAutoApproveYuan);
-      if (Number.isFinite(maxAutoWan) && maxAutoWan > 0) {
+      // Apply configurable approval threshold check from top-level thresholds OR rule.params.threshold
+      const rulesList = Array.isArray(effContent.rules) ? (effContent.rules as Array<Record<string, unknown>>) : [];
+      const thresholdRule = rulesList.find((r) => {
+        const rc = String(r.ruleCode || r.code || '').trim();
+        return r.enabled !== false && (rc === 'PARAM_APPROVAL_THRESHOLD' || rc === 'APPROVAL_AMOUNT_THRESHOLD');
+      });
+      const ruleParamThreshold =
+        thresholdRule && thresholdRule.params && typeof thresholdRule.params === 'object'
+          ? Number((thresholdRule.params as Record<string, unknown>).threshold)
+          : NaN;
+      const topThreshold = Number(thresholds.approvalThresholdYuan ?? thresholds.maxAutoApproveYuan);
+      const effectiveThreshold = Number.isFinite(topThreshold) && topThreshold > 0
+        ? topThreshold
+        : (Number.isFinite(ruleParamThreshold) && ruleParamThreshold > 0 ? ruleParamThreshold : NaN);
+      if (Number.isFinite(effectiveThreshold) && effectiveThreshold > 0) {
         const amt = Number(rawInput.currentPaymentYuan ?? rawInput.amountYuan ?? rawInput.amount ?? NaN);
-        if (Number.isFinite(amt) && amt > maxAutoWan) {
+        if (Number.isFinite(amt) && amt > effectiveThreshold) {
           findings.push({
             code: 'PARAM_APPROVAL_THRESHOLD',
             label: '客户配置审批阈值',
             status: 'warning',
-            detail: `金额 ${amt} 超过当前客户配置阈值 ${maxAutoWan}，需人工升级复核`,
+            detail: `金额 ${amt} 超过当前客户配置阈值 ${effectiveThreshold}，需人工升级复核`,
           });
         }
       }

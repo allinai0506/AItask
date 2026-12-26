@@ -16,7 +16,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ApiRequestError, apiRequest, setMemoryAuthToken } from '../../services/apiClient';
+import { ApiRequestError, apiRequest, getMemoryAuthToken, setMemoryAuthToken } from '../../services/apiClient';
 import type {
   EmbedPreReviewFeedbackAction,
   PaymentEvidenceInputItem,
@@ -236,10 +236,13 @@ export function EmbedApprovalCardView() {
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [result, setResult] = useState<EmbedPreReviewResponse | null>(null);
   const [opinionDraft, setOpinionDraft] = useState('');
+  const opinionDraftRef = useRef('');
+  opinionDraftRef.current = opinionDraft;
   const [reportedAction, setReportedAction] = useState<EmbedPreReviewFeedbackAction | null>(null);
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'info' | 'warning'; text: string } | null>(null);
   const [trustedParentOrigin, setTrustedParentOrigin] = useState<string | null>(initialQuery.parentOrigin);
   const lastReviewedKeyRef = useRef<string>('');
+  const readyAnnouncedRef = useRef(false);
   const trustedOriginRef = useRef<string | null>(initialQuery.parentOrigin);
   trustedOriginRef.current = trustedParentOrigin;
 
@@ -410,27 +413,149 @@ export function EmbedApprovalCardView() {
     };
   }, [exchangeEmbedTicket, initialQuery.ticket]);
 
-  // Announce embed readiness to trusted host window & listen for Weaver E9 approval context pushes
+  // v2 protocol session state (minimal locator -> locked manifest -> allowed fields)
+  const v2CorrelationRef = useRef<string>('');
+  const v2MetaRef = useRef<{
+    active: boolean;
+    requestId: string;
+    workflowId: string;
+    nodeId: string;
+    userId: string;
+    configVersion: string;
+    remarkFieldId: string;
+    commentWritable: boolean;
+  }>({
+    active: false,
+    requestId: '',
+    workflowId: '',
+    nodeId: '',
+    userId: '',
+    configVersion: '',
+    remarkFieldId: 'remark',
+    commentWritable: false,
+  });
+  const v2AbortRef = useRef<AbortController | null>(null);
+  const pendingV2LocateRef = useRef<{
+    corrId: string;
+    origin: string;
+    workflowId: string;
+    requestId: string;
+    nodeId: string;
+    formId: string;
+    userId: string;
+  } | null>(null);
+  const [v2OverwritePrompt, setV2OverwritePrompt] = useState<{ opinion: string; existingLength: number } | null>(null);
+
+  const resolveV2Locate = useCallback(
+    async (loc: {
+      corrId: string;
+      origin: string;
+      workflowId: string;
+      requestId: string;
+      nodeId: string;
+      formId: string;
+      userId: string;
+    }) => {
+      if (v2AbortRef.current) v2AbortRef.current.abort();
+      const ac = new AbortController();
+      v2AbortRef.current = ac;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const token = getMemoryAuthToken();
+      if (!token) {
+        pendingV2LocateRef.current = loc;
+        return;
+      }
+      headers.Authorization = `Bearer ${token}`;
+
+      try {
+        const resp = await fetch('/api/e9-workbench/runtime/resolve-manifest', {
+          method: 'POST',
+          headers,
+          credentials: 'same-origin',
+          signal: ac.signal,
+          body: JSON.stringify({ workflowId: loc.workflowId, nodeId: loc.nodeId, formId: loc.formId }),
+        });
+        if (v2CorrelationRef.current !== loc.corrId) return; // stale response discarded
+        if (resp.status === 401) {
+          // Wait until user authenticates inside iframe, then auto-replay
+          pendingV2LocateRef.current = loc;
+          return;
+        }
+        pendingV2LocateRef.current = null;
+        const manifest = (await resp.json()) as {
+          allowed: boolean;
+          reason?: string;
+          configVersion?: string;
+          remarkFieldId?: string;
+          commentWritable?: boolean;
+          allowedFieldReadPlan?: unknown[];
+        };
+        v2MetaRef.current = {
+          active: true,
+          requestId: loc.requestId,
+          workflowId: loc.workflowId,
+          nodeId: loc.nodeId,
+          userId: loc.userId,
+          configVersion: String(manifest.configVersion || ''),
+          remarkFieldId: String(manifest.remarkFieldId || 'remark'),
+          commentWritable: Boolean(manifest.commentWritable),
+        };
+        window.parent.postMessage(
+          {
+            type: 'haflow:field-read-plan',
+            protocolVersion: '2.0',
+            correlationId: loc.corrId,
+            payload: manifest,
+          },
+          loc.origin
+        );
+        if (!manifest.allowed && manifest.reason) {
+          showNotice(manifest.reason, 'warning');
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        showNotice('无法拉取当前流程锁定配置（Fail-Closed）', 'warning');
+      }
+    },
+    [showNotice]
+  );
+
+  // Replay pending v2 locate-request automatically once iframe finishes login
+  useEffect(() => {
+    if (!booting && userName && pendingV2LocateRef.current) {
+      void resolveV2Locate(pendingV2LocateRef.current);
+    }
+  }, [booting, userName, resolveV2Locate]);
+
+  // Announce embed readiness to trusted host window & listen for Weaver E9 v1/v2 messages
   useEffect(() => {
     if (booting) return;
 
     const replyOrigin = resolveReplyOrigin();
-    if (isInIframe && replyOrigin) {
+    if (isInIframe && replyOrigin && !readyAnnouncedRef.current) {
+      readyAnnouncedRef.current = true;
       window.parent.postMessage(
         {
           type: 'haflow:embed-ready',
           version: '1.0',
+          protocolVersion: '2.0',
           packEnabled: approvalPackEnabled,
         },
         replyOrigin
       );
     }
 
-    const onMessage = (event: MessageEvent) => {
+    const onMessage = async (event: MessageEvent) => {
       if (!event.data || typeof event.data !== 'object') return;
       if (!isTrustedHostOrigin(event.origin)) return;
 
-      const msg = event.data as { type?: string; payload?: Record<string, unknown> };
+      const msg = event.data as {
+        type?: string;
+        protocolVersion?: string;
+        correlationId?: string;
+        payload?: Record<string, unknown>;
+      };
+
       if (msg.type === 'haflow:auth-ticket' && msg.payload) {
         const ticket = String(msg.payload.ticket ?? '').trim();
         if (ticket) {
@@ -440,6 +565,91 @@ export function EmbedApprovalCardView() {
         return;
       }
 
+      // ---- postMessage v2: SPA switch reset & stale request cancellation ----
+      if (msg.type === 'haflow:context-reset' && msg.protocolVersion === '2.0') {
+        if (v2AbortRef.current) {
+          v2AbortRef.current.abort();
+          v2AbortRef.current = null;
+        }
+        v2CorrelationRef.current = '';
+        v2MetaRef.current = { ...v2MetaRef.current, active: false, configVersion: '', commentWritable: false };
+        setV2OverwritePrompt(null);
+        setResult(null);
+        lastReviewedKeyRef.current = '';
+        return;
+      }
+
+      // ---- postMessage v2: minimal locator -> server-resolved locked manifest -> field read plan ----
+      if (msg.type === 'haflow:locate-request' && msg.protocolVersion === '2.0' && msg.correlationId && msg.payload) {
+        const corrId = msg.correlationId;
+        v2CorrelationRef.current = corrId;
+        setTrustedParentOrigin(event.origin);
+        const p = msg.payload;
+        const loc = {
+          corrId,
+          origin: event.origin,
+          workflowId: String(p.workflowId ?? '').trim(),
+          requestId: String(p.requestId ?? '').trim(),
+          nodeId: String(p.nodeId ?? '').trim(),
+          formId: String(p.formId ?? '').trim(),
+          userId: String(p.userId ?? '').trim(),
+        };
+        await resolveV2Locate(loc);
+        return;
+      }
+
+      // ---- postMessage v2: allowed field values returned by WfForm ----
+      if (msg.type === 'haflow:field-values' && msg.protocolVersion === '2.0' && msg.correlationId && msg.payload) {
+        if (msg.correlationId !== v2CorrelationRef.current) return; // discard stale correlationId
+        const p = msg.payload;
+        const loc = (p.locator || {}) as Record<string, unknown>;
+        const ff = (p.formFields && typeof p.formFields === 'object' ? p.formFields : {}) as Record<string, unknown>;
+        const incoming: EmbedApprovalContext = {
+          externalId: String(loc.requestId ?? '').trim(),
+          title: String(ff.title ?? `泛微流程单 #${String(loc.requestId ?? '')}`).trim(),
+          content: String(ff.content ?? '').trim(),
+          sourceSystem: 'weaver_oa_e9',
+          processId: String(loc.workflowId ?? '').trim(),
+          processName: String(ff.processName ?? '').trim(),
+          formName: String(loc.formId ?? '').trim(),
+          applicant: String(ff.applicant ?? '').trim(),
+          amountWan: '',
+          amountYuan: ff.amount !== undefined ? String(ff.amount) : '',
+          priority: '',
+          evidenceCount: Array.isArray(p.attachmentRefs) ? p.attachmentRefs.length : 0,
+          contactOwner: '',
+          returnUrl: '',
+          oaStatus: '',
+          paymentReviewMode: false,
+          isOverdue: false,
+          formFields: ff,
+        };
+        setContext(incoming);
+        setShowEditor(false);
+        lastReviewedKeyRef.current = '';
+        showNotice('已按锁定配置读取授权字段并启动核验', 'info');
+        return;
+      }
+
+      // ---- postMessage v2: fill result (incl. overwrite confirm & readonly block) ----
+      if (msg.type === 'haflow:fill-opinion-result' && msg.protocolVersion === '2.0' && msg.payload) {
+        const res = msg.payload;
+        if (res.ok) {
+          setV2OverwritePrompt(null);
+          showNotice('已回填签批意见草稿，请人工核对后提交', 'success');
+        } else if (res.code === 'OVERWRITE_CONFIRM_REQUIRED') {
+          setV2OverwritePrompt({
+            opinion: opinionDraftRef.current.trim(),
+            existingLength: Number(res.existingLength || 0),
+          });
+          showNotice('签批栏已有内容，请确认是否覆盖', 'warning');
+        } else {
+          showNotice(String(res.reason || '未执行意见草稿回填'), 'warning');
+        }
+        return;
+      }
+
+      // ---- postMessage v1 compatibility ----
       if (msg.type === 'haflow:approval-context' && msg.payload) {
         const p = msg.payload;
         const incoming: EmbedApprovalContext = {
@@ -487,8 +697,11 @@ export function EmbedApprovalCardView() {
     };
 
     window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
-  }, [booting, isInIframe, approvalPackEnabled, exchangeEmbedTicket, isTrustedHostOrigin, resolveReplyOrigin, showNotice]);
+    return () => {
+      window.removeEventListener('message', onMessage);
+      if (v2AbortRef.current) v2AbortRef.current.abort();
+    };
+  }, [booting, isInIframe, approvalPackEnabled, exchangeEmbedTicket, isTrustedHostOrigin, resolveReplyOrigin, resolveV2Locate, showNotice]);
 
   // Automatically trigger deterministic pre-review once authenticated and context has a title
   useEffect(() => {
@@ -591,7 +804,7 @@ export function EmbedApprovalCardView() {
     }
   };
 
-  const handleFillToHost = () => {
+  const handleFillToHost = (overwriteConfirmed = false) => {
     const text = opinionDraft.trim();
     if (!text) {
       showNotice('请先生成或填写审批意见', 'warning');
@@ -599,6 +812,28 @@ export function EmbedApprovalCardView() {
     }
     const targetOrigin = resolveReplyOrigin();
     if (isInIframe && targetOrigin) {
+      if (v2MetaRef.current.active && v2CorrelationRef.current) {
+        window.parent.postMessage(
+          {
+            type: 'haflow:fill-opinion-request',
+            protocolVersion: '2.0',
+            correlationId: v2CorrelationRef.current,
+            payload: {
+              ledgerId: result?.ledgerId || undefined,
+              requestId: v2MetaRef.current.requestId,
+              nodeId: v2MetaRef.current.nodeId,
+              userId: v2MetaRef.current.userId,
+              configVersion: v2MetaRef.current.configVersion,
+              remarkFieldId: v2MetaRef.current.remarkFieldId,
+              opinion: text,
+              overwriteConfirmed,
+            },
+          },
+          targetOrigin
+        );
+        void reportLedgerFeedback(classifyAdoptionAction(text), text);
+        return;
+      }
       window.parent.postMessage(
         {
           type: 'haflow:fill-opinion',
@@ -1024,8 +1259,29 @@ export function EmbedApprovalCardView() {
                         {result.aiMessage}
                       </div>
                     )}
+                    {v2OverwritePrompt && (
+                      <div className="text-[11px] text-[#92400E] bg-[#FFFBEB] border border-[#F59E0B] rounded-md px-2.5 py-2 flex items-center justify-between gap-2">
+                        <span>泛微签批栏已有 {v2OverwritePrompt.existingLength} 字草稿，确认覆盖吗？</span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleFillToHost(true)}
+                            className="px-2 py-1 rounded bg-[#B45309] text-white font-medium hover:bg-[#92400E]"
+                          >
+                            确认覆盖
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setV2OverwritePrompt(null)}
+                            className="px-2 py-1 rounded border border-[#CBD5E1] bg-white text-[#334155]"
+                          >
+                            取消
+                          </button>
+                        </div>
+                      </div>
+                    )}
                     <div className="flex items-center gap-2">
-                      <button type="button" onClick={handleFillToHost} className={`${btnPrimary} flex-1 justify-center`}>
+                      <button type="button" onClick={() => handleFillToHost(false)} className={`${btnPrimary} flex-1 justify-center`}>
                         {isInIframe ? <Send className="w-3.5 h-3.5" /> : <ClipboardCheck className="w-3.5 h-3.5" />}
                         <span>{isInIframe ? '一键回填到泛微 OA' : '复制建议意见'}</span>
                       </button>

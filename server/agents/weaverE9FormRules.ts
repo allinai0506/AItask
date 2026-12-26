@@ -211,16 +211,25 @@ export function evaluateExpensePaymentRules(input: ExpensePaymentRuleInput): E9F
   // 1. Contract reconciliation
   if (input.hasContract === true) {
     const cAmt = Number(input.contractAmountYuan);
-    const hist = Number(input.historicalPaidYuan ?? 0);
+    const hasHist = input.historicalPaidYuan !== undefined && input.historicalPaidYuan !== null && String(input.historicalPaidYuan).trim() !== '';
+    const hist = hasHist ? Number(input.historicalPaidYuan) : NaN;
     const curr = Number(input.currentPaymentYuan);
-    if (Number.isFinite(cAmt) && cAmt > 0 && Number.isFinite(curr) && curr >= 0) {
-      const total = Number(((Number.isFinite(hist) ? hist : 0) + curr).toFixed(2));
+    if (!hasHist || !Number.isFinite(hist) || hist < 0) {
+      findings.push({
+        code: 'PAY_CONTRACT_CAP',
+        label: '合同总额勾稽',
+        status: 'unverified',
+        detail: '已标记存在合同，但缺少可信的「历史已付金额」数据（禁止默认按 0 计算累计付款）。',
+        nextAction: '请补充合同台账中的历史已付金额后重新核验。',
+      });
+    } else if (Number.isFinite(cAmt) && cAmt > 0 && Number.isFinite(curr) && curr >= 0) {
+      const total = Number((hist + curr).toFixed(2));
       if (total > cAmt + 0.01) {
         findings.push({
           code: 'PAY_CONTRACT_CAP',
           label: '合同总额勾稽',
           status: 'warning',
-          detail: `累计付款（已付 ${(Number.isFinite(hist) ? hist : 0).toFixed(2)} + 本次 ${curr.toFixed(2)} = ${total.toFixed(2)} 元）超过合同金额 ${cAmt.toFixed(2)} 元。`,
+          detail: `累计付款（已付 ${hist.toFixed(2)} + 本次 ${curr.toFixed(2)} = ${total.toFixed(2)} 元）超过合同金额 ${cAmt.toFixed(2)} 元。`,
           nextAction: '请核对历史付款台账或补充合同变更/补充协议。',
         });
       } else {
@@ -268,6 +277,7 @@ export function evaluateExpensePaymentRules(input: ExpensePaymentRuleInput): E9F
   }
 
   // 2. Payment type vs invoice requirement
+  // Strictly requires explicit verified invoice flag — generic accessible attachment count (e.g. contract PDF) MUST NOT pass!
   if (!payType) {
     findings.push({
       code: 'PAY_TYPE_INVOICE',
@@ -283,12 +293,12 @@ export function evaluateExpensePaymentRules(input: ExpensePaymentRuleInput): E9F
       detail: `当前付款类型为「${payType}」，不强制要求先到齐正式发票（须后续跟踪核销/回票）。`,
     });
   } else if (payType === '含票付款') {
-    if (input.hasVerifiedInvoice === true || (typeof input.invoiceCount === 'number' && input.invoiceCount > 0)) {
+    if (input.hasVerifiedInvoice === true) {
       findings.push({
         code: 'PAY_TYPE_INVOICE',
         label: '付款类型与发票规则',
         status: 'pass',
-        detail: '「含票付款」已关联有效发票记录。',
+        detail: '「含票付款」已通过发票核验（仅认已核验发票明细/发票识别结果，不以通用附件替代）。',
       });
     } else if (input.hasVerifiedInvoice === false) {
       findings.push({
@@ -398,3 +408,237 @@ export function evaluateExpensePaymentRules(input: ExpensePaymentRuleInput): E9F
     findings,
   };
 }
+
+/**
+ * Canonical rule-code mapping so config validation and runtime always share one dictionary.
+ */
+const RULE_CODE_ALIASES: Record<string, string> = {
+  PAY_INVOICE_MATCH: 'PAY_TYPE_INVOICE',
+  APPROVAL_AMOUNT_THRESHOLD: 'PARAM_APPROVAL_THRESHOLD',
+};
+
+export function canonicalizeE9RuleCode(rawCode: string): string {
+  const code = String(rawCode || '').trim().toUpperCase();
+  return RULE_CODE_ALIASES[code] || code;
+}
+
+export interface StructuredBundleRule {
+  ruleCode: string;
+  name?: string;
+  description?: string;
+  layer?: 'hard_guardrail' | 'workflow_node' | 'global_fallback';
+  enabled?: boolean;
+  immutable?: boolean;
+  nodeIds?: string[];
+  action?: 'block' | 'must_review' | 'warn' | 'pass_note';
+  conditionField?: string;
+  operator?:
+    | 'eq'
+    | 'neq'
+    | 'gt'
+    | 'gte'
+    | 'lt'
+    | 'lte'
+    | 'in'
+    | 'not_in'
+    | 'contains'
+    | 'not_empty'
+    | 'is_empty'
+    | 'is_true'
+    | 'is_false';
+  expectedValue?: unknown;
+  params?: Record<string, unknown>;
+}
+
+const KNOWN_BUILTIN_E9_RULES = new Set([
+  'EXP_OVER_STANDARD_REASON',
+  'EXP_LINKED_REF_UNIQUE',
+  'EXP_PETTY_CASH',
+  'EXP_INVOICE_CHECK',
+  'PAY_CONTRACT_CAP',
+  'PAY_RATIO_CHECK',
+  'PAY_TYPE_INVOICE',
+  'PAY_REMARK_LEN',
+  'PAY_OUTSOURCING_CRM',
+  'PAY_BANK_ACCOUNT',
+  'PARAM_APPROVAL_THRESHOLD',
+]);
+
+function evalStructuredPredicate(
+  operator: StructuredBundleRule['operator'],
+  actual: unknown,
+  expected: unknown
+): boolean | null {
+  if (!operator) return null;
+  if (operator === 'is_empty') return actual === undefined || actual === null || String(actual).trim() === '';
+  if (operator === 'not_empty') return actual !== undefined && actual !== null && String(actual).trim() !== '';
+  if (operator === 'is_true') return actual === true || String(actual).trim() === 'true' || String(actual).trim() === '是';
+  if (operator === 'is_false') return actual === false || String(actual).trim() === 'false' || String(actual).trim() === '否';
+  if (actual === undefined || actual === null || String(actual).trim() === '') return null;
+  const sAct = String(actual).trim();
+  const sExp = String(expected ?? '').trim();
+  const nAct = Number(sAct.replace(/[,，￥¥元\s]/g, ''));
+  const nExp = Number(sExp.replace(/[,，￥¥元\s]/g, ''));
+  switch (operator) {
+    case 'eq': return sAct === sExp || (Number.isFinite(nAct) && Number.isFinite(nExp) && nAct === nExp);
+    case 'neq': return !(sAct === sExp || (Number.isFinite(nAct) && Number.isFinite(nExp) && nAct === nExp));
+    case 'gt': return Number.isFinite(nAct) && Number.isFinite(nExp) ? nAct > nExp : null;
+    case 'gte': return Number.isFinite(nAct) && Number.isFinite(nExp) ? nAct >= nExp : null;
+    case 'lt': return Number.isFinite(nAct) && Number.isFinite(nExp) ? nAct < nExp : null;
+    case 'lte': return Number.isFinite(nAct) && Number.isFinite(nExp) ? nAct <= nExp : null;
+    case 'contains': return sAct.includes(sExp);
+    case 'in': {
+      const arr = Array.isArray(expected) ? expected.map((x) => String(x).trim()) : sExp.split(/[,，、;]/).map((x) => x.trim()).filter(Boolean);
+      return arr.includes(sAct);
+    }
+    case 'not_in': {
+      const arr = Array.isArray(expected) ? expected.map((x) => String(x).trim()) : sExp.split(/[,，、;]/).map((x) => x.trim()).filter(Boolean);
+      return !arr.includes(sAct);
+    }
+    default: return null;
+  }
+}
+
+/**
+ * Evaluates a structured 3-layer rule bundle (hard_guardrail > workflow_node > global_fallback)
+ * on top of deterministic form rules. ZERO eval/new Function; unknown rules fail-closed as unverified.
+ */
+export function evaluateConfiguredRuleBundle(params: {
+  formKind: 'employee_expense' | 'expense_payment';
+  baseReport: E9FormValidationReport;
+  rules: StructuredBundleRule[];
+  fields: Record<string, unknown>;
+  nodeId?: string;
+  amountYuan?: number | null;
+}): E9FormValidationReport {
+  const layerOrder: Record<string, number> = {
+    hard_guardrail: 0,
+    workflow_node: 1,
+    global_fallback: 2,
+  };
+  const sortedRules = [...(params.rules || [])].sort(
+    (a, b) => (layerOrder[a.layer || 'workflow_node'] ?? 1) - (layerOrder[b.layer || 'workflow_node'] ?? 1)
+  );
+  const findings: E9FormRuleFinding[] = [...params.baseReport.findings];
+  const nodeId = String(params.nodeId || '').trim();
+  const baseByCode = new Map(params.baseReport.findings.map((f) => [canonicalizeE9RuleCode(f.code), f]));
+  const explicitRuleCodes = new Set<string>();
+
+  for (const rule of sortedRules) {
+    const code = canonicalizeE9RuleCode(rule.ruleCode);
+    if (!code) continue;
+    // Hard guardrails are immutable and cannot be disabled by configuration
+    const isEnabled = rule.layer === 'hard_guardrail' || rule.immutable ? true : rule.enabled !== false;
+    if (!isEnabled) continue;
+    if (Array.isArray(rule.nodeIds) && rule.nodeIds.length > 0 && nodeId && !rule.nodeIds.includes(nodeId)) {
+      continue;
+    }
+    explicitRuleCodes.add(code);
+
+    if (code === 'PARAM_APPROVAL_THRESHOLD') {
+      const th = Number(rule.params?.threshold);
+      const amt = Number(params.amountYuan ?? params.fields.currentPaymentYuan ?? params.fields.amountYuan ?? params.fields.amount ?? NaN);
+      if (Number.isFinite(th) && th > 0 && Number.isFinite(amt)) {
+        findings.push(
+          amt > th
+            ? {
+                code: 'PARAM_APPROVAL_THRESHOLD',
+                label: rule.name || '客户配置审批阈值',
+                status: 'warning',
+                detail: `金额 ${amt} 元超过配置阈值 ${th} 元，须人工升级复核。`,
+              }
+            : {
+                code: 'PARAM_APPROVAL_THRESHOLD',
+                label: rule.name || '客户配置审批阈值',
+                status: 'pass',
+                detail: `金额 ${amt} 元未超过配置阈值 ${th} 元。`,
+              }
+        );
+      } else {
+        findings.push({
+          code: 'PARAM_APPROVAL_THRESHOLD',
+          label: rule.name || '客户配置审批阈值',
+          status: 'unverified',
+          detail: '缺少可信金额或阈值参数，无法执行阈值核验（Fail-Closed）。',
+        });
+      }
+      continue;
+    }
+
+    if (KNOWN_BUILTIN_E9_RULES.has(code)) {
+      if (!baseByCode.has(code)) {
+        findings.push({
+          code,
+          label: rule.name || code,
+          status: 'unverified',
+          detail: `规则「${code}」已启用，但当前表单类型或输入未产出对应核验结果（Fail-Closed）。`,
+        });
+      }
+      continue;
+    }
+
+    // Safe structured predicate rule (no eval / no JS expressions)
+    if (rule.conditionField && rule.operator) {
+      const hit = evalStructuredPredicate(rule.operator, params.fields[rule.conditionField], rule.expectedValue);
+      if (hit === null) {
+        findings.push({
+          code,
+          label: rule.name || code,
+          status: 'unverified',
+          detail: `结构化规则「${rule.name || code}」依赖字段「${rule.conditionField}」缺失或不可比较，返回未核验。`,
+        });
+      } else if (hit) {
+        const mappedStatus: E9FormRuleStatus =
+          rule.action === 'pass_note' ? 'pass' : rule.action === 'block' ? 'missing' : 'warning';
+        findings.push({
+          code,
+          label: rule.name || code,
+          status: mappedStatus,
+          detail: rule.description || `命中规则「${rule.name || code}」（${rule.conditionField} ${rule.operator}）。`,
+        });
+      } else {
+        findings.push({
+          code,
+          label: rule.name || code,
+          status: 'pass',
+          detail: `未触发「${rule.name || code}」。`,
+        });
+      }
+      continue;
+    }
+
+    // Unknown / unexecutable rule code: STRICT FAIL-CLOSED (never silently skip!)
+    findings.push({
+      code,
+      label: rule.name || code,
+      status: 'unverified',
+      detail: `未知或不可执行规则编码「${code}」，系统已按 Fail-Closed 标记为未核验，禁止静默跳过。`,
+    });
+  }
+
+  // Filter out disabled optional base rules ONLY if they are not hard guardrails
+  const disabledCodes = new Set(
+    sortedRules
+      .filter((r) => r.layer !== 'hard_guardrail' && !r.immutable && r.enabled === false)
+      .map((r) => canonicalizeE9RuleCode(r.ruleCode))
+  );
+  const finalFindings = findings.filter((f) => {
+    const c = canonicalizeE9RuleCode(f.code);
+    if (explicitRuleCodes.has(c)) return true;
+    return !disabledCodes.has(c);
+  });
+
+  const hasIssue = finalFindings.some((f) => f.status === 'missing' || f.status === 'warning');
+  const hasUnverified = finalFindings.some((f) => f.status === 'unverified');
+  return {
+    formKind: params.formKind,
+    overallStatus: hasIssue ? 'needs_action' : hasUnverified ? 'unverified' : 'pass',
+    summary: hasIssue
+      ? '配置规则核验存在阻断/风险项，需人工复核。'
+      : hasUnverified
+        ? '存在未核验或不可执行规则项（Fail-Closed），需人工确认。'
+        : '全部已启用规则与硬性护栏核验通过。',
+    findings: finalFindings,
+  };
+}
+

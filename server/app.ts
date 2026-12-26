@@ -82,6 +82,8 @@ import { createMailboxRouter } from './routes/mailboxRoutes';
 import { createPersonalApprovalRouter } from './routes/personalApprovalRoutes';
 import { ConfigAssetService } from './configAssets/configAssetService';
 import { createConfigAssetRouter } from './routes/configAssetRoutes';
+import { E9WorkbenchService } from './connectors/e9WorkbenchService';
+import { createE9WorkbenchRouter } from './routes/e9WorkbenchRoutes';
 import { createPlatformAdminRouter } from './routes/platformAdminRoutes';
 import { createRbacGovernanceRouter } from './routes/rbacGovernanceRoutes';
 import {
@@ -292,6 +294,10 @@ export function createHAFlowApp(options?: {
     },
   });
   configAssets.ensureBuiltinTemplates();
+  const e9Workbench = new E9WorkbenchService(db, security, configAssets, {
+    isLlmConfigured: () => llm.getStatus().configured,
+    getWeaverOaService: () => weaverOaService,
+  });
   const capabilityBus = new UnifiedCapabilityBus(enterpriseSkills, security);
   const electronicFence = new UnifiedElectronicFence(db, platformAdmin, enterpriseSkills, security);
   capabilityBus.attachMcpBridge(mcpBridge);
@@ -3101,6 +3107,7 @@ export function createHAFlowApp(options?: {
   }
   api.use(createPlatformAdminRouter({ security, platformAdmin, skills: enterpriseSkills, connectorActions, skillEvolution, deliveryAcceptance }));
   api.use(createConfigAssetRouter({ security, configAssets }));
+  api.use(createE9WorkbenchRouter({ security, e9Workbench }));
   if (hasPack('pack-approval')) {
     api.use(
       createPersonalApprovalRouter({
@@ -3111,6 +3118,7 @@ export function createHAFlowApp(options?: {
         knowledgeEnabled: hasPack('pack-knowledge'),
         db,
         weaverOaService,
+        e9Workbench,
       })
     );
   }

@@ -10,10 +10,10 @@
 | --- | --- |
 | `.env.e9-lite.example` | 单容器 Lite 版环境变量模板（复制为 `.env` 填写，严禁提交 Git） |
 | `docker-compose.yml` | `HAFLOW_ENABLED_PACKS=e9-lite` 单容器生产编排（SQLite WAL 持久卷 + 健康探针） |
-| `e9-field-probe.js` | 泛微 E9 页面只读字段排查脚本（F12 控制台粘贴运行，生成 `SELECTORS` 配置，自动屏蔽密码/UKey） |
-| `e9-ecode-snippet.js` | 泛微 E9 `Ecode` / 自定义代码块挂载脚本（L2 原位抽屉 + 一键回填 + 可选免登票据钩子） |
+| `e9-field-probe.js` | （可选排查工具）泛微 E9 页面只读字段排查脚本；常规零代码实施工作台无需顾问打开 F12 执行 |
+| `e9-ecode-snippet.js` | 单版本薄加载器 `v2.0.0`（`Ecode` 一次安装，不内置映射/规则/密钥/灰度名单，支持 `postMessage` v2 最小定位握手与只读安全回填） |
 | `e9-mock-host.html` | 独立泛微 E9 流程审批仿真宿主页（用于本地验证 `postMessage` 双向通信） |
-| `l3-headless-pre-review-example.ts` | L3 无头协议集成模板（服务端调用预审接口 + 可选字段回写与 IM Webhook 通知，默认安全预演） |
+| `l3-headless-pre-review-example.ts` | （遗留参考样例）L3 无头协议集成模板（服务端调用预审接口 + 可选字段回写与 IM Webhook 通知，默认安全预演） |
 | `extensions/haflow-bs-copilot/` | Chrome / Edge MV3 伴生插件 `v1.5.0`（L1 端侧审批副驾 + M4 跨帧脱水与 HITL，含 GPO 部署说明） |
 
 ---

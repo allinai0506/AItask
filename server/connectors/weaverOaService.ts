@@ -23,6 +23,7 @@ import {
 import { HAFlowDatabase } from '../db/database';
 import { nowTimestamp } from '../db/seedBootstrap';
 import { SecurityService } from '../security/auditAndRbac';
+import { MAX_DOCUMENT_BYTES } from '../skills/documentParser';
 import { isProductionMode, readConfiguredSecret } from '../security/runtimeConfig';
 import { FieldCollectionSkill } from '../skills/fieldCollectionSkill';
 import { evaluateOutboundUrlPolicy, parseIntranetAllowlist } from './urlPolicy';
@@ -43,6 +44,7 @@ export interface WeaverAuthHeadersResult {
   ok: boolean;
   mode: 'live_http' | 'external_env_required' | 'url_blocked' | 'disabled' | 'remote_error';
   apiBaseUrl?: string;
+  userId?: string;
   headers?: Record<string, string>;
   registMode?: 'env_preregistered' | 'cached' | 'fresh_regist';
   missingItems?: string[];
@@ -516,7 +518,11 @@ export class WeaverOaService {
     });
   }
 
-  public resolveEffectiveWeaverUserId(params?: { explicitUserId?: string; haflowUserId?: string }): {
+  public resolveEffectiveWeaverUserId(params?: {
+    explicitUserId?: string;
+    haflowUserId?: string;
+    strictUniqueSelfMapping?: boolean;
+  }): {
     ok: boolean;
     userId?: string;
     source: 'explicit' | 'mapped' | 'default' | 'blocked';
@@ -524,16 +530,33 @@ export class WeaverOaService {
   } {
     const rt = this.resolveRuntime();
     const explicit = (params?.explicitUserId || '').trim();
-    if (explicit) {
+    if (explicit && !params?.strictUniqueSelfMapping) {
       return { ok: true, userId: explicit, source: 'explicit' };
     }
     if (params?.haflowUserId) {
-      const mapped = this.db.findWeaverUserMappingByHaflowUserId(params.haflowUserId);
-      if (mapped && mapped.e9UserId) {
-        return { ok: true, userId: mapped.e9UserId, source: 'mapped' };
+      const all = this.db.listWeaverUserMappings();
+      const selfRows = all.filter((m) => m.haflowUserId === params.haflowUserId && String(m.e9UserId || '').trim() !== '');
+      if (selfRows.length > 1) {
+        return {
+          ok: false,
+          source: 'blocked',
+          reason: '检测到当前账号存在多条泛微 E9 人员映射，存在身份歧义，已阻断访问。',
+        };
+      }
+      if (selfRows.length === 1) {
+        const targetId = String(selfRows[0].e9UserId).trim();
+        const sharedOwners = all.filter((m) => String(m.e9UserId || '').trim() === targetId);
+        if (sharedOwners.length > 1 && (params.strictUniqueSelfMapping || rt.config.strictUserMapping)) {
+          return {
+            ok: false,
+            source: 'blocked',
+            reason: `泛微 E9 账号 #${targetId} 被多个 HAFlow 账号重复绑定，已阻断访问。`,
+          };
+        }
+        return { ok: true, userId: targetId, source: 'mapped' };
       }
     }
-    if (rt.config.strictUserMapping || (isProductionMode() && rt.defaultUserId === '1')) {
+    if (params?.strictUniqueSelfMapping || rt.config.strictUserMapping || (isProductionMode() && rt.defaultUserId === '1')) {
       return {
         ok: false,
         source: 'blocked',
@@ -1011,6 +1034,7 @@ export class WeaverOaService {
       ok: true,
       mode: 'live_http',
       apiBaseUrl: rt.apiBaseUrl,
+      userId: resolvedUser.userId,
       headers,
       registMode: tokenRes.registMode,
       message: '泛微 E9 动态鉴权头生成成功',
@@ -1786,7 +1810,8 @@ export class WeaverOaService {
       };
     }
 
-    const targetUrl = `${authRes.apiBaseUrl}/weaver/weaver.file.FileDownload?fileid=${encodeURIComponent(fileId)}`;
+    const belongToParam = authRes.userId ? `&f_weaver_belongto_userid=${encodeURIComponent(authRes.userId)}` : '';
+    const targetUrl = `${authRes.apiBaseUrl}/weaver/weaver.file.FileDownload?fileid=${encodeURIComponent(fileId)}${belongToParam}`;
     const urlCheck = evaluateOutboundUrlPolicy(targetUrl, parseIntranetAllowlist());
     if (!urlCheck.allowed) {
       return { ok: false, status: 400, mode: 'url_blocked', message: `出站 URL 安全策略已拦截：${urlCheck.reason}` };
@@ -1812,10 +1837,10 @@ export class WeaverOaService {
       if (contentType.toLowerCase().includes('text/html')) {
         return { ok: false, status: 502, mode: 'remote_error', message: '泛微返回 HTML 页面而非文件流，拒绝透传' };
       }
-      const maxBytes = 20 * 1024 * 1024;
+      const maxBytes = MAX_DOCUMENT_BYTES;
       const arrBuf = await resp.arrayBuffer();
       if (arrBuf.byteLength > maxBytes) {
-        return { ok: false, status: 413, mode: 'remote_error', message: '附件超过单文件 20MB 代理上限，请回泛微原单下载' };
+        return { ok: false, status: 413, mode: 'remote_error', message: `附件超过单文件 ${Math.round(maxBytes / (1024 * 1024))}MB 统一代理与解析上限，请回泛微原单下载` };
       }
       const fileName = sanitizeDownloadFilename(
         parseContentDispositionFilename(resp.headers.get('content-disposition')) || '',
