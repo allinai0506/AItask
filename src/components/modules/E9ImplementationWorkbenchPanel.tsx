@@ -112,6 +112,12 @@ interface DiscoverResponse {
   message: string;
   importedCount: number;
   updatedCount: number;
+  totalDiscovered?: number;
+  enrichedCount?: number;
+  newlyEnrichedCount?: number;
+  missingSchemaCount?: number;
+  scannedPages?: number;
+  scannedRequests?: number;
 }
 
 const STATUS_BADGE: Record<string, string> = {
@@ -1237,11 +1243,14 @@ export function E9ImplementationWorkbenchPanel({
                           >
                             <option value="">-- 请下拉选择表单字段 --</option>
                             {row.semanticKey === 'title' && <option value="requestname">单据标题（系统默认）</option>}
-                            {schemaFields.map((f) => (
-                              <option key={f.fieldId} value={f.fieldId}>
-                                {f.fieldLabel || f.fieldName}（{f.isDetail ? '明细' : '主表'} · {f.fieldType}）
-                              </option>
-                            ))}
+                            {schemaFields.map((f) => {
+                              const typeLabel = f.fieldType === 'currency' ? '金额' : f.fieldType === 'attachment' ? '附件' : f.fieldType === 'select' ? '下拉选择' : f.fieldType === 'date' ? '日期' : f.fieldType === 'boolean' ? '是/否' : '文本';
+                              return (
+                                <option key={f.fieldId} value={f.fieldId}>
+                                  {f.fieldLabel || f.fieldName}（{f.isDetail ? '明细' : '主表'} · {typeLabel}）
+                                </option>
+                              );
+                            })}
                           </select>
                         ) : (
                           <input

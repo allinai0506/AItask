@@ -476,7 +476,10 @@ test('Acceptance 01–08: 300-workflow inventory, drift stop, RBAC/identity isol
       fieldId: 'field10021',
       category: 'invoice',
       boundFileIdsForRequest: ['F-INV-1'],
-      simulatedPayload: { contentType: 'text/plain', buffer: Buffer.from('增值税电子普通发票 价税合计 50000.00') },
+      simulatedPayload: {
+        contentType: 'text/plain',
+        buffer: Buffer.from('增值税电子普通发票\n发票号码：24312000000123456789\n开票日期：2026年12月20日\n购买方：星海科技\n价税合计：￥50000.00'),
+      },
     });
     assert.equal(invoiceAtt.status, 'verified_text');
     assert.equal(wbSvc.hasVerifiedInvoiceFromAttachments([invoiceAtt]), true);
@@ -975,9 +978,9 @@ test('Acceptance 11 (Round 2 Audit Fixes): wan unit conversion (6 wan -> 60000 y
     };
     const stubWeaver = {
       getPublicConfigResponse: () => ({ envStatus: { restApiReady: true } }),
-      pullWorkflowListByCategory: async (args: { pageNo: number }) => ({
+      pullWorkflowListByCategory: async (args: { category: string; pageNo: number }) => ({
         mode: 'live_http' as const,
-        items: stubPages[args.pageNo] || [],
+        items: args.category === 'todo' ? (stubPages[args.pageNo] || []) : [],
       }),
       getWorkflowRequest: async () => ({
         ok: true,
@@ -985,7 +988,7 @@ test('Acceptance 11 (Round 2 Audit Fixes): wan unit conversion (6 wan -> 60000 y
           workflowId: '301',
           formId: '-301',
           isBill: '1',
-          mainTableFields: [{ fieldName: 'amount', fieldLabel: '付款金额', fieldValue: '6' }],
+          mainTableFields: [{ fieldName: 'field30004', fieldLabel: '本次付款金额', fieldValue: '6' }],
         },
       }),
     };
@@ -1031,6 +1034,333 @@ test('Acceptance 11 (Round 2 Audit Fixes): wan unit conversion (6 wan -> 60000 y
       sigs.add(codes);
     }
     assert.equal(sigs.size, 7, 'all 7 templates must produce distinct, domain-authentic rule sets');
+  } finally {
+    await new Promise<void>((done, reject) => server.close((err) => (err ? reject(err) : done())));
+    env.cleanup();
+  }
+});
+
+test('Acceptance 12 (Round 3 Audit Regression): P0-1 contract-vs-invoice, P0-2 hidden/unmapped dry-run isolation, P0-3 stale batch 409, P1-1 300-workflow incremental discovery, P1-2 dry-run/pre-review parity', async () => {
+  const env = makeTempApp();
+  const server = await new Promise<ReturnType<typeof env.instance.app.listen>>((resolve) => {
+    const s = env.instance.app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    const adminToken = await loginAs(baseUrl, 'shen.mz@xinghai.cn', env.pwd);
+    const adminH = { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' };
+    const adminUser = env.instance.db.getUsers().find((u) => u.email === 'shen.mz@xinghai.cn')!;
+    env.instance.db.upsertWeaverUserMapping(
+      { haflowUserId: adminUser.id, e9UserId: '501', e9Workcode: 'W501', e9LoginId: 'shen501', e9UserName: '沈明哲', departmentName: '财务', active: true },
+      'test'
+    );
+    const ca = new ConfigAssetService(env.instance.db, env.instance.security, { isLlmConfigured: () => false });
+    const adminAuth = { user: adminUser, permissions: ['org:manage', 'connector:manage'] } as never;
+
+    // === P0-1: Purchase contract MUST NOT pass invoice verification regardless of field label or filename ===
+    const contractText = '采购合同。乙方须在付款前出具增值税发票。';
+    const wbBasic = new E9WorkbenchService(env.instance.db, env.instance.security, ca, { isLlmConfigured: () => false });
+    for (const [label, cat] of [
+      ['合同附件', 'contract'],
+      ['合同及发票', 'invoice'],
+      ['发票附件', 'invoice'],
+    ] as const) {
+      const att = await wbBasic.verifyAttachmentBufferOrLive({
+        auth: adminAuth,
+        requestId: 'R-CONTRACT',
+        fileId: `F-${cat}-${label}`,
+        fileIdKind: 'imagefileid',
+        fileName: '采购合同.txt',
+        fieldId: label,
+        category: cat,
+        boundFileIdsForRequest: [`F-${cat}-${label}`],
+        simulatedPayload: { contentType: 'text/plain', buffer: Buffer.from(contractText) },
+      });
+      assert.equal(att.status, 'verified_text');
+      assert.equal(att.documentKind, 'contract_like', `field=${label} must detect contract_like`);
+      assert.equal(wbBasic.hasVerifiedInvoiceFromAttachments([att]), false, `field=${label} MUST NOT pass invoice check`);
+      assert.equal(wbBasic.resolveVerifiedInvoiceStatus([att]), undefined, `field=${label} MUST stay unverified`);
+    }
+
+    // Authentic structured VAT invoice DOES pass
+    const realInv = await wbBasic.verifyAttachmentBufferOrLive({
+      auth: adminAuth,
+      requestId: 'R-INV-OK',
+      fileId: 'F-REAL-INV',
+      fileIdKind: 'imagefileid',
+      fileName: '电子发票.txt',
+      fieldId: '发票附件',
+      category: 'invoice',
+      boundFileIdsForRequest: ['F-REAL-INV'],
+      simulatedPayload: {
+        contentType: 'text/plain',
+        buffer: Buffer.from('增值税电子普通发票\n发票号码：24312000000999888777\n开票日期：2026年12月24日\n购买方：星海科技\n价税合计：￥60000.00\n纳税人识别号：91310000MA1FL0000X'),
+      },
+    });
+    assert.equal(realInv.documentKind, 'verified_invoice');
+    assert.equal(wbBasic.hasVerifiedInvoiceFromAttachments([realInv]), true);
+    assert.equal(wbBasic.resolveVerifiedInvoiceStatus([realInv]), true);
+
+    // Client-supplied spoofed documentKind='verified_invoice' in dry-run MUST be rejected
+    const spoofedDry = await wbBasic.runDryRun({
+      auth: adminAuth,
+      workflowId: '404_NO_SUCH',
+      mode: 'synthetic',
+      rawFields: { paymentType: '含票付款' },
+      attachments: [{
+        fileId: 'F-SPOOF',
+        fileIdKind: 'imagefileid',
+        fileName: '采购合同.txt',
+        fieldId: '发票附件',
+        category: 'invoice',
+        documentKind: 'verified_invoice',
+        invoiceEvidenceFields: ['invoiceNumber', 'issueDate'],
+        status: 'verified_text',
+        snippet: contractText,
+        reason: 'spoofed',
+        boundToRequestId: 'R-1',
+        verifiedAt: new Date().toISOString(),
+      }],
+    });
+    assert.equal(wbBasic.hasVerifiedInvoiceFromAttachments(spoofedDry.attachments), false);
+    assert.match(spoofedDry.diff.evidenceSummary, /已核验发票：否/);
+
+    // === P0-2 & P1-2: Unified field auth + mapping across formal pre-review & live dry-run ===
+    wbBasic.importWorkflowManifest({
+      sourceMode: 'authorized_api',
+      items: [{
+        workflowId: '502',
+        workflowName: '付款流程502',
+        categoryName: '财务资金',
+        formId: '-502',
+        isBill: '1',
+        e9Status: 'active',
+        fields: [
+          { fieldId: 'field001', fieldName: 'field001', fieldLabel: '单据标题', fieldType: 'text' },
+          { fieldId: 'field002', fieldName: 'field002', fieldLabel: '本次付款金额', fieldType: 'currency' },
+          { fieldId: 'field003', fieldName: 'field003', fieldLabel: '付款类型', fieldType: 'select' },
+          { fieldId: 'field009', fieldName: 'field009', fieldLabel: '内部敏感备注', fieldType: 'text' },
+        ],
+        nodes: [
+          { nodeId: 'n_fin', nodeName: '财务审核', nodeType: 'approve', canFillComment: true, hiddenFieldIds: [] },
+          { nodeId: 'n_secret', nodeName: '隐藏金额节点', nodeType: 'approve', canFillComment: false, hiddenFieldIds: ['field002'] },
+        ],
+      }],
+      actor: { id: adminUser.id, name: adminUser.name },
+    });
+
+    await fetch(`${baseUrl}/api/e9-workbench/workflows/502/field-mapping`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({
+        formKind: 'expense_payment',
+        remarkFieldId: 'remark',
+        entries: [
+          { semanticKey: 'title', semanticLabel: '单据标题', physicalFieldId: 'field001', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
+          { semanticKey: 'amount', semanticLabel: '本次付款金额', physicalFieldId: 'field002', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: true },
+          { semanticKey: 'paymentType', semanticLabel: '付款类型', physicalFieldId: 'field003', fieldType: 'select', source: 'wfform_main', visibility: 'visible', required: true },
+        ],
+      }),
+    });
+    const saveRules = async (threshold: number) => {
+      await fetch(`${baseUrl}/api/e9-workbench/workflows/502/rules`, {
+        method: 'POST',
+        headers: adminH,
+        body: JSON.stringify({
+          formKind: 'expense_payment',
+          rules: [
+            { ruleCode: 'PAY_TYPE_INVOICE', name: '发票红线', layer: 'hard_guardrail', enabled: true, immutable: true, action: 'block' },
+            { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '大额付款升级复核阈值（元）', layer: 'global_fallback', enabled: true, action: 'warn', params: { threshold } },
+          ],
+        }),
+      });
+    };
+    const freeze = async (name: string) => (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({ batchName: name, workflowIds: ['502'] }),
+    })).json()) as { batch: { id: string; concurrencyToken: string } };
+
+    // Publish V1 (50k)
+    await saveRules(50000);
+    const b1 = await freeze('Batch-V1-50k');
+    assert.equal((await fetch(`${baseUrl}/api/e9-workbench/batches/${b1.batch.id}/publish`, {
+      method: 'POST', headers: adminH, body: JSON.stringify({ expectedConcurrencyToken: b1.batch.concurrencyToken }),
+    })).status, 200);
+
+    // P0-2: Live dry-run on n_secret MUST strip hidden field002 AND unmapped field009 everywhere (output + DB!)
+    const stubLive502 = {
+      getPublicConfigResponse: () => ({ envStatus: { restApiReady: true } }),
+      getWorkflowRequest: async () => ({
+        ok: true,
+        workflow: {
+          workflowId: '502',
+          formId: '-502',
+          isBill: '1',
+          mainTableFields: [
+            { fieldName: 'field001', fieldLabel: '单据标题', fieldValue: '模拟付款单' },
+            { fieldName: 'field002', fieldLabel: '本次付款金额', fieldValue: '60000' },
+            { fieldName: 'field003', fieldLabel: '付款类型', fieldValue: '含票付款' },
+            { fieldName: 'field009', fieldLabel: '内部敏感备注', fieldValue: 'unmapped-test' },
+          ],
+        },
+      }),
+    };
+    const wbLive = new E9WorkbenchService(env.instance.db, env.instance.security, ca, {
+      isLlmConfigured: () => false,
+      getWeaverOaService: () => stubLive502 as never,
+    });
+
+    const hiddenDry = await wbLive.runDryRun({
+      auth: adminAuth,
+      workflowId: '502',
+      mode: 'live_e9_readonly',
+      targetMode: 'active',
+      nodeId: 'n_secret',
+      requestId: 'REQ-502',
+      rawFields: {},
+    });
+    assert.equal('field002' in hiddenDry.normalizedFields, false, 'hidden field002 must not appear in normalizedFields');
+    assert.equal('amount' in hiddenDry.normalizedFields, false, 'semantic amount mapped to hidden field002 must not leak');
+    assert.equal('field009' in hiddenDry.normalizedFields, false, 'unmapped field009 must not appear in normalizedFields');
+    assert.ok(hiddenDry.strippedHiddenFields?.includes('field002'));
+    assert.ok(hiddenDry.strippedUnauthorizedFields?.includes('field009'));
+    const persistedJson = JSON.stringify(wbLive.listDryRuns('502').find((r) => r.id === hiddenDry.id));
+    assert.equal(persistedJson.includes('60000'), false, 'hidden value 60000 must not be persisted in dry-run record');
+    assert.equal(persistedJson.includes('unmapped-test'), false, 'unauthorized value must not be persisted in dry-run record');
+
+    // P1-2: Same request/identity/node(n_fin)/active version -> IDENTICAL result in dry-run & formal pre-review!
+    const visibleDry = await wbLive.runDryRun({
+      auth: adminAuth,
+      workflowId: '502',
+      mode: 'live_e9_readonly',
+      targetMode: 'active',
+      nodeId: 'n_fin',
+      requestId: 'REQ-502',
+      rawFields: {},
+    });
+    const formalPre = (await (await fetch(`${baseUrl}/api/approval-agent/embed-pre-review`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({
+        title: '模拟付款单',
+        sourceSystem: 'weaver_oa_e9',
+        processId: '502',
+        nodeId: 'n_fin',
+        formFields: { field001: '模拟付款单', field002: '60000', field003: '含票付款', field009: 'unmapped-test' },
+      }),
+    })).json()) as { formValidationReport: { overallStatus: string; findings: Array<{ code: string; status: string; detail: string }> } };
+    const dryTh = visibleDry.findings.find((f) => f.code === 'PARAM_APPROVAL_THRESHOLD');
+    const preTh = formalPre.formValidationReport.findings.find((f) => f.code === 'PARAM_APPROVAL_THRESHOLD');
+    assert.equal(dryTh?.status, 'warning', 'live dry-run must map field002 -> amount=60000 and trigger 50k warning');
+    assert.equal(preTh?.status, 'warning');
+    assert.equal(visibleDry.overallStatus, formalPre.formValidationReport.overallStatus);
+    assert.match(dryTh?.detail || '', /60000 元/);
+    assert.match(preTh?.detail || '', /60000 元/);
+    assert.equal('field009' in visibleDry.normalizedFields, false);
+
+    // === P0-3: Stale frozen batch V2 MUST NOT overwrite newer published V3 (HTTP 409) ===
+    await saveRules(80000);
+    const b2 = await freeze('Batch-V2-80k-STALE'); // frozen against V1, NOT published yet!
+    await saveRules(40000);
+    const b3 = await freeze('Batch-V3-40k-NEW');
+    assert.equal((await fetch(`${baseUrl}/api/e9-workbench/batches/${b3.batch.id}/publish`, {
+      method: 'POST', headers: adminH, body: JSON.stringify({ expectedConcurrencyToken: b3.batch.concurrencyToken }),
+    })).status, 200);
+
+    // Verify V3 (40k) is live
+    const preV3 = (await (await fetch(`${baseUrl}/api/approval-agent/embed-pre-review`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({
+        title: 'V3校验单', sourceSystem: 'weaver_oa_e9', processId: '502', nodeId: 'n_fin',
+        formFields: { field001: 'V3校验单', field002: '60000', field003: '含票付款' },
+      }),
+    })).json()) as { formValidationReport: { findings: Array<{ code: string; status: string; detail: string }> } };
+    assert.equal(preV3.formValidationReport.findings.find((f) => f.code === 'PARAM_APPROVAL_THRESHOLD')?.status, 'warning');
+    assert.match(preV3.formValidationReport.findings.find((f) => f.code === 'PARAM_APPROVAL_THRESHOLD')?.detail || '', /40000 元/);
+
+    // Attempt to publish stale V2 -> MUST return 409 BATCH_STALE_CONFLICT!
+    const stalePubRes = await fetch(`${baseUrl}/api/e9-workbench/batches/${b2.batch.id}/publish`, {
+      method: 'POST', headers: adminH, body: JSON.stringify({ expectedConcurrencyToken: b2.batch.concurrencyToken }),
+    });
+    assert.equal(stalePubRes.status, 409, 'stale frozen batch V2 MUST NOT overwrite newer published V3');
+    const staleBody = (await stalePubRes.json()) as { code?: string };
+    assert.equal(staleBody.code, 'BATCH_STALE_CONFLICT');
+
+    // Verify V3 (40k) remained active untouched!
+    const preStillV3 = (await (await fetch(`${baseUrl}/api/approval-agent/embed-pre-review`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({
+        title: 'V3保持单', sourceSystem: 'weaver_oa_e9', processId: '502', nodeId: 'n_fin',
+        formFields: { field001: 'V3保持单', field002: '60000', field003: '含票付款' },
+      }),
+    })).json()) as { formValidationReport: { findings: Array<{ code: string; status: string; detail: string }> } };
+    assert.equal(preStillV3.formValidationReport.findings.find((f) => f.code === 'PARAM_APPROVAL_THRESHOLD')?.status, 'warning');
+    assert.match(preStillV3.formValidationReport.findings.find((f) => f.code === 'PARAM_APPROVAL_THRESHOLD')?.detail || '', /40000 元/);
+
+    // === P1-1: 300 workflows discovered & incrementally enriched across pages (NO 10-item cap!) ===
+    const all300 = Array.from({ length: 300 }, (_, i) => ({
+      workflowId: `WF300_${String(i + 1).padStart(3, '0')}`,
+      workflowName: `企业测试流程-${i + 1}`,
+      requestId: `REQ300_${String(i + 1).padStart(3, '0')}`,
+    }));
+    const fetchedReqIds = new Set<string>();
+    const stub300 = {
+      getPublicConfigResponse: () => ({ envStatus: { restApiReady: true } }),
+      pullWorkflowListByCategory: async (args: { category: string; pageNo: number; pageSize: number }) => {
+        if (args.category !== 'todo') return { mode: 'live_http' as const, items: [] };
+        const start = (args.pageNo - 1) * args.pageSize;
+        return { mode: 'live_http' as const, items: all300.slice(start, start + args.pageSize) };
+      },
+      getWorkflowRequest: async (args: { requestId: string }) => {
+        fetchedReqIds.add(args.requestId);
+        return {
+          ok: true,
+          workflow: {
+            workflowId: args.requestId.replace('REQ300_', 'WF300_'),
+            formId: '-900',
+            isBill: '1',
+            mainTableFields: [
+              { fieldName: 'field9001', fieldLabel: '本次付款金额', fieldValue: '100' },
+              { fieldName: 'field9002', fieldLabel: '付款类型', fieldValue: '含票付款' },
+            ],
+          },
+        };
+      },
+    };
+    const wb300 = new E9WorkbenchService(env.instance.db, env.instance.security, ca, {
+      isLlmConfigured: () => false,
+      getWeaverOaService: () => stub300 as never,
+    });
+
+    // Incremental forward progress when capped (10 -> 20)
+    const scanStep1 = await wb300.discoverAuthorizedWorkflows(adminAuth, { maxEnrichPerScan: 10 });
+    assert.equal(scanStep1.totalDiscovered, 300);
+    assert.equal(scanStep1.enrichedCount, 10);
+    assert.equal(scanStep1.newlyEnrichedCount, 10);
+    assert.equal(scanStep1.missingSchemaCount, 290);
+
+    const scanStep2 = await wb300.discoverAuthorizedWorkflows(adminAuth, { maxEnrichPerScan: 10 });
+    assert.equal(scanStep2.enrichedCount, 20, 'second scan must advance to next 10 un-enriched workflows');
+    assert.equal(scanStep2.newlyEnrichedCount, 10);
+    assert.equal(scanStep2.missingSchemaCount, 280);
+
+    // Full default scan finishes all remaining 280 -> 300/300 enriched!
+    const scanFull = await wb300.discoverAuthorizedWorkflows(adminAuth);
+    assert.equal(scanFull.enrichedCount, 300);
+    assert.equal(scanFull.newlyEnrichedCount, 280);
+    assert.equal(scanFull.missingSchemaCount, 0);
+    assert.equal(fetchedReqIds.size, 300);
+
+    // Re-running after 300/300 makes zero redundant getWorkflowRequest calls
+    fetchedReqIds.clear();
+    const scanRepeat = await wb300.discoverAuthorizedWorkflows(adminAuth);
+    assert.equal(scanRepeat.enrichedCount, 300);
+    assert.equal(scanRepeat.newlyEnrichedCount, 0);
+    assert.equal(fetchedReqIds.size, 0);
   } finally {
     await new Promise<void>((done, reject) => server.close((err) => (err ? reject(err) : done())));
     env.cleanup();

@@ -162,3 +162,7 @@ PR #1 审核发现的 2 处失实表述，逐条对照代码验证后修正：
 ## [2026-12-25] update | 修复泛微 E9 零代码实施工作台第二轮审核 P0 与能力缺口
 
 完成全部 4 项 P0 与 4 项能力缺口整改：万元单位换算优先级统一并清除 v2 `haflow:field-values` 原始 `amountYuan` 污染；`resolveVerifiedSelfWeaverUserId` 过滤停用映射并在正式预审拉取强制本人 1:1 映射；`resolveRuntimeManifest` 与正式预审双层剔除节点级 `hiddenFieldIds`；灰度升级未命中时保留 `prior_binding_json` 稳定版本；`freezeBatch`/`publishBatch` 按流程严格拦截停用流程、阻断漂移及校验未通过项（HTTP 422）；`live_e9_readonly` 试跑完全隔离实时字段；`discoverAuthorizedWorkflows` 支持分页扫描（20 页 × 50 条）与表单结构尽力补齐；7 类业务模板改为差异化规则并支持工作台多选批量应用；正式预审接入 `verifyAttachmentBufferOrLive` 与三态 `resolveVerifiedInvoiceStatus`（不可读/无权/超时/扫描无 OCR 诚实保持 `unverified`）；更新 `tests/e9_workbench_acceptance.test.ts`（Acceptance 11）、`tests/browser/e9_workbench_e2e.spec.ts`（万元端到端）、`tests/browser/e9_embed_e2e.spec.ts`（离线拦截外链字体）与 `tests/weaver_e9_veteran_hardening.test.ts`。
+
+## [2026-12-25] update | 修复泛微 E9 零代码实施工作台第三轮审核 3 项 P0 与 2 项 P1
+
+完成第三轮审核全部 5 项整改：新增 `analyzeInvoiceAuthenticity` 严格识别结构化发票要素并拒斥合同条款（文件名/字段名仅作候选分类，无法确认保持 `unverified`）；抽离共享 `extractAuthorizedMappedFields` 统一收口正式预审与只读/模拟试跑，剔除节点隐藏字段与未授权字段（不进入评估、返回与 `e9_dry_run_records`）并完成物理字段→语义键映射保障试跑与预审结论一致；`publishBatch` 在 SQLite 事务内校验 `prior_bindings_snapshot_json` 与资产哈希，遇新版本冲突返回 HTTP `409 BATCH_STALE_CONFLICT`；`discoverAuthorizedWorkflows` 扩展多类实例分页与增量并发字段结构补齐（跳过已获取流程、单次上限 350，诚实标注实例发现范围边界）；升级 `E9ImplementationWorkbenchPanel.tsx` 中文字段类型标签与 `tests/browser/e9_workbench_e2e.spec.ts` 零技术 ID 端到端流程，并新增 `tests/e9_workbench_acceptance.test.ts` Acceptance 12。

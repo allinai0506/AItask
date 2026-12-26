@@ -3947,6 +3947,8 @@ export interface E9AttachmentVerificationItem {
   fieldId: string;
   detailRowIndex?: string;
   category?: 'invoice' | 'contract' | 'acceptance' | 'other';
+  documentKind?: 'verified_invoice' | 'contract_like' | 'unconfirmed_voucher' | 'other';
+  invoiceEvidenceFields?: string[];
   status: E9AttachmentVerificationStatus;
   sizeBytes?: number;
   truncated?: boolean;
@@ -3981,6 +3983,8 @@ export interface E9DryRunResult {
   attachments: E9AttachmentVerificationItem[];
   diff: E9DryRunDiffSummary;
   normalizedFields: Record<string, unknown>;
+  strippedHiddenFields?: string[];
+  strippedUnauthorizedFields?: string[];
   executedBy: string;
   executedAt: string;
 }

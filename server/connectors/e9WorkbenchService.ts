@@ -121,7 +121,63 @@ function computeSchemaFingerprint(fields: E9InventoryFieldMeta[], nodes: E9Inven
 }
 
 const ALLOWED_ATTACHMENT_EXTS = new Set(['pdf', 'docx', 'txt', 'md', 'csv', 'log']);
-const INVOICE_KEYWORDS_RE = /发票|电子普通发票|增值税|价税合计|开票日期|invoice|tax/i;
+const INVOICE_HEADER_RE = /(?:增值税(?:电子)?(?:普通|专用)?发票|电子发票[（(](?:普通|增值税专用)?发票[）)]|全面数字化电子发票|数电票|\bVAT\s+INVOICE\b|\bTAX\s+INVOICE\b)/i;
+const CONTRACT_DISQUALIFIER_RE = /(?:^(?:采购|销售|服务|劳务|租赁|技术|工程|框架|补充)?(?:合同|协议书?)|本合同|合同编号|合同正文|协议约定|(?:乙方|甲方|供方|卖方)(?:须|应|需|将)(?:在|于)[^。；\n]{0,30}(?:出具|开具|提供)[^。；\n]{0,20}发票)/m;
+const INVOICE_FIELD_PATTERNS: Array<{ key: string; re: RegExp }> = [
+  { key: 'invoiceNumber', re: /(?:发票号码|电子发票号码|invoice\s*(?:no|number))[：:\s#]*[A-Z0-9]{6,25}/i },
+  { key: 'invoiceCode', re: /(?:发票代码)[：:\s]*\d{10,12}/i },
+  { key: 'issueDate', re: /(?:开票日期|issue\s*date)[：:\s]*\d{4}[年\-\/]\d{1,2}[月\-\/]\d{1,2}/i },
+  { key: 'totalWithTax', re: /(?:价税合计|total\s*(?:amount|with\s*tax))[^\n\d]{0,16}[￥¥]?\s*\d[\d,]*(?:\.\d{1,2})?/i },
+  { key: 'taxId', re: /(?:纳税人识别号|统一社会信用代码|tax\s*id)[：:\s]*[A-Z0-9]{15,20}/i },
+  { key: 'taxAmount', re: /(?:税额|tax\s*amount)[：:\s￥¥]*\d[\d,]*(?:\.\d{1,2})?/i },
+  { key: 'party', re: /(?:购买方|销售方|buyer|seller)[：:\s]*[^\s，。；\n]{2,}/i },
+];
+
+/**
+ * Strictly validates whether extracted attachment text is an authentic tax invoice.
+ * Filenames, E9 field labels, and generic keyword mentions (e.g. a purchase contract
+ * stating "乙方须在付款前出具增值税发票") MUST NEVER pass invoice verification.
+ */
+export function analyzeInvoiceAuthenticity(rawText: string): {
+  documentKind: 'verified_invoice' | 'contract_like' | 'unconfirmed_voucher';
+  evidenceFields: string[];
+  reason: string;
+} {
+  const text = String(rawText || '').trim();
+  if (!text) {
+    return { documentKind: 'unconfirmed_voucher', evidenceFields: [], reason: '正文为空，无法确认凭证类型。' };
+  }
+  const evidenceFields = INVOICE_FIELD_PATTERNS.filter((p) => p.re.test(text)).map((p) => p.key);
+  const hasExplicitHeader = INVOICE_HEADER_RE.test(text);
+  const isContractLike = CONTRACT_DISQUALIFIER_RE.test(text);
+
+  if (isContractLike) {
+    return {
+      documentKind: 'contract_like',
+      evidenceFields,
+      reason: '正文包含合同或“须出具/开具发票”等约定条款，仅按候选附件处理，不得替代已核验发票。',
+    };
+  }
+  if (!hasExplicitHeader) {
+    return {
+      documentKind: 'unconfirmed_voucher',
+      evidenceFields,
+      reason: '正文缺少明确的发票票面抬头（如增值税普通/专用发票、数电票等），保持未核验。',
+    };
+  }
+  if (evidenceFields.length < 2) {
+    return {
+      documentKind: 'unconfirmed_voucher',
+      evidenceFields,
+      reason: `正文仅有票面关键词，缺少足够的结构化发票要素（当前命中 ${evidenceFields.length} 项，至少需 2 项如发票号码、开票日期、价税合计、税号），保持未核验。`,
+    };
+  }
+  return {
+    documentKind: 'verified_invoice',
+    evidenceFields,
+    reason: `已通过发票正文结构化要素核验（命中：${evidenceFields.join(', ')}）。`,
+  };
+}
 
 export class E9WorkbenchService {
   private readonly attachmentRateBuckets = new Map<string, number[]>();
@@ -926,12 +982,21 @@ export class E9WorkbenchService {
     };
   }
 
-  public async discoverAuthorizedWorkflows(actor: AuthContext): Promise<{
+  public async discoverAuthorizedWorkflows(
+    actor: AuthContext,
+    options?: { maxEnrichPerScan?: number; forceRefreshSchema?: boolean }
+  ): Promise<{
     discovered: boolean;
     mode: 'authorized_api' | 'external_env_required';
     message: string;
     importedCount: number;
     updatedCount: number;
+    totalDiscovered: number;
+    enrichedCount: number;
+    newlyEnrichedCount: number;
+    missingSchemaCount: number;
+    scannedPages: number;
+    scannedRequests: number;
     items: E9WorkflowInventoryItem[];
   }> {
     const weaver = this.envProvider.getWeaverOaService?.();
@@ -942,6 +1007,12 @@ export class E9WorkbenchService {
         message: '未配置真实泛微 E9 连接凭据（外部环境待验证）；禁止伪造已发现流程。请先在连接器配置页完成 E9 接入，或使用离线清单导入（不会标记为权威基线）。',
         importedCount: 0,
         updatedCount: 0,
+        totalDiscovered: 0,
+        enrichedCount: 0,
+        newlyEnrichedCount: 0,
+        missingSchemaCount: 0,
+        scannedPages: 0,
+        scannedRequests: 0,
         items: [],
       };
     }
@@ -953,6 +1024,12 @@ export class E9WorkbenchService {
         message: identity.reason || '当前管理员未绑定唯一泛微 E9 用户映射，无法拉取授权范围内的流程清单。',
         importedCount: 0,
         updatedCount: 0,
+        totalDiscovered: 0,
+        enrichedCount: 0,
+        newlyEnrichedCount: 0,
+        missingSchemaCount: 0,
+        scannedPages: 0,
+        scannedRequests: 0,
         items: [],
       };
     }
@@ -970,75 +1047,123 @@ export class E9WorkbenchService {
     let scannedRequests = 0;
     const pageSize = 50;
     const maxPages = 20;
+    const categories: Array<'todo' | 'handled' | 'done' | 'my' | 'forwarded'> = ['todo', 'handled', 'done', 'my', 'forwarded'];
+    let newlyEnrichedCount = 0;
+
     try {
-      for (let pageNo = 1; pageNo <= maxPages; pageNo += 1) {
-        const listRes = await weaver.pullWorkflowListByCategory({
-          category: 'todo',
-          pageNo,
-          pageSize,
-          userId: identity.e9UserId,
-          actorId: actor.user.id,
-          actorName: actor.user.name,
-        });
-        if (listRes.mode !== 'live_http' || !Array.isArray(listRes.items)) {
-          if (pageNo === 1) {
-            return {
-              discovered: false,
-              mode: 'external_env_required',
-              message: listRes.message || '泛微 E9 接口未能返回实机授权流程清单（外部环境待验证）。',
-              importedCount: 0,
-              updatedCount: 0,
-              items: [],
-            };
+      for (const category of categories) {
+        for (let pageNo = 1; pageNo <= maxPages; pageNo += 1) {
+          let listRes: Awaited<ReturnType<WeaverOaService['pullWorkflowListByCategory']>>;
+          try {
+            listRes = await weaver.pullWorkflowListByCategory({
+              category,
+              pageNo,
+              pageSize,
+              userId: identity.e9UserId,
+              actorId: actor.user.id,
+              actorName: actor.user.name,
+            });
+          } catch {
+            // Optional secondary categories may not be enabled on every E9 site; only fail hard on todo page 1
+            if (category === 'todo' && pageNo === 1) throw new Error('拉取待办流程列表失败');
+            break;
           }
-          break;
+          if (listRes.mode !== 'live_http' || !Array.isArray(listRes.items)) {
+            if (category === 'todo' && pageNo === 1) {
+              return {
+                discovered: false,
+                mode: 'external_env_required',
+                message: listRes.message || '泛微 E9 接口未能返回实机授权流程清单（外部环境待验证）。',
+                importedCount: 0,
+                updatedCount: 0,
+                totalDiscovered: 0,
+                enrichedCount: 0,
+                newlyEnrichedCount: 0,
+                missingSchemaCount: 0,
+                scannedPages: 0,
+                scannedRequests: 0,
+                items: [],
+              };
+            }
+            break;
+          }
+          if (listRes.items.length === 0) break;
+          scannedPages += 1;
+          scannedRequests += listRes.items.length;
+          for (const reqItem of listRes.items) {
+            const wfId = String(reqItem.workflowId || '').trim();
+            if (!wfId) continue;
+            const prev = discoveredMap.get(wfId);
+            const reqId = String(reqItem.requestId || '').trim() || undefined;
+            if (!prev) {
+              discoveredMap.set(wfId, {
+                workflowId: wfId,
+                workflowName: String(reqItem.workflowName || `流程 #${wfId}`).trim(),
+                categoryName: 'E9授权发现',
+                e9Status: 'active',
+                sampleRequestId: reqId,
+              });
+            } else if (!prev.sampleRequestId && reqId) {
+              prev.sampleRequestId = reqId;
+            }
+          }
+          if (listRes.items.length < pageSize) break;
         }
-        scannedPages = pageNo;
-        if (listRes.items.length === 0) break;
-        scannedRequests += listRes.items.length;
-        for (const reqItem of listRes.items) {
-          const wfId = String(reqItem.workflowId || '').trim();
-          if (!wfId || discoveredMap.has(wfId)) continue;
-          discoveredMap.set(wfId, {
-            workflowId: wfId,
-            workflowName: String(reqItem.workflowName || `流程 #${wfId}`).trim(),
-            categoryName: 'E9授权发现',
-            e9Status: 'active',
-            sampleRequestId: String(reqItem.requestId || '').trim() || undefined,
-          });
-        }
-        if (listRes.items.length < pageSize) break;
       }
 
-      // Best-effort schema enrichment for up to 10 newly discovered workflows that have a sample requestId
-      let enrichedCount = 0;
-      for (const entry of discoveredMap.values()) {
-        if (enrichedCount >= 10 || !entry.sampleRequestId) continue;
-        try {
-          const detail = await weaver.getWorkflowRequest({
-            requestId: entry.sampleRequestId,
-            userId: identity.e9UserId,
-            actorId: actor.user.id,
-            actorName: actor.user.name,
-          });
-          if (detail.workflow) {
-            if (detail.workflow.formId) entry.formId = detail.workflow.formId;
-            if (detail.workflow.isBill) entry.isBill = detail.workflow.isBill;
-            if (Array.isArray(detail.workflow.mainTableFields) && detail.workflow.mainTableFields.length > 0) {
-              entry.fields = detail.workflow.mainTableFields
-                .filter((f) => Boolean(f.fieldName))
-                .map((f) => ({
-                  fieldId: String(f.fieldName),
-                  fieldName: String(f.fieldName),
-                  fieldLabel: String(f.fieldLabel || f.fieldName),
-                  fieldType: /金额|fee|amount|money|price/i.test(`${f.fieldLabel || ''} ${f.fieldName}`) ? 'currency' : 'text',
-                }));
+      // Incremental schema enrichment: skip workflows that ALREADY have fieldsSnapshot cached
+      // (unless forceRefreshSchema=true) so repeated scans make forward progress across 300+ workflows.
+      const maxEnrich = Math.max(1, Math.min(options?.maxEnrichPerScan ?? 350, 500));
+      const toEnrich = Array.from(discoveredMap.values())
+        .filter((entry) => {
+          if (!entry.sampleRequestId) return false;
+          if (options?.forceRefreshSchema) return true;
+          const existing = this.getInventoryItem(entry.workflowId);
+          return !existing || existing.fieldsSnapshot.length === 0;
+        })
+        .slice(0, maxEnrich);
+
+      const concurrency = 8;
+      let cursor = 0;
+      const runWorker = async () => {
+        while (cursor < toEnrich.length) {
+          const idx = cursor;
+          cursor += 1;
+          const entry = toEnrich[idx];
+          if (!entry?.sampleRequestId) continue;
+          try {
+            const detail = await weaver.getWorkflowRequest({
+              requestId: entry.sampleRequestId,
+              userId: identity.e9UserId!,
+              actorId: actor.user.id,
+              actorName: actor.user.name,
+            });
+            if (detail.workflow) {
+              if (detail.workflow.formId) entry.formId = detail.workflow.formId;
+              if (detail.workflow.isBill) entry.isBill = detail.workflow.isBill;
+              if (Array.isArray(detail.workflow.mainTableFields) && detail.workflow.mainTableFields.length > 0) {
+                entry.fields = detail.workflow.mainTableFields
+                  .filter((f) => Boolean(f.fieldName))
+                  .map((f) => ({
+                    fieldId: String(f.fieldName),
+                    fieldName: String(f.fieldName),
+                    fieldLabel: String(f.fieldLabel || f.fieldName),
+                    fieldType: /金额|fee|amount|money|price/i.test(`${f.fieldLabel || ''} ${f.fieldName}`)
+                      ? 'currency'
+                      : /附件|发票|合同原件|attachment|invoice/i.test(`${f.fieldLabel || ''} ${f.fieldName}`)
+                        ? 'attachment'
+                        : 'text',
+                  }));
+                newlyEnrichedCount += 1;
+              }
             }
-            enrichedCount += 1;
+          } catch {
+            // Skip per-item schema enrichment failures without failing discovery
           }
-        } catch {
-          // Skip per-item schema enrichment failures without failing discovery
         }
+      };
+      if (toEnrich.length > 0) {
+        await Promise.all(Array.from({ length: Math.min(concurrency, toEnrich.length) }, () => runWorker()));
       }
     } catch (err) {
       return {
@@ -1047,9 +1172,16 @@ export class E9WorkbenchService {
         message: `调用泛微 E9 发现接口失败（Fail-Closed）：${err instanceof Error ? err.message : String(err)}`,
         importedCount: 0,
         updatedCount: 0,
+        totalDiscovered: 0,
+        enrichedCount: 0,
+        newlyEnrichedCount: 0,
+        missingSchemaCount: 0,
+        scannedPages,
+        scannedRequests,
         items: [],
       };
     }
+
     const discoveredArr = Array.from(discoveredMap.values()).map(({ sampleRequestId: _sample, ...rest }) => rest);
     if (discoveredArr.length === 0) {
       return {
@@ -1058,23 +1190,41 @@ export class E9WorkbenchService {
         message: '已连接泛微 E9，但当前授权账号下未发现可见流程实例；未伪造任何记录。',
         importedCount: 0,
         updatedCount: 0,
+        totalDiscovered: 0,
+        enrichedCount: 0,
+        newlyEnrichedCount: 0,
+        missingSchemaCount: 0,
+        scannedPages,
+        scannedRequests,
         items: [],
       };
     }
     const imp = this.importWorkflowManifest({
       items: discoveredArr,
       sourceMode: 'authorized_api',
-      hasAuthoritativeBaseline: false, // todo pull covers visible authorized workflows only, not global total
+      hasAuthoritativeBaseline: false, // instance-based pull covers authorized visible workflows only, not global admin catalog
       reportedTotal: discoveredArr.length,
       actor: { id: actor.user.id, name: actor.user.name },
     });
+    const allInventory = this.listInventory();
+    const discoveredIds = new Set(discoveredArr.map((d) => d.workflowId));
+    const discoveredRows = allInventory.filter((it) => discoveredIds.has(it.workflowId));
+    const enrichedCount = discoveredRows.filter((it) => it.fieldsSnapshot.length > 0).length;
+    const missingSchemaCount = discoveredRows.length - enrichedCount;
+
     return {
       discovered: true,
       mode: 'authorized_api',
-      message: `已分页扫描泛微 E9 ${scannedPages} 页共 ${scannedRequests} 条待办，去重写入 ${imp.importedCount} 条新增 / ${imp.updatedCount} 条更新流程（仅覆盖当前账号授权待办范围，不含全库无待办流程；如需 300+ 全量盘点请对接 E9 管理元数据或批量导入）。`,
+      message: `已分页扫描泛微 E9 ${scannedPages} 页共 ${scannedRequests} 条实例，去重覆盖 ${discoveredArr.length} 条流程（新增 ${imp.importedCount} / 更新 ${imp.updatedCount}）；已获取字段结构 ${enrichedCount}/${discoveredArr.length} 条（本次新补齐 ${newlyEnrichedCount} 条，仍缺字段结构 ${missingSchemaCount} 条）。说明：基于实例的发现仅覆盖当前账号可见范围，不含从未发起过的全库流程定义。`,
       importedCount: imp.importedCount,
       updatedCount: imp.updatedCount,
-      items: this.listInventory(),
+      totalDiscovered: discoveredArr.length,
+      enrichedCount,
+      newlyEnrichedCount,
+      missingSchemaCount,
+      scannedPages,
+      scannedRequests,
+      items: allInventory,
     };
   }
 
@@ -1608,13 +1758,20 @@ export class E9WorkbenchService {
       if (!text) {
         return { ...baseItem, sizeBytes: buffer.length, status: 'empty_text', reason: '未提取到有效文本' };
       }
+      const authenticity = analyzeInvoiceAuthenticity(text);
       return {
         ...baseItem,
         sizeBytes: buffer.length,
         status: 'verified_text',
+        documentKind: authenticity.documentKind,
+        invoiceEvidenceFields: authenticity.evidenceFields,
         snippet: text.slice(0, 180),
         sourceCitation: `requestId=${input.requestId} / field=${input.fieldId}${input.detailRowIndex ? `[${input.detailRowIndex}]` : ''} / ${baseItem.fileIdKind}=${input.fileId} / ${baseItem.fileName}`,
-        reason: '已成功读取并提取可引证文本内容',
+        reason: authenticity.documentKind === 'verified_invoice'
+          ? authenticity.reason
+          : input.category === 'invoice'
+            ? `已读取文本但未确认有效发票凭证：${authenticity.reason}`
+            : '已成功读取并提取可引证文本内容',
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -1630,31 +1787,34 @@ export class E9WorkbenchService {
 
   /**
    * Determines whether verified attachments satisfy invoice verification.
-   * CRITICAL: Readable contract PDF or generic attachment MUST NEVER satisfy the invoice rule!
+   * CRITICAL: Filename, field label, contract text, or keyword mentions (e.g. "乙方须出具增值税发票")
+   * MUST NEVER satisfy the invoice rule! Only structured invoice authenticity verified from parsed text passes.
    */
   public hasVerifiedInvoiceFromAttachments(items: E9AttachmentVerificationItem[]): boolean {
-    return items.some(
-      (it) =>
-        it.status === 'verified_text' &&
-        it.category === 'invoice' &&
-        Boolean(it.snippet && INVOICE_KEYWORDS_RE.test(it.snippet))
-    );
+    return items.some((it) => {
+      if (it.status !== 'verified_text') return false;
+      if (it.documentKind === 'contract_like' || it.documentKind === 'unconfirmed_voucher') return false;
+      if (it.documentKind === 'verified_invoice') {
+        return Array.isArray(it.invoiceEvidenceFields) && it.invoiceEvidenceFields.length >= 2;
+      }
+      // Fallback for callers without documentKind: re-verify text strictly via analyzeInvoiceAuthenticity
+      if (!it.snippet) return false;
+      return analyzeInvoiceAuthenticity(it.snippet).documentKind === 'verified_invoice';
+    });
   }
 
   /**
    * Three-state server-side invoice verification from verified attachments:
-   * - `true`: at least one invoice attachment yielded readable text with invoice keywords.
-   * - `false`: every invoice attachment was definitively read without invoice keywords or confirmed HTTP 404 (`missing`).
-   * - `undefined`: invoice presence cannot be verified (unreadable, timeout, unauthorized, scanned without OCR, unsupported format, login page, overflow, empty text, or wrong binding).
+   * - `true`: at least one attachment passed strict structured invoice content verification.
+   * - `false`: all candidate invoice attachments were confirmed HTTP 404 (`missing`).
+   * - `undefined`: voucher type cannot be confirmed (contract-like text, unconfirmed keywords, unreadable, timeout, unauthorized, scanned without OCR, unsupported format, login page, overflow, empty text, or wrong binding).
    */
   public resolveVerifiedInvoiceStatus(items: E9AttachmentVerificationItem[]): boolean | undefined {
     if (this.hasVerifiedInvoiceFromAttachments(items)) return true;
-    const invoiceItems = items.filter((it) => it.category === 'invoice');
-    if (invoiceItems.length === 0) return undefined;
-    const allDefinitivelyNegative = invoiceItems.every(
-      (it) => it.status === 'verified_text' || it.status === 'missing'
-    );
-    return allDefinitivelyNegative ? false : undefined;
+    const invoiceCandidates = items.filter((it) => it.category === 'invoice');
+    if (invoiceCandidates.length === 0) return undefined;
+    const allConfirmedMissing = invoiceCandidates.every((it) => it.status === 'missing');
+    return allConfirmedMissing ? false : undefined;
   }
 
   // ---- D. Runtime Manifest Resolution (Locked Published ONLY) ----
@@ -1780,6 +1940,93 @@ export class E9WorkbenchService {
       }
     }
     return hidden;
+  }
+
+  /**
+   * SINGLE shared field-authorization & mapping gate used by:
+   *  - formal POST /api/approval-agent/embed-pre-review
+   *  - isolated dry-run POST /api/e9-workbench/dry-run (synthetic / masked_replay / live_e9_readonly)
+   *
+   * Strictly strips:
+   *  1. Node-level hidden fields (both physical IDs and semantic keys mapped to hidden physical IDs)
+   *  2. Unauthorized / unmapped fields (e.g. arbitrary field009 not in the locked/draft fieldMap)
+   * And translates authorized physical E9 field IDs (e.g. field002) into semantic keys (e.g. amount).
+   */
+  public extractAuthorizedMappedFields(params: {
+    workflowId: string;
+    nodeId?: string;
+    rawFields: Record<string, unknown>;
+    fieldMap: Record<string, string>;
+    allowSemanticKeys?: boolean;
+  }): {
+    mappedFields: Record<string, unknown>;
+    strippedHiddenFields: string[];
+    strippedUnauthorizedFields: string[];
+  } {
+    const nodeHidden = this.getNodeHiddenFieldIds(params.workflowId, params.nodeId);
+    const mappedFields: Record<string, unknown> = {};
+    const strippedHiddenFields = new Set<string>();
+    const strippedUnauthorizedFields = new Set<string>();
+
+    const physToSemantic = new Map<string, string[]>();
+    const allowedSemKeys = new Set<string>();
+    for (const [semKey, rawPhys] of Object.entries(params.fieldMap || {})) {
+      const cleanSem = String(semKey || '').trim();
+      const cleanPhys = String(rawPhys || '').trim();
+      if (!cleanSem) continue;
+      allowedSemKeys.add(cleanSem);
+      if (cleanPhys) {
+        const list = physToSemantic.get(cleanPhys) || [];
+        list.push(cleanSem);
+        physToSemantic.set(cleanPhys, list);
+      }
+    }
+
+    for (const [rawKey, rawVal] of Object.entries(params.rawFields || {})) {
+      if (nodeHidden.has(rawKey)) {
+        strippedHiddenFields.add(rawKey);
+        continue;
+      }
+      const mappedSemantics = physToSemantic.get(rawKey);
+      if (mappedSemantics && mappedSemantics.length > 0) {
+        for (const semKey of mappedSemantics) {
+          if (nodeHidden.has(semKey)) {
+            strippedHiddenFields.add(semKey);
+            continue;
+          }
+          if (rawVal !== undefined && rawVal !== null && rawVal !== '') {
+            mappedFields[semKey] = rawVal;
+          }
+        }
+        continue;
+      }
+      if (params.allowSemanticKeys && allowedSemKeys.has(rawKey)) {
+        const boundPhys = String(params.fieldMap[rawKey] || '').trim();
+        if (boundPhys && nodeHidden.has(boundPhys)) {
+          strippedHiddenFields.add(rawKey);
+          continue;
+        }
+        if (rawVal !== undefined && rawVal !== null && rawVal !== '') {
+          mappedFields[rawKey] = rawVal;
+        }
+        continue;
+      }
+      strippedUnauthorizedFields.add(rawKey);
+    }
+
+    // Defense in depth: ensure no hidden semantic key ever survives
+    for (const hKey of nodeHidden) {
+      if (hKey in mappedFields) {
+        delete mappedFields[hKey];
+        strippedHiddenFields.add(hKey);
+      }
+    }
+
+    return {
+      mappedFields,
+      strippedHiddenFields: Array.from(strippedHiddenFields),
+      strippedUnauthorizedFields: Array.from(strippedUnauthorizedFields),
+    };
   }
 
   public resolveRuntimeManifest(params: {
@@ -2412,6 +2659,14 @@ export class E9WorkbenchService {
       throw httpErr(`流程 #${disabledItem.workflowId} 在泛微 E9 中已停用，禁止发布。`, 422, { code: 'BATCH_HAS_DISABLED_WORKFLOW' });
     }
 
+    const rawBatchRow = this.db.db
+      .prepare('SELECT prior_bindings_snapshot_json FROM e9_workflow_batches WHERE id = ?')
+      .get(batch.id) as { prior_bindings_snapshot_json?: string | null } | undefined;
+    const frozenPriorMap = safeJson<Record<string, E9ActiveWorkflowBinding | null>>(
+      rawBatchRow?.prior_bindings_snapshot_json,
+      {}
+    );
+
     const ts = nowTimestamp();
     try {
       this.db.runInTransaction(() => {
@@ -2420,12 +2675,67 @@ export class E9WorkbenchService {
             throw new Error(`FAULT_INJECTION_BATCH_PUBLISH_INDEX_${i}`);
           }
           const item = batch.frozenManifest[i];
+          const currentBinding = this.getActiveBinding(item.workflowId);
+          const frozenPrior = Object.prototype.hasOwnProperty.call(frozenPriorMap, item.workflowId)
+            ? frozenPriorMap[item.workflowId]
+            : null;
+
+          // STALE FROZEN BATCH GUARD (P0-3):
+          // Reject publishing if any target workflow's active binding changed since this batch was frozen.
+          const bindingChanged = (() => {
+            if (!frozenPrior && !currentBinding) return false;
+            if (!frozenPrior || !currentBinding) return true;
+            return (
+              frozenPrior.snapshotId !== currentBinding.snapshotId ||
+              frozenPrior.processVersion !== currentBinding.processVersion ||
+              frozenPrior.processContentHash !== currentBinding.processContentHash ||
+              frozenPrior.mappingVersion !== currentBinding.mappingVersion ||
+              frozenPrior.mappingContentHash !== currentBinding.mappingContentHash ||
+              frozenPrior.ruleVersion !== currentBinding.ruleVersion ||
+              frozenPrior.ruleContentHash !== currentBinding.ruleContentHash ||
+              frozenPrior.status !== currentBinding.status
+            );
+          })();
+          if (bindingChanged) {
+            throw httpErr(
+              `过期批次冲突：流程 #${item.workflowId} 自冻结以来线上生效版本已发生变化（冻结基线：${frozenPrior?.processVersion || '未发布'}，当前生效：${currentBinding?.processVersion || '已移除/未发布'}）。禁止用旧冻结批次覆盖新版本，请重新验证并重新冻结（若需恢复旧版本请走明确的回滚操作）。`,
+              409,
+              { code: 'BATCH_STALE_CONFLICT', workflowId: item.workflowId }
+            );
+          }
+
           const procAsset = this.configAssets.getAssetById(item.processAssetId);
           if (!procAsset) throw new Error(`流程配置资产 ${item.processAssetId} 不存在`);
+          if (procAsset.contentHash !== item.processContentHash || procAsset.currentVersion !== item.processVersion) {
+            throw httpErr(
+              `过期批次冲突：流程 #${item.workflowId} 的流程配置资产自冻结以来已被修改（冻结版本：${item.processVersion}，当前版本：${procAsset.currentVersion}），请重新验证并重新冻结。`,
+              409,
+              { code: 'BATCH_STALE_CONFLICT', workflowId: item.workflowId }
+            );
+          }
+          const mapAsset = this.configAssets.getAssetById(item.mappingAssetId);
+          if (!mapAsset || mapAsset.contentHash !== item.mappingContentHash) {
+            throw httpErr(
+              `过期批次冲突：流程 #${item.workflowId} 的字段映射资产自冻结以来已发生变化，请重新验证并重新冻结。`,
+              409,
+              { code: 'BATCH_STALE_CONFLICT', workflowId: item.workflowId }
+            );
+          }
+          if (item.ruleAssetId) {
+            const rAsset = this.configAssets.getAssetById(item.ruleAssetId);
+            if (!rAsset || rAsset.contentHash !== item.ruleContentHash) {
+              throw httpErr(
+                `过期批次冲突：流程 #${item.workflowId} 的规则包资产自冻结以来已发生变化，请重新验证并重新冻结。`,
+                409,
+                { code: 'BATCH_STALE_CONFLICT', workflowId: item.workflowId }
+              );
+            }
+          }
+
           const valRun = this.configAssets.validateAsset(procAsset.assetId, { actor: input.actor, targetEnv: 'production' });
           if (!valRun.passed) throw new Error(`流程 #${item.workflowId} 发布前复核失败`);
           const pubRes = this.configAssets.publishAsset(procAsset.assetId, { validationRunId: valRun.runId }, input.actor);
-          const prior = this.getActiveBinding(item.workflowId);
+          const prior = currentBinding;
 
           this.db.db.prepare(`
             INSERT OR REPLACE INTO e9_workflow_active_bindings (
@@ -2495,6 +2805,17 @@ export class E9WorkbenchService {
       });
       return this.getBatchById(batch.id)!;
     } catch (err) {
+      const status = (err as { statusCode?: number; status?: number }).statusCode || (err as { status?: number }).status;
+      if (status === 409) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.security.recordAudit({
+          actorType: 'human', actorId: input.actor.id, actorName: input.actor.name,
+          category: '系统集成', entityType: 'Source', entityId: 'src-weaver-oa',
+          action: '拦截过期泛微 E9 冻结批次发布', result: '失败',
+          detail: `batchId=${batch.id}，原因：${msg}`,
+        });
+        throw err;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       this.db.db.prepare(`
         UPDATE e9_workflow_batches
@@ -2677,6 +2998,8 @@ export class E9WorkbenchService {
 
     const useActive = targetMode === 'active' && Boolean(lockedBundle);
     const mapContent = (mappingAsset?.content || {}) as Record<string, unknown>;
+    const candidateFieldMap = (mapContent.fieldMap || {}) as Record<string, string>;
+    const fieldMapForEval = useActive ? lockedBundle!.fieldMap : candidateFieldMap;
     const fieldSpecs = useActive
       ? lockedBundle!.fieldSpecs
       : ((mapContent.fieldSpecs || {}) as Record<string, Record<string, unknown>>);
@@ -2689,27 +3012,55 @@ export class E9WorkbenchService {
           ? ((ruleAsset!.content as Record<string, unknown>).rules as StructuredBundleRule[])
           : []);
 
-    const attachments = input.attachments || [];
-    const hasVerifiedInvoice = this.hasVerifiedInvoiceFromAttachments(attachments);
-    const verifiedInvoiceArg = this.resolveVerifiedInvoiceStatus(attachments);
+    // UNIFIED FIELD AUTHORIZATION & MAPPING (P0-2 & P1-2):
+    // Strip node-hidden fields and unauthorized/unmapped fields BEFORE evaluation, output, and persistence,
+    // and translate physical E9 field IDs (e.g. field002) into semantic keys (e.g. amount) identically to formal pre-review.
+    const allowSemanticKeys = input.mode === 'synthetic';
+    const evalAuthFields = this.extractAuthorizedMappedFields({
+      workflowId: wfId,
+      nodeId: input.nodeId,
+      rawFields: effectiveRawFields,
+      fieldMap: fieldMapForEval,
+      allowSemanticKeys,
+    });
+    const liveAuthFields = lockedBundle
+      ? this.extractAuthorizedMappedFields({
+          workflowId: wfId,
+          nodeId: input.nodeId,
+          rawFields: effectiveRawFields,
+          fieldMap: lockedBundle.fieldMap,
+          allowSemanticKeys,
+        })
+      : null;
+
+    // Never trust client-supplied documentKind='verified_invoice' on dry-run either
+    const sanitizedAttachments = (input.attachments || []).map((att) => {
+      if (att.status === 'verified_text' && att.snippet) {
+        const recheck = analyzeInvoiceAuthenticity(att.snippet);
+        return { ...att, documentKind: recheck.documentKind, invoiceEvidenceFields: recheck.evidenceFields };
+      }
+      return { ...att, documentKind: undefined, invoiceEvidenceFields: undefined };
+    });
+    const hasVerifiedInvoice = this.hasVerifiedInvoiceFromAttachments(sanitizedAttachments);
+    const verifiedInvoiceArg = this.resolveVerifiedInvoiceStatus(sanitizedAttachments);
 
     const evalRes = this.evaluateWithRuleBundle({
       formKind: rawKind,
       rules: bundleRules,
       fieldSpecs,
-      rawFields: effectiveRawFields,
+      rawFields: evalAuthFields.mappedFields,
       unitOverrides: input.unitOverrides,
       hasVerifiedInvoice: verifiedInvoiceArg,
       nodeId: input.nodeId,
     });
 
     // Compute REAL live comparison against the immutable locked binding (no placeholder string!)
-    const liveEvalRes = lockedBundle
+    const liveEvalRes = lockedBundle && liveAuthFields
       ? this.evaluateWithRuleBundle({
           formKind: lockedBundle.formKind,
           rules: lockedBundle.rules,
           fieldSpecs: lockedBundle.fieldSpecs,
-          rawFields: effectiveRawFields,
+          rawFields: liveAuthFields.mappedFields,
           unitOverrides: input.unitOverrides,
           hasVerifiedInvoice: verifiedInvoiceArg,
           nodeId: input.nodeId,
@@ -2733,8 +3084,8 @@ export class E9WorkbenchService {
         candidateStatus: f.status,
         liveStatus: liveEvalRes ? (liveByCode.get(f.code) || null) : null,
       })),
-      evidenceSummary: attachments.length > 0
-        ? `共核验 ${attachments.length} 份附件（已核验发票：${hasVerifiedInvoice ? '是' : '否'}）`
+      evidenceSummary: sanitizedAttachments.length > 0
+        ? `共核验 ${sanitizedAttachments.length} 份附件（已核验发票：${hasVerifiedInvoice ? '是' : '否'}）`
         : '本次试跑未附带附件',
       expectedStatus: input.expectedStatus,
       actualStatus: overallStatus,
@@ -2755,9 +3106,11 @@ export class E9WorkbenchService {
       llmStatus,
       ledgerWritten: false, // STRICTLY isolated from official embed_prereview_ledger / ROI / inbox / OA
       findings: allFindings,
-      attachments,
+      attachments: sanitizedAttachments,
       diff,
       normalizedFields: evalRes.normalizedFields,
+      strippedHiddenFields: evalAuthFields.strippedHiddenFields,
+      strippedUnauthorizedFields: evalAuthFields.strippedUnauthorizedFields,
       executedBy: input.auth.user.name,
       executedAt: nowTimestamp(),
     };

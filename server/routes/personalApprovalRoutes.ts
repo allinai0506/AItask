@@ -319,6 +319,8 @@ export function createPersonalApprovalRouter(deps: {
                 verifiedAttachmentItems = await Promise.all(
                   verifyTargets.map((ref) => {
                     const labelText = `${ref.fileName || ''} ${ref.fieldLabel || ''}`;
+                    // Candidate classification ONLY — filename/field label never prove invoice authenticity;
+                    // server-side analyzeInvoiceAuthenticity in verifyAttachmentBufferOrLive decides strictly from parsed content.
                     const category: 'invoice' | 'contract' | 'acceptance' | 'other' = /发票|invoice|税票|电子票/i.test(labelText)
                       ? 'invoice'
                       : /合同|agreement|contract/i.test(labelText)
@@ -431,7 +433,15 @@ export function createPersonalApprovalRouter(deps: {
             updatedAt: lockedBundle.binding.publishedAt,
           }
         : savedMapping;
-      const mappedFields = applyFieldMappingToObject(rawFormFields, effectiveMappingForExtract);
+      const mappedFields = lockedBundle && e9Workbench
+        ? e9Workbench.extractAuthorizedMappedFields({
+            workflowId: resolvedProcessId,
+            nodeId: typeof b.nodeId === 'string' ? b.nodeId : undefined,
+            rawFields: rawFormFields,
+            fieldMap: lockedBundle.fieldMap,
+            allowSemanticKeys: false,
+          }).mappedFields
+        : applyFieldMappingToObject(rawFormFields, effectiveMappingForExtract);
       if (!lockedBundle && resolvedAmountYuan === null && mappedFields.amount !== undefined) {
         const parsedAmt = Number(String(mappedFields.amount).replace(/[,，￥¥元\s]/g, ''));
         if (Number.isFinite(parsedAmt)) {
@@ -454,16 +464,11 @@ export function createPersonalApprovalRouter(deps: {
         (/员工通用费用报销|费用报销/.test(`${resolvedProcessName} ${title}`) ? 'employee_expense' : null) ||
         (/费用款项支付|付款申请|对公付款/.test(`${resolvedProcessName} ${title}`) ? 'expense_payment' : null);
 
-      // Defense in depth: strip any node-level hidden fields from mappedFields on formal pre-review
-      if (e9Workbench && resolvedProcessId && typeof b.nodeId === 'string' && b.nodeId.trim()) {
+      // Defense in depth: strip any node-level hidden fields on legacy paths too
+      if (!lockedBundle && e9Workbench && resolvedProcessId && typeof b.nodeId === 'string' && b.nodeId.trim()) {
         const nodeHidden = e9Workbench.getNodeHiddenFieldIds(resolvedProcessId, b.nodeId.trim());
         for (const hKey of nodeHidden) {
           delete mappedFields[hKey];
-          if (lockedBundle) {
-            for (const [semKey, physId] of Object.entries(lockedBundle.fieldMap)) {
-              if (physId === hKey) delete mappedFields[semKey];
-            }
-          }
         }
       }
 
