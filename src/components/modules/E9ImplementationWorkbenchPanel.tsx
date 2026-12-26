@@ -269,6 +269,7 @@ export function E9ImplementationWorkbenchPanel({
   const [wfSearch, setWfSearch] = useState('');
   const [wfDetail, setWfDetail] = useState<WorkflowDetailPayload | null>(null);
   const [selectedTemplateId, setSelectedTemplateId] = useState('expense_payment');
+  const [selectedTemplateWfIds, setSelectedTemplateWfIds] = useState<string[]>([]);
   const [formKind, setFormKind] = useState<FormKind>('expense_payment');
   const [mappingRows, setMappingRows] = useState<E9FieldMappingEntry[]>(DEFAULT_MAPPING_ROWS);
   const [remarkFieldId, setRemarkFieldId] = useState('remark');
@@ -512,15 +513,20 @@ export function E9ImplementationWorkbenchPanel({
   });
 
   const handleApplyTemplate = () => runAction('apply-tpl', async () => {
-    if (!selectedWfId) throw new Error('请先选择一条目标流程');
+    const targetIds = selectedTemplateWfIds.length > 0
+      ? selectedTemplateWfIds
+      : selectedWfId
+        ? [selectedWfId]
+        : [];
+    if (targetIds.length === 0) throw new Error('请先选择至少一条目标流程');
     const res = await apiRequest<{ template: TemplateLibraryItem; updatedCount: number }>(
       '/e9-workbench/templates/apply',
       {
         method: 'POST',
-        body: { workflowIds: [selectedWfId], templateId: selectedTemplateId },
+        body: { workflowIds: targetIds, templateId: selectedTemplateId },
       }
     );
-    showNotice('success', `已应用「${res.template.name}」模板并智能推荐字段与默认规则（仅更新草稿）`);
+    showNotice('success', `已将「${res.template.name}」模板批量应用至 ${res.updatedCount} 条流程并推荐字段与默认规则（仅更新草稿）`);
   });
 
   const handleSaveMapping = () => runAction('save-map', async () => {
@@ -612,23 +618,27 @@ export function E9ImplementationWorkbenchPanel({
 
   const handleDryRun = () => runAction('dry-run', async () => {
     if (!selectedWfId) throw new Error('请先选择一条流程');
+    const isLive = dryMode === 'live_e9_readonly';
     const res = await apiRequest<{ result: E9DryRunResult }>('/e9-workbench/dry-run', {
       method: 'POST',
       body: {
         workflowId: selectedWfId,
         mode: dryMode,
         targetMode: dryTargetMode,
-        requestId: dryMode === 'live_e9_readonly' ? dryRequestId.trim() || undefined : undefined,
+        requestId: isLive ? dryRequestId.trim() || undefined : undefined,
         formKind,
         sampleLabel: `${dryMode} · ${dryTargetMode === 'active' ? '生效锁定版本' : '候选草稿版本'}`,
-        rawFields: {
-          amount: Number(dryAmount) || 0,
-          currentPaymentYuan: Number(dryAmount) || 0,
-          paymentType: dryPayType,
-          hasContract: dryHasContract === 'yes',
-          contractAmountYuan: dryHasContract === 'yes' ? Number(dryContractAmt) || 0 : undefined,
-          historicalPaidYuan: dryHistPaid.trim() !== '' ? Number(dryHistPaid) : undefined,
-        },
+        // STRICT LIVE DATA ISOLATION: never send synthetic sample fields during live E9 readonly dry-run!
+        rawFields: isLive
+          ? {}
+          : {
+              amount: Number(dryAmount) || 0,
+              currentPaymentYuan: Number(dryAmount) || 0,
+              paymentType: dryPayType,
+              hasContract: dryHasContract === 'yes',
+              contractAmountYuan: dryHasContract === 'yes' ? Number(dryContractAmt) || 0 : undefined,
+              historicalPaidYuan: dryHistPaid.trim() !== '' ? Number(dryHistPaid) : undefined,
+            },
       },
     });
     setDryResult(res.result);
@@ -1102,13 +1112,57 @@ export function E9ImplementationWorkbenchPanel({
               </Field>
               <div className="flex items-end gap-2">
                 {canManage && (
-                  <button type="button" onClick={() => void handleApplyTemplate()} disabled={busy !== null || !selectedWfId} className={`${btnSecondary} w-full justify-center`}>
+                  <button
+                    type="button"
+                    onClick={() => void handleApplyTemplate()}
+                    disabled={busy !== null || (selectedTemplateWfIds.length === 0 && !selectedWfId)}
+                    className={`${btnSecondary} w-full justify-center`}
+                  >
                     <Sparkles className="w-3.5 h-3.5" />
-                    应用模板并推荐字段
+                    {selectedTemplateWfIds.length > 1
+                      ? `批量应用模板（${selectedTemplateWfIds.length} 条）`
+                      : '应用模板并推荐字段'}
                   </button>
                 )}
               </div>
             </div>
+
+            {canManage && filteredWorkflowOptions.length > 1 && (
+              <div className="rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] p-2.5 space-y-1.5 text-[11px]">
+                <div className="flex items-center justify-between text-[#475569]">
+                  <span>批量套用模板（可选多条，不勾选则仅应用于当前选中流程）</span>
+                  {selectedTemplateWfIds.length > 0 && (
+                    <button type="button" onClick={() => setSelectedTemplateWfIds([])} className="text-[#21569E] hover:underline cursor-pointer">
+                      清空勾选（{selectedTemplateWfIds.length}）
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto">
+                  {filteredWorkflowOptions.slice(0, 40).map((it) => {
+                    const checked = selectedTemplateWfIds.includes(it.workflowId);
+                    return (
+                      <label
+                        key={it.workflowId}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border cursor-pointer ${
+                          checked ? 'bg-[#EEF4FB] border-[#21569E] text-[#0D306F]' : 'bg-white border-[#DCE5F2] text-[#475569]'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) =>
+                            setSelectedTemplateWfIds((prev) =>
+                              e.target.checked ? [...prev, it.workflowId] : prev.filter((id) => id !== it.workflowId)
+                            )
+                          }
+                        />
+                        {it.workflowName}
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {selectedWorkflow && (
               <div className="flex flex-wrap items-center gap-3 text-[11px] px-3 py-2 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-[#475569]">
@@ -1221,6 +1275,7 @@ export function E9ImplementationWorkbenchPanel({
                       <td className="p-2">
                         {row.fieldType === 'currency' ? (
                           <select
+                            aria-label={`${row.semanticLabel}单位`}
                             value={row.unit || 'unknown'}
                             onChange={(e) => {
                               const next = [...mappingRows];
@@ -1470,34 +1525,42 @@ export function E9ImplementationWorkbenchPanel({
                   <option value="live_e9_readonly">实机只读抽样（需 E9 凭据）</option>
                 </select>
               </Field>
-              {dryMode === 'live_e9_readonly' && (
+              {dryMode === 'live_e9_readonly' ? (
                 <Field label="E9 真实流程单号">
                   <input value={dryRequestId} onChange={(e) => setDryRequestId(e.target.value)} placeholder="如 90001" className={`${inputCls} w-full`} />
                 </Field>
+              ) : (
+                <>
+                  <Field label="本次金额(元)">
+                    <input value={dryAmount} onChange={(e) => setDryAmount(e.target.value)} className={`${inputCls} w-full`} />
+                  </Field>
+                  <Field label="付款类型">
+                    <select value={dryPayType} onChange={(e) => setDryPayType(e.target.value)} className={`${selectCls} w-full`}>
+                      <option value="含票付款">含票付款</option>
+                      <option value="预付款">预付款</option>
+                      <option value="支付保证金/押金">支付保证金/押金</option>
+                    </select>
+                  </Field>
+                  <Field label="是否有合同">
+                    <select value={dryHasContract} onChange={(e) => setDryHasContract(e.target.value as 'yes' | 'no')} className={`${selectCls} w-full`}>
+                      <option value="yes">有合同</option>
+                      <option value="no">无合同</option>
+                    </select>
+                  </Field>
+                  <Field label="合同总额(元)">
+                    <input value={dryContractAmt} onChange={(e) => setDryContractAmt(e.target.value)} className={`${inputCls} w-full`} />
+                  </Field>
+                  <Field label="历史已付(元，留空=缺失)">
+                    <input value={dryHistPaid} onChange={(e) => setDryHistPaid(e.target.value)} placeholder="留空触发未核验" className={`${inputCls} w-full`} />
+                  </Field>
+                </>
               )}
-              <Field label="本次金额(元)">
-                <input value={dryAmount} onChange={(e) => setDryAmount(e.target.value)} className={`${inputCls} w-full`} />
-              </Field>
-              <Field label="付款类型">
-                <select value={dryPayType} onChange={(e) => setDryPayType(e.target.value)} className={`${selectCls} w-full`}>
-                  <option value="含票付款">含票付款</option>
-                  <option value="预付款">预付款</option>
-                  <option value="支付保证金/押金">支付保证金/押金</option>
-                </select>
-              </Field>
-              <Field label="是否有合同">
-                <select value={dryHasContract} onChange={(e) => setDryHasContract(e.target.value as 'yes' | 'no')} className={`${selectCls} w-full`}>
-                  <option value="yes">有合同</option>
-                  <option value="no">无合同</option>
-                </select>
-              </Field>
-              <Field label="合同总额(元)">
-                <input value={dryContractAmt} onChange={(e) => setDryContractAmt(e.target.value)} className={`${inputCls} w-full`} />
-              </Field>
-              <Field label="历史已付(元，留空=缺失)">
-                <input value={dryHistPaid} onChange={(e) => setDryHistPaid(e.target.value)} placeholder="留空触发未核验" className={`${inputCls} w-full`} />
-              </Field>
             </div>
+            {dryMode === 'live_e9_readonly' && (
+              <div className="rounded-lg border border-[#BAE6FD] bg-[#F0F9FF] px-3 py-2 text-[11px] text-[#0369A1]">
+                实机只读抽样严格采用泛微 E9 返回的真实单据字段值，界面不提交也不会用手工示例数据覆盖实机结果。
+              </div>
+            )}
             <button type="button" onClick={() => void handleDryRun()} disabled={busy !== null} className={btnPrimary}>
               <Play className="w-3.5 h-3.5" />
               运行只读试跑

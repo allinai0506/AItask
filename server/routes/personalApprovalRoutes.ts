@@ -232,6 +232,7 @@ export function createPersonalApprovalRouter(deps: {
       let autoEnrichedFromE9 = false;
       let probedAttachmentCount: number | undefined;
       let hasAccessibleAttachment: boolean | undefined;
+      let verifiedAttachmentItems: Array<Awaited<ReturnType<NonNullable<typeof e9Workbench>['verifyAttachmentBufferOrLive']>>> = [];
 
       // Best-effort live enrichment from Weaver E9 when REST OpenAPI is already configured and caller sends a numeric requestId
       const shouldAutoEnrich =
@@ -244,8 +245,13 @@ export function createPersonalApprovalRouter(deps: {
 
       if (shouldAutoEnrich && weaverOaService) {
         try {
+          const selfIdentity = e9Workbench ? e9Workbench.resolveVerifiedSelfWeaverUserId(req.auth!) : null;
+          if (e9Workbench && (!selfIdentity?.ok || !selfIdentity.e9UserId)) {
+            throw new Error(selfIdentity?.reason || 'UNMAPPED_E9_IDENTITY');
+          }
           const detailRes = await weaverOaService.getWorkflowRequest({
             requestId: rawExternalId,
+            ...(selfIdentity?.e9UserId ? { userId: selfIdentity.e9UserId } : {}),
             actorId: req.auth!.user.id,
             actorName: req.auth!.user.name,
           });
@@ -304,6 +310,34 @@ export function createPersonalApprovalRouter(deps: {
                   resolvedEvidenceStatus = 'unknown';
                 }
               }
+              // Server-side content verification via verifyAttachmentBufferOrLive (invoice detection never trusts client flags!)
+              if (e9Workbench) {
+                const boundIds = attRefs.map((a) => a.fileId).filter(Boolean);
+                const verifyTargets = attRefs
+                  .filter((a) => Boolean(a.fileId))
+                  .slice(0, 6);
+                verifiedAttachmentItems = await Promise.all(
+                  verifyTargets.map((ref) => {
+                    const labelText = `${ref.fileName || ''} ${ref.fieldLabel || ''}`;
+                    const category: 'invoice' | 'contract' | 'acceptance' | 'other' = /发票|invoice|税票|电子票/i.test(labelText)
+                      ? 'invoice'
+                      : /合同|agreement|contract/i.test(labelText)
+                        ? 'contract'
+                        : /验收|acceptance/i.test(labelText)
+                          ? 'acceptance'
+                          : 'other';
+                    return e9Workbench.verifyAttachmentBufferOrLive({
+                      auth: req.auth!,
+                      requestId: rawExternalId,
+                      fileId: ref.fileId,
+                      fileName: ref.fileName || undefined,
+                      fieldId: ref.fieldLabel || 'attachment',
+                      boundFileIdsForRequest: boundIds,
+                      category,
+                    });
+                  })
+                );
+              }
             }
           }
         } catch {
@@ -334,7 +368,7 @@ export function createPersonalApprovalRouter(deps: {
         : null;
       const lockedBundle =
         e9Workbench && resolvedProcessId && lockedManifest?.allowed
-          ? e9Workbench.getLockedExecutionBundle(resolvedProcessId)
+          ? e9Workbench.getLockedExecutionBundle(resolvedProcessId, req.auth!)
           : null;
       const hasWorkbenchBinding = Boolean(
         e9Workbench && resolvedProcessId && (lockedBundle || lockedManifest?.bindingMode === 'blocked' || lockedManifest?.bindingMode === 'kill_switch' || lockedManifest?.bindingMode === 'gray_excluded')
@@ -420,13 +454,34 @@ export function createPersonalApprovalRouter(deps: {
         (/员工通用费用报销|费用报销/.test(`${resolvedProcessName} ${title}`) ? 'employee_expense' : null) ||
         (/费用款项支付|付款申请|对公付款/.test(`${resolvedProcessName} ${title}`) ? 'expense_payment' : null);
 
+      // Defense in depth: strip any node-level hidden fields from mappedFields on formal pre-review
+      if (e9Workbench && resolvedProcessId && typeof b.nodeId === 'string' && b.nodeId.trim()) {
+        const nodeHidden = e9Workbench.getNodeHiddenFieldIds(resolvedProcessId, b.nodeId.trim());
+        for (const hKey of nodeHidden) {
+          delete mappedFields[hKey];
+          if (lockedBundle) {
+            for (const [semKey, physId] of Object.entries(lockedBundle.fieldMap)) {
+              if (physId === hKey) delete mappedFields[semKey];
+            }
+          }
+        }
+      }
+
       const isDryRun = b.dryRun === true;
       // CRITICAL SECURITY GUARD:
       // 1. Accessible attachment count (e.g. readable contract PDF) MUST NEVER satisfy invoice verification!
       // 2. Client-supplied b.hasVerifiedInvoice === true MUST NEVER be trusted!
-      //    Only server-verified invoice evidence (or explicit negative false) may be passed.
+      // 3. Only server-side verifyAttachmentBufferOrLive + hasVerifiedInvoiceFromAttachments may return true.
       const serverVerifiedInvoice: boolean | undefined =
-        b.hasVerifiedInvoice === false ? false : undefined;
+        e9Workbench && verifiedAttachmentItems.length > 0
+          ? (() => {
+              const resolved = e9Workbench.resolveVerifiedInvoiceStatus(verifiedAttachmentItems);
+              if (resolved !== undefined) return resolved;
+              return b.hasVerifiedInvoice === false ? false : undefined;
+            })()
+          : b.hasVerifiedInvoice === false
+            ? false
+            : undefined;
 
       let formValidationReport: E9FormValidationReport | undefined;
       if (lockedBundle && e9Workbench) {
@@ -442,11 +497,18 @@ export function createPersonalApprovalRouter(deps: {
           nodeId: typeof b.nodeId === 'string' ? b.nodeId : undefined,
         });
         formValidationReport = sharedEval.report;
-        if (resolvedAmountYuan === null) {
-          const normAmt = sharedEval.normalizedFields.amount ?? sharedEval.normalizedFields.currentPaymentYuan;
+        // Authoritatively sync converted amount (e.g., 6 wan -> 60000 yuan) for downstream evaluation & ROI ledger.
+        const hasAmtUnitWarn = sharedEval.unitWarnings.some(
+          (w) => w.code === 'UNIT_CHECK_AMOUNT' || w.code === 'UNIT_CHECK_CURRENTPAYMENTYUAN'
+        );
+        if (hasAmtUnitWarn) {
+          resolvedAmountYuan = null;
+          resolvedAmountWan = null;
+        } else {
+          const normAmt = sharedEval.normalizedFields.currentPaymentYuan ?? sharedEval.normalizedFields.amount;
           if (typeof normAmt === 'number' && Number.isFinite(normAmt)) {
             resolvedAmountYuan = normAmt;
-            if (resolvedAmountWan === null) resolvedAmountWan = Number((normAmt / 10000).toFixed(4));
+            resolvedAmountWan = Number((normAmt / 10000).toFixed(4));
           }
         }
       } else if (bindingMode === 'blocked' || bindingMode === 'kill_switch' || bindingMode === 'gray_excluded') {

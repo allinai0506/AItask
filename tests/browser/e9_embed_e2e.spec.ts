@@ -46,6 +46,12 @@ test('E9 dual-card embed flow: mock host handshake -> approval card backfill -> 
     permissions: ['clipboard-read', 'clipboard-write'],
   });
   const page = await context.newPage();
+  await page.route('https://fonts.googleapis.com/**', (r) =>
+    r.fulfill({ status: 200, contentType: 'text/css', body: '' })
+  );
+  await page.route('https://fonts.gstatic.com/**', (r) =>
+    r.fulfill({ status: 200, contentType: 'font/woff2', body: '' })
+  );
   const consoleErrors: string[] = [];
   const badResponses: string[] = [];
 

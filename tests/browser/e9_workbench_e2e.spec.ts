@@ -176,6 +176,7 @@ test('Acceptance 09: Real UI-driven workbench workflow (#301 -> 50k v1.0.0 -> 80
     // Switch to 映射 tab, fill mapping via UI inputs & save
     await wbPage.getByRole('button', { name: '分组、模板与字段映射' }).click();
     await wbPage.getByLabel('本次付款金额对应字段').fill('field30004');
+    await wbPage.getByLabel('本次付款金额单位').selectOption('wan');
     await wbPage.getByLabel('付款类型对应字段').fill('field30005');
     await wbPage.getByRole('button', { name: '保存字段映射草稿' }).click();
     await expect(wbPage.getByText(/已保存字段映射与流程配置草稿/).first()).toBeVisible({ timeout: 10000 });
@@ -200,7 +201,7 @@ test('Acceptance 09: Real UI-driven workbench workflow (#301 -> 50k v1.0.0 -> 80
     e9Page.setDefaultTimeout(15000);
     await e9Page.route('https://fonts.googleapis.com/**', (r) => r.abort());
     await e9Page.route('https://fonts.gstatic.com/**', (r) => r.abort());
-    await e9Page.goto(`${hostOrigin}/workflow-page?amt=60000`, { waitUntil: 'domcontentloaded' });
+    await e9Page.goto(`${hostOrigin}/workflow-page?amt=6`, { waitUntil: 'domcontentloaded' });
     const frame = e9Page.frameLocator('#haflow-copilot-frame');
     await expect(e9Page.locator('#haflow-copilot-frame')).toBeVisible({ timeout: 10000 });
     const needsEmbedLogin = await frame.locator('#embed-id').isVisible({ timeout: 3000 }).catch(() => false);
@@ -211,7 +212,7 @@ test('Acceptance 09: Real UI-driven workbench workflow (#301 -> 50k v1.0.0 -> 80
     }
 
     await expect(frame.getByTestId('e9-form-validation-card')).toBeVisible({ timeout: 15000 });
-    // 60k > 50k threshold MUST trigger warning in formal pre-review!
+    // 6 wan MUST convert to 60000 yuan > 50k threshold warning in formal pre-review!
     await expect(frame.getByTestId('e9-form-validation-card')).toContainText('60000');
     await expect(frame.getByTestId('e9-form-validation-card')).toContainText('50000');
     await expect(frame.getByTestId('e9-form-validation-card')).toContainText('锁定版本 v1.0.0');
@@ -241,8 +242,8 @@ test('Acceptance 09: Real UI-driven workbench workflow (#301 -> 50k v1.0.0 -> 80
     await wbPage.getByRole('button', { name: '发布并锁定' }).first().click();
     await expect(wbPage.getByText(/已整批原子发布并锁定生效/).first()).toBeVisible({ timeout: 10000 });
 
-    // Re-open E9 page with 60k payment -> NOW PASSES 80k threshold!
-    await e9Page.goto(`${hostOrigin}/workflow-page?amt=60000`, { waitUntil: 'domcontentloaded' });
+    // Re-open E9 page with 6 wan payment -> NOW PASSES 80k threshold!
+    await e9Page.goto(`${hostOrigin}/workflow-page?amt=6`, { waitUntil: 'domcontentloaded' });
     const frame2 = e9Page.frameLocator('#haflow-copilot-frame');
     await expect(frame2.getByTestId('e9-form-validation-card')).toBeVisible({ timeout: 15000 });
     await expect(frame2.getByTestId('e9-form-validation-card')).toContainText('锁定版本 v1.0.1');
@@ -253,8 +254,8 @@ test('Acceptance 09: Real UI-driven workbench workflow (#301 -> 50k v1.0.0 -> 80
     await wbPage.getByRole('button', { name: '回滚' }).first().click();
     await expect(wbPage.getByText(/回滚至上一稳定版本 v?1\.0\.0/).first()).toBeVisible({ timeout: 10000 });
 
-    // Re-open E9 page with 60k payment -> HITS 50k warning AGAIN!
-    await e9Page.goto(`${hostOrigin}/workflow-page?amt=60000`, { waitUntil: 'domcontentloaded' });
+    // Re-open E9 page with 6 wan payment -> HITS 50k warning AGAIN!
+    await e9Page.goto(`${hostOrigin}/workflow-page?amt=6`, { waitUntil: 'domcontentloaded' });
     const frame3 = e9Page.frameLocator('#haflow-copilot-frame');
     await expect(frame3.getByTestId('e9-form-validation-card')).toBeVisible({ timeout: 15000 });
     await expect(frame3.getByTestId('e9-form-validation-card')).toContainText('锁定版本 v1.0.0');

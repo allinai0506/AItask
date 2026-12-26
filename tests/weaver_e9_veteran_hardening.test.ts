@@ -492,6 +492,19 @@ test('getWorkflowRequest parses formid/isbill and triggers embed-pre-review form
         }),
       });
 
+      const mapUserRes = await fetch(`${baseUrl}/api/connectors/weaver-oa/user-mappings`, {
+        method: 'PUT',
+        headers: authHeaders,
+        body: JSON.stringify({
+          haflowUserId: 'usr-shen',
+          e9UserId: '501',
+          e9Workcode: 'shen.mz',
+          e9UserName: '沈铭泽',
+          active: true,
+        }),
+      });
+      assert.equal(mapUserRes.status, 200);
+
       const detailRes = await fetch(`${baseUrl}/api/connectors/weaver-oa/workflow-request`, {
         method: 'POST',
         headers: authHeaders,

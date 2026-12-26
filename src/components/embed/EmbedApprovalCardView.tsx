@@ -623,7 +623,8 @@ export function EmbedApprovalCardView() {
           formName: String(loc.formId ?? '').trim(),
           applicant: String(ff.applicant ?? '').trim(),
           amountWan: '',
-          amountYuan: ff.amount !== undefined ? String(ff.amount) : '',
+          // Keep amountYuan empty for v2 field-values so the server converts strictly via the locked mapping unit (yuan/wan/unknown).
+          amountYuan: '',
           priority: '',
           evidenceCount: Array.isArray(p.attachmentRefs) ? p.attachmentRefs.length : 0,
           contactOwner: '',

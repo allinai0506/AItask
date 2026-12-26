@@ -707,3 +707,332 @@ test('Acceptance 10: Formal embed-pre-review executes exact immutable locked rul
     env.cleanup();
   }
 });
+
+test('Acceptance 11 (Round 2 Audit Fixes): wan unit conversion (6 wan -> 60000 yuan), inactive user mapping block, node hiddenFieldIds, canary prior-version retention, publish blockers, live dry-run isolation, paginated discovery & distinct 7 templates', async () => {
+  const env = makeTempApp();
+  const server = await new Promise<ReturnType<typeof env.instance.app.listen>>((resolve) => {
+    const s = env.instance.app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    const adminToken = await loginAs(baseUrl, 'shen.mz@xinghai.cn', env.pwd);
+    const memberToken = await loginAs(baseUrl, 'he.sm@xinghai.cn', env.pwd);
+    const adminH = { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' };
+    const memberH = { Authorization: `Bearer ${memberToken}`, 'Content-Type': 'application/json' };
+    const adminUser = env.instance.db.getUsers().find((u) => u.email === 'shen.mz@xinghai.cn')!;
+    const memberUser = env.instance.db.getUsers().find((u) => u.email === 'he.sm@xinghai.cn')!;
+
+    env.instance.db.upsertWeaverUserMapping(
+      { haflowUserId: adminUser.id, e9UserId: '501', e9Workcode: 'W501', e9LoginId: 'shen501', e9UserName: '沈明哲', departmentName: '高管', active: true },
+      'test'
+    );
+    env.instance.db.upsertWeaverUserMapping(
+      { haflowUserId: memberUser.id, e9UserId: '502', e9Workcode: 'W502', e9LoginId: 'he502', e9UserName: '何思敏', departmentName: '产品', active: true },
+      'test'
+    );
+
+    // 1. Import #301 (active, with node-level hiddenFieldIds), #302 (missing required amount), #303 (disabled in E9)
+    await fetch(`${baseUrl}/api/e9-workbench/inventory/import`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({
+        sourceMode: 'manifest_import',
+        items: [
+          {
+            workflowId: '301',
+            workflowName: '万元付款流程 #301',
+            categoryName: '财务资金',
+            formId: '-301',
+            isBill: '1',
+            e9Status: 'active',
+            fields: [
+              { fieldId: 'requestname', fieldName: 'title', fieldLabel: '单据标题', fieldType: 'text', required: true },
+              { fieldId: 'field30004', fieldName: 'amount', fieldLabel: '付款金额(万元)', fieldType: 'currency', unitHint: 'wan', required: true },
+              { fieldId: 'field30005', fieldName: 'paymentType', fieldLabel: '付款类型', fieldType: 'select', required: true },
+            ],
+            nodes: [
+              { nodeId: 'n_fin', nodeName: '财务审核', nodeType: 'approve', canFillComment: true, hiddenFieldIds: ['field30005'] },
+            ],
+          },
+          {
+            workflowId: '302',
+            workflowName: '缺必填字段流程 #302',
+            categoryName: '财务资金',
+            formId: '-302',
+            isBill: '1',
+            e9Status: 'active',
+          },
+          {
+            workflowId: '303',
+            workflowName: '已停用流程 #303',
+            categoryName: '财务资金',
+            formId: '-303',
+            isBill: '1',
+            e9Status: 'disabled',
+          },
+        ],
+      }),
+    });
+
+    // Save #301 mapping with unit: 'wan' and 50,000 yuan threshold
+    await fetch(`${baseUrl}/api/e9-workbench/workflows/301/field-mapping`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({
+        formKind: 'expense_payment',
+        remarkFieldId: 'remark',
+        entries: [
+          { semanticKey: 'title', semanticLabel: '单据标题', physicalFieldId: 'requestname', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
+          { semanticKey: 'amount', semanticLabel: '付款金额', physicalFieldId: 'field30004', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'wan', required: true },
+          { semanticKey: 'paymentType', semanticLabel: '付款类型', physicalFieldId: 'field30005', fieldType: 'select', source: 'wfform_main', visibility: 'visible', required: true },
+        ],
+      }),
+    });
+    await fetch(`${baseUrl}/api/e9-workbench/workflows/301/rules`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({
+        formKind: 'expense_payment',
+        rules: [
+          { ruleCode: 'PAY_TYPE_INVOICE', name: '发票红线', layer: 'hard_guardrail', enabled: true, immutable: true, action: 'block' },
+          { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '大额付款升级复核阈值（元）', layer: 'global_fallback', enabled: true, action: 'warn', params: { threshold: 50000 } },
+        ],
+      }),
+    });
+
+    // Publish #301 v1.0.0 globally (no gray scope)
+    const fr1 = (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({ batchName: 'R2-v1', workflowIds: ['301'] }),
+    })).json()) as { batch: { id: string; concurrencyToken: string; validationSummary: { total: number; passed: number; blocked: number } } };
+    assert.equal(fr1.batch.validationSummary.passed, 1);
+    assert.equal(fr1.batch.validationSummary.blocked, 0);
+    const pub1 = await fetch(`${baseUrl}/api/e9-workbench/batches/${fr1.batch.id}/publish`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({ expectedConcurrencyToken: fr1.batch.concurrencyToken }),
+    });
+    assert.equal(pub1.status, 200);
+
+    // P0-1: Even if caller passes raw amountYuan: 6 alongside formFields.field30004: 6 (unit: 'wan'), server MUST convert to 60,000 yuan!
+    const preWan = (await (await fetch(`${baseUrl}/api/approval-agent/embed-pre-review`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({
+        title: '万元测试单 #301',
+        sourceSystem: 'weaver_oa_e9',
+        processId: '301',
+        nodeId: 'n_fin',
+        amountYuan: 6,
+        formFields: { requestname: '万元测试单 #301', field30004: 6, field30005: '含票付款' },
+      }),
+    })).json()) as {
+      item: { extractedAmountWan?: number | null };
+      formValidationReport: { findings: Array<{ code: string; status: string; detail: string }> };
+    };
+    const thWan = preWan.formValidationReport.findings.find((f) => f.code === 'PARAM_APPROVAL_THRESHOLD');
+    assert.equal(thWan?.status, 'warning', '6 wan MUST be converted to 60,000 yuan and exceed 50,000 threshold');
+    assert.match(thWan?.detail || '', /60000 元/);
+    assert.equal(preWan.item.extractedAmountWan, 6);
+
+    // P0-2a: Node-level hiddenFieldIds ['field30005'] MUST be stripped from allowedFieldReadPlan
+    const manNode = (await (await fetch(`${baseUrl}/api/e9-workbench/runtime/resolve-manifest`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({ workflowId: '301', nodeId: 'n_fin' }),
+    })).json()) as { allowed: boolean; allowedFieldReadPlan: Array<{ physicalFieldId: string }> };
+    assert.equal(manNode.allowed, true);
+    assert.ok(manNode.allowedFieldReadPlan.some((f) => f.physicalFieldId === 'field30004'));
+    assert.equal(manNode.allowedFieldReadPlan.some((f) => f.physicalFieldId === 'field30005'), false, 'node-hidden field30005 must NOT be disclosed');
+
+    // P0-2b: Canary upgrade v1.0.1 (80k) restricted to adminUser -> memberUser MUST retain v1.0.0 (50k warning)!
+    await fetch(`${baseUrl}/api/e9-workbench/workflows/301/rules`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({
+        formKind: 'expense_payment',
+        rules: [
+          { ruleCode: 'PAY_TYPE_INVOICE', name: '发票红线', layer: 'hard_guardrail', enabled: true, immutable: true, action: 'block' },
+          { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '大额付款升级复核阈值（元）', layer: 'global_fallback', enabled: true, action: 'warn', params: { threshold: 80000 } },
+        ],
+      }),
+    });
+    const fr2 = (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({ batchName: 'R2-v1.0.1-canary', workflowIds: ['301'], grayScope: { userIds: [adminUser.id] } }),
+    })).json()) as { batch: { id: string; concurrencyToken: string } };
+    assert.equal((await fetch(`${baseUrl}/api/e9-workbench/batches/${fr2.batch.id}/publish`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({ expectedConcurrencyToken: fr2.batch.concurrencyToken }),
+    })).status, 200);
+
+    const adminV2 = (await (await fetch(`${baseUrl}/api/approval-agent/embed-pre-review`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({
+        title: '灰度用户单据',
+        sourceSystem: 'weaver_oa_e9',
+        processId: '301',
+        nodeId: 'n_fin',
+        formFields: { requestname: '灰度用户单据', field30004: 6 },
+      }),
+    })).json()) as { activeProcessVersion: string; formValidationReport: { findings: Array<{ code: string; status: string }> } };
+    assert.equal(adminV2.activeProcessVersion, 'v1.0.1');
+    assert.equal(adminV2.formValidationReport.findings.find((f) => f.code === 'PARAM_APPROVAL_THRESHOLD')?.status, 'pass');
+
+    const memberV1 = (await (await fetch(`${baseUrl}/api/approval-agent/embed-pre-review`, {
+      method: 'POST',
+      headers: memberH,
+      body: JSON.stringify({
+        title: '非灰度用户单据',
+        sourceSystem: 'weaver_oa_e9',
+        processId: '301',
+        nodeId: 'n_fin',
+        formFields: { requestname: '非灰度用户单据', field30004: 6 },
+      }),
+    })).json()) as { bindingMode: string; activeProcessVersion: string; formValidationReport: { findings: Array<{ code: string; status: string }> } };
+    assert.equal(memberV1.bindingMode, 'locked_published', 'non-gray user must retain prior stable version instead of gray_excluded');
+    assert.equal(memberV1.activeProcessVersion, 'v1.0.0');
+    assert.equal(memberV1.formValidationReport.findings.find((f) => f.code === 'PARAM_APPROVAL_THRESHOLD')?.status, 'warning');
+
+    // P0-2c: Deactivating member's E9 mapping (active: false) MUST immediately block field-read plan & comment fill-back!
+    env.instance.db.upsertWeaverUserMapping(
+      { haflowUserId: memberUser.id, e9UserId: '502', e9Workcode: 'W502', e9LoginId: 'he502', e9UserName: '何思敏', departmentName: '产品', active: false },
+      'test'
+    );
+    const manDeact = (await (await fetch(`${baseUrl}/api/e9-workbench/runtime/resolve-manifest`, {
+      method: 'POST',
+      headers: memberH,
+      body: JSON.stringify({ workflowId: '301', nodeId: 'n_fin' }),
+    })).json()) as { allowed: boolean; bindingMode: string; commentWritable: boolean; allowedFieldReadPlan: unknown[] };
+    assert.equal(manDeact.allowed, false, 'deactivated mapping MUST be blocked');
+    assert.equal(manDeact.bindingMode, 'blocked');
+    assert.equal(manDeact.commentWritable, false);
+    assert.equal(manDeact.allowedFieldReadPlan.length, 0);
+
+    // P0-3a: Missing required field (#302) MUST block freeze (total=1, passed=0, blocked=1) AND reject publish with 422!
+    await fetch(`${baseUrl}/api/e9-workbench/workflows/302/field-mapping`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({
+        formKind: 'expense_payment',
+        remarkFieldId: 'remark',
+        entries: [
+          { semanticKey: 'title', semanticLabel: '单据标题', physicalFieldId: 'requestname', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
+          { semanticKey: 'amount', semanticLabel: '付款金额', physicalFieldId: '', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: true },
+        ],
+      }),
+    });
+    const fr302 = (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({ batchName: 'Blocked-302', workflowIds: ['302'] }),
+    })).json()) as { batch: { id: string; concurrencyToken: string; validationSummary: { total: number; passed: number; blocked: number } } };
+    assert.equal(fr302.batch.validationSummary.total, 1);
+    assert.equal(fr302.batch.validationSummary.passed, 0, 'missing required amount must NOT count as passed');
+    assert.equal(fr302.batch.validationSummary.blocked, 1);
+    assert.equal((await fetch(`${baseUrl}/api/e9-workbench/batches/${fr302.batch.id}/publish`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({ expectedConcurrencyToken: fr302.batch.concurrencyToken }),
+    })).status, 422);
+
+    // P0-3b: Disabled E9 workflow (#303) MUST block freeze AND reject publish with 422!
+    await fetch(`${baseUrl}/api/e9-workbench/workflows/303/field-mapping`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({
+        formKind: 'expense_payment',
+        remarkFieldId: 'remark',
+        entries: [
+          { semanticKey: 'title', semanticLabel: '单据标题', physicalFieldId: 'requestname', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
+          { semanticKey: 'amount', semanticLabel: '付款金额', physicalFieldId: 'field303', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: true },
+        ],
+      }),
+    });
+    const fr303 = (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({ batchName: 'Blocked-303', workflowIds: ['303'] }),
+    })).json()) as { batch: { id: string; concurrencyToken: string; validationSummary: { total: number; passed: number; blocked: number } } };
+    assert.equal(fr303.batch.validationSummary.passed, 0, 'disabled workflow must NOT count as passed');
+    assert.equal(fr303.batch.validationSummary.blocked, 1);
+    assert.equal((await fetch(`${baseUrl}/api/e9-workbench/batches/${fr303.batch.id}/publish`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({ expectedConcurrencyToken: fr303.batch.concurrencyToken }),
+    })).status, 422);
+
+    // P0-4 & Discovery Pagination: Direct E9WorkbenchService check with stubbed WeaverOaService
+    const ca = new ConfigAssetService(env.instance.db, env.instance.security, { isLlmConfigured: () => false });
+    const stubPages: Record<number, Array<{ workflowId: string; workflowName: string; requestId: string }>> = {
+      1: Array.from({ length: 50 }, (_, i) => ({ workflowId: `D_${i + 1}`, workflowName: `分页流程-${i + 1}`, requestId: `R_${i + 1}` })),
+      2: Array.from({ length: 10 }, (_, i) => ({ workflowId: `D_${51 + i}`, workflowName: `分页流程-${51 + i}`, requestId: `R_${51 + i}` })),
+    };
+    const stubWeaver = {
+      getPublicConfigResponse: () => ({ envStatus: { restApiReady: true } }),
+      pullWorkflowListByCategory: async (args: { pageNo: number }) => ({
+        mode: 'live_http' as const,
+        items: stubPages[args.pageNo] || [],
+      }),
+      getWorkflowRequest: async () => ({
+        ok: true,
+        workflow: {
+          workflowId: '301',
+          formId: '-301',
+          isBill: '1',
+          mainTableFields: [{ fieldName: 'amount', fieldLabel: '付款金额', fieldValue: '6' }],
+        },
+      }),
+    };
+    const wbDirect = new E9WorkbenchService(env.instance.db, env.instance.security, ca, {
+      isLlmConfigured: () => false,
+      getWeaverOaService: () => stubWeaver as never,
+    });
+    const adminAuth = { user: adminUser, permissions: ['org:manage', 'connector:manage'] } as never;
+
+    // Paginated discovery finds 60 distinct workflows across 2 pages!
+    const disc = await wbDirect.discoverAuthorizedWorkflows(adminAuth);
+    assert.equal(disc.discovered, true);
+    assert.match(disc.message, /2 页/);
+    assert.ok(disc.importedCount >= 60);
+
+    // Live dry-run strictly uses live E9 amount (6 wan = 60,000 yuan) and ignores manual rawFields (10,000)!
+    const liveRes = await wbDirect.runDryRun({
+      auth: adminAuth,
+      workflowId: '301',
+      mode: 'live_e9_readonly',
+      targetMode: 'active',
+      requestId: '90001',
+      rawFields: { amount: 1, currentPaymentYuan: 10000 },
+    });
+    const liveTh = liveRes.findings.find((f) => f.code === 'PARAM_APPROVAL_THRESHOLD');
+    assert.equal(liveTh?.status, 'pass', 'live E9 6 wan (60,000) vs active v1.0.1 (80,000) passes cleanly with live value');
+    assert.match(liveTh?.detail || '', /60000 元/, 'must use live E9 value (60000), NEVER manual override (10000)!');
+
+    // Verify all 7 templates have distinct ruleCode sets!
+    const allTpls = wbDirect.getWorkflowTemplateLibrary();
+    assert.equal(allTpls.length, 7);
+    const sigs = new Set<string>();
+    for (const tpl of allTpls) {
+      const targetWf = `TPL_${tpl.id}`;
+      wbDirect.importWorkflowManifest({
+        sourceMode: 'manifest_import',
+        items: [{ workflowId: targetWf, workflowName: tpl.name, categoryName: tpl.category, e9Status: 'active' }],
+        actor: { id: adminUser.id, name: adminUser.name },
+      });
+      wbDirect.applyTemplateToWorkflows({ workflowIds: [targetWf], templateId: tpl.id, actor: { id: adminUser.id, name: adminUser.name } });
+      const ruleAsset = ca.getAssetByKey('default', 'rule_bundle', `e9.rules.${targetWf}`);
+      const codes = (((ruleAsset?.content || {}) as { rules?: Array<{ ruleCode: string }> }).rules || []).map((r) => r.ruleCode).sort().join(',');
+      sigs.add(codes);
+    }
+    assert.equal(sigs.size, 7, 'all 7 templates must produce distinct, domain-authentic rule sets');
+  } finally {
+    await new Promise<void>((done, reject) => server.close((err) => (err ? reject(err) : done())));
+    env.cleanup();
+  }
+});
