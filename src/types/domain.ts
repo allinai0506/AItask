@@ -3854,6 +3854,8 @@ export interface E9WorkflowInventoryItem {
   reconciliationKey: string;
   activeVersion?: string | null;
   activeBindingStatus?: 'active' | 'stopped' | 'disabled' | null;
+  schemaCompleteness?: 'complete_definition' | 'sample_observed' | 'missing';
+  schemaCompletenessNote?: string;
   lastSeenAt: string;
   updatedAt: string;
 }
@@ -3948,6 +3950,21 @@ export interface E9AttachmentVerificationItem {
   detailRowIndex?: string;
   category?: 'invoice' | 'contract' | 'acceptance' | 'other';
   documentKind?: 'verified_invoice' | 'contract_like' | 'unconfirmed_voucher' | 'other';
+  voucherType?: 'tax_invoice' | 'contract' | 'non_invoice_voucher' | 'unknown';
+  issuedStatus?: 'issued' | 'unissued' | 'unknown';
+  extractedInvoiceFields?: {
+    invoiceNumber?: string;
+    invoiceCode?: string;
+    issueDate?: string;
+    checkCode?: string;
+    totalWithTax?: string;
+    taxAmount?: string;
+    buyerName?: string;
+    sellerName?: string;
+    taxIds?: string[];
+  };
+  authenticityStatus?: 'structure_only_not_tax_verified' | 'tax_authority_verified' | 'unverified';
+  verificationBasis?: string;
   invoiceEvidenceFields?: string[];
   status: E9AttachmentVerificationStatus;
   sizeBytes?: number;
@@ -3985,8 +4002,19 @@ export interface E9DryRunResult {
   normalizedFields: Record<string, unknown>;
   strippedHiddenFields?: string[];
   strippedUnauthorizedFields?: string[];
+  resolvedNodeId?: string | null;
+  nodePermissionConfirmed?: boolean;
+  nodeResolutionNote?: string;
   executedBy: string;
   executedAt: string;
+}
+
+export interface E9DataSourceConflictItem {
+  field: string;
+  label: string;
+  pageValue: string | number | boolean;
+  serverValue: string | number | boolean;
+  reason: string;
 }
 
 export interface E9GrayScope {

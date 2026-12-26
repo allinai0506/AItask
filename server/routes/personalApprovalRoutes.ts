@@ -3,6 +3,8 @@ import {
   ApprovalDelegationGrantStatus,
   ApprovalTargetKind,
   DelegatedApprovalActionDecision,
+  E9AmountUnit,
+  E9DataSourceConflictItem,
   EmbedPreReviewFeedbackAction,
   FenceChannel,
   PaymentEvidenceInputItem,
@@ -24,11 +26,187 @@ import {
   buildPaymentRuleInputFromContext,
 } from '../connectors/weaverE9SetupAssistant';
 import { WeaverOaService } from '../connectors/weaverOaService';
-import type { E9WorkbenchService } from '../connectors/e9WorkbenchService';
+import { normalizeAmountToYuan, type E9WorkbenchService } from '../connectors/e9WorkbenchService';
 import { HAFlowDatabase } from '../db/database';
 import { KnowledgeHubService } from '../knowledge/knowledgeService';
 import { SecurityService } from '../security/auditAndRbac';
 import { handleRouteError } from './integrationAndAnalyticsRoutes';
+
+function parseBooleanLikeForConflict(raw: unknown): boolean | null {
+  if (typeof raw === 'boolean') return raw;
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (!s) return null;
+  if (['true', '1', 'yes', 'y', '是', '有', '含'].includes(s)) return true;
+  if (['false', '0', 'no', 'n', '否', '无', '不含'].includes(s)) return false;
+  return null;
+}
+
+function detectPageVsRestConflicts(params: {
+  clientRawFields: Record<string, unknown>;
+  clientAmountYuan: number | null;
+  clientAmountWan: number | null;
+  serverNormalizedFields: Record<string, unknown>;
+  serverAmountYuan: number | null;
+  fieldMap: Record<string, string>;
+  fieldSpecs: Record<string, Record<string, unknown>>;
+  hiddenFieldIds: Set<string>;
+}): E9DataSourceConflictItem[] {
+  const conflicts: E9DataSourceConflictItem[] = [];
+  const {
+    clientRawFields,
+    clientAmountYuan,
+    clientAmountWan,
+    serverNormalizedFields,
+    serverAmountYuan,
+    fieldMap,
+    fieldSpecs,
+    hiddenFieldIds,
+  } = params;
+
+  const isHiddenSemantic = (semKey: string): boolean => {
+    if (hiddenFieldIds.has(semKey)) return true;
+    const phys = String(fieldMap[semKey] || '').trim();
+    return Boolean(phys && hiddenFieldIds.has(phys));
+  };
+
+  // Build candidate page semantic values strictly for conflict detection (never used to pass rules!)
+  const pageSem: Record<string, unknown> = {};
+  const physToSem = new Map<string, string[]>();
+  for (const [sem, physRaw] of Object.entries(fieldMap || {})) {
+    const phys = String(physRaw || '').trim();
+    if (!phys) continue;
+    const list = physToSem.get(phys) || [];
+    list.push(sem);
+    physToSem.set(phys, list);
+  }
+  for (const [k, v] of Object.entries(clientRawFields || {})) {
+    if (v === undefined || v === null || String(v).trim() === '') continue;
+    if (hiddenFieldIds.has(k)) continue;
+    const mapped = physToSem.get(k);
+    if (mapped && mapped.length > 0) {
+      for (const sem of mapped) {
+        if (!isHiddenSemantic(sem)) pageSem[sem] = v;
+      }
+    } else if (!isHiddenSemantic(k)) {
+      pageSem[k] = v;
+    }
+  }
+
+  const pushConflict = (item: E9DataSourceConflictItem) => {
+    if (!conflicts.some((c) => c.field === item.field)) {
+      conflicts.push(item);
+    }
+  };
+
+  // 1. Numeric critical fields (amount / currentPaymentYuan / contractAmountYuan / historicalPaidYuan)
+  const checkNumeric = (
+    fieldKey: string,
+    label: string,
+    pageRaw: unknown,
+    serverRaw: unknown,
+    unit: E9AmountUnit | 'unknown'
+  ) => {
+    if (isHiddenSemantic(fieldKey)) return;
+    const hasPage = pageRaw !== undefined && pageRaw !== null && String(pageRaw).trim() !== '';
+    const hasServer = serverRaw !== undefined && serverRaw !== null && String(serverRaw).trim() !== '';
+    if (!hasPage || !hasServer) return;
+    const pNorm = normalizeAmountToYuan(pageRaw, unit);
+    const sNorm = typeof serverRaw === 'number' ? { value: serverRaw } : normalizeAmountToYuan(serverRaw, unit);
+    if (pNorm.value === null || sNorm.value === null) return;
+    if (Math.abs(pNorm.value - sNorm.value) > 0.01) {
+      pushConflict({
+        field: fieldKey,
+        label,
+        pageValue: pNorm.value,
+        serverValue: sNorm.value,
+        reason: `页面${label}（${pNorm.value}）与服务端 REST 返回（${sNorm.value}）不一致。`,
+      });
+    }
+  };
+
+  const amountUnit = ((fieldSpecs.amount?.unit || fieldSpecs.currentPaymentYuan?.unit || 'yuan') as E9AmountUnit | 'unknown');
+  const pageAmtRaw =
+    pageSem.currentPaymentYuan ??
+    pageSem.amount ??
+    (clientAmountYuan !== null && Number.isFinite(clientAmountYuan) ? clientAmountYuan : undefined) ??
+    (clientAmountWan !== null && Number.isFinite(clientAmountWan) ? clientAmountWan * 10000 : undefined);
+  const pageAmtUnit: E9AmountUnit | 'unknown' =
+    pageSem.currentPaymentYuan !== undefined || pageSem.amount !== undefined
+      ? amountUnit
+      : 'yuan';
+  const srvAmtVal =
+    typeof serverNormalizedFields.currentPaymentYuan === 'number'
+      ? serverNormalizedFields.currentPaymentYuan
+      : typeof serverNormalizedFields.amount === 'number'
+        ? serverNormalizedFields.amount
+        : serverAmountYuan;
+  if (srvAmtVal !== null && srvAmtVal !== undefined && pageAmtRaw !== undefined) {
+    checkNumeric('amount', '本次付款/申请金额（元）', pageAmtRaw, srvAmtVal, pageAmtUnit);
+  }
+  checkNumeric(
+    'contractAmountYuan',
+    '合同总金额（元）',
+    pageSem.contractAmountYuan,
+    serverNormalizedFields.contractAmountYuan,
+    (fieldSpecs.contractAmountYuan?.unit as E9AmountUnit | 'unknown') || 'yuan'
+  );
+  checkNumeric(
+    'historicalPaidYuan',
+    '历史已付金额（元）',
+    pageSem.historicalPaidYuan,
+    serverNormalizedFields.historicalPaidYuan,
+    (fieldSpecs.historicalPaidYuan?.unit as E9AmountUnit | 'unknown') || 'yuan'
+  );
+
+  // 2. Boolean critical flags
+  for (const [key, label] of [
+    ['hasContract', '是否有合同'],
+    ['isOutsourcing', '是否外包'],
+  ] as const) {
+    if (isHiddenSemantic(key)) continue;
+    const pBool = parseBooleanLikeForConflict(pageSem[key]);
+    const sBool = parseBooleanLikeForConflict(serverNormalizedFields[key]);
+    if (pBool !== null && sBool !== null && pBool !== sBool) {
+      pushConflict({
+        field: key,
+        label,
+        pageValue: pBool,
+        serverValue: sBool,
+        reason: `页面${label}（${pBool ? '是' : '否'}）与服务端 REST 返回（${sBool ? '是' : '否'}）不一致。`,
+      });
+    }
+  }
+
+  // 3. Identity / contract / bank / paymentType string fields
+  for (const [key, label, compact] of [
+    ['contractNo', '合同编号', true],
+    ['bankAccount', '收款银行账号', true],
+    ['payeeName', '收款方名称', false],
+    ['vendorName', '供应商名称', false],
+    ['paymentType', '付款类型', false],
+  ] as const) {
+    if (isHiddenSemantic(key)) continue;
+    const rawP = pageSem[key];
+    const rawS = serverNormalizedFields[key];
+    if (rawP === undefined || rawP === null || rawS === undefined || rawS === null) continue;
+    const pStr = String(rawP).trim();
+    const sStr = String(rawS).trim();
+    if (!pStr || !sStr) continue;
+    const cmpP = compact ? pStr.replace(/[\s\-_]/g, '') : pStr;
+    const cmpS = compact ? sStr.replace(/[\s\-_]/g, '') : sStr;
+    if (cmpP !== cmpS) {
+      pushConflict({
+        field: key,
+        label,
+        pageValue: pStr,
+        serverValue: sStr,
+        reason: `页面${label}（${pStr}）与服务端 REST 返回（${sStr}）不一致。`,
+      });
+    }
+  }
+
+  return conflicts;
+}
 
 export function createPersonalApprovalRouter(deps: {
   security: SecurityService;
@@ -213,10 +391,12 @@ export function createPersonalApprovalRouter(deps: {
       let resolvedFormId = typeof b.formId === 'string' ? b.formId.trim() : '';
       let resolvedIsBill = typeof b.isBill === 'string' ? b.isBill.trim() : '';
       let resolvedOaStatus = typeof b.oaStatus === 'string' ? b.oaStatus.trim() : '';
-      let resolvedAmountYuan =
+      const clientAmountYuan =
         b.amountYuan !== undefined && b.amountYuan !== null && b.amountYuan !== '' ? Number(b.amountYuan) : null;
-      let resolvedAmountWan =
+      const clientAmountWan =
         b.amountWan !== undefined && b.amountWan !== null && b.amountWan !== '' ? Number(b.amountWan) : null;
+      let resolvedAmountYuan = clientAmountYuan;
+      let resolvedAmountWan = clientAmountWan;
       let resolvedEvidenceCount = b.evidenceCount !== undefined ? Number(b.evidenceCount) : 0;
       let resolvedEvidenceStatus: PaymentEvidenceStatus | undefined =
         typeof b.evidenceStatus === 'string' && b.evidenceStatus.trim()
@@ -225,10 +405,13 @@ export function createPersonalApprovalRouter(deps: {
       let resolvedEvidenceItems: PaymentEvidenceInputItem[] | undefined = Array.isArray(b.evidenceItems)
         ? (b.evidenceItems as PaymentEvidenceInputItem[])
         : undefined;
-      let rawFormFields: Record<string, unknown> =
+      const clientRawFormFields: Record<string, unknown> =
         b.formFields && typeof b.formFields === 'object' && !Array.isArray(b.formFields)
           ? { ...(b.formFields as Record<string, unknown>) }
           : {};
+      const serverRestRawFields: Record<string, unknown> = {};
+      const clientNodeId = typeof b.nodeId === 'string' ? b.nodeId.trim() : '';
+      let serverLiveNodeId = '';
       let autoEnrichedFromE9 = false;
       let probedAttachmentCount: number | undefined;
       let hasAccessibleAttachment: boolean | undefined;
@@ -263,10 +446,11 @@ export function createPersonalApprovalRouter(deps: {
             if (!resolvedFormId && wf.formId) resolvedFormId = wf.formId;
             if (!resolvedIsBill && wf.isBill) resolvedIsBill = wf.isBill;
             if (!resolvedOaStatus && wf.status) resolvedOaStatus = wf.status;
+            if (wf.currentNodeId) serverLiveNodeId = String(wf.currentNodeId).trim();
             if (Array.isArray(wf.mainTableFields)) {
               for (const f of wf.mainTableFields) {
-                if (f.fieldName && rawFormFields[f.fieldName] === undefined && f.fieldValue !== '') {
-                  rawFormFields[f.fieldName] = f.fieldValue;
+                if (f.fieldName && f.fieldValue !== '') {
+                  serverRestRawFields[f.fieldName] = f.fieldValue;
                 }
               }
             }
@@ -347,10 +531,29 @@ export function createPersonalApprovalRouter(deps: {
         }
       }
 
-      // Include optional detailFields pushed by v2 host loader without clobbering main table values
+      // Keep authoritative server REST fields strictly separated from client page fields!
+      // When live E9 enrichment succeeded, NEVER let client formFields overwrite or mask REST values.
+      const authoritativeRawFields: Record<string, unknown> = autoEnrichedFromE9
+        ? { ...serverRestRawFields }
+        : { ...clientRawFormFields };
       if (b.detailFields && typeof b.detailFields === 'object' && !Array.isArray(b.detailFields)) {
-        rawFormFields.detailFields = b.detailFields;
+        authoritativeRawFields.detailFields = b.detailFields;
       }
+
+      // AUTHORITATIVE NODE RESOLUTION (P0-1):
+      // When live E9 enrichment succeeded, resolve currentNodeId ONLY from the real E9 document.
+      // Never allow client b.nodeId to unlock hidden fields when serverLiveNodeId is missing or differs!
+      const authoritativeNodeId: string | undefined = autoEnrichedFromE9
+        ? (serverLiveNodeId || undefined)
+        : (clientNodeId || undefined);
+      const extraHiddenNodeIds: string[] =
+        autoEnrichedFromE9 && clientNodeId && serverLiveNodeId && clientNodeId !== serverLiveNodeId
+          ? [clientNodeId]
+          : [];
+      const nodeIdMismatchWarning =
+        extraHiddenNodeIds.length > 0
+          ? `页面上报节点（${clientNodeId}）与泛微 E9 实机当前节点（${serverLiveNodeId}）不一致，已按并集严格拦截受限字段。`
+          : undefined;
 
       // Apply saved Weaver E9 field mapping & locked published rules strictly:
       // 1. Prefer exact immutable locked published binding from e9Workbench when present.
@@ -364,7 +567,7 @@ export function createPersonalApprovalRouter(deps: {
         ? e9Workbench.resolveRuntimeManifest({
             auth: req.auth!,
             workflowId: resolvedProcessId,
-            nodeId: typeof b.nodeId === 'string' ? b.nodeId : undefined,
+            nodeId: authoritativeNodeId,
             formId: resolvedFormId || undefined,
           })
         : null;
@@ -433,15 +636,36 @@ export function createPersonalApprovalRouter(deps: {
             updatedAt: lockedBundle.binding.publishedAt,
           }
         : savedMapping;
-      const mappedFields = lockedBundle && e9Workbench
+      let nodePermissionConfirmed = true;
+      let nodeResolutionNote: string | undefined;
+      let effectiveNodeHiddenIds = new Set<string>();
+      const lockedExtract = lockedBundle && e9Workbench
         ? e9Workbench.extractAuthorizedMappedFields({
             workflowId: resolvedProcessId,
-            nodeId: typeof b.nodeId === 'string' ? b.nodeId : undefined,
-            rawFields: rawFormFields,
+            nodeId: authoritativeNodeId,
+            extraHiddenNodeIds,
+            rawFields: authoritativeRawFields,
             fieldMap: lockedBundle.fieldMap,
             allowSemanticKeys: false,
-          }).mappedFields
-        : applyFieldMappingToObject(rawFormFields, effectiveMappingForExtract);
+          })
+        : null;
+      if (lockedExtract) {
+        nodePermissionConfirmed = lockedExtract.nodePermissionConfirmed;
+        nodeResolutionNote = lockedExtract.nodeResolutionNote;
+        effectiveNodeHiddenIds = e9Workbench!.resolveNodeFieldPolicy(resolvedProcessId, authoritativeNodeId, {
+          extraNodeIds: extraHiddenNodeIds,
+        }).hiddenFieldIds;
+      }
+      const mappedFields = lockedExtract
+        ? lockedExtract.mappedFields
+        : applyFieldMappingToObject(authoritativeRawFields, effectiveMappingForExtract);
+
+      // When live E9 enrichment succeeded under a locked bundle, client top-level amountYuan/amountWan
+      // must NOT act as trusted server amount (only for conflict detection below!).
+      if (autoEnrichedFromE9 && lockedBundle) {
+        resolvedAmountYuan = null;
+        resolvedAmountWan = null;
+      }
       if (!lockedBundle && resolvedAmountYuan === null && mappedFields.amount !== undefined) {
         const parsedAmt = Number(String(mappedFields.amount).replace(/[,，￥¥元\s]/g, ''));
         if (Number.isFinite(parsedAmt)) {
@@ -464,10 +688,15 @@ export function createPersonalApprovalRouter(deps: {
         (/员工通用费用报销|费用报销/.test(`${resolvedProcessName} ${title}`) ? 'employee_expense' : null) ||
         (/费用款项支付|付款申请|对公付款/.test(`${resolvedProcessName} ${title}`) ? 'expense_payment' : null);
 
-      // Defense in depth: strip any node-level hidden fields on legacy paths too
-      if (!lockedBundle && e9Workbench && resolvedProcessId && typeof b.nodeId === 'string' && b.nodeId.trim()) {
-        const nodeHidden = e9Workbench.getNodeHiddenFieldIds(resolvedProcessId, b.nodeId.trim());
-        for (const hKey of nodeHidden) {
+      // Defense in depth: strip any node-level hidden fields on legacy paths too (fail-closed!)
+      if (!lockedBundle && e9Workbench && resolvedProcessId) {
+        const legacyPolicy = e9Workbench.resolveNodeFieldPolicy(resolvedProcessId, authoritativeNodeId, {
+          extraNodeIds: extraHiddenNodeIds,
+        });
+        nodePermissionConfirmed = legacyPolicy.nodePermissionConfirmed;
+        nodeResolutionNote = legacyPolicy.note;
+        effectiveNodeHiddenIds = legacyPolicy.hiddenFieldIds;
+        for (const hKey of legacyPolicy.hiddenFieldIds) {
           delete mappedFields[hKey];
         }
       }
@@ -489,6 +718,7 @@ export function createPersonalApprovalRouter(deps: {
             : undefined;
 
       let formValidationReport: E9FormValidationReport | undefined;
+      let serverNormalizedForConflict: Record<string, unknown> = { ...mappedFields };
       if (lockedBundle && e9Workbench) {
         // Formal pre-review executes the EXACT immutable locked rule bundle using the SINGLE shared evaluator!
         const sharedEval = e9Workbench.evaluateWithRuleBundle({
@@ -499,9 +729,10 @@ export function createPersonalApprovalRouter(deps: {
           amountYuan: resolvedAmountYuan,
           paperAttachmentCount: probedAttachmentCount,
           hasVerifiedInvoice: serverVerifiedInvoice,
-          nodeId: typeof b.nodeId === 'string' ? b.nodeId : undefined,
+          nodeId: authoritativeNodeId,
         });
         formValidationReport = sharedEval.report;
+        serverNormalizedForConflict = sharedEval.normalizedFields;
         // Authoritatively sync converted amount (e.g., 6 wan -> 60000 yuan) for downstream evaluation & ROI ledger.
         const hasAmtUnitWarn = sharedEval.unitWarnings.some(
           (w) => w.code === 'UNIT_CHECK_AMOUNT' || w.code === 'UNIT_CHECK_CURRENTPAYMENTYUAN'
@@ -561,6 +792,63 @@ export function createPersonalApprovalRouter(deps: {
         if (hasSignalData || explicitFormKind || mappedFormKind) {
           formValidationReport = evaluateEmployeeExpenseRules(ruleInput);
         }
+      }
+
+      // P0-3: Page vs. Server REST critical-field consistency guard
+      const dataConflicts: E9DataSourceConflictItem[] = autoEnrichedFromE9
+        ? detectPageVsRestConflicts({
+            clientRawFields: clientRawFormFields,
+            clientAmountYuan,
+            clientAmountWan,
+            serverNormalizedFields: serverNormalizedForConflict,
+            serverAmountYuan: resolvedAmountYuan,
+            fieldMap: effectiveMappingForExtract?.fieldMap || {},
+            fieldSpecs: lockedBundle?.fieldSpecs || {},
+            hiddenFieldIds: effectiveNodeHiddenIds,
+          })
+        : [];
+
+      const guardFindings: E9FormValidationReport['findings'] = [];
+      if (nodeIdMismatchWarning) {
+        guardFindings.push({
+          code: 'NODE_ID_MISMATCH',
+          label: '审批节点一致性校验',
+          status: 'warning',
+          detail: nodeIdMismatchWarning,
+          nextAction: '请刷新泛微流程页面后重新核验。',
+        });
+      }
+      if (!nodePermissionConfirmed && nodeResolutionNote) {
+        guardFindings.push({
+          code: 'NODE_PERMISSION_UNCONFIRMED',
+          label: '节点字段权限核验',
+          status: 'unverified',
+          detail: nodeResolutionNote,
+          nextAction: '请补齐节点快照并确认 E9 返回 currentNodeId 后再读取受限字段。',
+        });
+      }
+      if (dataConflicts.length > 0) {
+        guardFindings.push({
+          code: 'DATA_SOURCE_CONFLICT',
+          label: '页面与服务端数据一致性',
+          status: 'warning',
+          detail: `检测到 ${dataConflicts.length} 项关键业务数据不一致：${dataConflicts.map((c) => c.reason).join(' ')}`,
+          nextAction: '请刷新泛微流程页面或人工核对页面显示值与 E9 REST 返回值，确认一致后再审批。',
+        });
+      }
+      if (guardFindings.length > 0) {
+        const mergedFindings = [...guardFindings, ...(formValidationReport?.findings || [])];
+        const hasIssue = mergedFindings.some((f) => f.status === 'missing' || f.status === 'warning');
+        const hasUnverified = mergedFindings.some((f) => f.status === 'unverified');
+        formValidationReport = {
+          formKind: formValidationReport?.formKind || (inferredFormKind === 'employee_expense' ? 'employee_expense' : 'expense_payment'),
+          overallStatus: hasIssue ? 'needs_action' : hasUnverified ? 'unverified' : 'pass',
+          summary:
+            dataConflicts.length > 0
+              ? `页面数据与服务端 REST 数据不一致（${dataConflicts.map((c) => c.label).join('、')}），已禁止判定通过，请刷新或人工核对。`
+              : guardFindings.map((g) => g.detail).join('；'),
+          findings: mergedFindings,
+        };
       }
 
       const result = await approvalAgent.evaluateExternalItem(
@@ -641,6 +929,9 @@ export function createPersonalApprovalRouter(deps: {
               }
             : {}),
         ...(autoEnrichedFromE9 ? { autoEnrichedFromE9: true } : {}),
+        ...(dataConflicts.length > 0 ? { dataConflicts } : {}),
+        resolvedNodeId: authoritativeNodeId || null,
+        nodePermissionConfirmed,
         ...(hasAccessibleAttachment === true && serverVerifiedInvoice === undefined
           ? { invoiceVerificationNote: '已检测到可读附件，但未通过发票内容核验；可读合同或通用附件不会满足发票规则。' }
           : {}),

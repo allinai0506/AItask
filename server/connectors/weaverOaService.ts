@@ -310,7 +310,7 @@ function extractAttachmentRefsFromField(
   return refs;
 }
 
-function parseFieldList(rawFields: unknown, maxFields = 200): WeaverWorkflowFieldValue[] {
+export function parseFieldList(rawFields: unknown, maxFields = 200): WeaverWorkflowFieldValue[] {
   if (!Array.isArray(rawFields)) return [];
   const out: WeaverWorkflowFieldValue[] = [];
   for (const rawField of rawFields.slice(0, maxFields)) {
@@ -320,7 +320,7 @@ function parseFieldList(rawFields: unknown, maxFields = 200): WeaverWorkflowFiel
     const fieldValue = String(f.fieldShowValue ?? f.fieldValue ?? f.value ?? '').trim();
     const fieldLabel = String(f.fieldShowName || f.fieldLabel || '').trim() || undefined;
     const fieldType = String(f.fieldType ?? f.fieldHtmlType ?? '').trim() || undefined;
-    if (fieldName && fieldValue !== '') {
+    if (fieldName) {
       out.push({ fieldName, fieldLabel, fieldValue, fieldType });
     }
   }

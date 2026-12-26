@@ -18,6 +18,7 @@ import {
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiRequestError, apiRequest, getMemoryAuthToken, setMemoryAuthToken } from '../../services/apiClient';
 import type {
+  E9DataSourceConflictItem,
   EmbedPreReviewFeedbackAction,
   PaymentEvidenceInputItem,
   PaymentEvidenceStatus,
@@ -90,6 +91,9 @@ interface EmbedPreReviewResponse {
     mappedFieldCount: number;
   };
   autoEnrichedFromE9?: boolean;
+  dataConflicts?: E9DataSourceConflictItem[];
+  resolvedNodeId?: string | null;
+  nodePermissionConfirmed?: boolean;
   aiStatus: 'completed' | 'skipped' | 'not_configured' | 'failed';
   aiMessage: string;
   llmConfigured: boolean;
@@ -1195,6 +1199,24 @@ export function EmbedApprovalCardView() {
                           </li>
                         ))}
                       </ul>
+                    </div>
+                  )}
+
+                  {result.dataConflicts && result.dataConflicts.length > 0 && (
+                    <div
+                      data-testid="e9-data-conflict-alert"
+                      className="p-3 rounded-lg bg-[#FFFBEB] border border-[#F59E0B] space-y-1.5 text-[11.5px] text-[#92400E]"
+                    >
+                      <div className="font-semibold flex items-center gap-1.5">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        页面数据与服务端 REST 数据不一致（已禁止判定通过）
+                      </div>
+                      <ul className="space-y-0.5 pl-5 list-disc">
+                        {result.dataConflicts.map((c) => (
+                          <li key={c.field}>{c.reason}</li>
+                        ))}
+                      </ul>
+                      <div className="text-[11px]">请刷新泛微流程页面或人工核对后再审批。</div>
                     </div>
                   )}
 

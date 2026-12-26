@@ -1190,6 +1190,7 @@ test('Acceptance 12 (Round 3 Audit Regression): P0-1 contract-vs-invoice, P0-2 h
     })).status, 200);
 
     // P0-2: Live dry-run on n_secret MUST strip hidden field002 AND unmapped field009 everywhere (output + DB!)
+    let stubNodeId = 'n_secret';
     const stubLive502 = {
       getPublicConfigResponse: () => ({ envStatus: { restApiReady: true } }),
       getWorkflowRequest: async () => ({
@@ -1198,6 +1199,7 @@ test('Acceptance 12 (Round 3 Audit Regression): P0-1 contract-vs-invoice, P0-2 h
           workflowId: '502',
           formId: '-502',
           isBill: '1',
+          currentNodeId: stubNodeId,
           mainTableFields: [
             { fieldName: 'field001', fieldLabel: '单据标题', fieldValue: '模拟付款单' },
             { fieldName: 'field002', fieldLabel: '本次付款金额', fieldValue: '60000' },
@@ -1212,6 +1214,7 @@ test('Acceptance 12 (Round 3 Audit Regression): P0-1 contract-vs-invoice, P0-2 h
       getWeaverOaService: () => stubLive502 as never,
     });
 
+    stubNodeId = 'n_secret';
     const hiddenDry = await wbLive.runDryRun({
       auth: adminAuth,
       workflowId: '502',
@@ -1231,6 +1234,7 @@ test('Acceptance 12 (Round 3 Audit Regression): P0-1 contract-vs-invoice, P0-2 h
     assert.equal(persistedJson.includes('unmapped-test'), false, 'unauthorized value must not be persisted in dry-run record');
 
     // P1-2: Same request/identity/node(n_fin)/active version -> IDENTICAL result in dry-run & formal pre-review!
+    stubNodeId = 'n_fin';
     const visibleDry = await wbLive.runDryRun({
       auth: adminAuth,
       workflowId: '502',

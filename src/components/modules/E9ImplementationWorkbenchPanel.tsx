@@ -999,7 +999,33 @@ export function E9ImplementationWorkbenchPanel({
                           <div className="text-[10px] text-[#94A3B8]">编号 #{wf.workflowId}</div>
                         </td>
                         <td className="p-2 text-[#465B78]">{wf.categoryName || wf.groupId || '未分组'}</td>
-                        <td className="p-2 text-[#64748B]">{wf.discoverySource === 'authorized_api' ? 'E9自动发现' : '离线导入'}</td>
+                        <td className="p-2 text-[#64748B]">
+                          <div>
+                            {wf.discoverySource === 'authorized_api'
+                              ? 'E9自动发现'
+                              : wf.discoverySource === 'instance_observed'
+                                ? '样单观察'
+                                : '离线导入'}
+                          </div>
+                          {wf.schemaCompleteness && (
+                            <div
+                              title={wf.schemaCompletenessNote || ''}
+                              className={`text-[10px] ${
+                                wf.schemaCompleteness === 'complete_definition'
+                                  ? 'text-[#065F46]'
+                                  : wf.schemaCompleteness === 'sample_observed'
+                                    ? 'text-[#B45309]'
+                                    : 'text-[#64748B]'
+                              }`}
+                            >
+                              {wf.schemaCompleteness === 'complete_definition'
+                                ? '完整定义'
+                                : wf.schemaCompleteness === 'sample_observed'
+                                  ? '样单观察结构'
+                                  : '待补结构'}
+                            </div>
+                          )}
+                        </td>
                         <td className="p-2">
                           <span className={`px-2 py-0.5 text-[10px] rounded border ${STATUS_BADGE[wf.publishStatus] || STATUS_BADGE.unconfigured}`}>
                             {STATUS_LABEL[wf.publishStatus] || wf.publishStatus}
@@ -1583,6 +1609,17 @@ export function E9ImplementationWorkbenchPanel({
                     （LLM：{dryResult.llmStatus === 'unverified_not_configured' ? '未配置大模型（确定性规则正常运行）' : dryResult.llmStatus}）
                   </div>
                   <span className="text-[#065F46] font-medium">台账隔离：未写入正式台账</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#465B78]">
+                  <span>服务端解析节点：{dryResult.resolvedNodeId || '未返回（按 Fail-Closed 受限处理）'}</span>
+                  {dryResult.strippedHiddenFields && dryResult.strippedHiddenFields.length > 0 && (
+                    <span className="text-[#B45309] font-medium">
+                      已拦截隐藏字段：{dryResult.strippedHiddenFields.join(', ')}
+                    </span>
+                  )}
+                  {dryResult.nodePermissionConfirmed === false && (
+                    <span className="text-[#991B1B] font-medium">节点权限未确认，受限字段已禁止读取</span>
+                  )}
                 </div>
                 <div className="space-y-1">
                   {dryResult.findings.map((f) => {
