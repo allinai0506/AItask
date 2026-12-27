@@ -1154,6 +1154,7 @@ export function generateThinE9LoaderScript(params: {
     if (d.type === 'haflow:reread-page-request') {
       var reLoc = readMinimalLocator();
       var reExtracted = readAllowedFieldsWithState(activeReadPlan);
+      var reComment = readAuthoritativeWfComment(activeRemarkFieldId);
       postV2('haflow:reread-page-result', d.correlationId, {
         rereadId: d.payload && d.payload.rereadId ? String(d.payload.rereadId) : '',
         locator: reLoc,
@@ -1164,7 +1165,10 @@ export function generateThinE9LoaderScript(params: {
         pageBaseline: reExtracted.pageBaseline,
         pageBaselineHash: reExtracted.pageBaselineHash,
         readErrorCount: reExtracted.readErrorCount,
-        truncated: reExtracted.truncated
+        truncated: reExtracted.truncated,
+        commentState: reComment.ok
+          ? { status: 'ok', hash: sha256Hex(reComment.value), length: reComment.value.length }
+          : { status: 'unreadable', hash: '', length: 0 }
       });
       return;
     }

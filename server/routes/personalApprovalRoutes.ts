@@ -1133,6 +1133,7 @@ export function createPersonalApprovalRouter(deps: {
         const extra = err as {
           code?: string;
           currentAdoptedRevision?: number;
+          currentAdoptedSeq?: number;
           currentAttemptId?: string | null;
           currentOpinionHash?: string | null;
         };
@@ -1140,6 +1141,7 @@ export function createPersonalApprovalRouter(deps: {
           error: err instanceof Error ? err.message : String(err),
           ...(extra.code ? { code: extra.code } : {}),
           ...(extra.currentAdoptedRevision !== undefined ? { currentAdoptedRevision: extra.currentAdoptedRevision } : {}),
+          ...(extra.currentAdoptedSeq !== undefined ? { currentAdoptedSeq: extra.currentAdoptedSeq } : {}),
           ...(extra.currentAttemptId !== undefined ? { currentAttemptId: extra.currentAttemptId } : {}),
           ...(extra.currentOpinionHash !== undefined ? { currentOpinionHash: extra.currentOpinionHash } : {}),
         });

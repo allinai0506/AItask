@@ -2629,6 +2629,7 @@ export interface EmbedPreReviewLedgerEntry {
   adoptedAttemptId?: string | null;
   adoptedOpinionHash?: string | null;
   adoptedRevision?: number;
+  adoptedSeq?: number;
   createdAt: string;
   updatedAt: string;
 }

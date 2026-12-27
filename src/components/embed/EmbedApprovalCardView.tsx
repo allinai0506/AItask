@@ -305,7 +305,25 @@ export function EmbedApprovalCardView() {
     nodeId: string;
     opinionHash: string;
     pageBaselineHash: string;
+    ledgerSaved: boolean;
+    attemptId: string;
+    action: EmbedPreReviewFeedbackAction;
+    opinion: string;
+    isRevision: boolean;
+    revisionSeq: number;
   } | null>(null);
+  const [pendingLedgerSync, setPendingLedgerSync] = useState<{
+    ledgerId: string;
+    action: EmbedPreReviewFeedbackAction;
+    opinion: string;
+    attemptId: string;
+    opinionHash: string;
+    requestId: string;
+    isRevision: boolean;
+    revisionSeq: number;
+    errorMessage: string;
+  } | null>(null);
+  const [ledgerSyncBusy, setLedgerSyncBusy] = useState(false);
   const readyAnnouncedRef = useRef(false);
   const trustedOriginRef = useRef<string | null>(initialQuery.parentOrigin);
   trustedOriginRef.current = trustedParentOrigin;
@@ -340,6 +358,89 @@ export function EmbedApprovalCardView() {
       setFeedback((prev) => (prev?.text === text ? null : prev));
     }, 3600);
   }, []);
+
+  const syncLedgerFeedback = useCallback(
+    async (attempt: {
+      ledgerId: string;
+      action: EmbedPreReviewFeedbackAction;
+      opinion: string;
+      attemptId: string;
+      opinionHash: string;
+      requestId: string;
+      isRevision: boolean;
+      revisionSeq: number;
+    }): Promise<'saved' | 'stale' | 'failed'> => {
+      if (!attempt.ledgerId) return 'saved';
+      setLedgerSyncBusy(true);
+      try {
+        const resData = await apiRequest<{ entry?: { adoptedRevision?: number; adoptedSeq?: number } }>(
+          `/approval-agent/embed-ledger/${encodeURIComponent(attempt.ledgerId)}/feedback`,
+          {
+            method: 'POST',
+            skipCache: true,
+            body: {
+              action: attempt.action,
+              finalOpinion: attempt.opinion,
+              verifiedReadBack: true,
+              attemptId: attempt.attemptId,
+              opinionHash: attempt.opinionHash,
+              requestId: attempt.requestId || undefined,
+              reviseAfterAdoption: attempt.isRevision === true,
+              revisionSeq: attempt.revisionSeq,
+            },
+          }
+        );
+        const serverSeq = Number(resData?.entry?.adoptedSeq || resData?.entry?.adoptedRevision || attempt.revisionSeq);
+        if (lastConfirmedBackfillRef.current?.attemptId === attempt.attemptId) {
+          lastConfirmedBackfillRef.current = { ...lastConfirmedBackfillRef.current, ledgerSaved: true };
+        }
+        setPendingLedgerSync((prev) => (prev && prev.revisionSeq <= attempt.revisionSeq ? null : prev));
+        if (attempt.revisionSeq < lastAppliedRevisionRef.current) {
+          // Out-of-order stale response must never regress the displayed adoption state.
+          return 'stale';
+        }
+        lastAppliedRevisionRef.current = Math.max(lastAppliedRevisionRef.current, serverSeq);
+        setReportedAction(attempt.action);
+        reportedActionRef.current = attempt.action;
+        showNotice(
+          attempt.isRevision
+            ? '修订后的意见草稿已回填并同步更新采纳台账（未自动提交）'
+            : '意见草稿已通过 WfForm 回填并回读确认，请在泛微 OA 中人工核对并提交审批（未自动提交）',
+          'success'
+        );
+        return 'saved';
+      } catch (err) {
+        const errCode = err instanceof ApiRequestError ? String(err.payload?.code || '') : '';
+        if (errCode === 'STALE_REVISION') {
+          const currentSeq = Number(err instanceof ApiRequestError ? (err.payload?.currentAdoptedSeq || err.payload?.currentAdoptedRevision || 0) : 0);
+          if (currentSeq > 0) {
+            lastAppliedRevisionRef.current = Math.max(lastAppliedRevisionRef.current, currentSeq);
+          }
+          setPendingLedgerSync((prev) => (prev && prev.attemptId === attempt.attemptId ? null : prev));
+          showNotice('该条旧版反馈到达较晚，已由服务端忽略（台账保留更新的修订意见）', 'info');
+          return 'stale';
+        }
+        const detail = err instanceof ApiRequestError ? err.message : '';
+        if (lastConfirmedBackfillRef.current?.attemptId === attempt.attemptId) {
+          lastConfirmedBackfillRef.current = { ...lastConfirmedBackfillRef.current, ledgerSaved: false };
+        }
+        setPendingLedgerSync({
+          ...attempt,
+          errorMessage: detail,
+        });
+        showNotice(
+          detail
+            ? `草稿已写入并经 WfForm 回读确认，但采纳记录保存失败：${detail}（可点击「重试同步台账」，不会重复写入泛微 OA）`
+            : '草稿已写入并经 WfForm 回读确认，但采纳记录保存失败（可点击「重试同步台账」，不会重复写入泛微 OA）',
+          'warning'
+        );
+        return 'failed';
+      } finally {
+        setLedgerSyncBusy(false);
+      }
+    },
+    [showNotice]
+  );
 
   const runPreReview = useCallback(
     async (ctx: EmbedApprovalContext, useAi = false) => {
@@ -398,6 +499,7 @@ export function EmbedApprovalCardView() {
           currentLedgerIdRef.current = nextLedgerId;
           nextRevisionSeqRef.current = 0;
           lastAppliedRevisionRef.current = 0;
+          setPendingLedgerSync(null);
         }
         lastConfirmedBackfillRef.current = null;
         setResult(res);
@@ -807,6 +909,8 @@ export function EmbedApprovalCardView() {
         nextRevisionSeqRef.current = 0;
         lastAppliedRevisionRef.current = 0;
         lastConfirmedBackfillRef.current = null;
+        setPendingLedgerSync(null);
+        setLedgerSyncBusy(false);
         setReportedAction(null);
         reportedActionRef.current = null;
         return;
@@ -879,6 +983,8 @@ export function EmbedApprovalCardView() {
         nextRevisionSeqRef.current = 0;
         lastAppliedRevisionRef.current = 0;
         lastConfirmedBackfillRef.current = null;
+        setPendingLedgerSync(null);
+        setLedgerSyncBusy(false);
         showNotice('已按锁定配置读取授权字段并启动核验', 'info');
         return;
       }
@@ -927,55 +1033,24 @@ export function EmbedApprovalCardView() {
             nodeId: attempt.nodeId,
             opinionHash: attempt.opinionHash,
             pageBaselineHash: attempt.pageBaselineHash,
+            ledgerSaved: !attempt.ledgerId,
+            attemptId: attempt.attemptId,
+            action: attempt.action,
+            opinion: attempt.opinion,
+            isRevision: attempt.isRevision,
+            revisionSeq: attempt.revisionSeq,
           };
           if (attempt.ledgerId) {
-            void apiRequest<{ entry?: { adoptedRevision?: number } }>(
-              `/approval-agent/embed-ledger/${encodeURIComponent(attempt.ledgerId)}/feedback`,
-              {
-                method: 'POST',
-                skipCache: true,
-                body: {
-                  action: attempt.action,
-                  finalOpinion: attempt.opinion,
-                  verifiedReadBack: true,
-                  attemptId: attempt.attemptId,
-                  opinionHash: attempt.opinionHash,
-                  requestId: attempt.requestId || undefined,
-                  reviseAfterAdoption: attempt.isRevision === true,
-                  revisionSeq: attempt.revisionSeq,
-                },
-              }
-            )
-              .then((resData) => {
-                const serverRev = Number(resData?.entry?.adoptedRevision || attempt.revisionSeq);
-                if (attempt.revisionSeq < lastAppliedRevisionRef.current) {
-                  // Out-of-order stale response must never regress the displayed adoption state.
-                  return;
-                }
-                lastAppliedRevisionRef.current = Math.max(lastAppliedRevisionRef.current, serverRev);
-                setReportedAction(attempt.action);
-                reportedActionRef.current = attempt.action;
-                showNotice(
-                  attempt.isRevision
-                    ? '修订后的意见草稿已回填并同步更新采纳台账（未自动提交）'
-                    : '意见草稿已通过 WfForm 回填并回读确认，请在泛微 OA 中人工核对并提交审批（未自动提交）',
-                  'success'
-                );
-              })
-              .catch((err) => {
-                const errCode = err instanceof ApiRequestError ? String(err.payload?.code || '') : '';
-                if (errCode === 'STALE_REVISION') {
-                  showNotice('该条旧版反馈到达较晚，已由服务端忽略（台账保留更新的修订意见）', 'info');
-                  return;
-                }
-                const detail = err instanceof ApiRequestError ? err.message : '';
-                showNotice(
-                  detail
-                    ? `草稿已写入并经 WfForm 回读确认，但采纳记录保存失败：${detail}（未重复写入泛微 OA）`
-                    : '草稿已写入并经 WfForm 回读确认，但采纳记录保存失败（未重复写入泛微 OA）',
-                  'warning'
-                );
-              });
+            void syncLedgerFeedback({
+              ledgerId: attempt.ledgerId,
+              action: attempt.action,
+              opinion: attempt.opinion,
+              attemptId: attempt.attemptId,
+              opinionHash: attempt.opinionHash,
+              requestId: attempt.requestId,
+              isRevision: attempt.isRevision,
+              revisionSeq: attempt.revisionSeq,
+            });
           } else {
             showNotice('意见草稿已通过 WfForm 回填并回读确认，请在泛微 OA 中人工核对并提交审批（未自动提交）', 'success');
           }
@@ -1081,6 +1156,7 @@ export function EmbedApprovalCardView() {
     resolveV2Locate,
     scheduleAutoReReview,
     showNotice,
+    syncLedgerFeedback,
   ]);
 
   // Automatically trigger deterministic pre-review once authenticated and context has a title
@@ -1131,6 +1207,8 @@ export function EmbedApprovalCardView() {
     nextRevisionSeqRef.current = 0;
     lastAppliedRevisionRef.current = 0;
     lastConfirmedBackfillRef.current = null;
+    setPendingLedgerSync(null);
+    setLedgerSyncBusy(false);
     setReportedAction(null);
     reportedActionRef.current = null;
   };
@@ -1240,6 +1318,7 @@ export function EmbedApprovalCardView() {
 
       const freshCtx = buildV2ContextFromPayload(reread, contextRef.current);
       lastConfirmedBackfillRef.current = null;
+      setPendingLedgerSync(null);
       if (!useAi) {
         setOpinionDraft('');
         scheduleAutoReReview(freshCtx);
@@ -1345,24 +1424,8 @@ export function EmbedApprovalCardView() {
       return;
     }
 
-    // Minor-1: Prevent duplicate WfForm writes & redundant revision records when identical opinion already succeeded on unchanged page state.
     const currentOpinionHash = computeSha256Hex(text);
-    const prevConfirmed = lastConfirmedBackfillRef.current;
     const curLedgerId = result?.ledgerId || '';
-    if (
-      !overwriteConfirmed &&
-      prevConfirmed &&
-      prevConfirmed.ledgerId === curLedgerId &&
-      prevConfirmed.requestId === meta.requestId &&
-      prevConfirmed.workflowId === meta.workflowId &&
-      prevConfirmed.nodeId === meta.nodeId &&
-      prevConfirmed.opinionHash === currentOpinionHash &&
-      (!freshPageHash || prevConfirmed.pageBaselineHash === freshPageHash)
-    ) {
-      setBackfillBusy(false);
-      showNotice('当前意见已按最新页面状态回填至泛微 OA，未重复写入，也未新增修订记录', 'info');
-      return;
-    }
 
     // P0-1 & P0-2: Re-verify live server request/workflow/node/version/pageBaseline/attachment content & readability BEFORE posting backfill!
     const token = getMemoryAuthToken();
@@ -1422,6 +1485,41 @@ export function EmbedApprovalCardView() {
       notifyHostOverwriteCancel(overwriteSnap?.overwriteChallengeId);
       setV2OverwritePrompt(null);
       showNotice('校验期间审批意见已变更，已取消回填，请按最新意见重新确认', 'warning');
+      return;
+    }
+
+    // Round 10 P1-A: Duplicate backfill guard runs ONLY AFTER server check-backfill passes AND verifies live E9 commentState hash.
+    const prevConfirmed = lastConfirmedBackfillRef.current;
+    const commentState = reread.commentState as { status?: string; hash?: string } | undefined;
+    const liveCommentMatches = commentState?.status === 'ok' && commentState.hash === currentOpinionHash;
+    if (
+      !overwriteConfirmed &&
+      liveCommentMatches &&
+      prevConfirmed &&
+      prevConfirmed.ledgerId === curLedgerId &&
+      prevConfirmed.requestId === meta.requestId &&
+      prevConfirmed.workflowId === meta.workflowId &&
+      prevConfirmed.nodeId === meta.nodeId &&
+      prevConfirmed.opinionHash === currentOpinionHash &&
+      (!freshPageHash || prevConfirmed.pageBaselineHash === freshPageHash)
+    ) {
+      if (prevConfirmed.ledgerSaved) {
+        setBackfillBusy(false);
+        showNotice('当前意见已按最新页面状态回填至泛微 OA，未重复写入，也未新增修订记录', 'info');
+        return;
+      }
+      // WfForm already holds the exact opinion, only the ledger feedback POST failed earlier -> retry ledger ONLY!
+      await syncLedgerFeedback({
+        ledgerId: prevConfirmed.ledgerId,
+        action: prevConfirmed.action,
+        opinion: prevConfirmed.opinion,
+        attemptId: prevConfirmed.attemptId,
+        opinionHash: prevConfirmed.opinionHash,
+        requestId: prevConfirmed.requestId,
+        isRevision: prevConfirmed.isRevision,
+        revisionSeq: prevConfirmed.revisionSeq,
+      });
+      setBackfillBusy(false);
       return;
     }
 
@@ -1937,6 +2035,26 @@ export function EmbedApprovalCardView() {
                         className="text-[11px] text-[#92400E] bg-[#FFFBEB] border border-[#F59E0B] rounded-md px-2.5 py-1.5"
                       >
                         {hostUpgradeNotice}
+                      </div>
+                    )}
+                    {pendingLedgerSync && (
+                      <div
+                        data-testid="e9-pending-ledger-sync"
+                        className="text-[11px] text-[#92400E] bg-[#FFFBEB] border border-[#F59E0B] rounded-md px-2.5 py-2 flex items-center justify-between gap-2"
+                      >
+                        <span className="leading-snug">
+                          意见已写入泛微 OA，但采纳台账同步失败
+                          {pendingLedgerSync.errorMessage ? `：${pendingLedgerSync.errorMessage}` : ''}
+                          （重试仅补录台账，不会重复写入泛微 OA）
+                        </span>
+                        <button
+                          type="button"
+                          disabled={ledgerSyncBusy || backfillBusy}
+                          onClick={() => void syncLedgerFeedback(pendingLedgerSync)}
+                          className="px-2 py-1 rounded bg-[#B45309] text-white font-medium hover:bg-[#92400E] disabled:opacity-50 shrink-0 cursor-pointer"
+                        >
+                          {ledgerSyncBusy ? '同步中...' : '重试同步台账'}
+                        </button>
                       </div>
                     )}
                     {v2OverwritePrompt && (

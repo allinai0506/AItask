@@ -211,7 +211,7 @@ test('Round 9 P0: out-of-order feedback requests (1 -> 3 -> 2 and 2 -> 1) NEVER 
     assert.equal(r1.status, 200);
     assert.equal((r1.body.entry as Record<string, unknown>).adoptedRevision, 1);
 
-    // #3 arrives FIRST
+    // #3 arrives FIRST (business revision 1 -> 2, operation seq 1 -> 3)
     const r3 = await env.postFeedback(prA.ledgerId, {
       action: 'adopted_edited',
       finalOpinion: text3,
@@ -223,7 +223,8 @@ test('Round 9 P0: out-of-order feedback requests (1 -> 3 -> 2 and 2 -> 1) NEVER 
       revisionSeq: 3,
     });
     assert.equal(r3.status, 200);
-    assert.equal((r3.body.entry as Record<string, unknown>).adoptedRevision, 3);
+    assert.equal((r3.body.entry as Record<string, unknown>).adoptedRevision, 2);
+    assert.equal((r3.body.entry as Record<string, unknown>).adoptedSeq, 3);
     assert.equal((r3.body.entry as Record<string, unknown>).finalOpinion, text3);
 
     // Delayed #2 arrives AFTER #3 -> MUST return 409 STALE_REVISION and preserve #3!
@@ -239,11 +240,13 @@ test('Round 9 P0: out-of-order feedback requests (1 -> 3 -> 2 and 2 -> 1) NEVER 
     });
     assert.equal(r2.status, 409);
     assert.equal(r2.body.code, 'STALE_REVISION');
-    assert.equal(r2.body.currentAdoptedRevision, 3);
+    assert.equal(r2.body.currentAdoptedRevision, 2);
+    assert.equal(r2.body.currentAdoptedSeq, 3);
 
     const rowA = env.instance.db.getEmbedPreReviewLedgerById(prA.ledgerId);
     assert.equal(rowA?.finalOpinion, text3);
-    assert.equal(rowA?.adoptedRevision, 3);
+    assert.equal(rowA?.adoptedRevision, 2);
+    assert.equal(rowA?.adoptedSeq, 3);
     assert.equal(rowA?.adoptedAttemptId, 'att-r9-a3');
 
     // Exact retry of #3 stays idempotent (HTTP 200)
@@ -259,7 +262,7 @@ test('Round 9 P0: out-of-order feedback requests (1 -> 3 -> 2 and 2 -> 1) NEVER 
     });
     assert.equal(r3Retry.status, 200);
 
-    // Duplicate click with IDENTICAL opinion text & higher seq stays idempotent without bumping adoptedRevision
+    // Duplicate click with IDENTICAL opinion text & higher seq stays idempotent on adoptedRevision while advancing adoptedSeq
     const r3SameText = await env.postFeedback(prA.ledgerId, {
       action: 'adopted_edited',
       finalOpinion: text3,
@@ -271,9 +274,10 @@ test('Round 9 P0: out-of-order feedback requests (1 -> 3 -> 2 and 2 -> 1) NEVER 
       revisionSeq: 4,
     });
     assert.equal(r3SameText.status, 200);
-    assert.equal((r3SameText.body.entry as Record<string, unknown>).adoptedRevision, 3);
+    assert.equal((r3SameText.body.entry as Record<string, unknown>).adoptedRevision, 2);
+    assert.equal((r3SameText.body.entry as Record<string, unknown>).adoptedSeq, 4);
 
-    // Scenario B: #2 arrives FIRST when ledger is still at rev 0, then delayed #1 arrives later
+    // Scenario B: #2 arrives FIRST when ledger is still at rev 0 / seq 0, then delayed #1 arrives later
     const prB = await env.createLedger();
     const b2 = await env.postFeedback(prB.ledgerId, {
       action: 'adopted_edited',
@@ -286,7 +290,8 @@ test('Round 9 P0: out-of-order feedback requests (1 -> 3 -> 2 and 2 -> 1) NEVER 
       revisionSeq: 2,
     });
     assert.equal(b2.status, 200);
-    assert.equal((b2.body.entry as Record<string, unknown>).adoptedRevision, 2);
+    assert.equal((b2.body.entry as Record<string, unknown>).adoptedRevision, 1);
+    assert.equal((b2.body.entry as Record<string, unknown>).adoptedSeq, 2);
 
     const b1Delayed = await env.postFeedback(prB.ledgerId, {
       action: 'adopted_direct',
@@ -301,7 +306,8 @@ test('Round 9 P0: out-of-order feedback requests (1 -> 3 -> 2 and 2 -> 1) NEVER 
     assert.equal(b1Delayed.body.code, 'STALE_REVISION');
     const rowB = env.instance.db.getEmbedPreReviewLedgerById(prB.ledgerId);
     assert.equal(rowB?.finalOpinion, text3);
-    assert.equal(rowB?.adoptedRevision, 2);
+    assert.equal(rowB?.adoptedRevision, 1);
+    assert.equal(rowB?.adoptedSeq, 2);
 
     // Invalid revisionSeq rejected with 400
     const badSeq = await env.postFeedback(prB.ledgerId, {
@@ -316,9 +322,9 @@ test('Round 9 P0: out-of-order feedback requests (1 -> 3 -> 2 and 2 -> 1) NEVER 
     assert.equal(badSeq.status, 400);
     assert.equal(badSeq.body.code, 'INVALID_REVISION_SEQ');
 
-    // Audit trail explicitly records rev progression
+    // Audit trail explicitly records rev/seq progression
     const logs = env.instance.db.getAuditLogs(30);
-    assert.ok(logs.some((l) => l.action.includes('修订外部预审采纳意见') && l.entityId === prA.ledgerId && l.detail.includes('rev=1 -> 3')));
+    assert.ok(logs.some((l) => l.action.includes('修订外部预审采纳意见') && l.entityId === prA.ledgerId && l.detail.includes('rev=1 -> 2')));
   } finally {
     await env.close();
   }

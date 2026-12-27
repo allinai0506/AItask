@@ -179,4 +179,9 @@ PR #1 审核发现的 2 处失实表述，逐条对照代码验证后修正：
 
 新增迁移 `db/migrations/046_e9_ledger_adoption_revision.sql`（`embed_prereview_ledger.adopted_revision`）与 `HAFlowDatabase.updateEmbedPreReviewFeedbackAtomic`，`recordEmbedFeedback` 校验单调正整数 `revisionSeq` 并通过 SQLite 条件原子更新（`WHERE adopted_revision < ?`）阻断迟到乱序反馈覆盖最新意见（HTTP `409 STALE_REVISION`），同文修订保持幂等不虚增版本；`EmbedApprovalCardView.tsx` 同步递增 `revisionSeq`、忽略 `STALE_REVISION` 不回退界面状态，新增 `handleManualReReview` 让「重新执行规则预审」与「深度 AI 研判」在 `v2.1.0` 宿主内先重读当前页面授权字段（超时/报错 Fail-Closed），并通过 `lastConfirmedBackfillRef` 在页面基线未变且意见相同时跳过重复 `WfForm` 写入与修订；更新 `tests/browser/e9_embed_e2e.spec.ts` 对齐旧版 v1 宿主只读降级断言，新增 `tests/e9_round9_acceptance.test.ts`，同步 `docs/E9_EMBED_INTEGRATION_GUIDE.md`、`wiki/connectors-integrations.md` 与 `wiki/personal-approval-agent.md`。
 
+## [2026-12-26] update | 修复泛微 E9 第十轮审核同文回改乱序覆盖（P0）、重复回填盲判与台账补同步（P1）及配置扫描误报（P2）
+
+新增迁移 `db/migrations/047_e9_ledger_adoption_seq.sql` 将 `adopted_seq`（单调操作序号）与 `adopted_revision`（业务修订次数）解耦，`updateEmbedPreReviewFeedbackAtomic` 新增 `monotonic_seq_only` 模式，同文回改不增业务修订数但原子推进 `adopted_seq` 并写入「确认外部预审操作序号」审计日志，迟到中间请求统一返回 `409 STALE_REVISION`（附 `currentAdoptedSeq`）；薄加载器 `haflow:reread-page-result` 新增无原文 `commentState`（状态/长度/SHA-256 指纹）并逐字节同步 `deploy/e9-lite/e9-ecode-snippet.js`；`EmbedApprovalCardView.tsx` 将重复回填短路移至 `POST /api/e9-workbench/runtime/check-backfill` 通过后并强校验 `commentState.hash` 与 `ledgerSaved`，新增 `pendingLedgerSync` 与 **`重试同步台账`** 按钮（仅重试台账 POST、绝不重写泛微 OA）；`server/configAssets/canonicalJson.ts` 收紧数字 PII 边界并豁免规范 64 位 SHA-256 哈希字段；更新 `tests/e9_round9_acceptance.test.ts`，新增 `tests/e9_round10_acceptance.test.ts`，同步 `docs/E9_EMBED_INTEGRATION_GUIDE.md`、`wiki/connectors-integrations.md` 与 `wiki/personal-approval-agent.md`。
+
+
 

@@ -1800,6 +1800,7 @@ export class PersonalApprovalAgentService {
         adoptedAttemptId: null,
         adoptedOpinionHash: null,
         adoptedRevision: 0,
+        adoptedSeq: 0,
         createdAt: ledgerTs,
         updatedAt: ledgerTs,
       });
@@ -1852,8 +1853,12 @@ export class PersonalApprovalAgentService {
     }
     const isAdoption = action === 'adopted_direct' || action === 'adopted_edited';
     const currentRevision = Number.isFinite(Number(existing.adoptedRevision)) ? Number(existing.adoptedRevision) : 0;
+    const currentSeq = Number.isFinite(Number(existing.adoptedSeq)) ? Number(existing.adoptedSeq) : 0;
     const wasAlreadyAdopted =
-      currentRevision > 0 || existing.feedbackAction === 'adopted_direct' || existing.feedbackAction === 'adopted_edited';
+      currentRevision > 0 ||
+      currentSeq > 0 ||
+      existing.feedbackAction === 'adopted_direct' ||
+      existing.feedbackAction === 'adopted_edited';
 
     // Validate optional revisionSeq / expectedRevision strictly
     const hasRevisionSeq = input.revisionSeq !== undefined && input.revisionSeq !== null;
@@ -1910,16 +1915,18 @@ export class PersonalApprovalAgentService {
     let adoptedOpinionHash: string | null = null;
     let effectiveAction: EmbedPreReviewFeedbackAction = action;
     let isAuditedRevision = false;
+    let isSeqOnlyAdvance = false;
 
     const buildStaleRevisionError = (latest: EmbedPreReviewLedgerEntry) =>
       Object.assign(
         new Error(
-          `该采纳反馈版本已过期（当前台账已处于第 ${latest.adoptedRevision ?? 0} 版），已拒绝用旧意见覆盖最新记录`
+          `该采纳反馈版本已过期（当前已处理至操作序号 ${latest.adoptedSeq ?? 0}，业务修订第 ${latest.adoptedRevision ?? 0} 版），已拒绝用旧意见覆盖最新记录`
         ),
         {
           statusCode: 409,
           code: 'STALE_REVISION',
           currentAdoptedRevision: latest.adoptedRevision ?? 0,
+          currentAdoptedSeq: latest.adoptedSeq ?? 0,
           currentAttemptId: latest.adoptedAttemptId ?? null,
           currentOpinionHash: latest.adoptedOpinionHash ?? null,
         }
@@ -1961,26 +1968,35 @@ export class PersonalApprovalAgentService {
       // Idempotency / out-of-order stale rejection / duplicate adoption / explicit post-adoption revision
       if (wasAlreadyAdopted) {
         if (existing.adoptedAttemptId === attemptId && existing.adoptedOpinionHash === computedOpinionHash) {
-          return existing;
+          if (revisionSeq === undefined || revisionSeq <= currentSeq) {
+            return existing;
+          }
+          isSeqOnlyAdvance = true;
+        } else {
+          // Out-of-order delayed revision arriving after a newer operation sequence MUST be rejected strictly!
+          if (revisionSeq !== undefined && revisionSeq <= currentSeq) {
+            throw buildStaleRevisionError(existing);
+          }
+          if (expectedRevision !== undefined && expectedRevision !== currentRevision) {
+            throw buildStaleRevisionError(existing);
+          }
+          if (input.reviseAfterAdoption !== true) {
+            throw Object.assign(new Error('该预审记录已完成一次有效采纳，禁止重复计数或覆盖'), {
+              statusCode: 409,
+              code: 'DUPLICATE_ADOPTION',
+            });
+          }
+          // Reverting/repeating identical opinion text does NOT bump business revision count,
+          // BUT MUST advance adopted_seq atomically so delayed out-of-order requests cannot overwrite it!
+          if (existing.adoptedOpinionHash && existing.adoptedOpinionHash === computedOpinionHash) {
+            if (revisionSeq === undefined) {
+              return existing;
+            }
+            isSeqOnlyAdvance = true;
+          } else {
+            isAuditedRevision = true;
+          }
         }
-        // Out-of-order delayed revision arriving after a newer revision MUST be rejected strictly!
-        if (revisionSeq !== undefined && revisionSeq <= currentRevision) {
-          throw buildStaleRevisionError(existing);
-        }
-        if (expectedRevision !== undefined && expectedRevision !== currentRevision) {
-          throw buildStaleRevisionError(existing);
-        }
-        if (input.reviseAfterAdoption !== true) {
-          throw Object.assign(new Error('该预审记录已完成一次有效采纳，禁止重复计数或覆盖'), {
-            statusCode: 409,
-            code: 'DUPLICATE_ADOPTION',
-          });
-        }
-        // Identical opinion text on a duplicate click/revision MUST stay idempotent without bumping revision!
-        if (existing.adoptedOpinionHash && existing.adoptedOpinionHash === computedOpinionHash) {
-          return existing;
-        }
-        isAuditedRevision = true;
       }
       // Derive honest classification from exact normalized text vs suggested note
       const normSuggested = normalizeOpinionText(existing.suggestedNote || '');
@@ -1992,11 +2008,13 @@ export class PersonalApprovalAgentService {
     const ts = nowTimestamp();
     const atomicMode = !isAdoption
       ? 'ignore_if_unadopted'
-      : revisionSeq !== undefined
-        ? 'monotonic_revision'
-        : wasAlreadyAdopted
-          ? 'cas_increment'
-          : 'first_adoption';
+      : isSeqOnlyAdvance
+        ? 'monotonic_seq_only'
+        : revisionSeq !== undefined
+          ? 'monotonic_revision'
+          : wasAlreadyAdopted
+            ? 'cas_increment'
+            : 'first_adoption';
 
     const updateRes = this.db.updateEmbedPreReviewFeedbackAtomic({
       id: ledgerId,
@@ -2008,7 +2026,7 @@ export class PersonalApprovalAgentService {
       adoptedAttemptId,
       adoptedOpinionHash,
       mode: atomicMode,
-      nextRevision: revisionSeq,
+      nextSeq: revisionSeq,
       expectedRevision: expectedRevision ?? currentRevision,
     });
 
@@ -2021,10 +2039,10 @@ export class PersonalApprovalAgentService {
         if (latest.adoptedAttemptId === adoptedAttemptId && latest.adoptedOpinionHash === adoptedOpinionHash) {
           return latest;
         }
-        if (revisionSeq !== undefined && revisionSeq <= (latest.adoptedRevision ?? 0)) {
+        if (revisionSeq !== undefined && revisionSeq <= (latest.adoptedSeq ?? 0)) {
           throw buildStaleRevisionError(latest);
         }
-        if (input.reviseAfterAdoption !== true && (latest.adoptedRevision ?? 0) > 0) {
+        if (input.reviseAfterAdoption !== true && ((latest.adoptedRevision ?? 0) > 0 || (latest.adoptedSeq ?? 0) > 0)) {
           throw Object.assign(new Error('该预审记录已完成一次有效采纳，禁止重复计数或覆盖'), {
             statusCode: 409,
             code: 'DUPLICATE_ADOPTION',
@@ -2032,7 +2050,13 @@ export class PersonalApprovalAgentService {
         }
         throw buildStaleRevisionError(latest);
       }
-      if (!isAdoption && ((latest.adoptedRevision ?? 0) > 0 || latest.feedbackAction === 'adopted_direct' || latest.feedbackAction === 'adopted_edited')) {
+      if (
+        !isAdoption &&
+        ((latest.adoptedRevision ?? 0) > 0 ||
+          (latest.adoptedSeq ?? 0) > 0 ||
+          latest.feedbackAction === 'adopted_direct' ||
+          latest.feedbackAction === 'adopted_edited')
+      ) {
         throw Object.assign(new Error('该预审记录已完成有效回填采纳，不能变更为「忽略」'), {
           statusCode: 409,
           code: 'ALREADY_ADOPTED',
@@ -2042,15 +2066,25 @@ export class PersonalApprovalAgentService {
     }
 
     const updated = updateRes.entry;
-    this.auditApproval(
-      auth,
-      'System',
-      ledgerId,
-      isAuditedRevision ? '修订外部预审采纳意见' : '记录外部预审采纳反馈',
-      isAuditedRevision
-        ? `${auth.user.name} 修订外部预审台账 ${ledgerId}（${existing.externalId}）采纳意见：${existing.feedbackAction} -> ${effectiveAction}（rev=${currentRevision} -> ${updated.adoptedRevision ?? 0}，prevAttemptId=${existing.adoptedAttemptId || '-'} -> attemptId=${adoptedAttemptId}，prevHash=${(existing.adoptedOpinionHash || '').slice(0, 12)} -> hash=${(adoptedOpinionHash || '').slice(0, 12)}，原意见「${(existing.finalOpinion || '').slice(0, 60)}」-> 新意见「${(finalOpinion || '').slice(0, 60)}」）。`
-        : `${auth.user.name} 对外部预审台账 ${ledgerId}（${existing.externalId}）反馈：${effectiveAction}${updated.adoptedRevision ? `（rev=${updated.adoptedRevision}）` : ''}${adoptedAttemptId ? `（attemptId=${adoptedAttemptId}）` : ''}。`
-    );
+    if (!isSeqOnlyAdvance) {
+      this.auditApproval(
+        auth,
+        'System',
+        ledgerId,
+        isAuditedRevision ? '修订外部预审采纳意见' : '记录外部预审采纳反馈',
+        isAuditedRevision
+          ? `${auth.user.name} 修订外部预审台账 ${ledgerId}（${existing.externalId}）采纳意见：${existing.feedbackAction} -> ${effectiveAction}（rev=${currentRevision} -> ${updated.adoptedRevision ?? 0}，seq=${currentSeq} -> ${updated.adoptedSeq ?? 0}，prevAttemptId=${existing.adoptedAttemptId || '-'} -> attemptId=${adoptedAttemptId}，prevHash=${(existing.adoptedOpinionHash || '').slice(0, 12)} -> hash=${(adoptedOpinionHash || '').slice(0, 12)}，原意见「${(existing.finalOpinion || '').slice(0, 60)}」-> 新意见「${(finalOpinion || '').slice(0, 60)}」）。`
+          : `${auth.user.name} 对外部预审台账 ${ledgerId}（${existing.externalId}）反馈：${effectiveAction}${updated.adoptedRevision ? `（rev=${updated.adoptedRevision}, seq=${updated.adoptedSeq ?? 0}）` : ''}${adoptedAttemptId ? `（attemptId=${adoptedAttemptId}）` : ''}。`
+      );
+    } else {
+      this.auditApproval(
+        auth,
+        'System',
+        ledgerId,
+        '确认外部预审操作序号',
+        `${auth.user.name} 再次确认外部预审台账 ${ledgerId}（${existing.externalId}）同文意见：seq=${currentSeq} -> ${updated.adoptedSeq ?? 0}，业务修订次数保持 rev=${updated.adoptedRevision ?? 0}（attemptId=${adoptedAttemptId}）。`
+      );
+    }
     return updated;
   }
 

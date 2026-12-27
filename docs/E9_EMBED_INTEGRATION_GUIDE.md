@@ -329,6 +329,11 @@ sequenceDiagram
   - 迁移 `db/migrations/046_e9_ledger_adoption_revision.sql` 新增 `adopted_revision`；客户端同步递增发送 `revisionSeq`，服务端通过 SQLite 条件原子更新（`WHERE adopted_revision < ?`）拦截迟到乱序请求并返回 HTTP `409 STALE_REVISION`，杜绝旧意见覆盖最新记录；相同意见文案的重复修订请求保持幂等不递增版本。
   - 点击卡片右上角「重新执行规则预审」或「深度 AI 研判」时，若处于 `v2.1.0` 宿主 iframe 内，先调用 `haflow:reread-page-request` 实时重读当前页面授权字段（超时或读取错误则 Fail-Closed 中止），再按最新值执行预审。
   - 回填成功且经 `WfForm` 回读确认后记录 `lastConfirmedBackfillRef`；相同单据、相同节点、相同页面基线与相同意见再次点击回填时，重读确认页面未变后直接跳过重复 `WfForm` 写入与冗余修订。
+- **第十轮审核加固（`adopted_seq` 与业务修订数解耦、实读意见指纹与台账补同步、哈希误报消除）**：
+  - 迁移 `db/migrations/047_e9_ledger_adoption_seq.sql` 新增单调操作序号 `adopted_seq`，与业务内容修订计数 `adopted_revision` 彻底分离：用户改回与先前相同的意见时（如「暂缓 → 同意 → 暂缓」），`adopted_revision` 不虚增，但 `adopted_seq` 仍原子递增，确保迟到的中间操作（如 seq=2）仍被 SQLite 条件更新拦截返回 HTTP `409 STALE_REVISION`（附带 `currentAdoptedSeq`）。
+  - 薄加载器 `haflow:reread-page-result` 新增仅含状态/长度/SHA-256 指纹的 `commentState`（不上传意见原文、不落日志）；前端重复回填短路移至 `POST /api/e9-workbench/runtime/check-backfill` 通过之后，且强制校验 `commentState.status === 'ok'` 与 `hash` 匹配当前待写意见，彻底覆盖“手工清空/改写签批栏、服务端金额变化、前次台账同步失败”三类场景。
+  - 若 `WfForm` 已成功写入并经回读确认、仅台账反馈接口失败，界面展示 **`重试同步台账`** 按钮（以及重复点击回填时自动仅补录台账），绝不重复写入泛微 OA。
+  - `server/configAssets/canonicalJson.ts` 收紧数字 PII 边界至 `(?<![0-9A-Za-z])`/`(?![0-9A-Za-z])` 并豁免规范哈希字段（`manifestHash`、`contentHash`、`checksum` 等）下的合法 64 位 SHA-256 十六进制摘要，消除导入导出间歇性误报，同时保留对真实明文手机号、身份证号、银行卡号与统一社会信用代码的拦截。
 - **旧版加载器降级与一次性 IT 升级说明**：
   - 未升级至 `v2.1.0`（或缺少上述 4 项必需能力）的旧版宿主（如 `v1`、`062e8ef4`、`3b539cc2`）在发任何写入消息之前即自动降级为**只读建议 + 手动复制**（0 次 `fill-opinion` / `fill-opinion-request`，不记录采纳）。
   - **已上线客户升级路径**：仅需客户 IT 一次性替换 Ecode 中的薄加载器脚本为同源 `deploy/e9-lite/e9-ecode-snippet.js`（`v2.1.0`），无需改动任何已配置流程映射、规则或重做业务培训；新增/调整流程继续保持零代码配置。

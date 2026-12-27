@@ -24,12 +24,15 @@ const SECRET_VALUE_PATTERNS: ReadonlyArray<{ label: string; re: RegExp }> = [
 
 const PII_VALUE_PATTERNS: ReadonlyArray<{ label: string; kind: 'pii_value' | 'internal_endpoint'; re: RegExp }> = [
   { label: '邮箱地址', kind: 'pii_value', re: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/ },
-  { label: '中国大陆手机号', kind: 'pii_value', re: /(?<!\d)1[3-9]\d{9}(?!\d)/ },
-  { label: '身份证号', kind: 'pii_value', re: /(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)/ },
+  { label: '中国大陆手机号', kind: 'pii_value', re: /(?<![0-9A-Za-z])1[3-9]\d{9}(?![0-9A-Za-z])/ },
+  { label: '身份证号', kind: 'pii_value', re: /(?<![0-9A-Za-z])[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?![0-9A-Za-z])/ },
   { label: '统一社会信用代码', kind: 'pii_value', re: /(?<![A-Z0-9])[0-9A-HJ-NPQRTUWXY]{2}\d{6}[0-9A-HJ-NPQRTUWXY]{10}(?![A-Z0-9])/ },
-  { label: '银行卡/收款账号', kind: 'pii_value', re: /(?<!\d)\d{15,22}(?!\d)/ },
+  { label: '银行卡/收款账号', kind: 'pii_value', re: /(?<![0-9A-Za-z])\d{15,22}(?![0-9A-Za-z])/ },
   { label: '内网 IP 服务地址', kind: 'internal_endpoint', re: /https?:\/\/(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(?::\d+)?/i },
 ];
+
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+const CANONICAL_HASH_KEY_RE = /(?:^|\.)(?:manifestHash|contentHash|snapshotHash|baselineHash|pageBaselineHash|prevHash|entryHash|checksum)$/i;
 
 const PATH_TRAVERSAL_RE = /(?:^|[\\/])\.\.(?:[\\/]|$)|[\0]/;
 
@@ -146,7 +149,8 @@ export function scanConfigSecurityIssues(value: unknown, optionsOrDepth: number 
         break;
       }
     }
-    if (includeCustomerData && !PLACEHOLDER_TOKEN_RE.test(node.trim())) {
+    const isCanonicalSha256Hash = CANONICAL_HASH_KEY_RE.test(curPath) && SHA256_HEX_RE.test(node.trim());
+    if (includeCustomerData && !PLACEHOLDER_TOKEN_RE.test(node.trim()) && !isCanonicalSha256Hash) {
       for (const pat of PII_VALUE_PATTERNS) {
         if (pat.re.test(node)) {
           findings.push({ path: curPath, kind: pat.kind, message: `检测到疑似客户/组织敏感数据（${pat.label}）` });
