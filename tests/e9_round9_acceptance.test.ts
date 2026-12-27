@@ -332,12 +332,14 @@ test('Round 9 P0: out-of-order feedback requests (1 -> 3 -> 2 and 2 -> 1) NEVER 
 
 test('Round 9 P0/P1/Minor UI & E2E contracts: revisionSeq, live manual re-review, duplicate backfill guard, and legacy browser spec', () => {
   const cardSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/embed/EmbedApprovalCardView.tsx'), 'utf8');
+  const stateSrc = fs.readFileSync(path.join(process.cwd(), 'src/utils/e9LedgerSyncState.ts'), 'utf8');
 
-  // P0: sends monotonic revisionSeq and ignores STALE_REVISION without regressing UI state
-  assert.match(cardSrc, /const revisionSeq = \(nextRevisionSeqRef\.current \+= 1\);/);
-  assert.match(cardSrc, /revisionSeq:\s*attempt\.revisionSeq/);
-  assert.match(cardSrc, /if \(errCode === 'STALE_REVISION'\)/);
-  assert.match(cardSrc, /if \(attempt\.revisionSeq < lastAppliedRevisionRef\.current\)/);
+  // P0: sends monotonic revisionSeq (allocated strictly after WfForm read-back confirmation) and ignores STALE_REVISION without regressing UI state
+  assert.match(stateSrc, /const revisionSeq = \(rec\.nextConfirmedSeq \+= 1\);/);
+  assert.match(cardSrc, /revisionSeq:\s*opSnapshot\.revisionSeq/);
+  assert.match(cardSrc, /errCode === 'STALE_REVISION'/);
+  assert.match(stateSrc, /if \(serverSeq >= rec\.latestSyncedSeq\)/);
+  assert.match(stateSrc, /const isCurrentLatest = op\.revisionSeq === rec\.latestConfirmedSeq && rec\.latestConfirmedAttemptId === op\.attemptId;/);
 
   // P1: manual re-review and AI review re-read live host page state before running pre-review
   assert.match(cardSrc, /onClick=\{\(\) => void handleManualReReview\(false\)\}/);

@@ -2352,10 +2352,23 @@ export class HAFlowDatabase {
       const res = this.db
         .prepare(
           `UPDATE embed_prereview_ledger
-           SET adopted_seq = ?, updated_at = ?
+           SET adopted_seq = ?,
+               adopted_attempt_id = COALESCE(?, adopted_attempt_id),
+               feedback_action = COALESCE(?, feedback_action),
+               feedback_at = ?,
+               updated_at = ?
            WHERE id = ? AND user_id = ? AND adopted_seq < ?`
         )
-        .run(nextSeq, params.updatedAt, params.id, params.userId, nextSeq);
+        .run(
+          nextSeq,
+          params.adoptedAttemptId ?? null,
+          params.feedbackAction ?? null,
+          params.feedbackAt,
+          params.updatedAt,
+          params.id,
+          params.userId,
+          nextSeq
+        );
       changes = Number(res.changes || 0);
     } else if (params.mode === 'first_adoption') {
       const res = this.db
@@ -2368,6 +2381,7 @@ export class HAFlowDatabase {
                adopted_seq = CASE WHEN adopted_seq < 1 THEN 1 ELSE adopted_seq END
            WHERE id = ? AND user_id = ?
              AND adopted_revision = 0
+             AND adopted_seq = 0
              AND (feedback_action IS NULL OR feedback_action = 'ignored')`
         )
         .run(

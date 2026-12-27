@@ -292,7 +292,7 @@ test('Round 10 P0: reverting opinion to original text (#1 -> #3 same text -> del
 });
 
 test('Round 10 P1-A: loader snippet is byte-synced and haflow:reread-page-result returns commentState hash without raw opinion text', () => {
-  const generated = `${generateThinE9LoaderScript({
+  const generated = generateThinE9LoaderScript({
     haflowBaseUrl: 'https://haflow.example.com',
     trustedOrigins: ['https://haflow.example.com', 'https://oa.example.com'],
     bridgeMode: 'iframe_drawer',
@@ -301,7 +301,7 @@ test('Round 10 P1-A: loader snippet is byte-synced and haflow:reread-page-result
     autoOpen: false,
     mobileAdaptive: true,
     ssoProviderUrl: '',
-  })}\n`;
+  });
   const onDisk = fs.readFileSync(path.join(process.cwd(), 'deploy/e9-lite/e9-ecode-snippet.js'), 'utf8');
   assert.equal(onDisk, generated, 'deploy/e9-lite/e9-ecode-snippet.js must match generateThinE9LoaderScript byte-for-byte');
 
@@ -430,23 +430,26 @@ test('Round 10 P1-A/P1-B UI contract: duplicate guard runs after check-backfill,
   const dupGuardIdx = cardSrc.indexOf('const liveCommentMatches = commentState?.status === \'ok\' && commentState.hash === currentOpinionHash;');
   assert.ok(checkIdx > 0 && dupGuardIdx > checkIdx, 'Duplicate backfill guard MUST run AFTER /api/e9-workbench/runtime/check-backfill');
 
-  // Must track ledgerSaved and retry syncLedgerFeedback without emitting fill-opinion-request
-  assert.match(cardSrc, /ledgerSaved:\s*!attempt\.ledgerId/);
-  assert.match(cardSrc, /if \(prevConfirmed\.ledgerSaved\)/);
-  assert.match(cardSrc, /await syncLedgerFeedback\(\{/);
+  // Must route confirmed backfills through immutable scoped store & retry via submitLedgerOp without emitting fill-opinion-request
+  assert.match(cardSrc, /registerConfirmedBackfill\(ledgerSyncStore,/);
+  assert.match(cardSrc, /if \(prevConfirmed\.syncStatus === 'synced'\)/);
+  assert.match(cardSrc, /await submitLedgerOp\(prevConfirmed, \{ fromUserAction: true \}\);/);
 
-  // Standalone retry button & banner
+  // Standalone retry button, historical bill syncs, other-bill summary, and banners
   assert.match(cardSrc, /data-testid="e9-pending-ledger-sync"/);
-  assert.match(cardSrc, /onClick=\{\(\) => void syncLedgerFeedback\(pendingLedgerSync\)\}/);
+  assert.match(cardSrc, /data-testid="e9-historical-pending-syncs"/);
+  assert.match(cardSrc, /data-testid="e9-other-bills-pending"/);
+  assert.match(cardSrc, /onClick=\{\(\) => void submitLedgerOp\(activePendingOp, \{ fromUserAction: true \}\)\}/);
   assert.match(cardSrc, /重试同步台账/);
+  assert.match(cardSrc, /补录此历史记录/);
 
-  // syncLedgerFeedback itself must NOT emit postMessage / haflow:fill-opinion-request
-  const fnStart = cardSrc.indexOf('const syncLedgerFeedback = useCallback(');
+  // submitLedgerOp itself must NOT emit postMessage / haflow:fill-opinion-request
+  const fnStart = cardSrc.indexOf('const submitLedgerOp = useCallback(');
   const fnEnd = cardSrc.indexOf('const runPreReview = useCallback(');
   const fnBody = cardSrc.slice(fnStart, fnEnd);
   assert.ok(fnStart > 0 && fnEnd > fnStart);
-  assert.ok(!fnBody.includes('haflow:fill-opinion-request'), 'syncLedgerFeedback must NEVER rewrite E9 OA');
-  assert.ok(!fnBody.includes('postMessage'), 'syncLedgerFeedback must NEVER send postMessage to host');
+  assert.ok(!fnBody.includes('haflow:fill-opinion-request'), 'submitLedgerOp must NEVER rewrite E9 OA');
+  assert.ok(!fnBody.includes('postMessage'), 'submitLedgerOp must NEVER send postMessage to host');
 });
 
 test('Round 10 P2: config scanner ignores canonical SHA-256 hex digests containing decimal runs while still blocking real PII', () => {
@@ -482,4 +485,108 @@ test('Round 10 P2: config scanner ignores canonical SHA-256 hex digests containi
   assert.ok(dirtyFindings.some((f) => f.path === '$.note3' && f.kind === 'pii_value'));
   assert.ok(dirtyFindings.some((f) => f.path === '$.note4' && f.kind === 'pii_value'));
   assert.ok(dirtyFindings.some((f) => f.path === '$.contentHash' && f.kind === 'pii_value'));
+});
+
+test('P1-2 server ledger guard: monotonic_seq_only persists adopted_attempt_id for idempotent retry and enforces ATTEMPT_CONFLICT / SEQUENCE_CONFLICT', async () => {
+  const env = await setupRound10Server();
+  try {
+    const { ledgerId } = await env.createLedger();
+    assert.ok(ledgerId);
+
+    const opinionA = '合同已核对，同意付款';
+    const opinionB = '合同有变，暂缓付款';
+    const hashA = computeSha256Hex(opinionA);
+    const hashB = computeSha256Hex(opinionB);
+
+    const postFeedback = (body: Record<string, unknown>) =>
+      env.postFeedback(ledgerId, { verifiedReadBack: true, requestId: '91001', ...body });
+
+    // 1. A1 commits (rev=1, seq=1)
+    const r1 = await postFeedback({ action: 'adopted_edited', finalOpinion: opinionA, attemptId: 'att-1', opinionHash: hashA, revisionSeq: 1 });
+    assert.equal(r1.status, 200);
+
+    // 2. Same-text A3 commits out-of-order after lost B2 (rev stays 1, seq=3, adopted_attempt_id MUST become att-3)
+    const r3 = await postFeedback({
+      action: 'adopted_edited',
+      finalOpinion: opinionA,
+      attemptId: 'att-3',
+      opinionHash: hashA,
+      revisionSeq: 3,
+      reviseAfterAdoption: true,
+    });
+    assert.equal(r3.status, 200);
+    const row3 = env.instance.db.getEmbedPreReviewLedgerById(ledgerId)!;
+    assert.equal(row3.adoptedRevision, 1);
+    assert.equal(row3.adoptedSeq, 3);
+    assert.equal(row3.adoptedAttemptId, 'att-3');
+
+    // 3. Retry A3 after dropped browser response -> MUST return 200 idempotent!
+    const r3Retry = await postFeedback({
+      action: 'adopted_edited',
+      finalOpinion: opinionA,
+      attemptId: 'att-3',
+      opinionHash: hashA,
+      revisionSeq: 3,
+      reviseAfterAdoption: true,
+    });
+    assert.equal(r3Retry.status, 200);
+    const retryBody = r3Retry.body as {
+      entry: { adoptedRevision: number; adoptedSeq: number; adoptedAttemptId: string; adoptedOpinionHash: string; finalOpinion: string };
+    };
+    assert.equal(retryBody.entry.adoptedRevision, 1);
+    assert.equal(retryBody.entry.adoptedSeq, 3);
+    assert.equal(retryBody.entry.adoptedAttemptId, 'att-3');
+    assert.equal(retryBody.entry.adoptedOpinionHash, hashA);
+    assert.equal(retryBody.entry.finalOpinion, opinionA);
+
+    // 4. Delayed B2 (seq=2 < 3) -> 409 STALE_REVISION
+    const rB2 = await postFeedback({
+      action: 'adopted_edited',
+      finalOpinion: opinionB,
+      attemptId: 'att-2',
+      opinionHash: hashB,
+      revisionSeq: 2,
+      reviseAfterAdoption: true,
+    });
+    assert.equal(rB2.status, 409);
+    assert.equal((rB2.body as { code: string }).code, 'STALE_REVISION');
+
+    // 5. Same attemptId (att-3) with conflicting opinion -> 409 ATTEMPT_CONFLICT
+    const rConflictText = await postFeedback({
+      action: 'adopted_edited',
+      finalOpinion: opinionB,
+      attemptId: 'att-3',
+      opinionHash: hashB,
+      revisionSeq: 3,
+      reviseAfterAdoption: true,
+    });
+    assert.equal(rConflictText.status, 409);
+    assert.equal((rConflictText.body as { code: string }).code, 'ATTEMPT_CONFLICT');
+
+    // 6. Same attemptId (att-3) with conflicting revisionSeq -> 409 ATTEMPT_CONFLICT
+    const rConflictSeq = await postFeedback({
+      action: 'adopted_edited',
+      finalOpinion: opinionA,
+      attemptId: 'att-3',
+      opinionHash: hashA,
+      revisionSeq: 4,
+      reviseAfterAdoption: true,
+    });
+    assert.equal(rConflictSeq.status, 409);
+    assert.equal((rConflictSeq.body as { code: string }).code, 'ATTEMPT_CONFLICT');
+
+    // 7. Different attemptId (att-4) reusing current revisionSeq=3 -> 409 SEQUENCE_CONFLICT
+    const rSeqConflict = await postFeedback({
+      action: 'adopted_edited',
+      finalOpinion: opinionB,
+      attemptId: 'att-4',
+      opinionHash: hashB,
+      revisionSeq: 3,
+      reviseAfterAdoption: true,
+    });
+    assert.equal(rSeqConflict.status, 409);
+    assert.equal((rSeqConflict.body as { code: string }).code, 'SEQUENCE_CONFLICT');
+  } finally {
+    await env.close();
+  }
 });

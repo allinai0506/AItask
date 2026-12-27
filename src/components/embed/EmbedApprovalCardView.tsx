@@ -36,8 +36,30 @@ import {
   hasRequiredE9BackfillCapabilities,
   normalizeOpinionText,
 } from '../../utils/e9Protocol';
+import {
+  type E9ConfirmedBackfillOp,
+  applyFeedbackConflict,
+  applyFeedbackFailure,
+  applyFeedbackSuccess,
+  beginFeedbackRetry,
+  clearAllLedgerSync,
+  clearLedgerSyncForUser,
+  createE9LedgerSyncStore,
+  getActivePendingOp,
+  getLatestConfirmedOp,
+  getLedgerRecord,
+  hasConfirmedOrPendingBackfill,
+  listHistoricalPendingOpsForBill,
+  listOtherBillPendingSummaries,
+  markLedgerIgnored,
+  registerConfirmedBackfill,
+} from '../../utils/e9LedgerSyncState';
 import { btnPrimary, btnSecondary, inputCls } from '../shared/ui';
 import { ReadOnlyPaymentPreReviewCard } from './ReadOnlyPaymentPreReviewCard';
+
+// Module-level in-memory store scoped by (userId, sourceScope, requestId, ledgerId).
+// Never persisted to localStorage/sessionStorage/URL; cleared on logout, user switch, or 401 invalidation.
+const ledgerSyncStore = createE9LedgerSyncStore();
 
 interface EmbedApprovalContext {
   externalId: string;
@@ -270,6 +292,9 @@ export function EmbedApprovalCardView() {
 
   const [booting, setBooting] = useState(true);
   const [capabilities, setCapabilities] = useState<SystemCapabilitiesPayload | null>(null);
+  const [userId, setUserId] = useState<string>('');
+  const userIdRef = useRef<string>('');
+  userIdRef.current = userId;
   const [userName, setUserName] = useState<string | null>(null);
   const [roleName, setRoleName] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -288,45 +313,79 @@ export function EmbedApprovalCardView() {
   const [opinionDraft, setOpinionDraft] = useState('');
   const opinionDraftRef = useRef('');
   opinionDraftRef.current = opinionDraft;
-  const [reportedAction, setReportedAction] = useState<EmbedPreReviewFeedbackAction | null>(null);
-  const reportedActionRef = useRef<EmbedPreReviewFeedbackAction | null>(null);
-  reportedActionRef.current = reportedAction;
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'info' | 'warning'; text: string } | null>(null);
   const [trustedParentOrigin, setTrustedParentOrigin] = useState<string | null>(initialQuery.parentOrigin);
   const lastReviewedKeyRef = useRef<string>('');
   const inFlightReviewKeyRef = useRef<string>('');
   const currentLedgerIdRef = useRef<string>('');
-  const nextRevisionSeqRef = useRef<number>(0);
-  const lastAppliedRevisionRef = useRef<number>(0);
-  const lastConfirmedBackfillRef = useRef<{
-    ledgerId: string;
-    requestId: string;
-    workflowId: string;
-    nodeId: string;
-    opinionHash: string;
-    pageBaselineHash: string;
-    ledgerSaved: boolean;
-    attemptId: string;
-    action: EmbedPreReviewFeedbackAction;
-    opinion: string;
-    isRevision: boolean;
-    revisionSeq: number;
-  } | null>(null);
-  const [pendingLedgerSync, setPendingLedgerSync] = useState<{
-    ledgerId: string;
-    action: EmbedPreReviewFeedbackAction;
-    opinion: string;
-    attemptId: string;
-    opinionHash: string;
-    requestId: string;
-    isRevision: boolean;
-    revisionSeq: number;
-    errorMessage: string;
-  } | null>(null);
-  const [ledgerSyncBusy, setLedgerSyncBusy] = useState(false);
+  const [syncStoreTick, setSyncStoreTick] = useState<number>(ledgerSyncStore.version);
+  const bumpSyncStore = useCallback(() => {
+    setSyncStoreTick(ledgerSyncStore.version);
+  }, []);
   const readyAnnouncedRef = useRef(false);
   const trustedOriginRef = useRef<string | null>(initialQuery.parentOrigin);
   trustedOriginRef.current = trustedParentOrigin;
+
+  const sourceScope = trustedParentOrigin || initialQuery.parentOrigin || window.location.origin || 'standalone';
+  const sourceScopeRef = useRef<string>(sourceScope);
+  sourceScopeRef.current = sourceScope;
+
+  const currentLedgerId = result?.ledgerId || '';
+  const currentRecord = useMemo(
+    () => getLedgerRecord(ledgerSyncStore, userId, sourceScope, context.externalId, currentLedgerId),
+    [userId, sourceScope, context.externalId, currentLedgerId, syncStoreTick]
+  );
+  const activeRecordKey = currentRecord?.recordKey || (userId && currentLedgerId ? JSON.stringify([userId.trim(), sourceScope.trim(), context.externalId.trim(), currentLedgerId.trim()]) : '');
+  const activeRecordKeyRef = useRef<string>(activeRecordKey);
+  activeRecordKeyRef.current = activeRecordKey;
+
+  const activePendingOp = getActivePendingOp(currentRecord);
+  const historicalPendingOps = listHistoricalPendingOpsForBill(
+    ledgerSyncStore,
+    userId,
+    sourceScope,
+    context.externalId,
+    currentLedgerId
+  );
+  const otherBillPending = listOtherBillPendingSummaries(ledgerSyncStore, userId, sourceScope, context.externalId);
+  const currentHasBackfill = hasConfirmedOrPendingBackfill(currentRecord);
+  const effectiveReportedAction: EmbedPreReviewFeedbackAction | null = activePendingOp
+    ? null
+    : currentRecord?.latestSyncedAction || (currentRecord?.ignoredCommitted ? 'ignored' : null);
+
+  const applyAuthenticatedUser = useCallback(
+    (nextUser: { id?: string; name: string }, nextRoleName: string, token: string) => {
+      const nextUid = (nextUser.id || nextUser.name || '').trim();
+      if (userIdRef.current && userIdRef.current !== nextUid) {
+        clearLedgerSyncForUser(ledgerSyncStore, userIdRef.current);
+        bumpSyncStore();
+      }
+      setMemoryAuthToken(token);
+      userIdRef.current = nextUid;
+      setUserId(nextUid);
+      setUserName(nextUser.name);
+      setRoleName(nextRoleName);
+    },
+    [bumpSyncStore]
+  );
+
+  const clearAuthenticatedSession = useCallback(
+    (reason?: string) => {
+      clearAllLedgerSync(ledgerSyncStore);
+      bumpSyncStore();
+      setMemoryAuthToken(null);
+      userIdRef.current = '';
+      setUserId('');
+      setUserName(null);
+      setRoleName(null);
+      setResult(null);
+      setFeedback(null);
+      currentLedgerIdRef.current = '';
+      lastReviewedKeyRef.current = '';
+      if (reason) setAuthError(reason);
+    },
+    [bumpSyncStore]
+  );
 
   const approvalPackEnabled = capabilities ? isPackEnabled(capabilities.enabledPacks, 'pack-approval') : true;
 
@@ -359,87 +418,132 @@ export function EmbedApprovalCardView() {
     }, 3600);
   }, []);
 
-  const syncLedgerFeedback = useCallback(
-    async (attempt: {
-      ledgerId: string;
-      action: EmbedPreReviewFeedbackAction;
-      opinion: string;
-      attemptId: string;
-      opinionHash: string;
-      requestId: string;
-      isRevision: boolean;
-      revisionSeq: number;
-    }): Promise<'saved' | 'stale' | 'failed'> => {
-      if (!attempt.ledgerId) return 'saved';
-      setLedgerSyncBusy(true);
+  const submitLedgerOp = useCallback(
+    async (
+      rawOp: E9ConfirmedBackfillOp,
+      opts?: { fromUserAction?: boolean }
+    ): Promise<'saved' | 'stale' | 'failed' | 'skipped'> => {
+      if (!rawOp.ledgerId) return 'saved';
+      const opSnapshot = beginFeedbackRetry(ledgerSyncStore, rawOp.recordKey, rawOp.attemptId);
+      if (!opSnapshot) {
+        return 'skipped';
+      }
+      bumpSyncStore();
+
+      const fromUserAction = Boolean(opts?.fromUserAction);
+      const isViewingOpRecord = () => activeRecordKeyRef.current === opSnapshot.recordKey;
+
       try {
-        const resData = await apiRequest<{ entry?: { adoptedRevision?: number; adoptedSeq?: number } }>(
-          `/approval-agent/embed-ledger/${encodeURIComponent(attempt.ledgerId)}/feedback`,
-          {
-            method: 'POST',
-            skipCache: true,
-            body: {
-              action: attempt.action,
-              finalOpinion: attempt.opinion,
-              verifiedReadBack: true,
-              attemptId: attempt.attemptId,
-              opinionHash: attempt.opinionHash,
-              requestId: attempt.requestId || undefined,
-              reviseAfterAdoption: attempt.isRevision === true,
-              revisionSeq: attempt.revisionSeq,
-            },
-          }
-        );
-        const serverSeq = Number(resData?.entry?.adoptedSeq || resData?.entry?.adoptedRevision || attempt.revisionSeq);
-        if (lastConfirmedBackfillRef.current?.attemptId === attempt.attemptId) {
-          lastConfirmedBackfillRef.current = { ...lastConfirmedBackfillRef.current, ledgerSaved: true };
-        }
-        setPendingLedgerSync((prev) => (prev && prev.revisionSeq <= attempt.revisionSeq ? null : prev));
-        if (attempt.revisionSeq < lastAppliedRevisionRef.current) {
-          // Out-of-order stale response must never regress the displayed adoption state.
+        const resData = await apiRequest<{
+          entry?: {
+            adoptedRevision?: number;
+            adoptedSeq?: number;
+            adoptedAttemptId?: string | null;
+            adoptedOpinionHash?: string | null;
+            feedbackAction?: EmbedPreReviewFeedbackAction | null;
+          };
+        }>(`/approval-agent/embed-ledger/${encodeURIComponent(opSnapshot.ledgerId)}/feedback`, {
+          method: 'POST',
+          skipCache: true,
+          body: {
+            action: opSnapshot.action,
+            finalOpinion: opSnapshot.opinion,
+            verifiedReadBack: true,
+            attemptId: opSnapshot.attemptId,
+            opinionHash: opSnapshot.opinionHash,
+            requestId: opSnapshot.requestId || undefined,
+            reviseAfterAdoption: opSnapshot.isRevision === true,
+            revisionSeq: opSnapshot.revisionSeq,
+          },
+        });
+        const outcome = applyFeedbackSuccess(ledgerSyncStore, opSnapshot.recordKey, opSnapshot.attemptId, resData?.entry);
+        bumpSyncStore();
+
+        if (!outcome.isCurrentLatest) {
+          // Late response from a superseded operation must never touch the active banner or toast.
           return 'stale';
         }
-        lastAppliedRevisionRef.current = Math.max(lastAppliedRevisionRef.current, serverSeq);
-        setReportedAction(attempt.action);
-        reportedActionRef.current = attempt.action;
-        showNotice(
-          attempt.isRevision
-            ? '修订后的意见草稿已回填并同步更新采纳台账（未自动提交）'
-            : '意见草稿已通过 WfForm 回填并回读确认，请在泛微 OA 中人工核对并提交审批（未自动提交）',
-          'success'
-        );
+        if (isViewingOpRecord()) {
+          showNotice(
+            opSnapshot.isRevision
+              ? '修订后的意见草稿已回填并同步更新采纳台账（未自动提交）'
+              : '意见草稿已通过 WfForm 回填并回读确认，请在泛微 OA 中人工核对并提交审批（未自动提交）',
+            'success'
+          );
+        } else if (fromUserAction) {
+          showNotice(`历史预审记录（${opSnapshot.ledgerId}）已补录同步台账（未影响当前预审结果）`, 'success');
+        }
         return 'saved';
       } catch (err) {
+        if (err instanceof ApiRequestError && err.status === 401 && err.sessionInvalidated) {
+          clearAuthenticatedSession('会话已失效，请重新登录');
+          return 'failed';
+        }
+        const status = err instanceof ApiRequestError ? err.status : 0;
         const errCode = err instanceof ApiRequestError ? String(err.payload?.code || '') : '';
-        if (errCode === 'STALE_REVISION') {
-          const currentSeq = Number(err instanceof ApiRequestError ? (err.payload?.currentAdoptedSeq || err.payload?.currentAdoptedRevision || 0) : 0);
-          if (currentSeq > 0) {
-            lastAppliedRevisionRef.current = Math.max(lastAppliedRevisionRef.current, currentSeq);
-          }
-          setPendingLedgerSync((prev) => (prev && prev.attemptId === attempt.attemptId ? null : prev));
-          showNotice('该条旧版反馈到达较晚，已由服务端忽略（台账保留更新的修订意见）', 'info');
-          return 'stale';
-        }
         const detail = err instanceof ApiRequestError ? err.message : '';
-        if (lastConfirmedBackfillRef.current?.attemptId === attempt.attemptId) {
-          lastConfirmedBackfillRef.current = { ...lastConfirmedBackfillRef.current, ledgerSaved: false };
+
+        if (status === 403 || status === 401) {
+          const outcome = applyFeedbackConflict(
+            ledgerSyncStore,
+            opSnapshot.recordKey,
+            opSnapshot.attemptId,
+            status === 403 ? 'AUTH_FORBIDDEN' : 'AUTH_UNAUTHORIZED',
+            detail || '无权同步该预审台账记录'
+          );
+          bumpSyncStore();
+          if (outcome.shouldNotify && (isViewingOpRecord() || fromUserAction)) {
+            showNotice(detail || '无权同步该预审台账记录，请核对当前登录账号', 'warning');
+          }
+          return 'failed';
         }
-        setPendingLedgerSync({
-          ...attempt,
-          errorMessage: detail,
-        });
-        showNotice(
-          detail
-            ? `草稿已写入并经 WfForm 回读确认，但采纳记录保存失败：${detail}（可点击「重试同步台账」，不会重复写入泛微 OA）`
-            : '草稿已写入并经 WfForm 回读确认，但采纳记录保存失败（可点击「重试同步台账」，不会重复写入泛微 OA）',
-          'warning'
+
+        if (errCode === 'STALE_REVISION' || errCode === 'ATTEMPT_CONFLICT' || errCode === 'SEQUENCE_CONFLICT') {
+          const outcome = applyFeedbackConflict(
+            ledgerSyncStore,
+            opSnapshot.recordKey,
+            opSnapshot.attemptId,
+            errCode,
+            detail || (errCode === 'STALE_REVISION' ? '该条旧版反馈到达较晚，已由服务端忽略' : '台账校验冲突，请人工核对'),
+            err instanceof ApiRequestError
+              ? {
+                  currentAdoptedSeq: Number(err.payload?.currentAdoptedSeq || err.payload?.currentAdoptedRevision || 0),
+                  currentAdoptedRevision: Number(err.payload?.currentAdoptedRevision || 0),
+                  currentAttemptId: typeof err.payload?.currentAttemptId === 'string' ? err.payload.currentAttemptId : null,
+                  currentOpinionHash: typeof err.payload?.currentOpinionHash === 'string' ? err.payload.currentOpinionHash : null,
+                }
+              : undefined
+          );
+          bumpSyncStore();
+          if (outcome.shouldNotify && (isViewingOpRecord() || fromUserAction)) {
+            if (errCode === 'STALE_REVISION') {
+              showNotice('该条旧版反馈到达较晚，已由服务端忽略（台账保留更新的修订意见）', 'info');
+            } else {
+              showNotice(`台账同步冲突（${errCode}）：${detail || '请人工核对'}`, 'warning');
+            }
+          }
+          return errCode === 'STALE_REVISION' ? 'stale' : 'failed';
+        }
+
+        const outcome = applyFeedbackFailure(
+          ledgerSyncStore,
+          opSnapshot.recordKey,
+          opSnapshot.attemptId,
+          detail || '网络或服务异常'
         );
+        bumpSyncStore();
+        if (outcome.shouldNotify && (isViewingOpRecord() || fromUserAction)) {
+          showNotice(
+            detail
+              ? `草稿已写入并经 WfForm 回读确认，但采纳记录保存失败：${detail}（可点击「重试同步台账」，不会重复写入泛微 OA）`
+              : '草稿已写入并经 WfForm 回读确认，但采纳记录保存失败（可点击「重试同步台账」，不会重复写入泛微 OA）',
+            'warning'
+          );
+        }
         return 'failed';
-      } finally {
-        setLedgerSyncBusy(false);
       }
     },
-    [showNotice]
+    [bumpSyncStore, clearAuthenticatedSession, showNotice]
   );
 
   const runPreReview = useCallback(
@@ -495,26 +599,15 @@ export function EmbedApprovalCardView() {
           },
         });
         const nextLedgerId = res.ledgerId || '';
-        if (nextLedgerId !== currentLedgerIdRef.current) {
-          currentLedgerIdRef.current = nextLedgerId;
-          nextRevisionSeqRef.current = 0;
-          lastAppliedRevisionRef.current = 0;
-          setPendingLedgerSync(null);
-        }
-        lastConfirmedBackfillRef.current = null;
+        currentLedgerIdRef.current = nextLedgerId;
         setResult(res);
         setOpinionDraft(res.item.suggestedNote || '');
-        setReportedAction(null);
-        reportedActionRef.current = null;
         if (useAi) {
           showNotice(res.aiMessage, res.aiStatus === 'completed' ? 'success' : 'warning');
         }
       } catch (err) {
         if (err instanceof ApiRequestError && err.status === 401 && err.sessionInvalidated) {
-          setMemoryAuthToken(null);
-          setUserName(null);
-          setRoleName(null);
-          setAuthError('会话已失效，请重新登录');
+          clearAuthenticatedSession('会话已失效，请重新登录');
         } else {
           setReviewError(err instanceof Error ? err.message : '预审请求失败，请稍后重试');
         }
@@ -526,7 +619,7 @@ export function EmbedApprovalCardView() {
         setAiBusy(false);
       }
     },
-    [showNotice]
+    [clearAuthenticatedSession, showNotice]
   );
 
   const scheduleAutoReReview = useCallback(
@@ -546,7 +639,7 @@ export function EmbedApprovalCardView() {
       try {
         const res = await apiRequest<{
           token: string;
-          user: { name: string };
+          user: { id?: string; name: string };
           role: { name: string };
         }>('/auth/embed-exchange', {
           method: 'POST',
@@ -554,9 +647,7 @@ export function EmbedApprovalCardView() {
           body: { ticket, purpose: 'embed_approval_card' },
         });
         if (!isMounted()) return false;
-        setMemoryAuthToken(res.token);
-        setUserName(res.user.name);
-        setRoleName(res.role.name);
+        applyAuthenticatedUser(res.user, res.role.name, res.token);
         setAuthError(null);
         showNotice('已通过一次性免登票据安全登录', 'success');
         return true;
@@ -566,7 +657,7 @@ export function EmbedApprovalCardView() {
         return false;
       }
     },
-    [showNotice]
+    [applyAuthenticatedUser, showNotice]
   );
 
   // Initial probe: capabilities + optional one-time URL ticket (stripped immediately) + existing HttpOnly cookie session
@@ -596,13 +687,11 @@ export function EmbedApprovalCardView() {
 
         const sessRes = await apiRequest<
           | { authenticated: false }
-          | { authenticated: true; token: string; user: { name: string }; role: { name: string } }
+          | { authenticated: true; token: string; user: { id?: string; name: string }; role: { name: string } }
         >('/auth/session').catch(() => null);
         if (!active) return;
         if (sessRes && sessRes.authenticated && sessRes.token) {
-          setMemoryAuthToken(sessRes.token);
-          setUserName(sessRes.user.name);
-          setRoleName(sessRes.role.name);
+          applyAuthenticatedUser(sessRes.user, sessRes.role.name, sessRes.token);
         }
       } finally {
         if (active) setBooting(false);
@@ -611,7 +700,7 @@ export function EmbedApprovalCardView() {
     return () => {
       active = false;
     };
-  }, [exchangeEmbedTicket, initialQuery.ticket]);
+  }, [applyAuthenticatedUser, exchangeEmbedTicket, initialQuery.ticket]);
 
   // v2 protocol session state (minimal locator -> locked manifest -> allowed fields)
   const v2CorrelationRef = useRef<string>('');
@@ -643,8 +732,6 @@ export function EmbedApprovalCardView() {
     opinion: string;
     pageBaselineHash: string;
     action: EmbedPreReviewFeedbackAction;
-    isRevision: boolean;
-    revisionSeq: number;
     expiresAt: number;
     timerId: number | null;
     consumed: boolean;
@@ -903,16 +990,10 @@ export function EmbedApprovalCardView() {
         setV2OverwritePrompt(null);
         setResult(null);
         setOpinionDraft('');
+        setFeedback(null);
         setBackfillBusy(false);
         lastReviewedKeyRef.current = '';
         currentLedgerIdRef.current = '';
-        nextRevisionSeqRef.current = 0;
-        lastAppliedRevisionRef.current = 0;
-        lastConfirmedBackfillRef.current = null;
-        setPendingLedgerSync(null);
-        setLedgerSyncBusy(false);
-        setReportedAction(null);
-        reportedActionRef.current = null;
         return;
       }
 
@@ -977,14 +1058,10 @@ export function EmbedApprovalCardView() {
         clearPendingReread();
         setV2OverwritePrompt(null);
         setContext(incoming);
+        setFeedback(null);
         setShowEditor(false);
         lastReviewedKeyRef.current = '';
         currentLedgerIdRef.current = '';
-        nextRevisionSeqRef.current = 0;
-        lastAppliedRevisionRef.current = 0;
-        lastConfirmedBackfillRef.current = null;
-        setPendingLedgerSync(null);
-        setLedgerSyncBusy(false);
         showNotice('已按锁定配置读取授权字段并启动核验', 'info');
         return;
       }
@@ -1026,31 +1103,23 @@ export function EmbedApprovalCardView() {
 
         if (res.ok === true && res.verifiedReadBack === true) {
           setV2OverwritePrompt(null);
-          lastConfirmedBackfillRef.current = {
-            ledgerId: attempt.ledgerId,
-            requestId: attempt.requestId,
-            workflowId: attempt.workflowId,
-            nodeId: attempt.nodeId,
-            opinionHash: attempt.opinionHash,
-            pageBaselineHash: attempt.pageBaselineHash,
-            ledgerSaved: !attempt.ledgerId,
-            attemptId: attempt.attemptId,
-            action: attempt.action,
-            opinion: attempt.opinion,
-            isRevision: attempt.isRevision,
-            revisionSeq: attempt.revisionSeq,
-          };
           if (attempt.ledgerId) {
-            void syncLedgerFeedback({
+            const confirmedOp = registerConfirmedBackfill(ledgerSyncStore, {
+              userId: userIdRef.current,
+              sourceScope: sourceScopeRef.current,
+              requestId: attempt.requestId,
+              workflowId: attempt.workflowId,
+              formId: attempt.formId,
+              nodeId: attempt.nodeId,
               ledgerId: attempt.ledgerId,
+              attemptId: attempt.attemptId,
               action: attempt.action,
               opinion: attempt.opinion,
-              attemptId: attempt.attemptId,
               opinionHash: attempt.opinionHash,
-              requestId: attempt.requestId,
-              isRevision: attempt.isRevision,
-              revisionSeq: attempt.revisionSeq,
+              pageBaselineHash: attempt.pageBaselineHash,
             });
+            bumpSyncStore();
+            void submitLedgerOp(confirmedOp, { fromUserAction: false });
           } else {
             showNotice('意见草稿已通过 WfForm 回填并回读确认，请在泛微 OA 中人工核对并提交审批（未自动提交）', 'success');
           }
@@ -1148,6 +1217,7 @@ export function EmbedApprovalCardView() {
     isInIframe,
     approvalPackEnabled,
     buildV2ContextFromPayload,
+    bumpSyncStore,
     clearActiveAttempt,
     clearPendingReread,
     exchangeEmbedTicket,
@@ -1156,7 +1226,7 @@ export function EmbedApprovalCardView() {
     resolveV2Locate,
     scheduleAutoReReview,
     showNotice,
-    syncLedgerFeedback,
+    submitLedgerOp,
   ]);
 
   // Automatically trigger deterministic pre-review once authenticated and context has a title
@@ -1175,15 +1245,13 @@ export function EmbedApprovalCardView() {
     try {
       const res = await apiRequest<{
         token: string;
-        user: { name: string };
+        user: { id?: string; name: string };
         role: { name: string };
       }>('/auth/login', {
         method: 'POST',
         body: { identifier: identifier.trim(), password },
       });
-      setMemoryAuthToken(res.token);
-      setUserName(res.user.name);
-      setRoleName(res.role.name);
+      applyAuthenticatedUser(res.user, res.role.name, res.token);
       setPassword('');
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : '登录失败，请检查账号和密码');
@@ -1198,19 +1266,7 @@ export function EmbedApprovalCardView() {
     } catch {
       // ignore
     }
-    setMemoryAuthToken(null);
-    setUserName(null);
-    setRoleName(null);
-    setResult(null);
-    lastReviewedKeyRef.current = '';
-    currentLedgerIdRef.current = '';
-    nextRevisionSeqRef.current = 0;
-    lastAppliedRevisionRef.current = 0;
-    lastConfirmedBackfillRef.current = null;
-    setPendingLedgerSync(null);
-    setLedgerSyncBusy(false);
-    setReportedAction(null);
-    reportedActionRef.current = null;
+    clearAuthenticatedSession();
   };
 
   const reportLedgerFeedback = useCallback(
@@ -1226,14 +1282,22 @@ export function EmbedApprovalCardView() {
             finalOpinion: finalOpinion !== undefined ? finalOpinion : null,
           },
         });
-        setReportedAction(action);
-        reportedActionRef.current = action;
+        if (action === 'ignored') {
+          markLedgerIgnored(ledgerSyncStore, {
+            userId: userIdRef.current,
+            sourceScope: sourceScopeRef.current,
+            requestId: contextRef.current.externalId,
+            workflowId: contextRef.current.processId,
+            ledgerId,
+          });
+          bumpSyncStore();
+        }
         return { ok: true };
       } catch (err) {
         return { ok: false, message: err instanceof Error ? err.message : undefined };
       }
     },
-    [result?.ledgerId]
+    [bumpSyncStore, result?.ledgerId]
   );
 
   const classifyAdoptionAction = (finalText: string): EmbedPreReviewFeedbackAction => {
@@ -1317,8 +1381,6 @@ export function EmbedApprovalCardView() {
       }
 
       const freshCtx = buildV2ContextFromPayload(reread, contextRef.current);
-      lastConfirmedBackfillRef.current = null;
-      setPendingLedgerSync(null);
       if (!useAi) {
         setOpinionDraft('');
         scheduleAutoReReview(freshCtx);
@@ -1489,7 +1551,8 @@ export function EmbedApprovalCardView() {
     }
 
     // Round 10 P1-A: Duplicate backfill guard runs ONLY AFTER server check-backfill passes AND verifies live E9 commentState hash.
-    const prevConfirmed = lastConfirmedBackfillRef.current;
+    const curRec = getLedgerRecord(ledgerSyncStore, userIdRef.current, sourceScopeRef.current, meta.requestId, curLedgerId);
+    const prevConfirmed = getLatestConfirmedOp(curRec);
     const commentState = reread.commentState as { status?: string; hash?: string } | undefined;
     const liveCommentMatches = commentState?.status === 'ok' && commentState.hash === currentOpinionHash;
     if (
@@ -1503,37 +1566,24 @@ export function EmbedApprovalCardView() {
       prevConfirmed.opinionHash === currentOpinionHash &&
       (!freshPageHash || prevConfirmed.pageBaselineHash === freshPageHash)
     ) {
-      if (prevConfirmed.ledgerSaved) {
+      if (prevConfirmed.syncStatus === 'synced') {
         setBackfillBusy(false);
         showNotice('当前意见已按最新页面状态回填至泛微 OA，未重复写入，也未新增修订记录', 'info');
         return;
       }
-      // WfForm already holds the exact opinion, only the ledger feedback POST failed earlier -> retry ledger ONLY!
-      await syncLedgerFeedback({
-        ledgerId: prevConfirmed.ledgerId,
-        action: prevConfirmed.action,
-        opinion: prevConfirmed.opinion,
-        attemptId: prevConfirmed.attemptId,
-        opinionHash: prevConfirmed.opinionHash,
-        requestId: prevConfirmed.requestId,
-        isRevision: prevConfirmed.isRevision,
-        revisionSeq: prevConfirmed.revisionSeq,
-      });
+      // WfForm already holds the exact opinion, only the ledger feedback POST failed/stalled -> retry ledger ONLY!
+      await submitLedgerOp(prevConfirmed, { fromUserAction: true });
       setBackfillBusy(false);
       return;
     }
 
-    // Bind attempt strictly to unique attemptId + opinionHash + identity + TTL before sending to host!
+    // Bind attempt strictly to unique attemptId + opinionHash + identity + TTL before sending to host.
+    // revisionSeq is allocated ONLY after WfForm authoritative read-back confirms the write (registerConfirmedBackfill).
     clearActiveAttempt();
     const attemptId = `att-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     const opinionHash = currentOpinionHash;
     const ledgerId = curLedgerId;
     const action = classifyAdoptionAction(text);
-    const revisionSeq = (nextRevisionSeqRef.current += 1);
-    const isRevision =
-      reportedActionRef.current === 'adopted_direct' ||
-      reportedActionRef.current === 'adopted_edited' ||
-      revisionSeq > 1;
     const timerId = window.setTimeout(() => {
       if (activeAttemptRef.current?.attemptId === attemptId && !activeAttemptRef.current.consumed) {
         activeAttemptRef.current = null;
@@ -1554,8 +1604,6 @@ export function EmbedApprovalCardView() {
       opinion: text,
       pageBaselineHash: freshPageHash || expectedPageHash || '',
       action,
-      isRevision,
-      revisionSeq,
       expiresAt: Date.now() + 5000,
       timerId,
       consumed: false,
@@ -1590,8 +1638,15 @@ export function EmbedApprovalCardView() {
 
   const handleIgnoreSuggestion = async () => {
     if (!result?.ledgerId) return;
-    if (reportedActionRef.current === 'adopted_direct' || reportedActionRef.current === 'adopted_edited') {
-      showNotice('当前单据已完成回填采纳，不能改为忽略；如需修订请修改意见后重新回填', 'warning');
+    const latestRec = getLedgerRecord(
+      ledgerSyncStore,
+      userIdRef.current,
+      sourceScopeRef.current,
+      contextRef.current.externalId,
+      result.ledgerId
+    );
+    if (hasConfirmedOrPendingBackfill(latestRec)) {
+      showNotice('当前预审记录已存在已确认或待同步回填，不能改为忽略；如需修订请修改意见后重新回填', 'warning');
       return;
     }
     const resp = await reportLedgerFeedback('ignored', opinionDraft.trim() || undefined);
@@ -2037,24 +2092,78 @@ export function EmbedApprovalCardView() {
                         {hostUpgradeNotice}
                       </div>
                     )}
-                    {pendingLedgerSync && (
+                    {activePendingOp && (
                       <div
                         data-testid="e9-pending-ledger-sync"
-                        className="text-[11px] text-[#92400E] bg-[#FFFBEB] border border-[#F59E0B] rounded-md px-2.5 py-2 flex items-center justify-between gap-2"
+                        className="text-[11px] text-[#92400E] bg-[#FFFBEB] border border-[#F59E0B] rounded-md px-2.5 py-2 space-y-1.5"
                       >
-                        <span className="leading-snug">
-                          意见已写入泛微 OA，但采纳台账同步失败
-                          {pendingLedgerSync.errorMessage ? `：${pendingLedgerSync.errorMessage}` : ''}
-                          （重试仅补录台账，不会重复写入泛微 OA）
-                        </span>
-                        <button
-                          type="button"
-                          disabled={ledgerSyncBusy || backfillBusy}
-                          onClick={() => void syncLedgerFeedback(pendingLedgerSync)}
-                          className="px-2 py-1 rounded bg-[#B45309] text-white font-medium hover:bg-[#92400E] disabled:opacity-50 shrink-0 cursor-pointer"
-                        >
-                          {ledgerSyncBusy ? '同步中...' : '重试同步台账'}
-                        </button>
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="leading-snug min-w-0">
+                            <div className="font-semibold text-[#92400E]">
+                              {activePendingOp.syncStatus === 'in_flight'
+                                ? '已回填至泛微 OA，台账同步中（未代表审批已提交）'
+                                : activePendingOp.syncStatus === 'auth_blocked'
+                                  ? '已回填至泛微 OA，台账同步受阻（权限校验失败）'
+                                  : '已回填至泛微 OA，台账待同步（未代表审批已提交）'}
+                            </div>
+                            <div className="text-[10.5px] text-[#78350F] font-mono break-all mt-0.5">
+                              单据 #{activePendingOp.requestId} · 台账 {activePendingOp.ledgerId} · seq={activePendingOp.revisionSeq} · {activePendingOp.attemptId}
+                            </div>
+                            {activePendingOp.errorMessage && (
+                              <div className="text-[#92400E] mt-0.5">原因：{activePendingOp.errorMessage}（重试仅补录台账，不会重复写入泛微 OA）</div>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            disabled={activePendingOp.inFlightRetry}
+                            onClick={() => void submitLedgerOp(activePendingOp, { fromUserAction: true })}
+                            className="px-2 py-1 rounded bg-[#B45309] text-white font-medium hover:bg-[#92400E] disabled:opacity-50 shrink-0 cursor-pointer"
+                          >
+                            {activePendingOp.inFlightRetry ? '同步中...' : '重试同步台账'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    {historicalPendingOps.length > 0 && (
+                      <div
+                        data-testid="e9-historical-pending-syncs"
+                        className="text-[11px] text-[#7C2D12] bg-[#FFF7ED] border border-[#FDBA74] rounded-md px-2.5 py-2 space-y-1.5"
+                      >
+                        <div className="font-semibold">当前单据历史预审待补录记录（{historicalPendingOps.length}，不影响当前预审结果）</div>
+                        <ul className="space-y-1">
+                          {historicalPendingOps.map((histOp) => (
+                            <li
+                              key={`${histOp.recordKey}:${histOp.attemptId}`}
+                              className="flex items-center justify-between gap-2 bg-white/80 border border-[#FED7AA] rounded px-2 py-1"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-mono text-[10.5px] break-all">
+                                  台账 {histOp.ledgerId} · seq={histOp.revisionSeq} · {histOp.attemptId}
+                                </div>
+                                {histOp.errorMessage && (
+                                  <div className="text-[10.5px] text-[#9A3412] truncate">{histOp.errorMessage}</div>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                disabled={histOp.inFlightRetry}
+                                onClick={() => void submitLedgerOp(histOp, { fromUserAction: true })}
+                                className="px-2 py-0.5 rounded bg-[#C2410C] text-white font-medium hover:bg-[#9A3412] disabled:opacity-50 shrink-0 cursor-pointer"
+                              >
+                                {histOp.inFlightRetry ? '补录中...' : '补录此历史记录'}
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {otherBillPending.length > 0 && (
+                      <div
+                        data-testid="e9-other-bills-pending"
+                        className="text-[10.5px] text-[#475569] bg-[#F8FAFC] border border-[#CBD5E1] rounded-md px-2.5 py-1.5"
+                      >
+                        其他单据尚有待同步台账记录（切换回对应单据后可补录）：
+                        {otherBillPending.map((item) => `#${item.requestId}（${item.pendingCount} 条）`).join('、')}
                       </div>
                     )}
                     {v2OverwritePrompt && (
@@ -2107,12 +2216,12 @@ export function EmbedApprovalCardView() {
                       {result.ledgerId && (
                         <button
                           type="button"
-                          disabled={backfillBusy || reportedAction === 'adopted_direct' || reportedAction === 'adopted_edited'}
+                          disabled={backfillBusy || currentHasBackfill}
                           onClick={() => void handleIgnoreSuggestion()}
                           className={`${btnSecondary} disabled:opacity-45 disabled:cursor-not-allowed`}
                           title={
-                            reportedAction === 'adopted_direct' || reportedAction === 'adopted_edited'
-                              ? '已采纳回填的单据不可改为忽略'
+                            currentHasBackfill
+                              ? '当前预审记录已有已确认或待同步回填，不可改为忽略'
                               : '忽略本次建议并计入台账统计'
                           }
                         >
@@ -2120,16 +2229,20 @@ export function EmbedApprovalCardView() {
                         </button>
                       )}
                     </div>
-                    {reportedAction && (
+                    {(activePendingOp || effectiveReportedAction) && (
                       <div className="text-[11px] text-[#465B78] flex items-center justify-between pt-0.5">
                         <span>
-                          草稿动作已记录：
+                          草稿状态：
                           <strong className="text-[#0D306F]">
-                            {reportedAction === 'adopted_direct'
-                              ? '直接采纳草稿（待泛微人工提交）'
-                              : reportedAction === 'adopted_edited'
-                                ? '改写后采纳草稿（待泛微人工提交）'
-                                : '已忽略'}
+                            {activePendingOp
+                              ? activePendingOp.syncStatus === 'in_flight'
+                                ? '已回填，台账同步中（待泛微人工提交）'
+                                : '已回填，台账待同步（待泛微人工提交）'
+                              : effectiveReportedAction === 'adopted_direct'
+                                ? '直接采纳草稿（已同步台账，待泛微人工提交）'
+                                : effectiveReportedAction === 'adopted_edited'
+                                  ? '改写后采纳草稿（已同步台账，待泛微人工提交）'
+                                  : '已忽略'}
                           </strong>
                         </span>
                         {result.ledgerId && <span className="text-[#697D9B] font-mono text-[10.5px]">{result.ledgerId}</span>}

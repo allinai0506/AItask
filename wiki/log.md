@@ -183,5 +183,10 @@ PR #1 审核发现的 2 处失实表述，逐条对照代码验证后修正：
 
 新增迁移 `db/migrations/047_e9_ledger_adoption_seq.sql` 将 `adopted_seq`（单调操作序号）与 `adopted_revision`（业务修订次数）解耦，`updateEmbedPreReviewFeedbackAtomic` 新增 `monotonic_seq_only` 模式，同文回改不增业务修订数但原子推进 `adopted_seq` 并写入「确认外部预审操作序号」审计日志，迟到中间请求统一返回 `409 STALE_REVISION`（附 `currentAdoptedSeq`）；薄加载器 `haflow:reread-page-result` 新增无原文 `commentState`（状态/长度/SHA-256 指纹）并逐字节同步 `deploy/e9-lite/e9-ecode-snippet.js`；`EmbedApprovalCardView.tsx` 将重复回填短路移至 `POST /api/e9-workbench/runtime/check-backfill` 通过后并强校验 `commentState.hash` 与 `ledgerSaved`，新增 `pendingLedgerSync` 与 **`重试同步台账`** 按钮（仅重试台账 POST、绝不重写泛微 OA）；`server/configAssets/canonicalJson.ts` 收紧数字 PII 边界并豁免规范 64 位 SHA-256 哈希字段；更新 `tests/e9_round9_acceptance.test.ts`，新增 `tests/e9_round10_acceptance.test.ts`，同步 `docs/E9_EMBED_INTEGRATION_GUIDE.md`、`wiki/connectors-integrations.md` 与 `wiki/personal-approval-agent.md`。
 
+## [2026-12-26] update | 修复泛微 E9 采纳台账可靠补录、跨单据隔离、同文丢响应幂等与加载器逐字节一致
+
+新增纯内存分域状态机 `src/utils/e9LedgerSyncState.ts`（按 `(userId, sourceScope, requestId, ledgerId)` 隔离不可变回执，仅在 `WfForm` 回读确认后分配 `revisionSeq`，单飞锁防双击重发，登出/切账号/`401` 清空，绝不落 `localStorage`/`sessionStorage`/URL）并接入 `EmbedApprovalCardView.tsx`：修复同单双失败乱序覆盖最新意见、切单延迟成功/失败跨单串扰、未同步写入仍可点击「忽略」及重新预审丢失原 `ledgerId` 补录入口（新增 `e9-historical-pending-syncs` 与仅含单号/条数的 `e9-other-bills-pending`）；`server/db/database.ts#updateEmbedPreReviewFeedbackAtomic` 的 `monotonic_seq_only` 同步更新 `adopted_attempt_id`（`first_adoption` 增加 `adopted_seq = 0` 条件），`server/agents/personalApprovalAgent.ts#recordEmbedFeedback` 新增 `409 ATTEMPT_CONFLICT` 与 `409 SEQUENCE_CONFLICT`，使同文丢响应重试返回 `200` 幂等；统一 `deploy/e9-lite/e9-ecode-snippet.js` 与 `generateThinE9LoaderScript()` 原样逐字节一致（单一尾部 `\n`）；新增 `tests/e9_ledger_sync_state.test.ts` 与 `tests/browser/e9_ledger_sync_reliability.spec.ts`（9 项真实 Chromium 用例 + 核心竞态 3 次独立重复验证），更新 `tests/e9_round8_acceptance.test.ts`、`tests/e9_round9_acceptance.test.ts`、`tests/e9_round10_acceptance.test.ts`、`docs/E9_EMBED_INTEGRATION_GUIDE.md`、`wiki/personal-approval-agent.md` 与 `wiki/connectors-integrations.md`。
+
+
 
 

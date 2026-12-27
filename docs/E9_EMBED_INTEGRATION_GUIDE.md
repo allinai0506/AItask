@@ -342,6 +342,13 @@ sequenceDiagram
 - **零代码实施工作台与数据库表**（`db/migrations/042_e9_nocode_workbench.sql`、`db/migrations/045_e9_snapshot_v2_and_attempt.sql`、`server/connectors/e9WorkbenchService.ts`、`server/routes/e9WorkbenchRoutes.ts`、`src/components/modules/E9ImplementationWorkbenchPanel.tsx`）：
   - 在「系统管理 → 连接器详情（泛微 OA）→ 实施工作台」提供 4 个顾问向导页签：`体检与盘点`、`分组与字段映射`（含存量映射迁移与回滚）、`规则与试跑`（三层规则编辑 + 3 模式隔离试跑，不写正式台账）、`批次与灰度发布`（冻结批次、幂等键、并发冲突 409、原子发布、按流程/批次停用与回滚）。
   - 全局应急停机开关（Kill-Switch）优先拦截所有运行时 manifest 解析。
+- **采纳台账可靠补录与跨单据隔离加固（当前轮）**：
+  - **纯内存分域状态机**（`src/utils/e9LedgerSyncState.ts`）：按 `(userId, sourceScope, requestId, ledgerId)` 严格隔离每次经 `WfForm.getFieldValue` 权威回读确认的操作回执（`attemptId`、`revisionSeq`、`opinionHash`、`finalOpinion`、`isRevision`）。`revisionSeq` 仅在权威回读确认后分配，覆写取消、`WfForm` 拒绝写入或回读截断不消耗序号、不覆盖旧待同步记录。
+  - **只补录最新确认操作与防串单**：同单多次失败（正序/乱序）点击 `重试同步台账` 仅提交最新确认操作的不可变回执，单飞锁（`inFlightRetry`）防止双击重复发送，旧请求的迟到成功/失败不会覆盖新单据、新预审记录的横幅或弹窗提示。切单后原单据待同步记录独立保留在 `e9-historical-pending-syncs` / `e9-other-bills-pending`（其他单据摘要仅含单据号与条数，绝不透传意见原文）。
+  - **「忽略」冻结与状态诚实**：当前预审记录一旦存在已确认或待同步回填（`hasConfirmedOrPendingBackfill`），前端禁用「忽略」按钮并拦截任何 `ignored` 请求，绝不同时显示「已忽略」与「待同步」。
+  - **服务端同文回改幂等与冲突校验**（`server/db/database.ts`、`server/agents/personalApprovalAgent.ts`）：`monotonic_seq_only` 同步更新 `adopted_attempt_id`，保障同文提交后丢响应重试返回 **HTTP 200** 幂等（保持原 `adoptedRevision`/`adoptedSeq`/`adoptedAttemptId`）；同一 `attemptId` 携带不同内容或序号返回 **409 `ATTEMPT_CONFLICT`**，不同 `attemptId` 复用当前序号返回 **409 `SEQUENCE_CONFLICT`**，迟到旧序号返回 **409 `STALE_REVISION`**。
+  - **恢复边界**：遵循 `RULES.md` §2.1，待同步回执仅驻留 iframe 当前登录会话的模块级内存 `Map` 中，绝不写入 `localStorage` / `sessionStorage` / URL / 日志；支持 SPA 切单、重新预审与组件重挂载内恢复，登出、切换账号或 `401` 会话失效时立即清空（刷新整个 iframe 页面或关闭页签后需人工核对泛微签批栏与 HAFlow 台账）。
+  - **加载器文件逐字节一致**：`deploy/e9-lite/e9-ecode-snippet.js` 与 `generateThinE9LoaderScript()` 原样输出保持逐字节一致（单一尾部换行 `\n`）。
 - **遗留参考文件定位说明**：
   - `deploy/e9-lite/e9-mock-host.html` 与 `tests/browser/e9_embed_e2e.spec.ts`：沿用旧版 v1 协议（`haflow:approval-context` / `haflow:fill-opinion`）用于历史联调对照；在 v2.1.0 下 `EmbedApprovalCardView.tsx` 已移除 v1 写入旁路，旧宿主仅作只读建议预览，后续需在带 Chromium 的 CI 环境迁移至 v2.1.0 宿主回归。
   - `deploy/e9-lite/e9-field-probe.js`：仅供特殊排查场景可选使用的只读字段诊断工具，常规实施无需顾问打开 F12 执行。

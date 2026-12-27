@@ -803,10 +803,10 @@ test('Round 8 P0-3 & Ledger-2/3/4 UI contracts in EmbedApprovalCardView.tsx', ()
   assert.ok(recheckMatches.length >= 2, `expected >= 2 post-await opinionDraftRef guards, found ${recheckMatches.length}`);
 
   // Ledger-1: sends reviseAfterAdoption flag on verified revision
-  assert.match(src, /reviseAfterAdoption:\s*attempt\.isRevision === true/);
+  assert.match(src, /reviseAfterAdoption:\s*opSnapshot\.isRevision === true/);
 
-  // Ledger-2: Ignore button disabled when adopted
-  assert.match(src, /disabled=\{backfillBusy \|\| reportedAction === 'adopted_direct' \|\| reportedAction === 'adopted_edited'\}/);
+  // Ledger-2: Ignore button disabled when any confirmed or pending backfill exists on the current ledger
+  assert.match(src, /disabled=\{backfillBusy \|\| currentHasBackfill\}/);
 
   // Ledger-3: pre-write client-side E9_MAX_OPINION_LENGTH check
   assert.match(src, /if \(text\.length > E9_MAX_OPINION_LENGTH\)/);

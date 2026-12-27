@@ -1,0 +1,441 @@
+import type { EmbedPreReviewFeedbackAction } from '../types/domain';
+
+export type E9SyncOpStatus =
+  | 'in_flight'
+  | 'synced'
+  | 'pending_retry'
+  | 'superseded'
+  | 'stale_rejected'
+  | 'auth_blocked';
+
+export interface E9LedgerSyncScope {
+  userId: string;
+  sourceScope: string;
+  requestId: string;
+  workflowId: string;
+  ledgerId: string;
+}
+
+export interface E9ConfirmedBackfillOp {
+  recordKey: string;
+  userId: string;
+  sourceScope: string;
+  requestId: string;
+  workflowId: string;
+  formId: string;
+  nodeId: string;
+  ledgerId: string;
+  attemptId: string;
+  revisionSeq: number;
+  isRevision: boolean;
+  action: EmbedPreReviewFeedbackAction;
+  opinion: string;
+  opinionHash: string;
+  pageBaselineHash: string;
+  confirmedAt: number;
+  syncStatus: E9SyncOpStatus;
+  inFlightRetry: boolean;
+  errorCode?: string;
+  errorMessage?: string;
+  serverAdoptedSeq?: number;
+  serverAdoptedRevision?: number;
+  serverAttemptId?: string | null;
+  serverOpinionHash?: string | null;
+  serverAction?: EmbedPreReviewFeedbackAction | null;
+}
+
+export interface E9LedgerRecordState {
+  recordKey: string;
+  userId: string;
+  sourceScope: string;
+  requestId: string;
+  workflowId: string;
+  ledgerId: string;
+  nextConfirmedSeq: number;
+  latestConfirmedAttemptId: string | null;
+  latestConfirmedSeq: number;
+  latestSyncedSeq: number;
+  latestSyncedRevision: number;
+  latestSyncedAction: EmbedPreReviewFeedbackAction | null;
+  latestSyncedAttemptId: string | null;
+  latestSyncedOpinionHash: string | null;
+  ignoredCommitted: boolean;
+  opsByAttemptId: Record<string, E9ConfirmedBackfillOp>;
+}
+
+export interface E9LedgerSyncStore {
+  version: number;
+  records: Map<string, E9LedgerRecordState>;
+}
+
+export interface RegisterConfirmedBackfillInput {
+  userId: string;
+  sourceScope: string;
+  requestId: string;
+  workflowId: string;
+  formId: string;
+  nodeId: string;
+  ledgerId: string;
+  attemptId: string;
+  action: EmbedPreReviewFeedbackAction;
+  opinion: string;
+  opinionHash: string;
+  pageBaselineHash: string;
+  confirmedAt?: number;
+}
+
+export interface ServerLedgerEntrySnapshot {
+  adoptedSeq?: number;
+  adoptedRevision?: number;
+  adoptedAttemptId?: string | null;
+  adoptedOpinionHash?: string | null;
+  feedbackAction?: EmbedPreReviewFeedbackAction | null;
+}
+
+export function createE9LedgerSyncStore(): E9LedgerSyncStore {
+  return { version: 0, records: new Map() };
+}
+
+export function buildLedgerRecordKey(
+  userId: string,
+  sourceScope: string,
+  requestId: string,
+  ledgerId: string
+): string {
+  return JSON.stringify([userId.trim(), sourceScope.trim(), requestId.trim(), ledgerId.trim()]);
+}
+
+export function getOrCreateLedgerRecord(
+  store: E9LedgerSyncStore,
+  scope: E9LedgerSyncScope
+): E9LedgerRecordState {
+  const key = buildLedgerRecordKey(scope.userId, scope.sourceScope, scope.requestId, scope.ledgerId);
+  const existing = store.records.get(key);
+  if (existing) return existing;
+  const fresh: E9LedgerRecordState = {
+    recordKey: key,
+    userId: scope.userId.trim(),
+    sourceScope: scope.sourceScope.trim(),
+    requestId: scope.requestId.trim(),
+    workflowId: scope.workflowId.trim(),
+    ledgerId: scope.ledgerId.trim(),
+    nextConfirmedSeq: 0,
+    latestConfirmedAttemptId: null,
+    latestConfirmedSeq: 0,
+    latestSyncedSeq: 0,
+    latestSyncedRevision: 0,
+    latestSyncedAction: null,
+    latestSyncedAttemptId: null,
+    latestSyncedOpinionHash: null,
+    ignoredCommitted: false,
+    opsByAttemptId: {},
+  };
+  store.records.set(key, fresh);
+  return fresh;
+}
+
+export function getLedgerRecord(
+  store: E9LedgerSyncStore,
+  userId: string,
+  sourceScope: string,
+  requestId: string,
+  ledgerId: string
+): E9LedgerRecordState | null {
+  if (!userId || !ledgerId) return null;
+  const key = buildLedgerRecordKey(userId, sourceScope, requestId, ledgerId);
+  return store.records.get(key) ?? null;
+}
+
+function touch(store: E9LedgerSyncStore) {
+  store.version += 1;
+}
+
+/**
+ * Registers a WfForm-authoritatively-verified backfill write as an immutable operation receipt.
+ * Only call this AFTER WfForm.getFieldValue has confirmed the exact full opinion text.
+ * Cancelled overwrites, rejected writes, or truncated read-backs MUST NEVER call this function.
+ */
+export function registerConfirmedBackfill(
+  store: E9LedgerSyncStore,
+  input: RegisterConfirmedBackfillInput
+): E9ConfirmedBackfillOp {
+  const rec = getOrCreateLedgerRecord(store, input);
+  const existing = rec.opsByAttemptId[input.attemptId];
+  if (existing) return existing;
+
+  const revisionSeq = (rec.nextConfirmedSeq += 1);
+  const hadPriorAdoption =
+    rec.latestSyncedSeq > 0 ||
+    rec.latestSyncedRevision > 0 ||
+    rec.latestConfirmedSeq > 0;
+
+  // Mark older un-synced ops strictly as superseded so their late callbacks cannot hijack retry or UI.
+  for (const prev of Object.values(rec.opsByAttemptId)) {
+    if (prev.revisionSeq < revisionSeq && (prev.syncStatus === 'pending_retry' || prev.syncStatus === 'in_flight' || prev.syncStatus === 'auth_blocked')) {
+      prev.syncStatus = 'superseded';
+      prev.inFlightRetry = false;
+    }
+  }
+
+  const op: E9ConfirmedBackfillOp = {
+    recordKey: rec.recordKey,
+    userId: rec.userId,
+    sourceScope: rec.sourceScope,
+    requestId: rec.requestId,
+    workflowId: input.workflowId.trim(),
+    formId: input.formId.trim(),
+    nodeId: input.nodeId.trim(),
+    ledgerId: rec.ledgerId,
+    attemptId: input.attemptId,
+    revisionSeq,
+    isRevision: hadPriorAdoption,
+    action: input.action,
+    opinion: input.opinion,
+    opinionHash: input.opinionHash,
+    pageBaselineHash: input.pageBaselineHash,
+    confirmedAt: input.confirmedAt ?? Date.now(),
+    syncStatus: 'in_flight',
+    inFlightRetry: false,
+  };
+
+  rec.opsByAttemptId[op.attemptId] = op;
+  rec.latestConfirmedAttemptId = op.attemptId;
+  rec.latestConfirmedSeq = op.revisionSeq;
+  rec.ignoredCommitted = false;
+  touch(store);
+  return op;
+}
+
+/**
+ * Single-flight guard per (recordKey, attemptId) so rapid double-clicks send only one HTTP request
+ * without blocking unrelated operations or letting an old `finally` unlock a newer attempt.
+ */
+export function beginFeedbackRetry(
+  store: E9LedgerSyncStore,
+  recordKey: string,
+  attemptId: string
+): E9ConfirmedBackfillOp | null {
+  const rec = store.records.get(recordKey);
+  if (!rec) return null;
+  const op = rec.opsByAttemptId[attemptId];
+  if (!op) return null;
+  if (op.inFlightRetry) return null;
+  if (op.syncStatus === 'synced' || op.syncStatus === 'stale_rejected' || op.syncStatus === 'superseded') {
+    return null;
+  }
+  op.inFlightRetry = true;
+  op.syncStatus = 'in_flight';
+  op.errorCode = undefined;
+  op.errorMessage = undefined;
+  touch(store);
+  return { ...op };
+}
+
+export function applyFeedbackSuccess(
+  store: E9LedgerSyncStore,
+  recordKey: string,
+  attemptId: string,
+  serverEntry?: ServerLedgerEntrySnapshot
+): { isCurrentLatest: boolean; updatedOp: E9ConfirmedBackfillOp | null; record: E9LedgerRecordState | null } {
+  const rec = store.records.get(recordKey);
+  if (!rec) return { isCurrentLatest: false, updatedOp: null, record: null };
+  const op = rec.opsByAttemptId[attemptId];
+  if (!op) return { isCurrentLatest: false, updatedOp: null, record: rec };
+
+  op.inFlightRetry = false;
+  const serverSeq = Number(serverEntry?.adoptedSeq ?? serverEntry?.adoptedRevision ?? op.revisionSeq);
+  const serverRev = Number(serverEntry?.adoptedRevision ?? rec.latestSyncedRevision);
+  const serverAction = serverEntry?.feedbackAction ?? op.action;
+  op.serverAdoptedSeq = serverSeq;
+  op.serverAdoptedRevision = serverRev;
+  op.serverAttemptId = serverEntry?.adoptedAttemptId ?? op.attemptId;
+  op.serverOpinionHash = serverEntry?.adoptedOpinionHash ?? op.opinionHash;
+  op.serverAction = serverAction;
+
+  const isCurrentLatest = op.revisionSeq === rec.latestConfirmedSeq && rec.latestConfirmedAttemptId === op.attemptId;
+  if (isCurrentLatest) {
+    op.syncStatus = 'synced';
+    op.errorCode = undefined;
+    op.errorMessage = undefined;
+  } else {
+    op.syncStatus = 'superseded';
+  }
+
+  // Record highest confirmed server fact without letting an older success clear a newer pending failure!
+  if (serverSeq >= rec.latestSyncedSeq) {
+    rec.latestSyncedSeq = Math.max(rec.latestSyncedSeq, serverSeq);
+    rec.latestSyncedRevision = Math.max(rec.latestSyncedRevision, serverRev);
+    rec.latestSyncedAction = serverAction;
+    rec.latestSyncedAttemptId = op.serverAttemptId ?? null;
+    rec.latestSyncedOpinionHash = op.serverOpinionHash ?? null;
+  }
+  rec.ignoredCommitted = false;
+
+  touch(store);
+  return { isCurrentLatest, updatedOp: { ...op }, record: rec };
+}
+
+export function applyFeedbackConflict(
+  store: E9LedgerSyncStore,
+  recordKey: string,
+  attemptId: string,
+  code: string,
+  message: string,
+  serverState?: {
+    currentAdoptedSeq?: number;
+    currentAdoptedRevision?: number;
+    currentAttemptId?: string | null;
+    currentOpinionHash?: string | null;
+  }
+): { shouldNotify: boolean; isCurrentLatest: boolean; updatedOp: E9ConfirmedBackfillOp | null } {
+  const rec = store.records.get(recordKey);
+  if (!rec) return { shouldNotify: false, isCurrentLatest: false, updatedOp: null };
+  const op = rec.opsByAttemptId[attemptId];
+  if (!op) return { shouldNotify: false, isCurrentLatest: false, updatedOp: null };
+
+  op.inFlightRetry = false;
+  op.errorCode = code;
+  op.errorMessage = message;
+
+  const isCurrentLatest = op.revisionSeq === rec.latestConfirmedSeq && rec.latestConfirmedAttemptId === op.attemptId;
+  const serverSeq = Number(serverState?.currentAdoptedSeq ?? 0);
+  const serverRev = Number(serverState?.currentAdoptedRevision ?? 0);
+  if (serverSeq > rec.latestSyncedSeq) {
+    rec.latestSyncedSeq = serverSeq;
+    rec.latestSyncedRevision = Math.max(rec.latestSyncedRevision, serverRev);
+    if (serverState?.currentAttemptId !== undefined) rec.latestSyncedAttemptId = serverState.currentAttemptId;
+    if (serverState?.currentOpinionHash !== undefined) rec.latestSyncedOpinionHash = serverState.currentOpinionHash;
+  }
+
+  if (code === 'STALE_REVISION') {
+    op.syncStatus = 'stale_rejected';
+  } else if (code === 'AUTH_FORBIDDEN' || code === 'AUTH_UNAUTHORIZED') {
+    op.syncStatus = isCurrentLatest ? 'auth_blocked' : 'superseded';
+  } else if (isCurrentLatest) {
+    op.syncStatus = 'pending_retry';
+  } else {
+    op.syncStatus = 'superseded';
+  }
+
+  touch(store);
+  return { shouldNotify: isCurrentLatest, isCurrentLatest, updatedOp: { ...op } };
+}
+
+export function applyFeedbackFailure(
+  store: E9LedgerSyncStore,
+  recordKey: string,
+  attemptId: string,
+  message: string
+): { shouldNotify: boolean; isCurrentLatest: boolean; updatedOp: E9ConfirmedBackfillOp | null } {
+  const rec = store.records.get(recordKey);
+  if (!rec) return { shouldNotify: false, isCurrentLatest: false, updatedOp: null };
+  const op = rec.opsByAttemptId[attemptId];
+  if (!op) return { shouldNotify: false, isCurrentLatest: false, updatedOp: null };
+
+  op.inFlightRetry = false;
+  const isCurrentLatest = op.revisionSeq === rec.latestConfirmedSeq && rec.latestConfirmedAttemptId === op.attemptId;
+
+  // Never downgrade a synced/stale/superseded op or resurrect an old failure after a newer op was confirmed.
+  if (!isCurrentLatest || op.syncStatus === 'synced' || op.syncStatus === 'stale_rejected' || op.syncStatus === 'superseded') {
+    if (!isCurrentLatest && op.syncStatus === 'in_flight') {
+      op.syncStatus = 'superseded';
+    }
+    touch(store);
+    return { shouldNotify: false, isCurrentLatest: false, updatedOp: { ...op } };
+  }
+
+  op.syncStatus = 'pending_retry';
+  op.errorMessage = message;
+  touch(store);
+  return { shouldNotify: true, isCurrentLatest: true, updatedOp: { ...op } };
+}
+
+export function hasConfirmedOrPendingBackfill(rec: E9LedgerRecordState | null): boolean {
+  if (!rec) return false;
+  return (
+    rec.latestConfirmedSeq > 0 ||
+    rec.latestSyncedSeq > 0 ||
+    rec.latestSyncedRevision > 0 ||
+    rec.latestSyncedAction === 'adopted_direct' ||
+    rec.latestSyncedAction === 'adopted_edited'
+  );
+}
+
+export function markLedgerIgnored(store: E9LedgerSyncStore, scope: E9LedgerSyncScope): boolean {
+  const rec = getOrCreateLedgerRecord(store, scope);
+  if (hasConfirmedOrPendingBackfill(rec)) {
+    return false;
+  }
+  rec.ignoredCommitted = true;
+  touch(store);
+  return true;
+}
+
+export function getLatestConfirmedOp(rec: E9LedgerRecordState | null): E9ConfirmedBackfillOp | null {
+  if (!rec || !rec.latestConfirmedAttemptId) return null;
+  return rec.opsByAttemptId[rec.latestConfirmedAttemptId] ?? null;
+}
+
+export function getActivePendingOp(rec: E9LedgerRecordState | null): E9ConfirmedBackfillOp | null {
+  const op = getLatestConfirmedOp(rec);
+  if (!op) return null;
+  if (op.syncStatus === 'pending_retry' || op.syncStatus === 'in_flight' || op.syncStatus === 'auth_blocked') {
+    return op;
+  }
+  return null;
+}
+
+export function listHistoricalPendingOpsForBill(
+  store: E9LedgerSyncStore,
+  userId: string,
+  sourceScope: string,
+  requestId: string,
+  currentLedgerId: string
+): E9ConfirmedBackfillOp[] {
+  if (!userId || !requestId) return [];
+  const out: E9ConfirmedBackfillOp[] = [];
+  for (const rec of store.records.values()) {
+    if (rec.userId !== userId.trim()) continue;
+    if (rec.sourceScope !== sourceScope.trim()) continue;
+    if (rec.requestId !== requestId.trim()) continue;
+    if (rec.ledgerId === currentLedgerId.trim()) continue;
+    const op = getActivePendingOp(rec);
+    if (op) out.push(op);
+  }
+  out.sort((a, b) => b.confirmedAt - a.confirmedAt);
+  return out;
+}
+
+export function listOtherBillPendingSummaries(
+  store: E9LedgerSyncStore,
+  userId: string,
+  sourceScope: string,
+  currentRequestId: string
+): Array<{ requestId: string; pendingCount: number }> {
+  if (!userId) return [];
+  const counts = new Map<string, number>();
+  for (const rec of store.records.values()) {
+    if (rec.userId !== userId.trim()) continue;
+    if (rec.sourceScope !== sourceScope.trim()) continue;
+    if (rec.requestId === currentRequestId.trim()) continue;
+    if (getActivePendingOp(rec)) {
+      counts.set(rec.requestId, (counts.get(rec.requestId) ?? 0) + 1);
+    }
+  }
+  return Array.from(counts.entries()).map(([requestId, pendingCount]) => ({ requestId, pendingCount }));
+}
+
+export function clearLedgerSyncForUser(store: E9LedgerSyncStore, userId: string): void {
+  const uid = userId.trim();
+  for (const [key, rec] of store.records.entries()) {
+    if (rec.userId === uid) {
+      store.records.delete(key);
+    }
+  }
+  touch(store);
+}
+
+export function clearAllLedgerSync(store: E9LedgerSyncStore): void {
+  store.records.clear();
+  touch(store);
+}

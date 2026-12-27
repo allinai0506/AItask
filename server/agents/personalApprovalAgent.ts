@@ -1965,16 +1965,47 @@ export class PersonalApprovalAgentService {
           code: 'OPINION_HASH_MISMATCH',
         });
       }
-      // Idempotency / out-of-order stale rejection / duplicate adoption / explicit post-adoption revision
+      // Idempotency / conflict / out-of-order stale rejection / duplicate adoption / explicit post-adoption revision
       if (wasAlreadyAdopted) {
-        if (existing.adoptedAttemptId === attemptId && existing.adoptedOpinionHash === computedOpinionHash) {
-          if (revisionSeq === undefined || revisionSeq <= currentSeq) {
-            return existing;
+        if (existing.adoptedAttemptId === attemptId) {
+          if (existing.adoptedOpinionHash !== computedOpinionHash) {
+            throw Object.assign(new Error('同一尝试编号（attemptId）已绑定不同审批意见，已拒绝冲突提交'), {
+              statusCode: 409,
+              code: 'ATTEMPT_CONFLICT',
+              currentAdoptedRevision: currentRevision,
+              currentAdoptedSeq: currentSeq,
+              currentAttemptId: existing.adoptedAttemptId ?? null,
+              currentOpinionHash: existing.adoptedOpinionHash ?? null,
+            });
           }
-          isSeqOnlyAdvance = true;
+          if (revisionSeq !== undefined && currentSeq > 0 && revisionSeq !== currentSeq) {
+            throw Object.assign(new Error('同一尝试编号（attemptId）携带了不同的操作序号，已拒绝冲突提交'), {
+              statusCode: 409,
+              code: 'ATTEMPT_CONFLICT',
+              currentAdoptedRevision: currentRevision,
+              currentAdoptedSeq: currentSeq,
+              currentAttemptId: existing.adoptedAttemptId ?? null,
+              currentOpinionHash: existing.adoptedOpinionHash ?? null,
+            });
+          }
+          return existing;
         } else {
+          // Different attemptId reusing the exact same current operation sequence MUST be rejected explicitly!
+          if (revisionSeq !== undefined && currentSeq > 0 && revisionSeq === currentSeq) {
+            throw Object.assign(
+              new Error(`操作序号 ${revisionSeq} 已被其他已确认操作占用，已拒绝冲突提交`),
+              {
+                statusCode: 409,
+                code: 'SEQUENCE_CONFLICT',
+                currentAdoptedRevision: currentRevision,
+                currentAdoptedSeq: currentSeq,
+                currentAttemptId: existing.adoptedAttemptId ?? null,
+                currentOpinionHash: existing.adoptedOpinionHash ?? null,
+              }
+            );
+          }
           // Out-of-order delayed revision arriving after a newer operation sequence MUST be rejected strictly!
-          if (revisionSeq !== undefined && revisionSeq <= currentSeq) {
+          if (revisionSeq !== undefined && revisionSeq < currentSeq) {
             throw buildStaleRevisionError(existing);
           }
           if (expectedRevision !== undefined && expectedRevision !== currentRevision) {
@@ -1987,7 +2018,7 @@ export class PersonalApprovalAgentService {
             });
           }
           // Reverting/repeating identical opinion text does NOT bump business revision count,
-          // BUT MUST advance adopted_seq atomically so delayed out-of-order requests cannot overwrite it!
+          // BUT MUST advance adopted_seq AND associate the latest attemptId atomically so retries succeed idempotently!
           if (existing.adoptedOpinionHash && existing.adoptedOpinionHash === computedOpinionHash) {
             if (revisionSeq === undefined) {
               return existing;
@@ -2036,10 +2067,33 @@ export class PersonalApprovalAgentService {
     if (!updateRes.updated) {
       const latest = updateRes.entry;
       if (isAdoption && adoptedAttemptId && adoptedOpinionHash) {
-        if (latest.adoptedAttemptId === adoptedAttemptId && latest.adoptedOpinionHash === adoptedOpinionHash) {
+        if (latest.adoptedAttemptId === adoptedAttemptId) {
+          if (
+            latest.adoptedOpinionHash !== adoptedOpinionHash ||
+            (revisionSeq !== undefined && (latest.adoptedSeq ?? 0) > 0 && revisionSeq !== (latest.adoptedSeq ?? 0))
+          ) {
+            throw Object.assign(new Error('同一尝试编号（attemptId）已绑定不同意见或序号，已拒绝冲突提交'), {
+              statusCode: 409,
+              code: 'ATTEMPT_CONFLICT',
+              currentAdoptedRevision: latest.adoptedRevision ?? 0,
+              currentAdoptedSeq: latest.adoptedSeq ?? 0,
+              currentAttemptId: latest.adoptedAttemptId ?? null,
+              currentOpinionHash: latest.adoptedOpinionHash ?? null,
+            });
+          }
           return latest;
         }
-        if (revisionSeq !== undefined && revisionSeq <= (latest.adoptedSeq ?? 0)) {
+        if (revisionSeq !== undefined && (latest.adoptedSeq ?? 0) > 0 && revisionSeq === (latest.adoptedSeq ?? 0)) {
+          throw Object.assign(new Error(`操作序号 ${revisionSeq} 已被其他已确认操作占用，已拒绝冲突提交`), {
+            statusCode: 409,
+            code: 'SEQUENCE_CONFLICT',
+            currentAdoptedRevision: latest.adoptedRevision ?? 0,
+            currentAdoptedSeq: latest.adoptedSeq ?? 0,
+            currentAttemptId: latest.adoptedAttemptId ?? null,
+            currentOpinionHash: latest.adoptedOpinionHash ?? null,
+          });
+        }
+        if (revisionSeq !== undefined && revisionSeq < (latest.adoptedSeq ?? 0)) {
           throw buildStaleRevisionError(latest);
         }
         if (input.reviseAfterAdoption !== true && ((latest.adoptedRevision ?? 0) > 0 || (latest.adoptedSeq ?? 0) > 0)) {
