@@ -634,10 +634,29 @@
     }
 
     // Bounded read-only retry on WfForm.getFieldValue ONLY for async model synchronization (no re-write, no DOM fallback).
+    var initialUserId = String((payload && payload.userId) || locator.userId || '').trim();
+    var initialIsBill = String(locator.isBill || '').trim();
     var attemptIdx = 0;
     function pollReadBack() {
       var delay = READBACK_RETRY_DELAYS_MS[attemptIdx];
       var check = function () {
+        var curLoc = readMinimalLocator();
+        if (
+          !curLoc.requestId ||
+          curLoc.requestId !== receiptBase.requestId ||
+          (receiptBase.workflowId && curLoc.workflowId !== receiptBase.workflowId) ||
+          (receiptBase.formId && curLoc.formId !== receiptBase.formId) ||
+          (receiptBase.nodeId && curLoc.nodeId !== receiptBase.nodeId) ||
+          (initialIsBill && curLoc.isBill && curLoc.isBill !== initialIsBill) ||
+          (initialUserId && curLoc.userId && curLoc.userId !== initialUserId)
+        ) {
+          return finish({
+            ok: false,
+            verifiedReadBack: false,
+            code: 'READBACK_CONTEXT_CHANGED',
+            reason: '回读验证期间检测到单据、流程、节点、表单或账号已切换，已拒绝将其他单据的签批意见作为本次回填成功证据；请返回原单据人工核对签批栏。'
+          });
+        }
         var after = readAuthoritativeWfComment(fieldId);
         if (after.ok && after.value === opinion) {
           return finish({

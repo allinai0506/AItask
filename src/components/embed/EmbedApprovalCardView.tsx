@@ -38,6 +38,7 @@ import {
 } from '../../utils/e9Protocol';
 import {
   type E9ConfirmedBackfillOp,
+  allocateDispatchSeq,
   applyFeedbackConflict,
   applyFeedbackFailure,
   applyFeedbackSuccess,
@@ -330,6 +331,7 @@ export function EmbedApprovalCardView() {
   const fillOpSeqRef = useRef(0);
   const cancelFillRef = useRef<() => void>(() => {});
   const resetSessionFillRef = useRef<() => void>(() => {});
+  const clearMatchingOverwritePromptRef = useRef<(opinion: string) => void>(() => {});
   const [trustedParentOrigin, setTrustedParentOrigin] = useState<string | null>(initialQuery.parentOrigin);
   const lastReviewedKeyRef = useRef<string>('');
   const inFlightReviewKeyRef = useRef<string>('');
@@ -592,6 +594,7 @@ export function EmbedApprovalCardView() {
           return 'stale';
         }
         if (isViewingOpRecord()) {
+          clearMatchingOverwritePromptRef.current(opSnapshot.opinion);
           showNotice(
             opSnapshot.isRevision
               ? '修订后的意见草稿已回填并同步更新采纳台账（未自动提交）'
@@ -905,6 +908,7 @@ export function EmbedApprovalCardView() {
   const [backfillBusy, setBackfillBusy] = useState(false);
   type DispatchedFillAttempt = {
     attemptId: string;
+    dispatchSeq: number;
     correlationId: string;
     sessionEpoch: number;
     userId: string;
@@ -1029,6 +1033,14 @@ export function EmbedApprovalCardView() {
     },
     [isInIframe, resolveReplyOrigin]
   );
+
+  clearMatchingOverwritePromptRef.current = (opinion: string) => {
+    const promptSnap = v2OverwritePromptRef.current;
+    if (promptSnap && normalizeOpinionText(promptSnap.opinion) === normalizeOpinionText(opinion)) {
+      notifyHostOverwriteCancel(promptSnap.overwriteChallengeId);
+      setV2OverwritePrompt(null);
+    }
+  };
 
   const cancelInFlightFill = useCallback(() => {
     fillOpSeqRef.current += 1;
@@ -1398,7 +1410,17 @@ export function EmbedApprovalCardView() {
         }
 
         if (res.ok === true && res.verifiedReadBack === true) {
+          const promptSnap = v2OverwritePromptRef.current;
+          const promptMatchesAttempt =
+            Boolean(promptSnap) &&
+            contextRef.current.externalId.trim() === attempt.requestId &&
+            (resultRef.current?.ledgerId || '') === attempt.ledgerId &&
+            normalizeOpinionText(promptSnap!.opinion) === attempt.opinion;
           if (isForeground) {
+            if (promptSnap) notifyHostOverwriteCancel(promptSnap.overwriteChallengeId);
+            setV2OverwritePrompt(null);
+          } else if (promptMatchesAttempt && promptSnap) {
+            notifyHostOverwriteCancel(promptSnap.overwriteChallengeId);
             setV2OverwritePrompt(null);
           }
           if (attempt.ledgerId) {
@@ -1411,13 +1433,16 @@ export function EmbedApprovalCardView() {
               nodeId: attempt.nodeId,
               ledgerId: attempt.ledgerId,
               attemptId: attempt.attemptId,
+              dispatchSeq: attempt.dispatchSeq > 0 ? attempt.dispatchSeq : undefined,
               action: attempt.action,
               opinion: attempt.opinion,
               opinionHash: attempt.opinionHash,
               pageBaselineHash: attempt.pageBaselineHash,
             });
             bumpSyncStore();
-            void submitLedgerOp(confirmedOp, { fromUserAction: false });
+            if (confirmedOp.syncStatus !== 'superseded') {
+              void submitLedgerOp(confirmedOp, { fromUserAction: false });
+            }
           } else if (isForeground) {
             showNotice('意见草稿已通过 WfForm 回填并回读确认，请在泛微 OA 中人工核对并提交审批（未自动提交）', 'success');
           }
@@ -2027,13 +2052,77 @@ export function EmbedApprovalCardView() {
       return;
     }
 
+    // Round 15 P2: Reuse an unconsumed, unexpired in-flight attempt for the exact same session/bill/node/ledger/opinion/baseline
+    // so retrying the same opinion after the 5s foreground timeout never triggers a duplicate WfForm write or feedback POST.
+    const nowMs = Date.now();
+    const expectedBaselineForMatch = freshPageHash || expectedPageHash || '';
+    let existingSameAttempt: DispatchedFillAttempt | null = null;
+    for (const candidate of dispatchedAttemptsRef.current.values()) {
+      if (candidate.consumed || nowMs > candidate.expiresAt) continue;
+      if (
+        candidate.sessionEpoch === frozenFill.sessionEpoch &&
+        candidate.userId === frozenFill.userId &&
+        candidate.sourceScope === frozenFill.sourceScope &&
+        candidate.correlationId === corrId &&
+        candidate.requestId === meta.requestId &&
+        candidate.workflowId === meta.workflowId &&
+        candidate.formId === meta.formId &&
+        candidate.nodeId === meta.nodeId &&
+        candidate.remarkFieldId === meta.remarkFieldId &&
+        candidate.ledgerId === curLedgerId &&
+        candidate.opinionHash === currentOpinionHash &&
+        candidate.pageBaselineHash === expectedBaselineForMatch
+      ) {
+        existingSameAttempt = candidate;
+        break;
+      }
+    }
+    if (existingSameAttempt) {
+      clearActiveAttempt();
+      if (existingSameAttempt.timerId) window.clearTimeout(existingSameAttempt.timerId);
+      existingSameAttempt.detached = false;
+      const waitMs = Math.min(5000, Math.max(0, existingSameAttempt.expiresAt - nowMs));
+      existingSameAttempt.timerId = window.setTimeout(() => {
+        const cur = activeAttemptRef.current;
+        if (cur?.attemptId === existingSameAttempt.attemptId && !cur.consumed && !cur.detached) {
+          cur.timerId = null;
+          cur.detached = true;
+          activeAttemptRef.current = null;
+          setBackfillBusy(false);
+          showNotice('未在限定时间内收到宿主 WfForm 权威回读回执，未计为采纳，请人工核对签批栏内容', 'warning');
+        }
+      }, waitMs);
+      activeAttemptRef.current = existingSameAttempt;
+      dispatchedToHost = true;
+      const lingeringPrompt = v2OverwritePromptRef.current;
+      if (overwriteSnap?.overwriteChallengeId) {
+        notifyHostOverwriteCancel(overwriteSnap.overwriteChallengeId);
+        setV2OverwritePrompt(null);
+      } else if (lingeringPrompt && normalizeOpinionText(lingeringPrompt.opinion) === text) {
+        notifyHostOverwriteCancel(lingeringPrompt.overwriteChallengeId);
+        setV2OverwritePrompt(null);
+      }
+      showNotice('正在等待上一次相同意见的 WfForm 回读回执，请勿重复写入泛微 OA', 'info');
+      return;
+    }
+
     // Bind attempt strictly to unique attemptId + opinionHash + identity + session + TTL before sending to host.
     // revisionSeq is allocated ONLY after WfForm authoritative read-back confirms the write (registerConfirmedBackfill).
+    // dispatchSeq is client-only ordering allocated at dispatch time so late receipts cannot overwrite newer opinions.
     // Detached attempts stay in dispatchedAttemptsRef for 30s so a re-review or bill switch cannot drop a valid late receipt.
     clearActiveAttempt();
     const attemptId = `att-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     const opinionHash = currentOpinionHash;
     const ledgerId = curLedgerId;
+    const dispatchSeq = ledgerId
+      ? allocateDispatchSeq(ledgerSyncStore, {
+          userId: frozenFill.userId,
+          sourceScope: frozenFill.sourceScope,
+          requestId: meta.requestId,
+          workflowId: meta.workflowId,
+          ledgerId,
+        })
+      : 0;
     const action = classifyAdoptionAction(text);
     const timerId = window.setTimeout(() => {
       const cur = activeAttemptRef.current;
@@ -2057,6 +2146,7 @@ export function EmbedApprovalCardView() {
     }, 30_000);
     const attemptRecord: DispatchedFillAttempt = {
       attemptId,
+      dispatchSeq,
       correlationId: corrId,
       sessionEpoch: frozenFill.sessionEpoch,
       userId: frozenFill.userId,
@@ -2069,7 +2159,7 @@ export function EmbedApprovalCardView() {
       remarkFieldId: meta.remarkFieldId,
       opinionHash,
       opinion: text,
-      pageBaselineHash: freshPageHash || expectedPageHash || '',
+      pageBaselineHash: expectedBaselineForMatch,
       action,
       expiresAt: Date.now() + 30_000,
       timerId,
@@ -2080,6 +2170,10 @@ export function EmbedApprovalCardView() {
     activeAttemptRef.current = attemptRecord;
     dispatchedAttemptsRef.current.set(attemptId, attemptRecord);
 
+      if (overwriteConfirmed) {
+        // Single-use overwrite challenge is consumed immediately upon host dispatch; never leave stale "确认覆盖" clickable.
+        setV2OverwritePrompt(null);
+      }
       dispatchedToHost = true;
       window.parent.postMessage(
         {

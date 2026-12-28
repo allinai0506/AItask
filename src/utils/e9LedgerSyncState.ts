@@ -27,6 +27,7 @@ export interface E9ConfirmedBackfillOp {
   nodeId: string;
   ledgerId: string;
   attemptId: string;
+  dispatchSeq?: number;
   revisionSeq: number;
   isRevision: boolean;
   action: EmbedPreReviewFeedbackAction;
@@ -52,6 +53,8 @@ export interface E9LedgerRecordState {
   requestId: string;
   workflowId: string;
   ledgerId: string;
+  nextDispatchSeq: number;
+  latestConfirmedDispatchSeq: number;
   nextConfirmedSeq: number;
   latestConfirmedAttemptId: string | null;
   latestConfirmedSeq: number;
@@ -80,6 +83,7 @@ export interface RegisterConfirmedBackfillInput {
   nodeId: string;
   ledgerId: string;
   attemptId: string;
+  dispatchSeq?: number;
   action: EmbedPreReviewFeedbackAction;
   opinion: string;
   opinionHash: string;
@@ -281,6 +285,8 @@ export function getOrCreateLedgerRecord(
     requestId: scope.requestId.trim(),
     workflowId: scope.workflowId.trim(),
     ledgerId: scope.ledgerId.trim(),
+    nextDispatchSeq: 0,
+    latestConfirmedDispatchSeq: 0,
     nextConfirmedSeq: 0,
     latestConfirmedAttemptId: null,
     latestConfirmedSeq: 0,
@@ -315,6 +321,16 @@ function touch(store: E9LedgerSyncStore) {
 }
 
 /**
+ * Allocates a client-only dispatch ordering sequence when sending a fill request to the host.
+ * Does NOT allocate revisionSeq, touch opsByAttemptId, or flip hasConfirmedOrPendingBackfill.
+ */
+export function allocateDispatchSeq(store: E9LedgerSyncStore, scope: E9LedgerSyncScope): number {
+  const rec = getOrCreateLedgerRecord(store, scope);
+  const seq = (rec.nextDispatchSeq += 1);
+  return seq;
+}
+
+/**
  * Registers a WfForm-authoritatively-verified backfill write as an immutable operation receipt.
  * Only call this AFTER WfForm.getFieldValue has confirmed the exact full opinion text.
  * Cancelled overwrites, rejected writes, or truncated read-backs MUST NEVER call this function.
@@ -327,6 +343,36 @@ export function registerConfirmedBackfill(
   const existing = rec.opsByAttemptId[input.attemptId];
   if (existing) return existing;
 
+  const hasDispatchSeq = typeof input.dispatchSeq === 'number' && Number.isFinite(input.dispatchSeq) && input.dispatchSeq > 0;
+  // Out-of-order late receipt: a newer dispatched write has already been confirmed for this ledger record.
+  // Record it strictly as superseded without consuming revisionSeq or disturbing the newer op / retry entry.
+  if (hasDispatchSeq && input.dispatchSeq! < rec.latestConfirmedDispatchSeq) {
+    const staleOp: E9ConfirmedBackfillOp = {
+      recordKey: rec.recordKey,
+      userId: rec.userId,
+      sourceScope: rec.sourceScope,
+      requestId: rec.requestId,
+      workflowId: input.workflowId.trim(),
+      formId: input.formId.trim(),
+      nodeId: input.nodeId.trim(),
+      ledgerId: rec.ledgerId,
+      attemptId: input.attemptId,
+      dispatchSeq: input.dispatchSeq,
+      revisionSeq: 0,
+      isRevision: false,
+      action: input.action,
+      opinion: input.opinion,
+      opinionHash: input.opinionHash,
+      pageBaselineHash: input.pageBaselineHash,
+      confirmedAt: input.confirmedAt ?? Date.now(),
+      syncStatus: 'superseded',
+      inFlightRetry: false,
+    };
+    rec.opsByAttemptId[staleOp.attemptId] = staleOp;
+    touch(store);
+    return staleOp;
+  }
+
   const revisionSeq = (rec.nextConfirmedSeq += 1);
   const hadPriorAdoption =
     rec.latestSyncedSeq > 0 ||
@@ -335,9 +381,15 @@ export function registerConfirmedBackfill(
 
   // Mark older un-synced ops strictly as superseded so their late callbacks cannot hijack retry or UI.
   for (const prev of Object.values(rec.opsByAttemptId)) {
-    if (prev.revisionSeq < revisionSeq && (prev.syncStatus === 'pending_retry' || prev.syncStatus === 'in_flight' || prev.syncStatus === 'auth_blocked')) {
-      prev.syncStatus = 'superseded';
-      prev.inFlightRetry = false;
+    if (prev.syncStatus === 'pending_retry' || prev.syncStatus === 'in_flight' || prev.syncStatus === 'auth_blocked') {
+      const prevIsOlder =
+        hasDispatchSeq && typeof prev.dispatchSeq === 'number'
+          ? prev.dispatchSeq < input.dispatchSeq!
+          : prev.revisionSeq < revisionSeq;
+      if (prevIsOlder) {
+        prev.syncStatus = 'superseded';
+        prev.inFlightRetry = false;
+      }
     }
   }
 
@@ -351,6 +403,7 @@ export function registerConfirmedBackfill(
     nodeId: input.nodeId.trim(),
     ledgerId: rec.ledgerId,
     attemptId: input.attemptId,
+    ...(hasDispatchSeq ? { dispatchSeq: input.dispatchSeq } : {}),
     revisionSeq,
     isRevision: hadPriorAdoption,
     action: input.action,
@@ -365,6 +418,9 @@ export function registerConfirmedBackfill(
   rec.opsByAttemptId[op.attemptId] = op;
   rec.latestConfirmedAttemptId = op.attemptId;
   rec.latestConfirmedSeq = op.revisionSeq;
+  if (hasDispatchSeq) {
+    rec.latestConfirmedDispatchSeq = Math.max(rec.latestConfirmedDispatchSeq, input.dispatchSeq!);
+  }
   rec.latestActionSeq = (rec.nextActionSeq += 1);
   rec.ignoredCommitted = false;
   touch(store);

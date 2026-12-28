@@ -625,88 +625,75 @@ test('R14 P1-C: valid WfForm receipt arriving AFTER bill switch records X cleanl
   test.setTimeout(60_000);
   const env = await createR14Harness();
   try {
+    await page.addInitScript(() => {
+      if (window.self === window.top) return;
+      const w = window as unknown as {
+        __R14_HOLD__: boolean;
+        __R14_HELD__: Array<{ data: unknown; origin: string; source: MessageEventSource | null }>;
+        __R14_REPLAYING__: boolean;
+        __R14_RELEASE_LAST__: () => void;
+      };
+      w.__R14_HOLD__ = false;
+      w.__R14_HELD__ = [];
+      w.__R14_REPLAYING__ = false;
+      w.__R14_RELEASE_LAST__ = () => {
+        const item = w.__R14_HELD__.pop();
+        if (!item) return;
+        w.__R14_REPLAYING__ = true;
+        try {
+          window.dispatchEvent(new MessageEvent('message', { data: item.data, origin: item.origin, source: item.source }));
+        } finally {
+          w.__R14_REPLAYING__ = false;
+        }
+      };
+      window.addEventListener(
+        'message',
+        (ev: MessageEvent) => {
+          if (w.__R14_REPLAYING__) return;
+          if (ev.data && ev.data.type === 'haflow:fill-opinion-result' && w.__R14_HOLD__) {
+            w.__R14_HELD__.push({ data: ev.data, origin: ev.origin, source: ev.source });
+            ev.stopImmediatePropagation();
+          }
+        },
+        true
+      );
+    });
+
     const frame = await openEmbedFrame(page, env);
     await env.loginEmbed(frame);
     await expect(frame.getByText('建议通过', { exact: true })).toBeVisible({ timeout: 15000 });
     const ledgerXId = env.getLatestLedgerId(BILL_X);
 
-    // Intercept the host-side postMessage listener to capture exact dispatched attempt payloads
-    await page.evaluate(() => {
-      const w = window as unknown as {
-        __HOLD_RECEIPT_POST__: boolean;
-        __CAPTURED_FILL_REQS__: Array<{ correlationId: string; payload: Record<string, unknown> }>;
-      };
-      w.__HOLD_RECEIPT_POST__ = false;
-      w.__CAPTURED_FILL_REQS__ = [];
-      window.addEventListener('message', (ev) => {
-        if (ev.data && ev.data.type === 'haflow:fill-opinion-request' && ev.data.protocolVersion === '2.0') {
-          w.__CAPTURED_FILL_REQS__.push({
-            correlationId: String(ev.data.correlationId || ''),
-            payload: ev.data.payload || {},
-          });
-        }
-      });
+    // 1. Complete WfForm write & authoritative read-back on X, hold the genuine ok:true receipt in transit, switch to Y, then release it
+    await frame.evaluate(() => {
+      (window as unknown as { __R14_HOLD__: boolean }).__R14_HOLD__ = true;
     });
-
-    // 1. Dispatch fill on X while WfForm read-back is delayed, switch immediately to Y, then deliver X's verified receipt
-    await env.setDelayedReadback(page, true);
     await frame.locator('#embed-opinion').fill(OPINION_HOLD);
     await frame.getByRole('button', { name: '一键回填到泛微 OA' }).click();
-    await env.waitForHeldReadback(page);
-    const reqX = await page.evaluate(() => {
-      const arr = (window as unknown as { __CAPTURED_FILL_REQS__: Array<{ correlationId: string; payload: Record<string, unknown> }> }).__CAPTURED_FILL_REQS__;
-      return arr[arr.length - 1];
-    });
-    expect(reqX?.payload?.attemptId).toBeTruthy();
+    await expect
+      .poll(() => frame.evaluate(() => (window as unknown as { __R14_HELD__: unknown[] }).__R14_HELD__.length), { timeout: 5000 })
+      .toBe(1);
 
     await env.switchBill(page, BILL_Y);
     await expect(frame.getByText(`#${BILL_Y}`).first()).toBeVisible({ timeout: 15000 });
     await expect(frame.getByText('建议通过', { exact: true })).toBeVisible({ timeout: 15000 });
 
-    // Deliver X's valid verified receipt after iframe has switched to Y (simulating in-flight message race)
-    await page.evaluate(
-      ([req, targetOrigin]) => {
-        const iframe = document.querySelector('iframe')!;
-        iframe.contentWindow!.postMessage(
-          {
-            type: 'haflow:fill-opinion-result',
-            protocolVersion: '2.0',
-            correlationId: req.correlationId,
-            payload: {
-              ok: true,
-              verifiedReadBack: true,
-              method: 'WfForm.changeFieldValue',
-              attemptId: req.payload.attemptId,
-              ledgerId: req.payload.ledgerId,
-              requestId: req.payload.requestId,
-              workflowId: req.payload.workflowId,
-              formId: req.payload.formId,
-              nodeId: req.payload.nodeId,
-              remarkFieldId: req.payload.remarkFieldId,
-              opinionHash: req.payload.opinionHash,
-            },
-          },
-          targetOrigin
-        );
-      },
-      [reqX, env.haflowOrigin] as const
-    );
+    // Deliver X's valid verified receipt after iframe has switched to Y
+    await frame.evaluate(() => {
+      (window as unknown as { __R14_RELEASE_LAST__: () => void }).__R14_RELEASE_LAST__();
+    });
 
     await expect.poll(() => env.getLedgerRow(ledgerXId)?.feedbackAction, { timeout: 10000 }).toBe('adopted_edited');
     expect(env.getLedgerRow(ledgerXId)?.finalOpinion).toBe(OPINION_HOLD);
     const ledgerYId = env.getLatestLedgerId(BILL_Y);
     expect(env.getLedgerRow(ledgerYId)?.feedbackAction ?? null).toBeNull();
 
-    // 2. Dispatch fill on Y with delayed read-back -> LOGOUT + re-login -> deliver Y's old valid receipt -> MUST be discarded!
-    await env.setDelayedReadback(page, true);
+    // 2. Complete WfForm write & read-back on Y, hold receipt -> LOGOUT + re-login -> deliver Y's old valid receipt -> MUST be discarded!
     await frame.locator('#embed-opinion').fill(OPINION_OK);
     await frame.getByRole('button', { name: '一键回填到泛微 OA' }).click();
-    await env.waitForHeldReadback(page);
-    const reqY = await page.evaluate(() => {
-      const arr = (window as unknown as { __CAPTURED_FILL_REQS__: Array<{ correlationId: string; payload: Record<string, unknown> }> }).__CAPTURED_FILL_REQS__;
-      return arr[arr.length - 1];
-    });
-    expect(reqY?.payload?.attemptId).toBeTruthy();
+    await expect
+      .poll(() => frame.evaluate(() => (window as unknown as { __R14_HELD__: unknown[] }).__R14_HELD__.length), { timeout: 5000 })
+      .toBe(1);
 
     await frame.locator(`button[title^="退出登录"]`).click();
     await expect(frame.locator('#embed-id')).toBeVisible({ timeout: 10000 });
@@ -714,33 +701,9 @@ test('R14 P1-C: valid WfForm receipt arriving AFTER bill switch records X cleanl
     await expect(frame.getByText('建议通过', { exact: true })).toBeVisible({ timeout: 15000 });
 
     // Deliver old session's valid verified receipt after re-login -> MUST be rejected!
-    await page.evaluate(
-      ([req, targetOrigin]) => {
-        const iframe = document.querySelector('iframe')!;
-        iframe.contentWindow!.postMessage(
-          {
-            type: 'haflow:fill-opinion-result',
-            protocolVersion: '2.0',
-            correlationId: req.correlationId,
-            payload: {
-              ok: true,
-              verifiedReadBack: true,
-              method: 'WfForm.changeFieldValue',
-              attemptId: req.payload.attemptId,
-              ledgerId: req.payload.ledgerId,
-              requestId: req.payload.requestId,
-              workflowId: req.payload.workflowId,
-              formId: req.payload.formId,
-              nodeId: req.payload.nodeId,
-              remarkFieldId: req.payload.remarkFieldId,
-              opinionHash: req.payload.opinionHash,
-            },
-          },
-          targetOrigin
-        );
-      },
-      [reqY, env.haflowOrigin] as const
-    );
+    await frame.evaluate(() => {
+      (window as unknown as { __R14_RELEASE_LAST__: () => void }).__R14_RELEASE_LAST__();
+    });
     await frame.evaluate(() => new Promise((r) => setTimeout(r, 600)));
     expect(env.getLedgerRow(ledgerYId)?.feedbackAction ?? null).toBeNull();
   } finally {
