@@ -329,6 +329,7 @@ export function EmbedApprovalCardView() {
   const reviewAbortRef = useRef<AbortController | null>(null);
   const fillOpSeqRef = useRef(0);
   const cancelFillRef = useRef<() => void>(() => {});
+  const resetSessionFillRef = useRef<() => void>(() => {});
   const [trustedParentOrigin, setTrustedParentOrigin] = useState<string | null>(initialQuery.parentOrigin);
   const lastReviewedKeyRef = useRef<string>('');
   const inFlightReviewKeyRef = useRef<string>('');
@@ -423,7 +424,7 @@ export function EmbedApprovalCardView() {
       const nextUid = (nextUser.id || nextUser.name || '').trim();
       sessionEpochRef.current += 1;
       abortInFlightReview();
-      cancelFillRef.current();
+      resetSessionFillRef.current();
       clearNotice();
       if (userIdRef.current && userIdRef.current !== nextUid) {
         clearLedgerSyncForUser(ledgerSyncStore, userIdRef.current);
@@ -443,7 +444,7 @@ export function EmbedApprovalCardView() {
       sessionEpochRef.current += 1;
       contextEpochRef.current += 1;
       abortInFlightReview();
-      cancelFillRef.current();
+      resetSessionFillRef.current();
       clearNotice();
       clearAllLedgerSync(ledgerSyncStore);
       bumpSyncStore();
@@ -902,9 +903,12 @@ export function EmbedApprovalCardView() {
   });
   const [hostUpgradeNotice, setHostUpgradeNotice] = useState<string | null>(null);
   const [backfillBusy, setBackfillBusy] = useState(false);
-  const activeAttemptRef = useRef<{
+  type DispatchedFillAttempt = {
     attemptId: string;
     correlationId: string;
+    sessionEpoch: number;
+    userId: string;
+    sourceScope: string;
     ledgerId: string;
     requestId: string;
     workflowId: string;
@@ -917,8 +921,15 @@ export function EmbedApprovalCardView() {
     action: EmbedPreReviewFeedbackAction;
     expiresAt: number;
     timerId: number | null;
+    gcTimerId: number | null;
     consumed: boolean;
-  } | null>(null);
+    detached: boolean;
+  };
+  const activeAttemptRef = useRef<DispatchedFillAttempt | null>(null);
+  // Keep already-dispatched host fill attempts alive across same-session re-review / bill switch / field refresh
+  // so valid late WfForm read-back receipts are still captured & recorded into the original ledger row.
+  // Cleared strictly on logout, session change, user switch, receipt consumption, TTL expiry, or unmount.
+  const dispatchedAttemptsRef = useRef<Map<string, DispatchedFillAttempt>>(new Map());
   const pendingRereadRef = useRef<{
     rereadId: string;
     correlationId: string;
@@ -965,11 +976,29 @@ export function EmbedApprovalCardView() {
   const v2OverwritePromptRef = useRef(v2OverwritePrompt);
   v2OverwritePromptRef.current = v2OverwritePrompt;
 
+  // Detach the foreground attempt from UI waiting while preserving any already-dispatched receipt binding
+  // in dispatchedAttemptsRef until the host replies, TTL expires, or the session changes.
   const clearActiveAttempt = useCallback(() => {
     const cur = activeAttemptRef.current;
-    if (cur?.timerId) window.clearTimeout(cur.timerId);
+    if (cur) {
+      if (cur.timerId) window.clearTimeout(cur.timerId);
+      cur.timerId = null;
+      cur.detached = true;
+    }
     activeAttemptRef.current = null;
   }, []);
+
+  const clearAllDispatchedAttempts = useCallback(() => {
+    clearActiveAttempt();
+    for (const att of dispatchedAttemptsRef.current.values()) {
+      if (att.timerId) window.clearTimeout(att.timerId);
+      if (att.gcTimerId) window.clearTimeout(att.gcTimerId);
+      att.timerId = null;
+      att.gcTimerId = null;
+      att.consumed = true;
+    }
+    dispatchedAttemptsRef.current.clear();
+  }, [clearActiveAttempt]);
 
   const clearPendingReread = useCallback(() => {
     const cur = pendingRereadRef.current;
@@ -1011,6 +1040,17 @@ export function EmbedApprovalCardView() {
     setBackfillBusy(false);
   }, [clearActiveAttempt, notifyHostOverwriteCancel]);
   cancelFillRef.current = cancelInFlightFill;
+
+  const resetSessionFillState = useCallback(() => {
+    fillOpSeqRef.current += 1;
+    clearAllDispatchedAttempts();
+    if (v2OverwritePromptRef.current) {
+      notifyHostOverwriteCancel(v2OverwritePromptRef.current.overwriteChallengeId);
+      setV2OverwritePrompt(null);
+    }
+    setBackfillBusy(false);
+  }, [clearAllDispatchedAttempts, notifyHostOverwriteCancel]);
+  resetSessionFillRef.current = resetSessionFillState;
 
   const buildV2ContextFromPayload = useCallback((p: Record<string, unknown>, prev?: EmbedApprovalContext): EmbedApprovalContext => {
     const loc = (p.locator || {}) as Record<string, unknown>;
@@ -1322,11 +1362,19 @@ export function EmbedApprovalCardView() {
       // ---- postMessage v2: fill result (strict attemptId + identity + opinionHash + verifiedReadBack === true) ----
       if (msg.type === 'haflow:fill-opinion-result' && msg.protocolVersion === '2.0' && msg.payload) {
         const res = msg.payload;
-        const attempt = activeAttemptRef.current;
-        // Reject stale, duplicate, missing-attempt, or cross-bill receipts strictly!
+        const incomingAttemptId = String(res.attemptId || '').trim();
+        const attempt = incomingAttemptId ? dispatchedAttemptsRef.current.get(incomingAttemptId) ?? null : null;
+        // Reject stale, duplicate, missing-attempt, cross-session, or cross-bill receipts strictly!
         if (!attempt || attempt.consumed || Date.now() > attempt.expiresAt) return;
+        if (
+          attempt.sessionEpoch !== sessionEpochRef.current ||
+          attempt.userId !== userIdRef.current ||
+          attempt.sourceScope !== sourceScopeRef.current
+        ) {
+          return;
+        }
         if (!msg.correlationId || msg.correlationId !== attempt.correlationId) return;
-        if (String(res.attemptId || '') !== attempt.attemptId) return;
+        if (incomingAttemptId !== attempt.attemptId) return;
         if (attempt.ledgerId && String(res.ledgerId || '') !== attempt.ledgerId) return;
         if (attempt.requestId && String(res.requestId || '') !== attempt.requestId) return;
         if (attempt.workflowId && String(res.workflowId || '') !== attempt.workflowId) return;
@@ -1338,15 +1386,25 @@ export function EmbedApprovalCardView() {
         // Consume this attempt atomically (idempotent against duplicate receipts).
         attempt.consumed = true;
         if (attempt.timerId) window.clearTimeout(attempt.timerId);
-        activeAttemptRef.current = null;
-        setBackfillBusy(false);
+        if (attempt.gcTimerId) window.clearTimeout(attempt.gcTimerId);
+        attempt.timerId = null;
+        attempt.gcTimerId = null;
+        dispatchedAttemptsRef.current.delete(attempt.attemptId);
+
+        const isForeground = activeAttemptRef.current?.attemptId === attempt.attemptId && !attempt.detached;
+        if (isForeground) {
+          activeAttemptRef.current = null;
+          setBackfillBusy(false);
+        }
 
         if (res.ok === true && res.verifiedReadBack === true) {
-          setV2OverwritePrompt(null);
+          if (isForeground) {
+            setV2OverwritePrompt(null);
+          }
           if (attempt.ledgerId) {
             const confirmedOp = registerConfirmedBackfill(ledgerSyncStore, {
-              userId: userIdRef.current,
-              sourceScope: sourceScopeRef.current,
+              userId: attempt.userId,
+              sourceScope: attempt.sourceScope,
               requestId: attempt.requestId,
               workflowId: attempt.workflowId,
               formId: attempt.formId,
@@ -1360,8 +1418,16 @@ export function EmbedApprovalCardView() {
             });
             bumpSyncStore();
             void submitLedgerOp(confirmedOp, { fromUserAction: false });
-          } else {
+          } else if (isForeground) {
             showNotice('意见草稿已通过 WfForm 回填并回读确认，请在泛微 OA 中人工核对并提交审批（未自动提交）', 'success');
+          }
+          return;
+        }
+        // Non-success receipts from a detached attempt (user already re-reviewed or switched bills)
+        // must NEVER mutate the new screen, prompt overwrite, clear draft, or trigger auto-re-review.
+        if (!isForeground) {
+          if (res.code === 'OVERWRITE_CONFIRM_REQUIRED' && typeof res.overwriteChallengeId === 'string') {
+            notifyHostOverwriteCancel(res.overwriteChallengeId);
           }
           return;
         }
@@ -1449,7 +1515,6 @@ export function EmbedApprovalCardView() {
     return () => {
       window.removeEventListener('message', onMessage);
       abortInFlightReview();
-      clearActiveAttempt();
       clearPendingReread();
       clearNotice();
       if (v2AbortRef.current) v2AbortRef.current.abort();
@@ -1467,12 +1532,19 @@ export function EmbedApprovalCardView() {
     clearPendingReread,
     exchangeEmbedTicket,
     isTrustedHostOrigin,
+    notifyHostOverwriteCancel,
     resolveReplyOrigin,
     resolveV2Locate,
     scheduleAutoReReview,
     showNotice,
     submitLedgerOp,
   ]);
+
+  useEffect(() => {
+    return () => {
+      clearAllDispatchedAttempts();
+    };
+  }, [clearAllDispatchedAttempts]);
 
   // Automatically trigger deterministic pre-review once authenticated and context has a title
   useEffect(() => {
@@ -1553,6 +1625,21 @@ export function EmbedApprovalCardView() {
       if (action === 'ignored' && !ignoreToken) {
         return { ok: false, message: '当前预审记录已存在已确认或待同步回填，不能改为忽略；如需修订请修改意见后重新回填' };
       }
+      // P2: Suppress late Ignore failure / malformed receipt / network error if an adoption or newer action superseded it.
+      const isIgnoreActionStillCurrent = () => {
+        if (!isStillSameTarget()) return false;
+        if (action !== 'ignored' || !ignoreToken) return true;
+        const curRec = getLedgerRecord(
+          ledgerSyncStore,
+          frozen.userId,
+          frozen.sourceScope,
+          frozen.requestId,
+          frozen.ledgerId
+        );
+        if (!curRec) return false;
+        if (hasConfirmedOrPendingBackfill(curRec)) return false;
+        return curRec.latestActionSeq === ignoreToken.actionSeq;
+      };
 
       try {
         const resData = await apiRequest<{ entry?: unknown }>(
@@ -1574,7 +1661,7 @@ export function EmbedApprovalCardView() {
             resData
           );
           if (!verified.ok) {
-            return { ok: false, suppressed: !isStillSameTarget(), message: `服务端忽略回执校验失败：${verified.message}` };
+            return { ok: false, suppressed: !isIgnoreActionStillCurrent(), message: `服务端忽略回执校验失败：${verified.message}` };
           }
           const applied = applyIgnoredSuccess(ledgerSyncStore, scope, ignoreToken.actionSeq);
           bumpSyncStore();
@@ -1598,7 +1685,7 @@ export function EmbedApprovalCardView() {
         }
         return {
           ok: false,
-          suppressed: !isStillSameTarget(),
+          suppressed: !isIgnoreActionStillCurrent(),
           message: err instanceof Error ? err.message : undefined,
         };
       }
@@ -1940,23 +2027,40 @@ export function EmbedApprovalCardView() {
       return;
     }
 
-    // Bind attempt strictly to unique attemptId + opinionHash + identity + TTL before sending to host.
+    // Bind attempt strictly to unique attemptId + opinionHash + identity + session + TTL before sending to host.
     // revisionSeq is allocated ONLY after WfForm authoritative read-back confirms the write (registerConfirmedBackfill).
+    // Detached attempts stay in dispatchedAttemptsRef for 30s so a re-review or bill switch cannot drop a valid late receipt.
     clearActiveAttempt();
     const attemptId = `att-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     const opinionHash = currentOpinionHash;
     const ledgerId = curLedgerId;
     const action = classifyAdoptionAction(text);
     const timerId = window.setTimeout(() => {
-      if (activeAttemptRef.current?.attemptId === attemptId && !activeAttemptRef.current.consumed) {
+      const cur = activeAttemptRef.current;
+      if (cur?.attemptId === attemptId && !cur.consumed && !cur.detached) {
+        cur.timerId = null;
+        cur.detached = true;
         activeAttemptRef.current = null;
         setBackfillBusy(false);
         showNotice('未在限定时间内收到宿主 WfForm 权威回读回执，未计为采纳，请人工核对签批栏内容', 'warning');
       }
     }, 5000);
-    activeAttemptRef.current = {
+    const gcTimerId = window.setTimeout(() => {
+      const entry = dispatchedAttemptsRef.current.get(attemptId);
+      if (entry) {
+        if (entry.timerId) window.clearTimeout(entry.timerId);
+        entry.timerId = null;
+        entry.gcTimerId = null;
+        entry.consumed = true;
+        dispatchedAttemptsRef.current.delete(attemptId);
+      }
+    }, 30_000);
+    const attemptRecord: DispatchedFillAttempt = {
       attemptId,
       correlationId: corrId,
+      sessionEpoch: frozenFill.sessionEpoch,
+      userId: frozenFill.userId,
+      sourceScope: frozenFill.sourceScope,
       ledgerId,
       requestId: meta.requestId,
       workflowId: meta.workflowId,
@@ -1967,10 +2071,14 @@ export function EmbedApprovalCardView() {
       opinion: text,
       pageBaselineHash: freshPageHash || expectedPageHash || '',
       action,
-      expiresAt: Date.now() + 5000,
+      expiresAt: Date.now() + 30_000,
       timerId,
+      gcTimerId,
       consumed: false,
+      detached: false,
     };
+    activeAttemptRef.current = attemptRecord;
+    dispatchedAttemptsRef.current.set(attemptId, attemptRecord);
 
       dispatchedToHost = true;
       window.parent.postMessage(

@@ -361,6 +361,11 @@ sequenceDiagram
   - **同单重审历史补录隔离（P1-3）**：`submitLedgerOp` 冻结发起时的 `reviewSeq`，`isViewingSameBillForHistorical` 同步校验 `reviewSeqRef.current === frozenAction.reviewSeq`，确保同单重新预审出记录 B 后，旧记录 A 的迟到补录失败不再弹窗覆盖 B 的 `已同步台账` 提示（仅在 `e9-historical-pending-syncs` 内保留重试入口并标注历史前缀）。
   - **历史补录采纳分类严格校验（P2）**：`src/utils/e9LedgerSyncState.ts#verifyAdoptionFeedbackReceipt` 支持可选 `op.action` 参数；即使历史补录不再持有当前建议文案（省略 `opts.suggestedNote`），仍强制核验服务端返回 `feedbackAction === op.action`（拦截 `adopted_edited` ↔ `adopted_direct` 错分类回执并保持 `pending_retry`）。
   - **自动化回归与锁文件同步**：新增 `tests/e9_round13_unit.test.ts` 与 `tests/browser/e9_round13_acceptance.spec.ts`（显式覆盖 P0、P1-1 双路径、P1-2、P1-3 与 P2，无重试 3× 重复验证），并通过 `npm install --package-lock-only` 同步 `package-lock.json`（`npm ci --dry-run` 校验通过）。
+- **第十四轮加固（回执在重审/切单后的可靠留存、迟到忽略失败去串扰与 npm 11 锁文件兼容）**：
+  - **已派发回执跨重审/切单留存（P1）**：`EmbedApprovalCardView.tsx` 新增 `dispatchedAttemptsRef`（30 秒后台回收 TTL）与 `resetSessionFillState`：同会话内的重新预审、切单、字段刷新或 `context-reset` 仅调用 `clearActiveAttempt()` 将前台等待句柄标记 `detached` 并释放按钮状态，不再丢弃已派发给宿主的 `fill-opinion-request` 绑定；有效 `ok: true && verifiedReadBack: true` 回执晚到后仍按冻结会话/单据/台账登记进 `ledgerSyncStore` 并提交 `submitLedgerOp`（若反馈失败则留在 `e9-historical-pending-syncs` 可补录），仅在登出、切账号、会话变化或组件卸载时经 `clearAllDispatchedAttempts()` 彻底销毁；已脱离前台的失败/`OVERWRITE_CONFIRM_REQUIRED` 回执绝不弹出覆盖框或打断新视图（后者自动回发 `haflow:overwrite-cancel`）。
+  - **迟到忽略失败不覆盖采纳成功提示（P2）**：`EmbedApprovalCardView.tsx#reportLedgerFeedback` 新增 `isIgnoreActionStillCurrent`，在非法回执与网络/`409` 错误分支中同时复核 `hasConfirmedOrPendingBackfill(curRec)` 与 `curRec.latestActionSeq === ignoreToken.actionSeq`；一旦同记录已发生采纳或更新动作，迟到的 `HTTP 409`、`HTTP 200 {}` 或 `Failed to fetch` 一律静默抑制，不再覆盖「已同步台账」成功提示。
+  - **npm 11 干净安装兼容（P2）**：使用 `npm@11` 在隔离临时目录重新生成 `package-lock.json`，补齐跨平台可选依赖记录（311 → 370 条，缺失数 0），通过空 `node_modules` 环境下的 `npm@11 ci --dry-run` 与 `npm@10 ci --dry-run` 双重校验。
+  - **自动化回归**：新增 `tests/browser/e9_round14_acceptance.spec.ts`（覆盖覆盖回填+延迟回读+重审、重审后 `503` 历史补录恢复、切单有效回执留存 vs 登出严格丢弃、以及迟到忽略 `409`/`200 {}`/`abort` 三模式不污染提示，3× 无重试全绿）。
 - **遗留参考文件定位说明**：
   - `deploy/e9-lite/e9-mock-host.html` 与 `tests/browser/e9_embed_e2e.spec.ts`：沿用旧版 v1 协议（`haflow:approval-context` / `haflow:fill-opinion`）用于历史联调对照；在 v2.1.0 下 `EmbedApprovalCardView.tsx` 已移除 v1 写入旁路，旧宿主仅作只读建议预览，后续需在带 Chromium 的 CI 环境迁移至 v2.1.0 宿主回归。
   - `deploy/e9-lite/e9-field-probe.js`：仅供特殊排查场景可选使用的只读字段诊断工具，常规实施无需顾问打开 F12 执行。

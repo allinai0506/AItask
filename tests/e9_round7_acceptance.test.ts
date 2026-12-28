@@ -1132,7 +1132,12 @@ test('Round 7 [21-24] P0-4 & receipt/feedback hardening: capability negotiation 
   assert.ok(cardSrc.includes('草稿已写入并经 WfForm 回读确认，但采纳记录保存失败'), 'feedback failure must be clearly distinguished from E9 write');
   assert.ok(cardSrc.includes('人工复制不计为自动回填采纳'), 'manual copy must never count as adoption');
   assert.ok(cardSrc.includes('res.ok === true && res.verifiedReadBack === true'), 'card must require strict boolean true verifiedReadBack');
-  assert.ok(cardSrc.includes('String(res.attemptId || \'\') !== attempt.attemptId'), 'card must bind receipt to attemptId');
+  assert.ok(
+    cardSrc.includes("String(res.attemptId || '') !== attempt.attemptId") ||
+      (cardSrc.includes('dispatchedAttemptsRef.current.get(incomingAttemptId)') &&
+        cardSrc.includes('incomingAttemptId !== attempt.attemptId')),
+    'card must bind receipt to attemptId'
+  );
   assert.ok(cardSrc.includes('String(res.opinionHash || \'\') !== attempt.opinionHash'), 'card must bind receipt to opinionHash');
 
   const env = await setupLiveE9Server();
