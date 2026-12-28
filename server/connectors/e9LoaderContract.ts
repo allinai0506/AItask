@@ -991,7 +991,8 @@ export function generateThinE9LoaderScript(params: {
     }
 
     // Bounded read-only retry on WfForm.getFieldValue ONLY for async model synchronization (no re-write, no DOM fallback).
-    var initialUserId = String((payload && payload.userId) || locator.userId || '').trim();
+    var initialUserId = String(locator.userId || '').trim();
+    var payloadUserId = String((payload && payload.userId) || '').trim();
     var initialIsBill = String(locator.isBill || '').trim();
     var attemptIdx = 0;
     function pollReadBack() {
@@ -1004,14 +1005,15 @@ export function generateThinE9LoaderScript(params: {
           (receiptBase.workflowId && curLoc.workflowId !== receiptBase.workflowId) ||
           (receiptBase.formId && curLoc.formId !== receiptBase.formId) ||
           (receiptBase.nodeId && curLoc.nodeId !== receiptBase.nodeId) ||
-          (initialIsBill && curLoc.isBill && curLoc.isBill !== initialIsBill) ||
-          (initialUserId && curLoc.userId && curLoc.userId !== initialUserId)
+          (initialIsBill && curLoc.isBill !== initialIsBill) ||
+          (initialUserId && curLoc.userId !== initialUserId) ||
+          (payloadUserId && curLoc.userId && curLoc.userId !== payloadUserId)
         ) {
           return finish({
             ok: false,
             verifiedReadBack: false,
             code: 'READBACK_CONTEXT_CHANGED',
-            reason: '回读验证期间检测到单据、流程、节点、表单或账号已切换，已拒绝将其他单据的签批意见作为本次回填成功证据；请返回原单据人工核对签批栏。'
+            reason: '回读验证期间检测到单据、流程、节点、表单或账号已切换或身份字段缺失，已拒绝将其他单据的签批意见作为本次回填成功证据；请返回原单据人工核对签批栏。'
           });
         }
         var after = readAuthoritativeWfComment(fieldId);

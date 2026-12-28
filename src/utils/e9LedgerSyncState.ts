@@ -330,6 +330,66 @@ export function allocateDispatchSeq(store: E9LedgerSyncStore, scope: E9LedgerSyn
   return seq;
 }
 
+export interface ReattachAttemptIdentity {
+  sessionEpoch: number;
+  userId: string;
+  sourceScope: string;
+  correlationId: string;
+  requestId: string;
+  workflowId: string;
+  formId: string;
+  nodeId: string;
+  remarkFieldId: string;
+  ledgerId: string;
+  opinionHash: string;
+  pageBaselineHash: string;
+}
+
+export interface ReattachAttemptCandidate extends ReattachAttemptIdentity {
+  dispatchSeq: number;
+  consumed: boolean;
+  expiresAt: number;
+}
+
+/**
+ * Only re-attach an unconsumed in-flight attempt when the user is truly retrying
+ * the LATEST dispatched operation with identical context/opinion/baseline.
+ * Once any newer dispatch (e.g. A -> B -> A) has been sent or confirmed, the old
+ * attempt MUST NOT be reused — returning to A must allocate a fresh operation identity.
+ */
+export function canReattachDispatchedAttempt(
+  candidate: ReattachAttemptCandidate,
+  target: ReattachAttemptIdentity,
+  record: Pick<E9LedgerRecordState, 'nextDispatchSeq' | 'latestConfirmedDispatchSeq'> | null,
+  nowMs: number,
+  opts?: { isLatestGlobalFallback?: boolean }
+): boolean {
+  if (candidate.consumed || nowMs >= candidate.expiresAt) return false;
+  if (
+    candidate.sessionEpoch !== target.sessionEpoch ||
+    candidate.userId !== target.userId ||
+    candidate.sourceScope !== target.sourceScope ||
+    candidate.correlationId !== target.correlationId ||
+    candidate.requestId !== target.requestId ||
+    candidate.workflowId !== target.workflowId ||
+    candidate.formId !== target.formId ||
+    candidate.nodeId !== target.nodeId ||
+    candidate.remarkFieldId !== target.remarkFieldId ||
+    candidate.ledgerId !== target.ledgerId ||
+    candidate.opinionHash !== target.opinionHash ||
+    candidate.pageBaselineHash !== target.pageBaselineHash
+  ) {
+    return false;
+  }
+  if (target.ledgerId) {
+    if (!record || candidate.dispatchSeq <= 0) return false;
+    if (candidate.dispatchSeq !== record.nextDispatchSeq) return false;
+    if (candidate.dispatchSeq < record.latestConfirmedDispatchSeq) return false;
+    return true;
+  }
+  return Boolean(opts?.isLatestGlobalFallback);
+}
+
 /**
  * Registers a WfForm-authoritatively-verified backfill write as an immutable operation receipt.
  * Only call this AFTER WfForm.getFieldValue has confirmed the exact full opinion text.

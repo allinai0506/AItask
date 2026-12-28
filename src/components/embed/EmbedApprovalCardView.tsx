@@ -40,6 +40,7 @@ import {
   type E9ConfirmedBackfillOp,
   allocateDispatchSeq,
   applyFeedbackConflict,
+  canReattachDispatchedAttempt,
   applyFeedbackFailure,
   applyFeedbackSuccess,
   applyFeedbackUnverified,
@@ -329,6 +330,7 @@ export function EmbedApprovalCardView() {
   const reviewSeqRef = useRef(0);
   const reviewAbortRef = useRef<AbortController | null>(null);
   const fillOpSeqRef = useRef(0);
+  const localDispatchSeqRef = useRef(0);
   const cancelFillRef = useRef<() => void>(() => {});
   const resetSessionFillRef = useRef<() => void>(() => {});
   const clearMatchingOverwritePromptRef = useRef<(opinion: string) => void>(() => {});
@@ -909,6 +911,7 @@ export function EmbedApprovalCardView() {
   type DispatchedFillAttempt = {
     attemptId: string;
     dispatchSeq: number;
+    localDispatchSeq: number;
     correlationId: string;
     sessionEpoch: number;
     userId: string;
@@ -2052,26 +2055,32 @@ export function EmbedApprovalCardView() {
       return;
     }
 
-    // Round 15 P2: Reuse an unconsumed, unexpired in-flight attempt for the exact same session/bill/node/ledger/opinion/baseline
-    // so retrying the same opinion after the 5s foreground timeout never triggers a duplicate WfForm write or feedback POST.
+    // Round 15 P2 + Round 16 P1-A: Only re-attach an unconsumed, unexpired attempt when it IS
+    // the latest dispatched operation for the exact same context/opinion/baseline.
+    // Once any newer dispatch (e.g. A -> B -> A) has been sent or confirmed, returning to A MUST
+    // allocate a fresh operation identity and dispatch a new WfForm write.
     const nowMs = Date.now();
     const expectedBaselineForMatch = freshPageHash || expectedPageHash || '';
+    const reattachTarget = {
+      sessionEpoch: frozenFill.sessionEpoch,
+      userId: frozenFill.userId,
+      sourceScope: frozenFill.sourceScope,
+      correlationId: corrId,
+      requestId: meta.requestId,
+      workflowId: meta.workflowId,
+      formId: meta.formId,
+      nodeId: meta.nodeId,
+      remarkFieldId: meta.remarkFieldId,
+      ledgerId: curLedgerId,
+      opinionHash: currentOpinionHash,
+      pageBaselineHash: expectedBaselineForMatch,
+    };
     let existingSameAttempt: DispatchedFillAttempt | null = null;
     for (const candidate of dispatchedAttemptsRef.current.values()) {
-      if (candidate.consumed || nowMs > candidate.expiresAt) continue;
       if (
-        candidate.sessionEpoch === frozenFill.sessionEpoch &&
-        candidate.userId === frozenFill.userId &&
-        candidate.sourceScope === frozenFill.sourceScope &&
-        candidate.correlationId === corrId &&
-        candidate.requestId === meta.requestId &&
-        candidate.workflowId === meta.workflowId &&
-        candidate.formId === meta.formId &&
-        candidate.nodeId === meta.nodeId &&
-        candidate.remarkFieldId === meta.remarkFieldId &&
-        candidate.ledgerId === curLedgerId &&
-        candidate.opinionHash === currentOpinionHash &&
-        candidate.pageBaselineHash === expectedBaselineForMatch
+        canReattachDispatchedAttempt(candidate, reattachTarget, curRec, nowMs, {
+          isLatestGlobalFallback: !curLedgerId && candidate.localDispatchSeq === localDispatchSeqRef.current,
+        })
       ) {
         existingSameAttempt = candidate;
         break;
@@ -2114,6 +2123,7 @@ export function EmbedApprovalCardView() {
     const attemptId = `att-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     const opinionHash = currentOpinionHash;
     const ledgerId = curLedgerId;
+    const localDispatchSeq = (localDispatchSeqRef.current += 1);
     const dispatchSeq = ledgerId
       ? allocateDispatchSeq(ledgerSyncStore, {
           userId: frozenFill.userId,
@@ -2137,16 +2147,25 @@ export function EmbedApprovalCardView() {
     const gcTimerId = window.setTimeout(() => {
       const entry = dispatchedAttemptsRef.current.get(attemptId);
       if (entry) {
+        // Round 16 P2: If the user re-attached near the 30s TTL boundary, GC may fire before waitMs timer.
+        // Unlock the foreground busy state cleanly instead of leaving the fill button permanently disabled.
+        const wasForeground = activeAttemptRef.current?.attemptId === attemptId && !entry.detached;
         if (entry.timerId) window.clearTimeout(entry.timerId);
         entry.timerId = null;
         entry.gcTimerId = null;
         entry.consumed = true;
         dispatchedAttemptsRef.current.delete(attemptId);
+        if (wasForeground) {
+          activeAttemptRef.current = null;
+          setBackfillBusy(false);
+          showNotice('未在限定时间内收到宿主 WfForm 权威回读回执，未计为采纳，请人工核对签批栏内容', 'warning');
+        }
       }
     }, 30_000);
     const attemptRecord: DispatchedFillAttempt = {
       attemptId,
       dispatchSeq,
+      localDispatchSeq,
       correlationId: corrId,
       sessionEpoch: frozenFill.sessionEpoch,
       userId: frozenFill.userId,
