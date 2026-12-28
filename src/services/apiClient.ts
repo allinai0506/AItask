@@ -9,6 +9,7 @@ const responseCache = new Map<string, CacheEntry>();
 const etagCache = new Map<string, EtagEntry>();
 const inFlightRequests = new Map<string, Promise<unknown>>();
 let cacheGeneration = 0;
+let authSessionGeneration = 0;
 
 const DEFAULT_GET_CACHE_TTL_MS = 60_000;
 const READONLY_PREREVIEW_TTL_MS = 45_000;
@@ -34,6 +35,7 @@ export function invalidateApiCache(opts?: { clearEtags?: boolean }) {
 export function setMemoryAuthToken(token: string | null) {
   if (memoryAuthToken !== token) invalidateApiCache({ clearEtags: true });
   memoryAuthToken = token;
+  authSessionGeneration += 1;
 }
 
 export const getMemoryAuthToken = (): string | null => memoryAuthToken;
@@ -140,6 +142,7 @@ export async function apiRequest<T>(
   }
 
   const genAtStart = cacheGeneration;
+  const sessionGenAtStart = authSessionGeneration;
   const executeFetch = async (): Promise<T> => {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -190,8 +193,10 @@ export async function apiRequest<T>(
 
       let sessionInvalidated = false;
       if (effectiveStatus === 401 && !UNAUTH_ENDPOINTS.has(normalizedPath) && !isNonSession401) {
-        sessionInvalidated = true;
-        if (!(memoryAuthToken !== null && memoryAuthToken !== requestToken)) {
+        const isSameAuthSession =
+          sessionGenAtStart === authSessionGeneration && memoryAuthToken === requestToken;
+        if (isSameAuthSession) {
+          sessionInvalidated = true;
           memoryAuthToken = null;
           invalidateApiCache({ clearEtags: true });
           notifyUnauthorized(errMsg);

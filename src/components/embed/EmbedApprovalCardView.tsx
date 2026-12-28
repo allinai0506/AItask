@@ -311,6 +311,7 @@ export function EmbedApprovalCardView() {
   contextRef.current = context;
   const [showEditor, setShowEditor] = useState(!initialQuery.hasSeed);
   const [reviewing, setReviewing] = useState(false);
+  const [reviewStatus, setReviewStatus] = useState<'idle' | 'reviewing' | 'ready' | 'failed'>('idle');
   const [aiBusy, setAiBusy] = useState(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [result, setResult] = useState<EmbedPreReviewResponse | null>(null);
@@ -326,6 +327,8 @@ export function EmbedApprovalCardView() {
   const contextEpochRef = useRef(0);
   const reviewSeqRef = useRef(0);
   const reviewAbortRef = useRef<AbortController | null>(null);
+  const fillOpSeqRef = useRef(0);
+  const cancelFillRef = useRef<() => void>(() => {});
   const [trustedParentOrigin, setTrustedParentOrigin] = useState<string | null>(initialQuery.parentOrigin);
   const lastReviewedKeyRef = useRef<string>('');
   const inFlightReviewKeyRef = useRef<string>('');
@@ -398,11 +401,29 @@ export function EmbedApprovalCardView() {
     setAiBusy(false);
   }, []);
 
+  const invalidateActiveDecision = useCallback(
+    (nextStatus: 'idle' | 'reviewing' | 'failed', errorMsg?: string | null) => {
+      cancelFillRef.current();
+      resultRef.current = null;
+      setResult(null);
+      currentLedgerIdRef.current = '';
+      setOpinionDraft('');
+      setReviewStatus(nextStatus);
+      setReviewError(errorMsg ?? null);
+      if (nextStatus === 'failed' || nextStatus === 'idle') {
+        setReviewing(false);
+        setAiBusy(false);
+      }
+    },
+    []
+  );
+
   const applyAuthenticatedUser = useCallback(
     (nextUser: { id?: string; name: string }, nextRoleName: string, token: string) => {
       const nextUid = (nextUser.id || nextUser.name || '').trim();
       sessionEpochRef.current += 1;
       abortInFlightReview();
+      cancelFillRef.current();
       clearNotice();
       if (userIdRef.current && userIdRef.current !== nextUid) {
         clearLedgerSyncForUser(ledgerSyncStore, userIdRef.current);
@@ -422,6 +443,7 @@ export function EmbedApprovalCardView() {
       sessionEpochRef.current += 1;
       contextEpochRef.current += 1;
       abortInFlightReview();
+      cancelFillRef.current();
       clearNotice();
       clearAllLedgerSync(ledgerSyncStore);
       bumpSyncStore();
@@ -433,6 +455,7 @@ export function EmbedApprovalCardView() {
       setResult(null);
       resultRef.current = null;
       setOpinionDraft('');
+      setReviewStatus('idle');
       setReviewError(null);
       currentLedgerIdRef.current = '';
       lastReviewedKeyRef.current = '';
@@ -481,6 +504,7 @@ export function EmbedApprovalCardView() {
       const frozenAction = {
         sessionEpoch: sessionEpochRef.current,
         contextEpoch: contextEpochRef.current,
+        reviewSeq: reviewSeqRef.current,
         userId: userIdRef.current,
         sourceScope: sourceScopeRef.current,
         requestId: opSnapshot.requestId,
@@ -495,10 +519,13 @@ export function EmbedApprovalCardView() {
         isSameSession() &&
         activeRecordKeyRef.current === frozenAction.recordKey &&
         contextRef.current.externalId.trim() === frozenAction.requestId;
+      // P1-3: Historical retry notices stay bound to the same bill, contextEpoch AND reviewSeq
+      // so a late failure from old record A never collides with a newer re-review/adoption B on the same bill.
       const isViewingSameBillForHistorical = () =>
         fromUserAction &&
         isSameSession() &&
         contextEpochRef.current === frozenAction.contextEpoch &&
+        reviewSeqRef.current === frozenAction.reviewSeq &&
         contextRef.current.externalId.trim() === frozenAction.requestId;
       const shouldNotifyForOp = () => isViewingOpRecord() || isViewingSameBillForHistorical();
 
@@ -527,7 +554,7 @@ export function EmbedApprovalCardView() {
           return 'stale';
         }
 
-        // P1-C: Strictly validate authoritative server receipt against immutable op receipt.
+        // P1-C & P2: Strictly validate authoritative server receipt against immutable op receipt (including op.action).
         // ZERO fallback to request payload, current draft, or defaults.
         const activeMatchesOp =
           resultRef.current?.ledgerId === opSnapshot.ledgerId &&
@@ -546,7 +573,12 @@ export function EmbedApprovalCardView() {
           );
           bumpSyncStore();
           if (unv.shouldNotify && shouldNotifyForOp()) {
-            showNotice(`服务端回执校验失败：${verified.message}（暂未标为已同步，不会重复写入泛微 OA）`, 'warning');
+            showNotice(
+              isViewingOpRecord()
+                ? `服务端回执校验失败：${verified.message}（暂未标为已同步，不会重复写入泛微 OA）`
+                : `历史预审记录（#${opSnapshot.requestId} / ${opSnapshot.ledgerId}）回执校验失败：${verified.message}`,
+              'warning'
+            );
           }
           return 'failed';
         }
@@ -570,12 +602,13 @@ export function EmbedApprovalCardView() {
         }
         return 'saved';
       } catch (err) {
+        // P1-1: Check session identity FIRST so a late 401 from an old session NEVER logs out the new session!
+        if (!isSameSession()) {
+          return 'stale';
+        }
         if (err instanceof ApiRequestError && err.status === 401 && err.sessionInvalidated) {
           clearAuthenticatedSession('会话已失效，请重新登录');
           return 'failed';
-        }
-        if (!isSameSession()) {
-          return 'stale';
         }
         const status = err instanceof ApiRequestError ? err.status : 0;
         const errCode = err instanceof ApiRequestError ? String(err.payload?.code || '') : '';
@@ -591,7 +624,12 @@ export function EmbedApprovalCardView() {
           );
           bumpSyncStore();
           if (outcome.shouldNotify && shouldNotifyForOp()) {
-            showNotice(detail || '权限受阻：无法同步该预审台账记录，请核对当前登录账号及泛微 E9 身份映射', 'warning');
+            showNotice(
+              isViewingOpRecord()
+                ? detail || '权限受阻：无法同步该预审台账记录，请核对当前登录账号及泛微 E9 身份映射'
+                : `历史预审记录（#${opSnapshot.requestId} / ${opSnapshot.ledgerId}）权限受阻：${detail || '请核对泛微 E9 身份映射'}`,
+              'warning'
+            );
           }
           return 'failed';
         }
@@ -632,9 +670,11 @@ export function EmbedApprovalCardView() {
         bumpSyncStore();
         if (outcome.shouldNotify && shouldNotifyForOp()) {
           showNotice(
-            detail
-              ? `草稿已写入并经 WfForm 回读确认，但采纳记录保存失败：${detail}（可点击「重试同步台账」，不会重复写入泛微 OA）`
-              : '草稿已写入并经 WfForm 回读确认，但采纳记录保存失败（可点击「重试同步台账」，不会重复写入泛微 OA）',
+            isViewingOpRecord()
+              ? detail
+                ? `草稿已写入并经 WfForm 回读确认，但采纳记录保存失败：${detail}（可点击「重试同步台账」，不会重复写入泛微 OA）`
+                : '草稿已写入并经 WfForm 回读确认，但采纳记录保存失败（可点击「重试同步台账」，不会重复写入泛微 OA）'
+              : `历史预审记录（#${opSnapshot.requestId} / ${opSnapshot.ledgerId}）补录失败：${detail || '网络或服务异常'}（不影响当前预审结果）`,
             'warning'
           );
         }
@@ -648,7 +688,7 @@ export function EmbedApprovalCardView() {
     async (ctx: EmbedApprovalContext, useAi = false) => {
       const cleanTitle = ctx.title.trim();
       if (!cleanTitle) {
-        setReviewError('请先填写审批单标题，或等待泛微 OA 推送当前流程单据。');
+        invalidateActiveDecision('failed', '请先填写审批单标题，或等待泛微 OA 推送当前流程单据。');
         return;
       }
       const reviewKey = computeReviewContextKey(ctx);
@@ -658,6 +698,9 @@ export function EmbedApprovalCardView() {
       if (reviewAbortRef.current) {
         reviewAbortRef.current.abort();
       }
+      // P0 & P1-2: Immediately invalidate any prior decision, draft, Ignore/Fill actions, and in-flight fill lock
+      // as soon as a new pre-review starts so stale "建议通过" can NEVER be acted upon while reviewing or after failure.
+      invalidateActiveDecision('reviewing');
       const ac = new AbortController();
       reviewAbortRef.current = ac;
       const reviewSeq = (reviewSeqRef.current += 1);
@@ -732,6 +775,7 @@ export function EmbedApprovalCardView() {
         currentLedgerIdRef.current = nextLedgerId;
         resultRef.current = res;
         setResult(res);
+        setReviewStatus('ready');
         setOpinionDraft(res.item.suggestedNote || '');
         if (useAi) {
           showNotice(res.aiMessage, res.aiStatus === 'completed' ? 'success' : 'warning');
@@ -742,7 +786,7 @@ export function EmbedApprovalCardView() {
         if (err instanceof ApiRequestError && err.status === 401 && err.sessionInvalidated) {
           clearAuthenticatedSession('会话已失效，请重新登录');
         } else {
-          setReviewError(err instanceof Error ? err.message : '预审请求失败，请稍后重试');
+          invalidateActiveDecision('failed', err instanceof Error ? err.message : '预审请求失败，请稍后重试');
         }
       } finally {
         if (reviewAbortRef.current === ac) {
@@ -757,7 +801,7 @@ export function EmbedApprovalCardView() {
         }
       }
     },
-    [clearAuthenticatedSession, showNotice]
+    [clearAuthenticatedSession, invalidateActiveDecision, showNotice]
   );
 
   const scheduleAutoReReview = useCallback(
@@ -957,6 +1001,17 @@ export function EmbedApprovalCardView() {
     [isInIframe, resolveReplyOrigin]
   );
 
+  const cancelInFlightFill = useCallback(() => {
+    fillOpSeqRef.current += 1;
+    clearActiveAttempt();
+    if (v2OverwritePromptRef.current) {
+      notifyHostOverwriteCancel(v2OverwritePromptRef.current.overwriteChallengeId);
+      setV2OverwritePrompt(null);
+    }
+    setBackfillBusy(false);
+  }, [clearActiveAttempt, notifyHostOverwriteCancel]);
+  cancelFillRef.current = cancelInFlightFill;
+
   const buildV2ContextFromPayload = useCallback((p: Record<string, unknown>, prev?: EmbedApprovalContext): EmbedApprovalContext => {
     const loc = (p.locator || {}) as Record<string, unknown>;
     const ff = (p.formFields && typeof p.formFields === 'object' ? p.formFields : {}) as Record<string, unknown>;
@@ -1124,7 +1179,7 @@ export function EmbedApprovalCardView() {
           v2AbortRef.current = null;
         }
         abortInFlightReview();
-        clearActiveAttempt();
+        cancelInFlightFill();
         clearPendingReread();
         clearNotice();
         v2CorrelationRef.current = '';
@@ -1143,6 +1198,7 @@ export function EmbedApprovalCardView() {
         setResult(null);
         resultRef.current = null;
         setOpinionDraft('');
+        setReviewStatus('idle');
         setReviewError(null);
         setBackfillBusy(false);
         lastReviewedKeyRef.current = '';
@@ -1164,11 +1220,13 @@ export function EmbedApprovalCardView() {
         if (switchingBill) {
           contextEpochRef.current += 1;
           abortInFlightReview();
+          cancelInFlightFill();
           clearNotice();
           setV2OverwritePrompt(null);
           setResult(null);
           resultRef.current = null;
           setOpinionDraft('');
+          setReviewStatus('idle');
           setReviewError(null);
           setBackfillBusy(false);
           lastReviewedKeyRef.current = '';
@@ -1229,13 +1287,14 @@ export function EmbedApprovalCardView() {
         const incoming = buildV2ContextFromPayload(p);
         contextEpochRef.current += 1;
         abortInFlightReview();
-        clearActiveAttempt();
+        cancelInFlightFill();
         clearPendingReread();
         clearNotice();
         setV2OverwritePrompt(null);
         setResult(null);
         resultRef.current = null;
         setOpinionDraft('');
+        setReviewStatus('reviewing');
         setReviewError(null);
         setBackfillBusy(false);
         contextRef.current = incoming;
@@ -1402,6 +1461,7 @@ export function EmbedApprovalCardView() {
     approvalPackEnabled,
     buildV2ContextFromPayload,
     bumpSyncStore,
+    cancelInFlightFill,
     clearActiveAttempt,
     clearNotice,
     clearPendingReread,
@@ -1524,6 +1584,14 @@ export function EmbedApprovalCardView() {
         }
         return { ok: true, suppressed: !isStillSameTarget() };
       } catch (err) {
+        // P1-1: Check session identity FIRST so a late 401 from an old session's Ignore request NEVER logs out the new session!
+        if (
+          sessionEpochRef.current !== frozen.sessionEpoch ||
+          userIdRef.current !== frozen.userId ||
+          sourceScopeRef.current !== frozen.sourceScope
+        ) {
+          return { ok: false, suppressed: true };
+        }
         if (err instanceof ApiRequestError && err.status === 401 && err.sessionInvalidated) {
           clearAuthenticatedSession('会话已失效，请重新登录');
           return { ok: false, suppressed: true };
@@ -1581,7 +1649,8 @@ export function EmbedApprovalCardView() {
     [clearPendingReread]
   );
 
-  // P1: Manual re-review / AI review MUST re-read live page fields when inside a v2-capable host iframe.
+  // P0 & P1: Manual re-review / AI review MUST immediately invalidate the stale decision, unlock any pending fill check,
+  // and re-read live page fields when inside a v2-capable host iframe.
   const handleManualReReview = useCallback(
     async (useAi = false) => {
       clearNotice();
@@ -1598,37 +1667,34 @@ export function EmbedApprovalCardView() {
         return;
       }
 
-      if (v2OverwritePromptRef.current) {
-        notifyHostOverwriteCancel(v2OverwritePromptRef.current.overwriteChallengeId);
-        setV2OverwritePrompt(null);
-      }
+      abortInFlightReview();
+      invalidateActiveDecision('reviewing');
       const frozen = {
         sessionEpoch: sessionEpochRef.current,
         contextEpoch: contextEpochRef.current,
+        reviewSeq: reviewSeqRef.current,
         correlationId: v2CorrelationRef.current,
         requestId: contextRef.current.externalId.trim(),
       };
       if (useAi) setAiBusy(true);
       else setReviewing(true);
-      setReviewError(null);
 
       const reread = await requestHostPageReread(targetOrigin, frozen.correlationId);
       if (
         sessionEpochRef.current !== frozen.sessionEpoch ||
         contextEpochRef.current !== frozen.contextEpoch ||
+        reviewSeqRef.current !== frozen.reviewSeq ||
         v2CorrelationRef.current !== frozen.correlationId ||
         contextRef.current.externalId.trim() !== frozen.requestId
       ) {
         return;
       }
       if (!reread || Number(reread.readErrorCount || 0) > 0) {
-        setReviewing(false);
-        setAiBusy(false);
-        showNotice(
+        invalidateActiveDecision(
+          'failed',
           !reread
-            ? '未能重新读取当前页面最新字段（超时），已中止本次重新预审，避免使用旧数据误判'
-            : '重新读取当前页面字段时出现读取错误，已中止本次重新预审，请刷新泛微页面后重试',
-          'warning'
+            ? '未能重新读取当前页面最新字段（超时），旧建议已失效，请重新预审'
+            : '重新读取当前页面字段时出现读取错误，旧建议已失效，请刷新泛微页面后重试'
         );
         return;
       }
@@ -1645,15 +1711,15 @@ export function EmbedApprovalCardView() {
       }
     },
     [
+      abortInFlightReview,
       buildV2ContextFromPayload,
       clearNotice,
+      invalidateActiveDecision,
       isInIframe,
-      notifyHostOverwriteCancel,
       requestHostPageReread,
       resolveReplyOrigin,
       runPreReview,
       scheduleAutoReReview,
-      showNotice,
     ]
   );
 
@@ -1685,6 +1751,10 @@ export function EmbedApprovalCardView() {
     }
 
     if (backfillBusy) return;
+    if (reviewStatus !== 'ready' || !resultRef.current) {
+      showNotice('当前预审结果正在核验或已失效，请等待预审完成后再回填', 'warning');
+      return;
+    }
     const overwriteSnap = overwriteConfirmed ? v2OverwritePromptRef.current : null;
     if (overwriteConfirmed && (!overwriteSnap || !overwriteSnap.overwriteChallengeId || normalizeOpinionText(overwriteSnap.opinion) !== text)) {
       notifyHostOverwriteCancel(overwriteSnap?.overwriteChallengeId);
@@ -1695,9 +1765,11 @@ export function EmbedApprovalCardView() {
 
     const corrId = v2CorrelationRef.current;
     const meta = { ...v2MetaRef.current };
+    const fillOpSeq = (fillOpSeqRef.current += 1);
     const frozenFill = {
       sessionEpoch: sessionEpochRef.current,
       contextEpoch: contextEpochRef.current,
+      fillOpSeq,
       userId: userIdRef.current,
       sourceScope: sourceScopeRef.current,
       correlationId: corrId,
@@ -1709,6 +1781,7 @@ export function EmbedApprovalCardView() {
       return;
     }
     const isFillBindingCurrent = () =>
+      fillOpSeqRef.current === frozenFill.fillOpSeq &&
       sessionEpochRef.current === frozenFill.sessionEpoch &&
       contextEpochRef.current === frozenFill.contextEpoch &&
       userIdRef.current === frozenFill.userId &&
@@ -1719,10 +1792,12 @@ export function EmbedApprovalCardView() {
 
     const expectedPageHash = String(result?.pageBaselineHash || context.pageBaselineHash || '').trim();
     setBackfillBusy(true);
+    let dispatchedToHost = false;
 
-    // P0-1: Re-read current page state BEFORE server check-backfill!
-    const reread = await requestHostPageReread(targetOrigin, corrId);
-    if (!isFillBindingCurrent()) return;
+    try {
+      // P0-1: Re-read current page state BEFORE server check-backfill!
+      const reread = await requestHostPageReread(targetOrigin, corrId);
+      if (!isFillBindingCurrent()) return;
     if (!reread) {
       setBackfillBusy(false);
       notifyHostOverwriteCancel(overwriteSnap?.overwriteChallengeId);
@@ -1897,36 +1972,42 @@ export function EmbedApprovalCardView() {
       consumed: false,
     };
 
-    window.parent.postMessage(
-      {
-        type: 'haflow:fill-opinion-request',
-        protocolVersion: '2.0',
-        correlationId: corrId,
-        payload: {
-          attemptId,
-          ledgerId: ledgerId || undefined,
-          requestId: meta.requestId,
-          workflowId: meta.workflowId,
-          formId: meta.formId || undefined,
-          nodeId: meta.nodeId,
-          userId: meta.userId,
-          configVersion: meta.configVersion,
-          remarkFieldId: meta.remarkFieldId,
-          opinion: text,
-          opinionHash,
-          expectedPageBaselineHash: freshPageHash || expectedPageHash || undefined,
-          overwriteConfirmed,
-          overwriteChallengeId: overwriteSnap?.overwriteChallengeId || undefined,
-          overwriteBaselineHash: overwriteSnap?.overwriteBaselineHash || undefined,
+      dispatchedToHost = true;
+      window.parent.postMessage(
+        {
+          type: 'haflow:fill-opinion-request',
+          protocolVersion: '2.0',
+          correlationId: corrId,
+          payload: {
+            attemptId,
+            ledgerId: ledgerId || undefined,
+            requestId: meta.requestId,
+            workflowId: meta.workflowId,
+            formId: meta.formId || undefined,
+            nodeId: meta.nodeId,
+            userId: meta.userId,
+            configVersion: meta.configVersion,
+            remarkFieldId: meta.remarkFieldId,
+            opinion: text,
+            opinionHash,
+            expectedPageBaselineHash: freshPageHash || expectedPageHash || undefined,
+            overwriteConfirmed,
+            overwriteChallengeId: overwriteSnap?.overwriteChallengeId || undefined,
+            overwriteBaselineHash: overwriteSnap?.overwriteBaselineHash || undefined,
+          },
         },
-      },
-      targetOrigin
-    );
+        targetOrigin
+      );
+    } finally {
+      if (fillOpSeqRef.current === frozenFill.fillOpSeq && !dispatchedToHost) {
+        setBackfillBusy(false);
+      }
+    }
   };
 
   const handleIgnoreSuggestion = async () => {
     const activeRes = resultRef.current;
-    if (!activeRes?.ledgerId) return;
+    if (reviewStatus !== 'ready' || !activeRes?.ledgerId) return;
     const activeReqId = contextRef.current.externalId.trim();
     const latestRec = getLedgerRecord(
       ledgerSyncStore,
@@ -2197,7 +2278,41 @@ export function EmbedApprovalCardView() {
                 </form>
               )}
 
-              {reviewError && (
+              {reviewStatus === 'reviewing' && !result && (
+                <div
+                  data-testid="e9-reviewing-state"
+                  role="status"
+                  className="p-4 rounded-xl bg-[#F4F7FB] border border-[#C7D9F1] text-[12.5px] text-[#174A8D] flex items-center gap-2.5"
+                >
+                  <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
+                  <span>正在按最新单据重新预审（旧建议已失效，请稍候）...</span>
+                </div>
+              )}
+
+              {reviewStatus === 'failed' && !result && (
+                <div
+                  data-testid="e9-review-failed-state"
+                  role="alert"
+                  className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-[12px] text-red-800 space-y-2"
+                >
+                  <div className="font-semibold flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>重新预审失败，旧审批建议已失效</span>
+                  </div>
+                  <p className="leading-relaxed">{reviewError || '无法获取最新预审结果，请勿依据历史意见审批。'}</p>
+                  <button
+                    type="button"
+                    disabled={reviewing || !context.title.trim()}
+                    onClick={() => void handleManualReReview(false)}
+                    className={`${btnSecondary} text-red-800 border-red-300 hover:bg-red-100`}
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>重新预审</span>
+                  </button>
+                </div>
+              )}
+
+              {reviewError && reviewStatus !== 'failed' && (
                 <div role="alert" className="px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-[12px] text-red-700">
                   {reviewError}
                 </div>
@@ -2415,48 +2530,6 @@ export function EmbedApprovalCardView() {
                         </div>
                       </div>
                     )}
-                    {historicalPendingOps.length > 0 && (
-                      <div
-                        data-testid="e9-historical-pending-syncs"
-                        className="text-[11px] text-[#7C2D12] bg-[#FFF7ED] border border-[#FDBA74] rounded-md px-2.5 py-2 space-y-1.5"
-                      >
-                        <div className="font-semibold">当前单据历史预审待补录记录（{historicalPendingOps.length}，不影响当前预审结果）</div>
-                        <ul className="space-y-1">
-                          {historicalPendingOps.map((histOp) => (
-                            <li
-                              key={`${histOp.recordKey}:${histOp.attemptId}`}
-                              className="flex items-center justify-between gap-2 bg-white/80 border border-[#FED7AA] rounded px-2 py-1"
-                            >
-                              <div className="min-w-0">
-                                <div className="font-mono text-[10.5px] break-all">
-                                  台账 {histOp.ledgerId} · seq={histOp.revisionSeq} · {histOp.attemptId}
-                                </div>
-                                {histOp.errorMessage && (
-                                  <div className="text-[10.5px] text-[#9A3412] truncate">{histOp.errorMessage}</div>
-                                )}
-                              </div>
-                              <button
-                                type="button"
-                                disabled={histOp.inFlightRetry}
-                                onClick={() => void submitLedgerOp(histOp, { fromUserAction: true })}
-                                className="px-2 py-0.5 rounded bg-[#C2410C] text-white font-medium hover:bg-[#9A3412] disabled:opacity-50 shrink-0 cursor-pointer"
-                              >
-                                {histOp.inFlightRetry ? '补录中...' : '补录此历史记录'}
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                    {otherBillPending.length > 0 && (
-                      <div
-                        data-testid="e9-other-bills-pending"
-                        className="text-[10.5px] text-[#475569] bg-[#F8FAFC] border border-[#CBD5E1] rounded-md px-2.5 py-1.5"
-                      >
-                        其他单据尚有待同步台账记录（切换回对应单据后可补录）：
-                        {otherBillPending.map((item) => `#${item.requestId}（${item.pendingCount} 条）`).join('、')}
-                      </div>
-                    )}
                     {v2OverwritePrompt && (
                       <div className="text-[11px] text-[#92400E] bg-[#FFFBEB] border border-[#F59E0B] rounded-md px-2.5 py-2 flex items-center justify-between gap-2">
                         <span>泛微签批栏已有 {v2OverwritePrompt.existingLength} 字草稿，确认覆盖吗？</span>
@@ -2545,7 +2618,51 @@ export function EmbedApprovalCardView() {
                 </div>
               )}
 
-              {!result && !showEditor && !reviewing && (
+              {historicalPendingOps.length > 0 && (
+                <div
+                  data-testid="e9-historical-pending-syncs"
+                  className="text-[11px] text-[#7C2D12] bg-[#FFF7ED] border border-[#FDBA74] rounded-md px-2.5 py-2 space-y-1.5"
+                >
+                  <div className="font-semibold">当前单据历史预审待补录记录（{historicalPendingOps.length}，不影响当前预审结果）</div>
+                  <ul className="space-y-1">
+                    {historicalPendingOps.map((histOp) => (
+                      <li
+                        key={`${histOp.recordKey}:${histOp.attemptId}`}
+                        className="flex items-center justify-between gap-2 bg-white/80 border border-[#FED7AA] rounded px-2 py-1"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-mono text-[10.5px] break-all">
+                            台账 {histOp.ledgerId} · seq={histOp.revisionSeq} · {histOp.attemptId}
+                          </div>
+                          {histOp.errorMessage && (
+                            <div className="text-[10.5px] text-[#9A3412] truncate">{histOp.errorMessage}</div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={histOp.inFlightRetry}
+                          onClick={() => void submitLedgerOp(histOp, { fromUserAction: true })}
+                          className="px-2 py-0.5 rounded bg-[#C2410C] text-white font-medium hover:bg-[#9A3412] disabled:opacity-50 shrink-0 cursor-pointer"
+                        >
+                          {histOp.inFlightRetry ? '补录中...' : '补录此历史记录'}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {otherBillPending.length > 0 && (
+                <div
+                  data-testid="e9-other-bills-pending"
+                  className="text-[10.5px] text-[#475569] bg-[#F8FAFC] border border-[#CBD5E1] rounded-md px-2.5 py-1.5"
+                >
+                  其他单据尚有待同步台账记录（切换回对应单据后可补录）：
+                  {otherBillPending.map((item) => `#${item.requestId}（${item.pendingCount} 条）`).join('、')}
+                </div>
+              )}
+
+              {!result && !showEditor && !reviewing && reviewStatus !== 'reviewing' && reviewStatus !== 'failed' && (
                 <div className="py-6 text-center text-[12px] text-[#697D9B]">
                   等待泛微 OA 推送当前审批单据上下文…
                 </div>

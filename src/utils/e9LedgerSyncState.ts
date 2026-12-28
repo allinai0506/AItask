@@ -128,7 +128,9 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
  * ZERO fallback to request payload, current draft, or defaults.
  */
 export function verifyAdoptionFeedbackReceipt(
-  op: Pick<E9ConfirmedBackfillOp, 'ledgerId' | 'requestId' | 'attemptId' | 'revisionSeq' | 'opinionHash' | 'opinion'>,
+  op: Pick<E9ConfirmedBackfillOp, 'ledgerId' | 'requestId' | 'attemptId' | 'revisionSeq' | 'opinionHash' | 'opinion'> & {
+    action?: EmbedPreReviewFeedbackAction;
+  },
   responseData: unknown,
   opts?: { suggestedNote?: string }
 ): ReceiptVerifyResult<VerifiedAdoptionReceipt> {
@@ -178,6 +180,16 @@ export function verifyAdoptionFeedbackReceipt(
   const feedbackAction = entry.feedbackAction;
   if (feedbackAction !== 'adopted_direct' && feedbackAction !== 'adopted_edited') {
     return { ok: false, code: 'INVALID_RECEIPT', message: `服务端回执反馈类型无效（${String(feedbackAction ?? '缺失')}）` };
+  }
+  // P2: Always verify adoption classification against immutable op.action (covers historical backfills too).
+  if (op.action === 'adopted_direct' || op.action === 'adopted_edited') {
+    if (feedbackAction !== op.action) {
+      return {
+        ok: false,
+        code: 'INVALID_RECEIPT',
+        message: `服务端回执反馈类型与本次确认分类不匹配（期望 ${op.action}，实际 ${feedbackAction}）`,
+      };
+    }
   }
   if (opts?.suggestedNote !== undefined) {
     const normSuggested = normalizeOpinionText(opts.suggestedNote);
