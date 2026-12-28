@@ -814,6 +814,6 @@ test('Round 8 P0-3 & Ledger-2/3/4 UI contracts in EmbedApprovalCardView.tsx', ()
   // Ledger-4: all 3 auto re-review paths (+ manual re-review) go through scheduleAutoReReview + inFlightReviewKeyRef dedup
   const autoMatches = src.match(/scheduleAutoReReview\(freshCtx\)/g) || [];
   assert.ok(autoMatches.length >= 3, `expected >= 3 re-review sites to use scheduleAutoReReview, found ${autoMatches.length}`);
-  assert.match(src, /lastReviewedKeyRef\.current = computeReviewContextKey\(freshCtx\);\s*setContext\(freshCtx\);/);
-  assert.match(src, /if \(!useAi && inFlightReviewKeyRef\.current === reviewKey\)/);
+  assert.match(src, /lastReviewedKeyRef\.current = computeReviewContextKey\(freshCtx\);\s*(?:contextRef\.current = freshCtx;\s*)?setContext\(freshCtx\);/);
+  assert.match(src, /if \(!useAi && inFlightReviewKeyRef\.current === reviewKey(?: && reviewAbortRef\.current)?\)/);
 });

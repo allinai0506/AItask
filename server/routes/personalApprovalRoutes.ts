@@ -441,6 +441,7 @@ export function createPersonalApprovalRouter(deps: {
       let serverLiveWorkflowId = '';
       let serverLiveFormId = '';
       let serverLiveOaStatus = '';
+      let resolvedSelfE9UserId = '';
       let autoEnrichedFromE9 = false;
       let bindingMismatchCode: 'REQUEST_ID_MISMATCH' | 'WORKFLOW_REQUEST_MISMATCH' | 'FORM_REQUEST_MISMATCH' | null = null;
       let bindingMismatchMessage: string | undefined;
@@ -489,6 +490,9 @@ export function createPersonalApprovalRouter(deps: {
           const selfIdentity = e9Workbench ? e9Workbench.resolveVerifiedSelfWeaverUserId(req.auth!) : null;
           if (e9Workbench && (!selfIdentity?.ok || !selfIdentity.e9UserId)) {
             throw new Error(selfIdentity?.reason || 'UNMAPPED_E9_IDENTITY');
+          }
+          if (selfIdentity?.e9UserId) {
+            resolvedSelfE9UserId = String(selfIdentity.e9UserId).trim();
           }
           const detailRes = await weaverOaService.getWorkflowRequest({
             requestId: rawExternalId,
@@ -967,6 +971,7 @@ export function createPersonalApprovalRouter(deps: {
               nodeId: serverLiveNodeId,
               oaStatus: serverLiveOaStatus,
               userId: req.auth!.user.id,
+              ...(resolvedSelfE9UserId ? { e9UserId: resolvedSelfE9UserId } : {}),
               configVersion: lockedManifest?.configVersion || '',
               pageBaselineHash: serverComputedPageBaselineHash,
               fields: mappedFields,
@@ -1121,6 +1126,9 @@ export function createPersonalApprovalRouter(deps: {
         reviseAfterAdoption: b.reviseAfterAdoption === true,
         revisionSeq: typeof b.revisionSeq === 'number' ? b.revisionSeq : undefined,
         expectedRevision: typeof b.expectedRevision === 'number' ? b.expectedRevision : undefined,
+        verifyWeaverUser: e9Workbench
+          ? (auth) => e9Workbench.resolveVerifiedSelfWeaverUserId(auth)
+          : undefined,
       });
       res.json({ entry });
     } catch (err) {
@@ -1132,12 +1140,28 @@ export function createPersonalApprovalRouter(deps: {
         const sc = Number((err as { statusCode?: number }).statusCode);
         const extra = err as {
           code?: string;
+          auditDenialAction?: string;
+          auditDenialDetail?: string;
           currentAdoptedRevision?: number;
           currentAdoptedSeq?: number;
           currentAttemptId?: string | null;
           currentOpinionHash?: string | null;
         };
-        res.status(sc >= 400 && sc < 600 ? sc : 400).json({
+        const finalStatus = sc >= 400 && sc < 600 ? sc : 400;
+        if (finalStatus === 403 && extra.auditDenialAction) {
+          security.recordAudit({
+            actorType: 'human',
+            actorId: req.auth!.user.id,
+            actorName: req.auth!.user.name,
+            category: '权限变更',
+            entityType: 'System',
+            entityId: req.params.id,
+            action: extra.auditDenialAction,
+            result: '拒绝',
+            detail: extra.auditDenialDetail || (err instanceof Error ? err.message : String(err)),
+          });
+        }
+        res.status(finalStatus).json({
           error: err instanceof Error ? err.message : String(err),
           ...(extra.code ? { code: extra.code } : {}),
           ...(extra.currentAdoptedRevision !== undefined ? { currentAdoptedRevision: extra.currentAdoptedRevision } : {}),

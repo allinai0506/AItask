@@ -1,4 +1,5 @@
 import type { EmbedPreReviewFeedbackAction } from '../types/domain';
+import { normalizeOpinionText } from './e9Protocol';
 
 export type E9SyncOpStatus =
   | 'in_flight'
@@ -59,6 +60,8 @@ export interface E9LedgerRecordState {
   latestSyncedAction: EmbedPreReviewFeedbackAction | null;
   latestSyncedAttemptId: string | null;
   latestSyncedOpinionHash: string | null;
+  nextActionSeq: number;
+  latestActionSeq: number;
   ignoredCommitted: boolean;
   opsByAttemptId: Record<string, E9ConfirmedBackfillOp>;
 }
@@ -85,11 +88,158 @@ export interface RegisterConfirmedBackfillInput {
 }
 
 export interface ServerLedgerEntrySnapshot {
+  id?: string;
+  externalId?: string;
   adoptedSeq?: number;
   adoptedRevision?: number;
   adoptedAttemptId?: string | null;
   adoptedOpinionHash?: string | null;
   feedbackAction?: EmbedPreReviewFeedbackAction | null;
+  finalOpinion?: string | null;
+}
+
+export interface VerifiedAdoptionReceipt {
+  id: string;
+  externalId: string;
+  adoptedAttemptId: string;
+  adoptedSeq: number;
+  adoptedRevision: number;
+  adoptedOpinionHash: string;
+  feedbackAction: 'adopted_direct' | 'adopted_edited';
+  finalOpinion: string;
+}
+
+export interface VerifiedIgnoredReceipt {
+  id: string;
+  externalId: string;
+  feedbackAction: 'ignored';
+}
+
+export type ReceiptVerifyResult<T> =
+  | { ok: true; entry: T }
+  | { ok: false; code: 'INVALID_RECEIPT'; message: string };
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+/**
+ * Strictly validates an adoption feedback response against the immutable backfill receipt.
+ * ZERO fallback to request payload, current draft, or defaults.
+ */
+export function verifyAdoptionFeedbackReceipt(
+  op: Pick<E9ConfirmedBackfillOp, 'ledgerId' | 'requestId' | 'attemptId' | 'revisionSeq' | 'opinionHash' | 'opinion'>,
+  responseData: unknown,
+  opts?: { suggestedNote?: string }
+): ReceiptVerifyResult<VerifiedAdoptionReceipt> {
+  if (!isPlainObject(responseData)) {
+    return { ok: false, code: 'INVALID_RECEIPT', message: '服务端未返回有效的 JSON 回执对象' };
+  }
+  const entry = responseData.entry;
+  if (!isPlainObject(entry)) {
+    return { ok: false, code: 'INVALID_RECEIPT', message: '服务端回执缺少台账记录（entry）' };
+  }
+
+  const id = typeof entry.id === 'string' ? entry.id.trim() : '';
+  if (!id || id !== op.ledgerId) {
+    return { ok: false, code: 'INVALID_RECEIPT', message: `服务端回执台账 ID 不匹配（期望 ${op.ledgerId}，实际 ${id || '缺失'}）` };
+  }
+
+  const externalId = typeof entry.externalId === 'string' ? entry.externalId.trim() : '';
+  if (!externalId || externalId !== op.requestId) {
+    return { ok: false, code: 'INVALID_RECEIPT', message: `服务端回执单据 ID 不匹配（期望 #${op.requestId}，实际 ${externalId || '缺失'}）` };
+  }
+
+  const adoptedAttemptId = typeof entry.adoptedAttemptId === 'string' ? entry.adoptedAttemptId.trim() : '';
+  if (!adoptedAttemptId || adoptedAttemptId !== op.attemptId) {
+    return { ok: false, code: 'INVALID_RECEIPT', message: '服务端回执尝试编号（adoptedAttemptId）缺失或不匹配' };
+  }
+
+  if (typeof entry.adoptedSeq !== 'number' || !Number.isInteger(entry.adoptedSeq) || entry.adoptedSeq < 1) {
+    return { ok: false, code: 'INVALID_RECEIPT', message: '服务端回执操作序号（adoptedSeq）缺失或无效' };
+  }
+  if (entry.adoptedSeq !== op.revisionSeq) {
+    return {
+      ok: false,
+      code: 'INVALID_RECEIPT',
+      message: `服务端回执操作序号不匹配（期望 seq=${op.revisionSeq}，实际 seq=${entry.adoptedSeq}）`,
+    };
+  }
+
+  const adoptedOpinionHash = typeof entry.adoptedOpinionHash === 'string' ? entry.adoptedOpinionHash.trim() : '';
+  if (!adoptedOpinionHash || adoptedOpinionHash !== op.opinionHash) {
+    return { ok: false, code: 'INVALID_RECEIPT', message: '服务端回执意见指纹（adoptedOpinionHash）缺失或不匹配' };
+  }
+
+  if (typeof entry.adoptedRevision !== 'number' || !Number.isInteger(entry.adoptedRevision) || entry.adoptedRevision < 1) {
+    return { ok: false, code: 'INVALID_RECEIPT', message: '服务端回执业务修订版本（adoptedRevision）缺失或无效' };
+  }
+
+  const feedbackAction = entry.feedbackAction;
+  if (feedbackAction !== 'adopted_direct' && feedbackAction !== 'adopted_edited') {
+    return { ok: false, code: 'INVALID_RECEIPT', message: `服务端回执反馈类型无效（${String(feedbackAction ?? '缺失')}）` };
+  }
+  if (opts?.suggestedNote !== undefined) {
+    const normSuggested = normalizeOpinionText(opts.suggestedNote);
+    const expectedAction = normSuggested && op.opinion === normSuggested ? 'adopted_direct' : 'adopted_edited';
+    if (feedbackAction !== expectedAction) {
+      return {
+        ok: false,
+        code: 'INVALID_RECEIPT',
+        message: `服务端回执反馈类型与原建议分类不匹配（期望 ${expectedAction}，实际 ${feedbackAction}）`,
+      };
+    }
+  }
+
+  if (typeof entry.finalOpinion !== 'string') {
+    return { ok: false, code: 'INVALID_RECEIPT', message: '服务端回执缺少实际保存的意见全文（finalOpinion）' };
+  }
+  const normalizedServerOpinion = normalizeOpinionText(entry.finalOpinion);
+  if (!normalizedServerOpinion || normalizedServerOpinion !== op.opinion) {
+    return { ok: false, code: 'INVALID_RECEIPT', message: '服务端回执意见全文与本次确认回填内容不一致' };
+  }
+
+  return {
+    ok: true,
+    entry: {
+      id,
+      externalId,
+      adoptedAttemptId,
+      adoptedSeq: entry.adoptedSeq,
+      adoptedRevision: entry.adoptedRevision,
+      adoptedOpinionHash,
+      feedbackAction,
+      finalOpinion: normalizedServerOpinion,
+    },
+  };
+}
+
+/**
+ * Strictly validates an ignored feedback response against the frozen target bill & ledger.
+ */
+export function verifyIgnoredFeedbackReceipt(
+  expected: { ledgerId: string; requestId: string },
+  responseData: unknown
+): ReceiptVerifyResult<VerifiedIgnoredReceipt> {
+  if (!isPlainObject(responseData)) {
+    return { ok: false, code: 'INVALID_RECEIPT', message: '服务端未返回有效的 JSON 忽略回执' };
+  }
+  const entry = responseData.entry;
+  if (!isPlainObject(entry)) {
+    return { ok: false, code: 'INVALID_RECEIPT', message: '服务端忽略回执缺少台账记录（entry）' };
+  }
+  const id = typeof entry.id === 'string' ? entry.id.trim() : '';
+  if (!id || id !== expected.ledgerId) {
+    return { ok: false, code: 'INVALID_RECEIPT', message: `服务端忽略回执台账 ID 不匹配（期望 ${expected.ledgerId}）` };
+  }
+  const externalId = typeof entry.externalId === 'string' ? entry.externalId.trim() : '';
+  if (expected.requestId && (!externalId || externalId !== expected.requestId)) {
+    return { ok: false, code: 'INVALID_RECEIPT', message: `服务端忽略回执单据 ID 不匹配（期望 #${expected.requestId}）` };
+  }
+  if (entry.feedbackAction !== 'ignored') {
+    return { ok: false, code: 'INVALID_RECEIPT', message: `服务端忽略回执状态异常（实际 ${String(entry.feedbackAction ?? '缺失')}）` };
+  }
+  return { ok: true, entry: { id, externalId, feedbackAction: 'ignored' } };
 }
 
 export function createE9LedgerSyncStore(): E9LedgerSyncStore {
@@ -127,6 +277,8 @@ export function getOrCreateLedgerRecord(
     latestSyncedAction: null,
     latestSyncedAttemptId: null,
     latestSyncedOpinionHash: null,
+    nextActionSeq: 0,
+    latestActionSeq: 0,
     ignoredCommitted: false,
     opsByAttemptId: {},
   };
@@ -201,6 +353,7 @@ export function registerConfirmedBackfill(
   rec.opsByAttemptId[op.attemptId] = op;
   rec.latestConfirmedAttemptId = op.attemptId;
   rec.latestConfirmedSeq = op.revisionSeq;
+  rec.latestActionSeq = (rec.nextActionSeq += 1);
   rec.ignoredCommitted = false;
   touch(store);
   return op;
@@ -350,6 +503,38 @@ export function applyFeedbackFailure(
   return { shouldNotify: true, isCurrentLatest: true, updatedOp: { ...op } };
 }
 
+/**
+ * Marks an op as awaiting retry after receiving an empty, malformed, or mismatched server receipt.
+ * Never marks synced, never clears pending op, and never triggers WfForm re-write.
+ */
+export function applyFeedbackUnverified(
+  store: E9LedgerSyncStore,
+  recordKey: string,
+  attemptId: string,
+  message: string
+): { shouldNotify: boolean; isCurrentLatest: boolean; updatedOp: E9ConfirmedBackfillOp | null } {
+  const rec = store.records.get(recordKey);
+  if (!rec) return { shouldNotify: false, isCurrentLatest: false, updatedOp: null };
+  const op = rec.opsByAttemptId[attemptId];
+  if (!op) return { shouldNotify: false, isCurrentLatest: false, updatedOp: null };
+
+  op.inFlightRetry = false;
+  const isCurrentLatest = op.revisionSeq === rec.latestConfirmedSeq && rec.latestConfirmedAttemptId === op.attemptId;
+  if (!isCurrentLatest || op.syncStatus === 'synced' || op.syncStatus === 'stale_rejected' || op.syncStatus === 'superseded') {
+    if (!isCurrentLatest && op.syncStatus === 'in_flight') {
+      op.syncStatus = 'superseded';
+    }
+    touch(store);
+    return { shouldNotify: false, isCurrentLatest: false, updatedOp: { ...op } };
+  }
+
+  op.syncStatus = 'pending_retry';
+  op.errorCode = 'UNVERIFIED_RECEIPT';
+  op.errorMessage = message;
+  touch(store);
+  return { shouldNotify: true, isCurrentLatest: true, updatedOp: { ...op } };
+}
+
 export function hasConfirmedOrPendingBackfill(rec: E9LedgerRecordState | null): boolean {
   if (!rec) return false;
   return (
@@ -361,11 +546,46 @@ export function hasConfirmedOrPendingBackfill(rec: E9LedgerRecordState | null): 
   );
 }
 
+/**
+ * Allocates a comparable action ordering token for an Ignore request WITHOUT consuming revisionSeq.
+ */
+export function beginIgnoreAction(store: E9LedgerSyncStore, scope: E9LedgerSyncScope): { actionSeq: number } | null {
+  const rec = getOrCreateLedgerRecord(store, scope);
+  if (hasConfirmedOrPendingBackfill(rec)) {
+    return null;
+  }
+  const actionSeq = (rec.nextActionSeq += 1);
+  rec.latestActionSeq = actionSeq;
+  touch(store);
+  return { actionSeq };
+}
+
+/**
+ * Commits an Ignore response only if no adoption exists and no newer action superseded this actionSeq.
+ */
+export function applyIgnoredSuccess(
+  store: E9LedgerSyncStore,
+  scope: E9LedgerSyncScope,
+  actionSeq: number
+): boolean {
+  const rec = getOrCreateLedgerRecord(store, scope);
+  if (hasConfirmedOrPendingBackfill(rec)) {
+    return false;
+  }
+  if (actionSeq < rec.latestActionSeq) {
+    return false;
+  }
+  rec.ignoredCommitted = true;
+  touch(store);
+  return true;
+}
+
 export function markLedgerIgnored(store: E9LedgerSyncStore, scope: E9LedgerSyncScope): boolean {
   const rec = getOrCreateLedgerRecord(store, scope);
   if (hasConfirmedOrPendingBackfill(rec)) {
     return false;
   }
+  rec.latestActionSeq = (rec.nextActionSeq += 1);
   rec.ignoredCommitted = true;
   touch(store);
   return true;

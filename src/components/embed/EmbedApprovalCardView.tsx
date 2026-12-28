@@ -41,7 +41,10 @@ import {
   applyFeedbackConflict,
   applyFeedbackFailure,
   applyFeedbackSuccess,
+  applyFeedbackUnverified,
+  applyIgnoredSuccess,
   beginFeedbackRetry,
+  beginIgnoreAction,
   clearAllLedgerSync,
   clearLedgerSyncForUser,
   createE9LedgerSyncStore,
@@ -51,8 +54,9 @@ import {
   hasConfirmedOrPendingBackfill,
   listHistoricalPendingOpsForBill,
   listOtherBillPendingSummaries,
-  markLedgerIgnored,
   registerConfirmedBackfill,
+  verifyAdoptionFeedbackReceipt,
+  verifyIgnoredFeedbackReceipt,
 } from '../../utils/e9LedgerSyncState';
 import { btnPrimary, btnSecondary, inputCls } from '../shared/ui';
 import { ReadOnlyPaymentPreReviewCard } from './ReadOnlyPaymentPreReviewCard';
@@ -310,10 +314,18 @@ export function EmbedApprovalCardView() {
   const [aiBusy, setAiBusy] = useState(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [result, setResult] = useState<EmbedPreReviewResponse | null>(null);
+  const resultRef = useRef<EmbedPreReviewResponse | null>(null);
+  resultRef.current = result;
   const [opinionDraft, setOpinionDraft] = useState('');
   const opinionDraftRef = useRef('');
   opinionDraftRef.current = opinionDraft;
-  const [feedback, setFeedback] = useState<{ tone: 'success' | 'info' | 'warning'; text: string } | null>(null);
+  const [feedback, setFeedback] = useState<{ id: number; tone: 'success' | 'info' | 'warning'; text: string } | null>(null);
+  const noticeIdRef = useRef(0);
+  const noticeTimerRef = useRef<number | null>(null);
+  const sessionEpochRef = useRef(0);
+  const contextEpochRef = useRef(0);
+  const reviewSeqRef = useRef(0);
+  const reviewAbortRef = useRef<AbortController | null>(null);
   const [trustedParentOrigin, setTrustedParentOrigin] = useState<string | null>(initialQuery.parentOrigin);
   const lastReviewedKeyRef = useRef<string>('');
   const inFlightReviewKeyRef = useRef<string>('');
@@ -353,9 +365,45 @@ export function EmbedApprovalCardView() {
     ? null
     : currentRecord?.latestSyncedAction || (currentRecord?.ignoredCommitted ? 'ignored' : null);
 
+  const clearNotice = useCallback(() => {
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = null;
+    }
+    noticeIdRef.current += 1;
+    setFeedback(null);
+  }, []);
+
+  const showNotice = useCallback((text: string, tone: 'success' | 'info' | 'warning' = 'success') => {
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = null;
+    }
+    const id = (noticeIdRef.current += 1);
+    setFeedback({ id, tone, text });
+    noticeTimerRef.current = window.setTimeout(() => {
+      setFeedback((prev) => (prev?.id === id ? null : prev));
+      noticeTimerRef.current = null;
+    }, 3600);
+  }, []);
+
+  const abortInFlightReview = useCallback(() => {
+    reviewSeqRef.current += 1;
+    if (reviewAbortRef.current) {
+      reviewAbortRef.current.abort();
+      reviewAbortRef.current = null;
+    }
+    inFlightReviewKeyRef.current = '';
+    setReviewing(false);
+    setAiBusy(false);
+  }, []);
+
   const applyAuthenticatedUser = useCallback(
     (nextUser: { id?: string; name: string }, nextRoleName: string, token: string) => {
       const nextUid = (nextUser.id || nextUser.name || '').trim();
+      sessionEpochRef.current += 1;
+      abortInFlightReview();
+      clearNotice();
       if (userIdRef.current && userIdRef.current !== nextUid) {
         clearLedgerSyncForUser(ledgerSyncStore, userIdRef.current);
         bumpSyncStore();
@@ -366,11 +414,15 @@ export function EmbedApprovalCardView() {
       setUserName(nextUser.name);
       setRoleName(nextRoleName);
     },
-    [bumpSyncStore]
+    [abortInFlightReview, bumpSyncStore, clearNotice]
   );
 
   const clearAuthenticatedSession = useCallback(
     (reason?: string) => {
+      sessionEpochRef.current += 1;
+      contextEpochRef.current += 1;
+      abortInFlightReview();
+      clearNotice();
       clearAllLedgerSync(ledgerSyncStore);
       bumpSyncStore();
       setMemoryAuthToken(null);
@@ -379,12 +431,14 @@ export function EmbedApprovalCardView() {
       setUserName(null);
       setRoleName(null);
       setResult(null);
-      setFeedback(null);
+      resultRef.current = null;
+      setOpinionDraft('');
+      setReviewError(null);
       currentLedgerIdRef.current = '';
       lastReviewedKeyRef.current = '';
       if (reason) setAuthError(reason);
     },
-    [bumpSyncStore]
+    [abortInFlightReview, bumpSyncStore, clearNotice]
   );
 
   const approvalPackEnabled = capabilities ? isPackEnabled(capabilities.enabledPacks, 'pack-approval') : true;
@@ -411,13 +465,6 @@ export function EmbedApprovalCardView() {
     return isTrustedHostOrigin(candidate) ? candidate : null;
   }, [initialQuery.parentOrigin, isTrustedHostOrigin]);
 
-  const showNotice = useCallback((text: string, tone: 'success' | 'info' | 'warning' = 'success') => {
-    setFeedback({ tone, text });
-    window.setTimeout(() => {
-      setFeedback((prev) => (prev?.text === text ? null : prev));
-    }, 3600);
-  }, []);
-
   const submitLedgerOp = useCallback(
     async (
       rawOp: E9ConfirmedBackfillOp,
@@ -431,32 +478,80 @@ export function EmbedApprovalCardView() {
       bumpSyncStore();
 
       const fromUserAction = Boolean(opts?.fromUserAction);
-      const isViewingOpRecord = () => activeRecordKeyRef.current === opSnapshot.recordKey;
+      const frozenAction = {
+        sessionEpoch: sessionEpochRef.current,
+        contextEpoch: contextEpochRef.current,
+        userId: userIdRef.current,
+        sourceScope: sourceScopeRef.current,
+        requestId: opSnapshot.requestId,
+        ledgerId: opSnapshot.ledgerId,
+        recordKey: opSnapshot.recordKey,
+      };
+      const isSameSession = () =>
+        sessionEpochRef.current === frozenAction.sessionEpoch &&
+        userIdRef.current === frozenAction.userId &&
+        sourceScopeRef.current === frozenAction.sourceScope;
+      const isViewingOpRecord = () =>
+        isSameSession() &&
+        activeRecordKeyRef.current === frozenAction.recordKey &&
+        contextRef.current.externalId.trim() === frozenAction.requestId;
+      const isViewingSameBillForHistorical = () =>
+        fromUserAction &&
+        isSameSession() &&
+        contextEpochRef.current === frozenAction.contextEpoch &&
+        contextRef.current.externalId.trim() === frozenAction.requestId;
+      const shouldNotifyForOp = () => isViewingOpRecord() || isViewingSameBillForHistorical();
 
       try {
-        const resData = await apiRequest<{
-          entry?: {
-            adoptedRevision?: number;
-            adoptedSeq?: number;
-            adoptedAttemptId?: string | null;
-            adoptedOpinionHash?: string | null;
-            feedbackAction?: EmbedPreReviewFeedbackAction | null;
-          };
-        }>(`/approval-agent/embed-ledger/${encodeURIComponent(opSnapshot.ledgerId)}/feedback`, {
-          method: 'POST',
-          skipCache: true,
-          body: {
-            action: opSnapshot.action,
-            finalOpinion: opSnapshot.opinion,
-            verifiedReadBack: true,
-            attemptId: opSnapshot.attemptId,
-            opinionHash: opSnapshot.opinionHash,
-            requestId: opSnapshot.requestId || undefined,
-            reviseAfterAdoption: opSnapshot.isRevision === true,
-            revisionSeq: opSnapshot.revisionSeq,
-          },
-        });
-        const outcome = applyFeedbackSuccess(ledgerSyncStore, opSnapshot.recordKey, opSnapshot.attemptId, resData?.entry);
+        const resData = await apiRequest<{ entry?: unknown }>(
+          `/approval-agent/embed-ledger/${encodeURIComponent(opSnapshot.ledgerId)}/feedback`,
+          {
+            method: 'POST',
+            skipCache: true,
+            requireJsonBody: true,
+            body: {
+              action: opSnapshot.action,
+              finalOpinion: opSnapshot.opinion,
+              verifiedReadBack: true,
+              attemptId: opSnapshot.attemptId,
+              opinionHash: opSnapshot.opinionHash,
+              requestId: opSnapshot.requestId || undefined,
+              reviseAfterAdoption: opSnapshot.isRevision === true,
+              revisionSeq: opSnapshot.revisionSeq,
+            },
+          }
+        );
+
+        // If user logged out/switched session mid-flight, ignore stale callback completely.
+        if (!isSameSession()) {
+          return 'stale';
+        }
+
+        // P1-C: Strictly validate authoritative server receipt against immutable op receipt.
+        // ZERO fallback to request payload, current draft, or defaults.
+        const activeMatchesOp =
+          resultRef.current?.ledgerId === opSnapshot.ledgerId &&
+          contextRef.current.externalId.trim() === opSnapshot.requestId;
+        const verified = verifyAdoptionFeedbackReceipt(
+          opSnapshot,
+          resData,
+          activeMatchesOp ? { suggestedNote: resultRef.current?.item.suggestedNote || '' } : undefined
+        );
+        if (!verified.ok) {
+          const unv = applyFeedbackUnverified(
+            ledgerSyncStore,
+            opSnapshot.recordKey,
+            opSnapshot.attemptId,
+            `${verified.message}（暂未标为已同步，请重试或核对台账，不会重复写入泛微 OA）`
+          );
+          bumpSyncStore();
+          if (unv.shouldNotify && shouldNotifyForOp()) {
+            showNotice(`服务端回执校验失败：${verified.message}（暂未标为已同步，不会重复写入泛微 OA）`, 'warning');
+          }
+          return 'failed';
+        }
+
+        const outcome = applyFeedbackSuccess(ledgerSyncStore, opSnapshot.recordKey, opSnapshot.attemptId, verified.entry);
         bumpSyncStore();
 
         if (!outcome.isCurrentLatest) {
@@ -470,14 +565,17 @@ export function EmbedApprovalCardView() {
               : '意见草稿已通过 WfForm 回填并回读确认，请在泛微 OA 中人工核对并提交审批（未自动提交）',
             'success'
           );
-        } else if (fromUserAction) {
-          showNotice(`历史预审记录（${opSnapshot.ledgerId}）已补录同步台账（未影响当前预审结果）`, 'success');
+        } else if (isViewingSameBillForHistorical()) {
+          showNotice(`历史预审记录（#${opSnapshot.requestId} / ${opSnapshot.ledgerId}）已补录同步台账（未影响当前预审结果）`, 'success');
         }
         return 'saved';
       } catch (err) {
         if (err instanceof ApiRequestError && err.status === 401 && err.sessionInvalidated) {
           clearAuthenticatedSession('会话已失效，请重新登录');
           return 'failed';
+        }
+        if (!isSameSession()) {
+          return 'stale';
         }
         const status = err instanceof ApiRequestError ? err.status : 0;
         const errCode = err instanceof ApiRequestError ? String(err.payload?.code || '') : '';
@@ -489,11 +587,11 @@ export function EmbedApprovalCardView() {
             opSnapshot.recordKey,
             opSnapshot.attemptId,
             status === 403 ? 'AUTH_FORBIDDEN' : 'AUTH_UNAUTHORIZED',
-            detail || '无权同步该预审台账记录'
+            detail || '无权同步该预审台账记录（泛微 E9 映射已停用或无权限）'
           );
           bumpSyncStore();
-          if (outcome.shouldNotify && (isViewingOpRecord() || fromUserAction)) {
-            showNotice(detail || '无权同步该预审台账记录，请核对当前登录账号', 'warning');
+          if (outcome.shouldNotify && shouldNotifyForOp()) {
+            showNotice(detail || '权限受阻：无法同步该预审台账记录，请核对当前登录账号及泛微 E9 身份映射', 'warning');
           }
           return 'failed';
         }
@@ -515,7 +613,7 @@ export function EmbedApprovalCardView() {
               : undefined
           );
           bumpSyncStore();
-          if (outcome.shouldNotify && (isViewingOpRecord() || fromUserAction)) {
+          if (outcome.shouldNotify && shouldNotifyForOp()) {
             if (errCode === 'STALE_REVISION') {
               showNotice('该条旧版反馈到达较晚，已由服务端忽略（台账保留更新的修订意见）', 'info');
             } else {
@@ -532,7 +630,7 @@ export function EmbedApprovalCardView() {
           detail || '网络或服务异常'
         );
         bumpSyncStore();
-        if (outcome.shouldNotify && (isViewingOpRecord() || fromUserAction)) {
+        if (outcome.shouldNotify && shouldNotifyForOp()) {
           showNotice(
             detail
               ? `草稿已写入并经 WfForm 回读确认，但采纳记录保存失败：${detail}（可点击「重试同步台账」，不会重复写入泛微 OA）`
@@ -554,9 +652,39 @@ export function EmbedApprovalCardView() {
         return;
       }
       const reviewKey = computeReviewContextKey(ctx);
-      if (!useAi && inFlightReviewKeyRef.current === reviewKey) {
+      if (!useAi && inFlightReviewKeyRef.current === reviewKey && reviewAbortRef.current) {
         return;
       }
+      if (reviewAbortRef.current) {
+        reviewAbortRef.current.abort();
+      }
+      const ac = new AbortController();
+      reviewAbortRef.current = ac;
+      const reviewSeq = (reviewSeqRef.current += 1);
+      const frozen = {
+        sessionEpoch: sessionEpochRef.current,
+        contextEpoch: contextEpochRef.current,
+        reviewSeq,
+        userId: userIdRef.current,
+        sourceScope: sourceScopeRef.current,
+        requestId: ctx.externalId.trim(),
+        workflowId: ctx.processId.trim(),
+        formId: (ctx.formId || '').trim(),
+        nodeId: (ctx.nodeId || '').trim(),
+        correlationId: v2CorrelationRef.current,
+      };
+      const isTokenCurrent = () =>
+        sessionEpochRef.current === frozen.sessionEpoch &&
+        contextEpochRef.current === frozen.contextEpoch &&
+        reviewSeqRef.current === frozen.reviewSeq &&
+        userIdRef.current === frozen.userId &&
+        sourceScopeRef.current === frozen.sourceScope &&
+        contextRef.current.externalId.trim() === frozen.requestId &&
+        contextRef.current.processId.trim() === frozen.workflowId &&
+        (contextRef.current.formId || '').trim() === frozen.formId &&
+        (contextRef.current.nodeId || '').trim() === frozen.nodeId &&
+        v2CorrelationRef.current === frozen.correlationId;
+
       if (!useAi) {
         inFlightReviewKeyRef.current = reviewKey;
       }
@@ -568,6 +696,7 @@ export function EmbedApprovalCardView() {
         const res = await apiRequest<EmbedPreReviewResponse>('/approval-agent/embed-pre-review', {
           method: 'POST',
           skipCache: true,
+          signal: ac.signal,
           body: {
             externalId: ctx.externalId.trim() || undefined,
             title: cleanTitle,
@@ -598,25 +727,34 @@ export function EmbedApprovalCardView() {
             useAi,
           },
         });
+        if (!isTokenCurrent()) return; // P0: Discard stale pre-review response strictly!
         const nextLedgerId = res.ledgerId || '';
         currentLedgerIdRef.current = nextLedgerId;
+        resultRef.current = res;
         setResult(res);
         setOpinionDraft(res.item.suggestedNote || '');
         if (useAi) {
           showNotice(res.aiMessage, res.aiStatus === 'completed' ? 'success' : 'warning');
         }
       } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        if (!isTokenCurrent()) return;
         if (err instanceof ApiRequestError && err.status === 401 && err.sessionInvalidated) {
           clearAuthenticatedSession('会话已失效，请重新登录');
         } else {
           setReviewError(err instanceof Error ? err.message : '预审请求失败，请稍后重试');
         }
       } finally {
-        if (!useAi && inFlightReviewKeyRef.current === reviewKey) {
-          inFlightReviewKeyRef.current = '';
+        if (reviewAbortRef.current === ac) {
+          reviewAbortRef.current = null;
         }
-        setReviewing(false);
-        setAiBusy(false);
+        if (isTokenCurrent()) {
+          if (!useAi && inFlightReviewKeyRef.current === reviewKey) {
+            inFlightReviewKeyRef.current = '';
+          }
+          setReviewing(false);
+          setAiBusy(false);
+        }
       }
     },
     [clearAuthenticatedSession, showNotice]
@@ -626,6 +764,7 @@ export function EmbedApprovalCardView() {
     (freshCtx: EmbedApprovalContext) => {
       // Set lastReviewedKeyRef BEFORE setContext so the auto-review useEffect does not fire a duplicate request.
       lastReviewedKeyRef.current = computeReviewContextKey(freshCtx);
+      contextRef.current = freshCtx;
       setContext(freshCtx);
       void runPreReview(freshCtx, false);
     },
@@ -979,18 +1118,32 @@ export function EmbedApprovalCardView() {
 
       // ---- postMessage v2: SPA switch reset & stale request cancellation ----
       if (msg.type === 'haflow:context-reset' && msg.protocolVersion === '2.0') {
+        contextEpochRef.current += 1;
         if (v2AbortRef.current) {
           v2AbortRef.current.abort();
           v2AbortRef.current = null;
         }
+        abortInFlightReview();
         clearActiveAttempt();
         clearPendingReread();
+        clearNotice();
         v2CorrelationRef.current = '';
-        v2MetaRef.current = { ...v2MetaRef.current, active: false, configVersion: '', commentWritable: false };
+        v2MetaRef.current = {
+          active: false,
+          requestId: '',
+          workflowId: '',
+          formId: '',
+          nodeId: '',
+          userId: '',
+          configVersion: '',
+          remarkFieldId: 'remark',
+          commentWritable: false,
+        };
         setV2OverwritePrompt(null);
         setResult(null);
+        resultRef.current = null;
         setOpinionDraft('');
-        setFeedback(null);
+        setReviewError(null);
         setBackfillBusy(false);
         lastReviewedKeyRef.current = '';
         currentLedgerIdRef.current = '';
@@ -1000,11 +1153,31 @@ export function EmbedApprovalCardView() {
       // ---- postMessage v2: minimal locator -> server-resolved locked manifest -> field read plan ----
       if (msg.type === 'haflow:locate-request' && msg.protocolVersion === '2.0' && msg.correlationId && msg.payload) {
         const corrId = msg.correlationId;
+        const p = msg.payload;
+        const nextReqId = String(p.requestId ?? '').trim();
+        const nextWfId = String(p.workflowId ?? '').trim();
+        const nextFormId = String(p.formId ?? '').trim();
+        const nextNodeId = String(p.nodeId ?? '').trim();
+        const switchingBill =
+          (v2MetaRef.current.requestId && v2MetaRef.current.requestId !== nextReqId) ||
+          (v2CorrelationRef.current && v2CorrelationRef.current !== corrId);
+        if (switchingBill) {
+          contextEpochRef.current += 1;
+          abortInFlightReview();
+          clearNotice();
+          setV2OverwritePrompt(null);
+          setResult(null);
+          resultRef.current = null;
+          setOpinionDraft('');
+          setReviewError(null);
+          setBackfillBusy(false);
+          lastReviewedKeyRef.current = '';
+          currentLedgerIdRef.current = '';
+        }
         clearActiveAttempt();
         clearPendingReread();
         v2CorrelationRef.current = corrId;
         setTrustedParentOrigin(event.origin);
-        const p = msg.payload;
         const caps = Array.isArray(p.capabilities) ? p.capabilities.map((x) => String(x || '').trim()) : [];
         const hasFull = hasRequiredE9BackfillCapabilities(caps);
         v2CapabilitiesRef.current = {
@@ -1022,10 +1195,10 @@ export function EmbedApprovalCardView() {
         const loc = {
           corrId,
           origin: event.origin,
-          workflowId: String(p.workflowId ?? '').trim(),
-          requestId: String(p.requestId ?? '').trim(),
-          nodeId: String(p.nodeId ?? '').trim(),
-          formId: String(p.formId ?? '').trim(),
+          workflowId: nextWfId,
+          requestId: nextReqId,
+          nodeId: nextNodeId,
+          formId: nextFormId,
           userId: String(p.userId ?? '').trim(),
         };
         await resolveV2Locate(loc);
@@ -1054,11 +1227,19 @@ export function EmbedApprovalCardView() {
           );
         }
         const incoming = buildV2ContextFromPayload(p);
+        contextEpochRef.current += 1;
+        abortInFlightReview();
         clearActiveAttempt();
         clearPendingReread();
+        clearNotice();
         setV2OverwritePrompt(null);
+        setResult(null);
+        resultRef.current = null;
+        setOpinionDraft('');
+        setReviewError(null);
+        setBackfillBusy(false);
+        contextRef.current = incoming;
         setContext(incoming);
-        setFeedback(null);
         setShowEditor(false);
         lastReviewedKeyRef.current = '';
         currentLedgerIdRef.current = '';
@@ -1208,17 +1389,21 @@ export function EmbedApprovalCardView() {
     window.addEventListener('message', onMessage);
     return () => {
       window.removeEventListener('message', onMessage);
+      abortInFlightReview();
       clearActiveAttempt();
       clearPendingReread();
+      clearNotice();
       if (v2AbortRef.current) v2AbortRef.current.abort();
     };
   }, [
+    abortInFlightReview,
     booting,
     isInIframe,
     approvalPackEnabled,
     buildV2ContextFromPayload,
     bumpSyncStore,
     clearActiveAttempt,
+    clearNotice,
     clearPendingReread,
     exchangeEmbedTicket,
     isTrustedHostOrigin,
@@ -1270,34 +1455,87 @@ export function EmbedApprovalCardView() {
   };
 
   const reportLedgerFeedback = useCallback(
-    async (action: EmbedPreReviewFeedbackAction, finalOpinion?: string): Promise<{ ok: boolean; message?: string }> => {
-      const ledgerId = result?.ledgerId;
-      if (!ledgerId) return { ok: false };
+    async (
+      action: EmbedPreReviewFeedbackAction,
+      finalOpinion?: string
+    ): Promise<{ ok: boolean; suppressed?: boolean; message?: string }> => {
+      const currentRes = resultRef.current;
+      const ledgerId = currentRes?.ledgerId || '';
+      const frozen = {
+        sessionEpoch: sessionEpochRef.current,
+        contextEpoch: contextEpochRef.current,
+        userId: userIdRef.current,
+        sourceScope: sourceScopeRef.current,
+        requestId: contextRef.current.externalId.trim(),
+        workflowId: contextRef.current.processId.trim(),
+        formId: (contextRef.current.formId || '').trim(),
+        nodeId: (contextRef.current.nodeId || '').trim(),
+        ledgerId,
+      };
+      if (!ledgerId) return { ok: false, message: '当前暂无可操作的预审台账记录' };
+      const scope = {
+        userId: frozen.userId,
+        sourceScope: frozen.sourceScope,
+        requestId: frozen.requestId,
+        workflowId: frozen.workflowId,
+        ledgerId: frozen.ledgerId,
+      };
+      const isStillSameTarget = () =>
+        sessionEpochRef.current === frozen.sessionEpoch &&
+        contextEpochRef.current === frozen.contextEpoch &&
+        userIdRef.current === frozen.userId &&
+        sourceScopeRef.current === frozen.sourceScope &&
+        contextRef.current.externalId.trim() === frozen.requestId &&
+        contextRef.current.processId.trim() === frozen.workflowId &&
+        resultRef.current?.ledgerId === frozen.ledgerId;
+
+      const ignoreToken = action === 'ignored' ? beginIgnoreAction(ledgerSyncStore, scope) : null;
+      if (action === 'ignored' && !ignoreToken) {
+        return { ok: false, message: '当前预审记录已存在已确认或待同步回填，不能改为忽略；如需修订请修改意见后重新回填' };
+      }
+
       try {
-        await apiRequest(`/approval-agent/embed-ledger/${encodeURIComponent(ledgerId)}/feedback`, {
-          method: 'POST',
-          skipCache: true,
-          body: {
-            action,
-            finalOpinion: finalOpinion !== undefined ? finalOpinion : null,
-          },
-        });
-        if (action === 'ignored') {
-          markLedgerIgnored(ledgerSyncStore, {
-            userId: userIdRef.current,
-            sourceScope: sourceScopeRef.current,
-            requestId: contextRef.current.externalId,
-            workflowId: contextRef.current.processId,
-            ledgerId,
-          });
+        const resData = await apiRequest<{ entry?: unknown }>(
+          `/approval-agent/embed-ledger/${encodeURIComponent(frozen.ledgerId)}/feedback`,
+          {
+            method: 'POST',
+            skipCache: true,
+            requireJsonBody: true,
+            body: {
+              action,
+              finalOpinion: finalOpinion !== undefined ? finalOpinion : null,
+              requestId: frozen.requestId || undefined,
+            },
+          }
+        );
+        if (action === 'ignored' && ignoreToken) {
+          const verified = verifyIgnoredFeedbackReceipt(
+            { ledgerId: frozen.ledgerId, requestId: frozen.requestId },
+            resData
+          );
+          if (!verified.ok) {
+            return { ok: false, suppressed: !isStillSameTarget(), message: `服务端忽略回执校验失败：${verified.message}` };
+          }
+          const applied = applyIgnoredSuccess(ledgerSyncStore, scope, ignoreToken.actionSeq);
           bumpSyncStore();
+          if (!applied || !isStillSameTarget()) {
+            return { ok: false, suppressed: true };
+          }
         }
-        return { ok: true };
+        return { ok: true, suppressed: !isStillSameTarget() };
       } catch (err) {
-        return { ok: false, message: err instanceof Error ? err.message : undefined };
+        if (err instanceof ApiRequestError && err.status === 401 && err.sessionInvalidated) {
+          clearAuthenticatedSession('会话已失效，请重新登录');
+          return { ok: false, suppressed: true };
+        }
+        return {
+          ok: false,
+          suppressed: !isStillSameTarget(),
+          message: err instanceof Error ? err.message : undefined,
+        };
       }
     },
-    [bumpSyncStore, result?.ledgerId]
+    [bumpSyncStore, clearAuthenticatedSession]
   );
 
   const classifyAdoptionAction = (finalText: string): EmbedPreReviewFeedbackAction => {
@@ -1346,6 +1584,7 @@ export function EmbedApprovalCardView() {
   // P1: Manual re-review / AI review MUST re-read live page fields when inside a v2-capable host iframe.
   const handleManualReReview = useCallback(
     async (useAi = false) => {
+      clearNotice();
       const targetOrigin = resolveReplyOrigin();
       const canReread =
         isInIframe &&
@@ -1363,11 +1602,25 @@ export function EmbedApprovalCardView() {
         notifyHostOverwriteCancel(v2OverwritePromptRef.current.overwriteChallengeId);
         setV2OverwritePrompt(null);
       }
+      const frozen = {
+        sessionEpoch: sessionEpochRef.current,
+        contextEpoch: contextEpochRef.current,
+        correlationId: v2CorrelationRef.current,
+        requestId: contextRef.current.externalId.trim(),
+      };
       if (useAi) setAiBusy(true);
       else setReviewing(true);
       setReviewError(null);
 
-      const reread = await requestHostPageReread(targetOrigin, v2CorrelationRef.current);
+      const reread = await requestHostPageReread(targetOrigin, frozen.correlationId);
+      if (
+        sessionEpochRef.current !== frozen.sessionEpoch ||
+        contextEpochRef.current !== frozen.contextEpoch ||
+        v2CorrelationRef.current !== frozen.correlationId ||
+        contextRef.current.externalId.trim() !== frozen.requestId
+      ) {
+        return;
+      }
       if (!reread || Number(reread.readErrorCount || 0) > 0) {
         setReviewing(false);
         setAiBusy(false);
@@ -1386,12 +1639,14 @@ export function EmbedApprovalCardView() {
         scheduleAutoReReview(freshCtx);
       } else {
         lastReviewedKeyRef.current = computeReviewContextKey(freshCtx);
+        contextRef.current = freshCtx;
         setContext(freshCtx);
         void runPreReview(freshCtx, true);
       }
     },
     [
       buildV2ContextFromPayload,
+      clearNotice,
       isInIframe,
       notifyHostOverwriteCancel,
       requestHostPageReread,
@@ -1439,12 +1694,35 @@ export function EmbedApprovalCardView() {
     }
 
     const corrId = v2CorrelationRef.current;
-    const meta = v2MetaRef.current;
+    const meta = { ...v2MetaRef.current };
+    const frozenFill = {
+      sessionEpoch: sessionEpochRef.current,
+      contextEpoch: contextEpochRef.current,
+      userId: userIdRef.current,
+      sourceScope: sourceScopeRef.current,
+      correlationId: corrId,
+      ledgerId: resultRef.current?.ledgerId || '',
+      requestId: contextRef.current.externalId.trim(),
+    };
+    if (meta.requestId && frozenFill.requestId && meta.requestId !== frozenFill.requestId) {
+      showNotice('当前展示的单据与宿主定位不一致，已阻止回填', 'warning');
+      return;
+    }
+    const isFillBindingCurrent = () =>
+      sessionEpochRef.current === frozenFill.sessionEpoch &&
+      contextEpochRef.current === frozenFill.contextEpoch &&
+      userIdRef.current === frozenFill.userId &&
+      sourceScopeRef.current === frozenFill.sourceScope &&
+      v2CorrelationRef.current === frozenFill.correlationId &&
+      contextRef.current.externalId.trim() === frozenFill.requestId &&
+      (resultRef.current?.ledgerId || '') === frozenFill.ledgerId;
+
     const expectedPageHash = String(result?.pageBaselineHash || context.pageBaselineHash || '').trim();
     setBackfillBusy(true);
 
     // P0-1: Re-read current page state BEFORE server check-backfill!
     const reread = await requestHostPageReread(targetOrigin, corrId);
+    if (!isFillBindingCurrent()) return;
     if (!reread) {
       setBackfillBusy(false);
       notifyHostOverwriteCancel(overwriteSnap?.overwriteChallengeId);
@@ -1487,7 +1765,7 @@ export function EmbedApprovalCardView() {
     }
 
     const currentOpinionHash = computeSha256Hex(text);
-    const curLedgerId = result?.ledgerId || '';
+    const curLedgerId = frozenFill.ledgerId;
 
     // P0-1 & P0-2: Re-verify live server request/workflow/node/version/pageBaseline/attachment content & readability BEFORE posting backfill!
     const token = getMemoryAuthToken();
@@ -1504,14 +1782,15 @@ export function EmbedApprovalCardView() {
           formId: meta.formId || undefined,
           nodeId: meta.nodeId,
           configVersion: meta.configVersion,
-          ledgerId: result?.ledgerId || undefined,
-          snapshotHash: result?.snapshotHash || undefined,
+          ledgerId: curLedgerId || undefined,
+          snapshotHash: resultRef.current?.snapshotHash || undefined,
           pageBaselineHash: freshPageHash || expectedPageHash || undefined,
           pageBaseline: reread.pageBaseline || undefined,
           isOverwriteConfirm: overwriteConfirmed,
           overwriteBaselineHash: overwriteSnap?.overwriteBaselineHash || undefined,
         }),
       });
+      if (!isFillBindingCurrent()) return;
       if (!resp.ok) {
         setBackfillBusy(false);
         notifyHostOverwriteCancel(overwriteSnap?.overwriteChallengeId);
@@ -1520,6 +1799,7 @@ export function EmbedApprovalCardView() {
         return;
       }
       const check = (await resp.json()) as { allowed?: boolean; code?: string; reason?: string; shouldReReview?: boolean };
+      if (!isFillBindingCurrent()) return;
       if (!check.allowed) {
         setBackfillBusy(false);
         notifyHostOverwriteCancel(overwriteSnap?.overwriteChallengeId);
@@ -1535,6 +1815,7 @@ export function EmbedApprovalCardView() {
         return;
       }
     } catch {
+      if (!isFillBindingCurrent()) return;
       setBackfillBusy(false);
       notifyHostOverwriteCancel(overwriteSnap?.overwriteChallengeId);
       setV2OverwritePrompt(null);
@@ -1542,6 +1823,7 @@ export function EmbedApprovalCardView() {
       return;
     }
 
+    if (!isFillBindingCurrent()) return;
     if (normalizeOpinionText(opinionDraftRef.current) !== text) {
       setBackfillBusy(false);
       notifyHostOverwriteCancel(overwriteSnap?.overwriteChallengeId);
@@ -1571,9 +1853,15 @@ export function EmbedApprovalCardView() {
         showNotice('当前意见已按最新页面状态回填至泛微 OA，未重复写入，也未新增修订记录', 'info');
         return;
       }
+      if (prevConfirmed.syncStatus === 'auth_blocked') {
+        // Retry strictly on explicit user click so backend re-verifies mapping (no auto-retry).
+        await submitLedgerOp(prevConfirmed, { fromUserAction: true });
+        if (isFillBindingCurrent()) setBackfillBusy(false);
+        return;
+      }
       // WfForm already holds the exact opinion, only the ledger feedback POST failed/stalled -> retry ledger ONLY!
       await submitLedgerOp(prevConfirmed, { fromUserAction: true });
-      setBackfillBusy(false);
+      if (isFillBindingCurrent()) setBackfillBusy(false);
       return;
     }
 
@@ -1637,19 +1925,22 @@ export function EmbedApprovalCardView() {
   };
 
   const handleIgnoreSuggestion = async () => {
-    if (!result?.ledgerId) return;
+    const activeRes = resultRef.current;
+    if (!activeRes?.ledgerId) return;
+    const activeReqId = contextRef.current.externalId.trim();
     const latestRec = getLedgerRecord(
       ledgerSyncStore,
       userIdRef.current,
       sourceScopeRef.current,
-      contextRef.current.externalId,
-      result.ledgerId
+      activeReqId,
+      activeRes.ledgerId
     );
     if (hasConfirmedOrPendingBackfill(latestRec)) {
       showNotice('当前预审记录已存在已确认或待同步回填，不能改为忽略；如需修订请修改意见后重新回填', 'warning');
       return;
     }
     const resp = await reportLedgerFeedback('ignored', opinionDraft.trim() || undefined);
+    if (resp.suppressed) return;
     if (resp.ok) {
       showNotice('已记录为「忽略本次建议」，将用于评估规则命中率', 'info');
     } else {
@@ -2237,7 +2528,9 @@ export function EmbedApprovalCardView() {
                             {activePendingOp
                               ? activePendingOp.syncStatus === 'in_flight'
                                 ? '已回填，台账同步中（待泛微人工提交）'
-                                : '已回填，台账待同步（待泛微人工提交）'
+                                : activePendingOp.syncStatus === 'auth_blocked'
+                                  ? '已回填，台账权限受阻（请核对 E9 映射）'
+                                  : '已回填，台账待同步（待泛微人工提交）'
                               : effectiveReportedAction === 'adopted_direct'
                                 ? '直接采纳草稿（已同步台账，待泛微人工提交）'
                                 : effectiveReportedAction === 'adopted_edited'

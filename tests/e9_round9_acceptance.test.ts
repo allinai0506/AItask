@@ -344,7 +344,7 @@ test('Round 9 P0/P1/Minor UI & E2E contracts: revisionSeq, live manual re-review
   // P1: manual re-review and AI review re-read live host page state before running pre-review
   assert.match(cardSrc, /onClick=\{\(\) => void handleManualReReview\(false\)\}/);
   assert.match(cardSrc, /onClick=\{\(\) => void handleManualReReview\(true\)\}/);
-  assert.match(cardSrc, /const reread = await requestHostPageReread\(targetOrigin, v2CorrelationRef\.current\);/);
+  assert.match(cardSrc, /const reread = await requestHostPageReread\(targetOrigin, (?:v2CorrelationRef\.current|frozen\.correlationId)\);/);
   assert.match(cardSrc, /const freshCtx = buildV2ContextFromPayload\(reread, contextRef\.current\);/);
 
   // Minor-1: duplicate identical backfill short-circuits AFTER reread & BEFORE WfForm write

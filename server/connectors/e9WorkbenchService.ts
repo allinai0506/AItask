@@ -344,6 +344,7 @@ export interface E9SnapshotV2Payload {
   nodeId: string;
   oaStatus: string;
   userId: string;
+  e9UserId?: string;
   configVersion: string;
   pageBaselineHash: string;
   serverFieldsHash: string;
@@ -383,6 +384,7 @@ export function computeE9DecisionSnapshotV2(params: {
   nodeId?: string;
   oaStatus?: string;
   userId: string;
+  e9UserId?: string;
   configVersion?: string;
   pageBaselineHash?: string;
   fields: Record<string, unknown>;
@@ -409,6 +411,7 @@ export function computeE9DecisionSnapshotV2(params: {
     nodeId: String(params.nodeId || '').trim(),
     oaStatus: String(params.oaStatus || '').trim(),
     userId: String(params.userId || '').trim(),
+    ...(params.e9UserId && String(params.e9UserId).trim() ? { e9UserId: String(params.e9UserId).trim() } : {}),
     configVersion: String(params.configVersion || '').trim(),
     pageBaselineHash: String(params.pageBaselineHash || '').trim(),
     serverFieldsHash,
@@ -3417,6 +3420,7 @@ export class E9WorkbenchService {
       formId: string;
       nodeId: string;
       oaStatus: string;
+      e9UserId: string;
       rawFields: Record<string, unknown>;
       rawAttRefs: Array<{ fileId: string; fileName?: string; fieldName?: string; fieldLabel?: string; tableName?: string; rowIndex?: number }>;
     } | null = null;
@@ -3489,6 +3493,7 @@ export class E9WorkbenchService {
           formId: String(wf.formId || expectedFormId).trim(),
           nodeId: effectiveNodeId || '',
           oaStatus: String(wf.status || '').trim(),
+          e9UserId: String(identity.e9UserId).trim(),
           rawFields: liveFields,
           rawAttRefs: Array.isArray(wf.attachments) ? wf.attachments : [],
         };
@@ -3578,6 +3583,7 @@ export class E9WorkbenchService {
         nodeId: liveWorkflowForSnapshot.nodeId,
         oaStatus: liveWorkflowForSnapshot.oaStatus,
         userId: params.auth.user.id,
+        ...(liveWorkflowForSnapshot.e9UserId ? { e9UserId: liveWorkflowForSnapshot.e9UserId } : {}),
         configVersion: manifest.configVersion || '',
         pageBaselineHash: expectedSnapshotV2.pageBaselineHash,
         fields: extract.mappedFields,

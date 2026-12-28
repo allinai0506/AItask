@@ -111,7 +111,14 @@ export function peekApiCache<T>(
 
 export async function apiRequest<T>(
   path: string,
-  options?: { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown; headers?: Record<string, string>; skipCache?: boolean }
+  options?: {
+    method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+    body?: unknown;
+    headers?: Record<string, string>;
+    skipCache?: boolean;
+    signal?: AbortSignal;
+    requireJsonBody?: boolean;
+  }
 ): Promise<T> {
   const method = options?.method || 'GET';
   const requestToken = memoryAuthToken;
@@ -151,6 +158,7 @@ export async function apiRequest<T>(
       method,
       credentials: 'same-origin',
       headers,
+      signal: options?.signal,
       body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
     });
 
@@ -190,6 +198,15 @@ export async function apiRequest<T>(
         }
       }
       throw new ApiRequestError(errMsg, effectiveStatus, parsed, sessionInvalidated);
+    }
+
+    if (options?.requireJsonBody && (resp.status === 204 || !text.trim())) {
+      throw new ApiRequestError(
+        `接口返回空响应（HTTP ${effectiveStatus}），缺少有效回执`,
+        effectiveStatus,
+        { code: 'EMPTY_RESPONSE' },
+        false
+      );
     }
 
     if (jsonParseFailed) {

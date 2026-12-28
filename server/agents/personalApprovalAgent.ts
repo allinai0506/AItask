@@ -1838,6 +1838,12 @@ export class PersonalApprovalAgentService {
       reviseAfterAdoption?: boolean;
       revisionSeq?: number;
       expectedRevision?: number;
+      verifyWeaverUser?: (auth: AuthContext) => {
+        ok: boolean;
+        e9UserId?: string;
+        e9UserName?: string;
+        reason?: string;
+      };
     }
   ): EmbedPreReviewLedgerEntry {
     const existing = this.db.getEmbedPreReviewLedgerById(ledgerId);
@@ -1852,6 +1858,44 @@ export class PersonalApprovalAgentService {
       throw new Error('反馈类型必须为 adopted_direct、adopted_edited 或 ignored');
     }
     const isAdoption = action === 'adopted_direct' || action === 'adopted_edited';
+    const isWeaverE9StrictLedger =
+      existing.snapshotVersion === 'v2' ||
+      String(existing.sourceSystem || '').trim().toLowerCase() === 'weaver_oa_e9';
+
+    // P1-A: Every E9 ledger feedback (first adoption, retry, same-text re-click, historical backfill, and ignored)
+    // MUST pass active unique 1:1 self Weaver E9 user mapping verification AND match snapshot e9UserId if recorded.
+    if (isWeaverE9StrictLedger && input.verifyWeaverUser) {
+      const identity = input.verifyWeaverUser(auth);
+      if (!identity.ok || !identity.e9UserId || !String(identity.e9UserId).trim()) {
+        const reason = identity.reason || '当前登录账号的泛微 E9 人员身份映射无效或已停用，禁止提交或补录台账反馈。';
+        throw Object.assign(new Error(reason), {
+          statusCode: 403,
+          code: 'E9_USER_MAPPING_INVALID',
+          auditDenialAction: '泛微 E9 映射失效阻断预审台账反馈',
+          auditDenialDetail: `${auth.user.name} 尝试提交泛微 E9 预审台账 ${ledgerId}（#${existing.externalId || '-'}）的 ${action} 反馈被拒绝：${reason}`,
+        });
+      }
+      const currentE9UserId = String(identity.e9UserId).trim();
+      if (existing.snapshotPayloadJson) {
+        try {
+          const parsedSnap = JSON.parse(existing.snapshotPayloadJson) as { e9UserId?: unknown };
+          const snapE9UserId = typeof parsedSnap?.e9UserId === 'string' ? parsedSnap.e9UserId.trim() : '';
+          if (snapE9UserId && snapE9UserId !== currentE9UserId) {
+            const msg = `当前绑定的泛微 E9 账号（${currentE9UserId}）与预审快照记录的 E9 身份（${snapE9UserId}）不一致，已阻断反馈同步。`;
+            throw Object.assign(new Error(msg), {
+              statusCode: 403,
+              code: 'E9_USER_MAPPING_MISMATCH',
+              auditDenialAction: '泛微 E9 身份变更阻断预审台账反馈',
+              auditDenialDetail: `${auth.user.name} 尝试提交泛微 E9 预审台账 ${ledgerId}（#${existing.externalId || '-'}）的 ${action} 反馈被拒绝：${msg}`,
+            });
+          }
+        } catch (parseErr) {
+          if (parseErr && typeof parseErr === 'object' && 'statusCode' in parseErr) {
+            throw parseErr;
+          }
+        }
+      }
+    }
     const currentRevision = Number.isFinite(Number(existing.adoptedRevision)) ? Number(existing.adoptedRevision) : 0;
     const currentSeq = Number.isFinite(Number(existing.adoptedSeq)) ? Number(existing.adoptedSeq) : 0;
     const wasAlreadyAdopted =
@@ -1890,6 +1934,23 @@ export class PersonalApprovalAgentService {
         statusCode: 409,
         code: 'ALREADY_ADOPTED',
       });
+    }
+
+    // P0 (#4): E9 strict feedback (both adoption and unadopted ignored) MUST supply requestId matching ledger externalId.
+    const providedRequestId = typeof input.requestId === 'string' ? input.requestId.trim() : '';
+    if (isWeaverE9StrictLedger && (isAdoption || !wasAlreadyAdopted)) {
+      if (!providedRequestId) {
+        throw Object.assign(new Error('泛微 E9 预审反馈缺少单据编号（requestId），已拒绝记录'), {
+          statusCode: 400,
+          code: 'REQUEST_ID_REQUIRED',
+        });
+      }
+      if (existing.externalId && providedRequestId !== existing.externalId) {
+        throw Object.assign(new Error('泛微 E9 反馈单据 ID 与预审台账不一致，已拒绝记录'), {
+          statusCode: 400,
+          code: 'REQUEST_ID_MISMATCH',
+        });
+      }
     }
 
     if (isAdoption && input.verifiedReadBack === false) {

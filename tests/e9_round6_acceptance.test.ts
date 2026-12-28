@@ -424,8 +424,16 @@ test('Round 6 P0-2: requestId and formId mismatches are blocked across dry-run, 
     const cardSrc = fs.readFileSync(path.resolve('src/components/embed/EmbedApprovalCardView.tsx'), 'utf8');
     assert.ok(cardSrc.includes("formId: String(loc.formId ?? prev?.formId ?? '').trim()"), 'v2 context must set dedicated formId');
     assert.ok(cardSrc.includes('formId: ctx.formId?.trim() || undefined'), 'runPreReview must send formId');
-    assert.ok(cardSrc.includes('ledgerId: result?.ledgerId || undefined'), 'check-backfill must send ledgerId');
-    assert.ok(cardSrc.includes('snapshotHash: result?.snapshotHash || undefined'), 'check-backfill must send snapshotHash');
+    assert.ok(
+      cardSrc.includes('ledgerId: result?.ledgerId || undefined') ||
+        cardSrc.includes('ledgerId: curLedgerId || undefined'),
+      'check-backfill must send ledgerId'
+    );
+    assert.ok(
+      cardSrc.includes('snapshotHash: result?.snapshotHash || undefined') ||
+        cardSrc.includes('snapshotHash: resultRef.current?.snapshotHash || undefined'),
+      'check-backfill must send snapshotHash'
+    );
     assert.ok(cardSrc.includes('check.shouldReReview'), 'stale snapshot must trigger automatic re-review');
   } finally {
     server.close();
