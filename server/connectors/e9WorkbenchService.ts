@@ -4105,14 +4105,127 @@ export class E9WorkbenchService {
     };
   }
 
+  private evaluateFrozenBatchStaleness(batch: E9WorkflowBatch): {
+    isStale: boolean;
+    staleReason: string | null;
+    staleWorkflowIds: string[];
+    statusCode: 409 | 422;
+    code: 'BATCH_STALE_CONFLICT' | 'BATCH_HAS_DISABLED_WORKFLOW' | null;
+  } {
+    if (batch.status !== 'frozen' || batch.validationSummary.blocked > 0) {
+      return { isStale: false, staleReason: null, staleWorkflowIds: [], statusCode: 409, code: null };
+    }
+    const disabledItem = batch.frozenManifest.find((m) => this.getInventoryItem(m.workflowId)?.e9Status === 'disabled');
+    if (disabledItem) {
+      return {
+        isStale: true,
+        staleReason: `流程 #${disabledItem.workflowId} 在泛微 E9 中已停用，禁止发布。`,
+        staleWorkflowIds: [disabledItem.workflowId],
+        statusCode: 422,
+        code: 'BATCH_HAS_DISABLED_WORKFLOW',
+      };
+    }
+
+    const rawBatchRow = this.db.db
+      .prepare('SELECT prior_bindings_snapshot_json FROM e9_workflow_batches WHERE id = ?')
+      .get(batch.id) as { prior_bindings_snapshot_json?: string | null } | undefined;
+    const frozenPriorMap = safeJson<Record<string, E9ActiveWorkflowBinding | null>>(
+      rawBatchRow?.prior_bindings_snapshot_json,
+      {}
+    );
+
+    const staleWorkflowIds: string[] = [];
+    let firstReason: string | null = null;
+
+    for (const item of batch.frozenManifest) {
+      const currentBinding = this.getActiveBinding(item.workflowId);
+      const frozenPrior = Object.prototype.hasOwnProperty.call(frozenPriorMap, item.workflowId)
+        ? frozenPriorMap[item.workflowId]
+        : null;
+
+      const bindingChanged = (() => {
+        if (!frozenPrior && !currentBinding) return false;
+        if (!frozenPrior || !currentBinding) return true;
+        return (
+          frozenPrior.snapshotId !== currentBinding.snapshotId ||
+          frozenPrior.processVersion !== currentBinding.processVersion ||
+          frozenPrior.processContentHash !== currentBinding.processContentHash ||
+          frozenPrior.mappingVersion !== currentBinding.mappingVersion ||
+          frozenPrior.mappingContentHash !== currentBinding.mappingContentHash ||
+          frozenPrior.ruleVersion !== currentBinding.ruleVersion ||
+          frozenPrior.ruleContentHash !== currentBinding.ruleContentHash ||
+          frozenPrior.status !== currentBinding.status
+        );
+      })();
+      if (bindingChanged) {
+        staleWorkflowIds.push(item.workflowId);
+        if (!firstReason) {
+          firstReason = `过期批次冲突：流程 #${item.workflowId} 自冻结以来线上生效版本已发生变化（冻结基线：${frozenPrior?.processVersion || '未发布'}，当前生效：${currentBinding?.processVersion || '已移除/未发布'}）。禁止用旧冻结批次覆盖新版本，请重新验证并重新冻结（若需恢复旧版本请走明确的回滚操作）。`;
+        }
+        continue;
+      }
+
+      const procAsset = this.configAssets.getAssetById(item.processAssetId);
+      if (!procAsset || procAsset.contentHash !== item.processContentHash || procAsset.currentVersion !== item.processVersion) {
+        staleWorkflowIds.push(item.workflowId);
+        if (!firstReason) {
+          firstReason = procAsset
+            ? `过期批次冲突：流程 #${item.workflowId} 的流程配置资产自冻结以来已被修改（冻结版本：${item.processVersion}，当前版本：${procAsset.currentVersion}），请重新验证并重新冻结。`
+            : `过期批次冲突：流程 #${item.workflowId} 的流程配置资产不存在，请重新验证并重新冻结。`;
+        }
+        continue;
+      }
+      const mapAsset = this.configAssets.getAssetById(item.mappingAssetId);
+      if (!mapAsset || mapAsset.contentHash !== item.mappingContentHash) {
+        staleWorkflowIds.push(item.workflowId);
+        if (!firstReason) {
+          firstReason = `过期批次冲突：流程 #${item.workflowId} 的字段映射资产自冻结以来已发生变化，请重新验证并重新冻结。`;
+        }
+        continue;
+      }
+      if (item.ruleAssetId) {
+        const rAsset = this.configAssets.getAssetById(item.ruleAssetId);
+        if (!rAsset || rAsset.contentHash !== item.ruleContentHash) {
+          staleWorkflowIds.push(item.workflowId);
+          if (!firstReason) {
+            firstReason = `过期批次冲突：流程 #${item.workflowId} 的规则包资产自冻结以来已发生变化，请重新验证并重新冻结。`;
+          }
+          continue;
+        }
+      }
+    }
+
+    if (staleWorkflowIds.length > 0) {
+      return {
+        isStale: true,
+        staleReason: firstReason,
+        staleWorkflowIds,
+        statusCode: 409,
+        code: 'BATCH_STALE_CONFLICT',
+      };
+    }
+    return { isStale: false, staleReason: null, staleWorkflowIds: [], statusCode: 409, code: null };
+  }
+
+  private enrichBatchWithStaleness(batch: E9WorkflowBatch): E9WorkflowBatch {
+    if (batch.status !== 'frozen' || batch.validationSummary.blocked > 0) return batch;
+    const st = this.evaluateFrozenBatchStaleness(batch);
+    return {
+      ...batch,
+      isStale: st.isStale,
+      staleReason: st.staleReason,
+      staleWorkflowIds: st.staleWorkflowIds,
+    };
+  }
+
   public listBatches(): E9WorkflowBatch[] {
     const rows = this.db.db.prepare('SELECT * FROM e9_workflow_batches ORDER BY created_at DESC LIMIT 50').all() as Array<Record<string, unknown>>;
-    return rows.map((r) => this.mapBatchRow(r));
+    return rows.map((r) => this.enrichBatchWithStaleness(this.mapBatchRow(r)));
   }
 
   public getBatchById(batchId: string): E9WorkflowBatch | null {
     const r = this.db.db.prepare('SELECT * FROM e9_workflow_batches WHERE id = ?').get(batchId) as Record<string, unknown> | undefined;
-    return r ? this.mapBatchRow(r) : null;
+    return r ? this.enrichBatchWithStaleness(this.mapBatchRow(r)) : null;
   }
 
   public createAndFreezeBatch(input: {
@@ -4383,83 +4496,36 @@ export class E9WorkbenchService {
     if (batch.validationSummary.blocked > 0 || batch.frozenManifest.some((m) => m.compatibilityCheck === 'blocked')) {
       throw httpErr('批次内存在阻断项（校验未通过、必填字段缺失、流程已停用或存在结构漂移），禁止发布。请剔除异常流程后重新分批冻结。', 422, { code: 'BATCH_HAS_BLOCKERS' });
     }
-    const disabledItem = batch.frozenManifest.find((m) => this.getInventoryItem(m.workflowId)?.e9Status === 'disabled');
-    if (disabledItem) {
-      throw httpErr(`流程 #${disabledItem.workflowId} 在泛微 E9 中已停用，禁止发布。`, 422, { code: 'BATCH_HAS_DISABLED_WORKFLOW' });
+    const staleCheck = this.evaluateFrozenBatchStaleness(batch);
+    if (staleCheck.isStale && staleCheck.code && staleCheck.staleReason) {
+      throw httpErr(staleCheck.staleReason, staleCheck.statusCode, {
+        code: staleCheck.code,
+        workflowId: staleCheck.staleWorkflowIds[0],
+        staleWorkflowIds: staleCheck.staleWorkflowIds,
+      });
     }
-
-    const rawBatchRow = this.db.db
-      .prepare('SELECT prior_bindings_snapshot_json FROM e9_workflow_batches WHERE id = ?')
-      .get(batch.id) as { prior_bindings_snapshot_json?: string | null } | undefined;
-    const frozenPriorMap = safeJson<Record<string, E9ActiveWorkflowBinding | null>>(
-      rawBatchRow?.prior_bindings_snapshot_json,
-      {}
-    );
 
     const ts = nowTimestamp();
     try {
       this.db.runInTransaction(() => {
+        // Re-check staleness once at the start of the write transaction (before mutating any item).
+        const txStale = this.evaluateFrozenBatchStaleness(batch);
+        if (txStale.isStale && txStale.code && txStale.staleReason) {
+          throw httpErr(txStale.staleReason, txStale.statusCode, {
+            code: txStale.code,
+            workflowId: txStale.staleWorkflowIds[0],
+            staleWorkflowIds: txStale.staleWorkflowIds,
+          });
+        }
         for (let i = 0; i < batch.frozenManifest.length; i += 1) {
           if (typeof input.simulateFailureAtIndex === 'number' && i === input.simulateFailureAtIndex) {
             throw new Error(`FAULT_INJECTION_BATCH_PUBLISH_INDEX_${i}`);
           }
           const item = batch.frozenManifest[i];
           const currentBinding = this.getActiveBinding(item.workflowId);
-          const frozenPrior = Object.prototype.hasOwnProperty.call(frozenPriorMap, item.workflowId)
-            ? frozenPriorMap[item.workflowId]
-            : null;
-
-          // STALE FROZEN BATCH GUARD (P0-3):
-          // Reject publishing if any target workflow's active binding changed since this batch was frozen.
-          const bindingChanged = (() => {
-            if (!frozenPrior && !currentBinding) return false;
-            if (!frozenPrior || !currentBinding) return true;
-            return (
-              frozenPrior.snapshotId !== currentBinding.snapshotId ||
-              frozenPrior.processVersion !== currentBinding.processVersion ||
-              frozenPrior.processContentHash !== currentBinding.processContentHash ||
-              frozenPrior.mappingVersion !== currentBinding.mappingVersion ||
-              frozenPrior.mappingContentHash !== currentBinding.mappingContentHash ||
-              frozenPrior.ruleVersion !== currentBinding.ruleVersion ||
-              frozenPrior.ruleContentHash !== currentBinding.ruleContentHash ||
-              frozenPrior.status !== currentBinding.status
-            );
-          })();
-          if (bindingChanged) {
-            throw httpErr(
-              `过期批次冲突：流程 #${item.workflowId} 自冻结以来线上生效版本已发生变化（冻结基线：${frozenPrior?.processVersion || '未发布'}，当前生效：${currentBinding?.processVersion || '已移除/未发布'}）。禁止用旧冻结批次覆盖新版本，请重新验证并重新冻结（若需恢复旧版本请走明确的回滚操作）。`,
-              409,
-              { code: 'BATCH_STALE_CONFLICT', workflowId: item.workflowId }
-            );
-          }
 
           const procAsset = this.configAssets.getAssetById(item.processAssetId);
           if (!procAsset) throw new Error(`流程配置资产 ${item.processAssetId} 不存在`);
-          if (procAsset.contentHash !== item.processContentHash || procAsset.currentVersion !== item.processVersion) {
-            throw httpErr(
-              `过期批次冲突：流程 #${item.workflowId} 的流程配置资产自冻结以来已被修改（冻结版本：${item.processVersion}，当前版本：${procAsset.currentVersion}），请重新验证并重新冻结。`,
-              409,
-              { code: 'BATCH_STALE_CONFLICT', workflowId: item.workflowId }
-            );
-          }
-          const mapAsset = this.configAssets.getAssetById(item.mappingAssetId);
-          if (!mapAsset || mapAsset.contentHash !== item.mappingContentHash) {
-            throw httpErr(
-              `过期批次冲突：流程 #${item.workflowId} 的字段映射资产自冻结以来已发生变化，请重新验证并重新冻结。`,
-              409,
-              { code: 'BATCH_STALE_CONFLICT', workflowId: item.workflowId }
-            );
-          }
-          if (item.ruleAssetId) {
-            const rAsset = this.configAssets.getAssetById(item.ruleAssetId);
-            if (!rAsset || rAsset.contentHash !== item.ruleContentHash) {
-              throw httpErr(
-                `过期批次冲突：流程 #${item.workflowId} 的规则包资产自冻结以来已发生变化，请重新验证并重新冻结。`,
-                409,
-                { code: 'BATCH_STALE_CONFLICT', workflowId: item.workflowId }
-              );
-            }
-          }
 
           const valRun = this.configAssets.validateAsset(procAsset.assetId, { actor: input.actor, targetEnv: 'production' });
           if (!valRun.passed) throw new Error(`流程 #${item.workflowId} 发布前复核失败`);

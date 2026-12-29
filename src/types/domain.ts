@@ -4267,6 +4267,9 @@ export interface E9WorkflowBatch {
   rolledBackBy: string | null;
   rolledBackAt: string | null;
   updatedAt: string;
+  isStale?: boolean;
+  staleReason?: string | null;
+  staleWorkflowIds?: string[];
 }
 
 export interface E9GlobalControlState {

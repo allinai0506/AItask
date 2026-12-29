@@ -59,3 +59,11 @@
 | :--- | :--- | :--- | :--- |
 | R20 P1-01 | P1 | `E9ImplementationWorkbenchPanel.tsx` 切换流程时 `loadWorkflowDetail` 直接清空未保存标记，导致未保存的阈值/映射修改在切出再切回后静默丢失并解除冻结拦截。已收口全部流程切换入口（清单「配置」、映射/规则目标流程下拉、异常批次重验跳转、离线快录不自动切换）、通过 `onLeaveGuardReady` 接入 `ConnectorDetailWorkspace.tsx` 返回与页签切换，并注册 `beforeunload` 提示；存在未保存修改时统一弹出 3 选 1 对话框（`保存并继续` / `放弃修改` / `取消切换`），仅在明确确认或保存成功（且无并发新编辑）后才切换。 | `tests/browser/e9_round20_acceptance.spec.ts` |
 | R20 P1-02 | P1 | 冻结批次后再次修改规则/映射草稿（不保存），回到批次页签仍可直接点击「发布并锁定」上线旧冻结版本。已在发布批次台账对包含当前未保存流程的冻结批次禁用「发布并锁定」并显示阻断警示（附快捷跳转保存入口），同时在 `handlePublishBatch` 中增加前置阻断校验，防止误发布旧版本。 | `tests/browser/e9_round20_acceptance.spec.ts` |
+
+## 七、第二十一轮复查整改项（针对 `dacd154` 复查报告 2 项遗漏）
+
+| 编号 | 级别 | 根因与修复 | 验证测试 |
+| :--- | :--- | :--- | :--- |
+| R21 P1-01 | P1 | `SystemAdminConsoleView.tsx` 一级/二级导航及全局 `useAppStore.ts`（`navigate`/`goBack`/`setWorkspaceMode`）未接入未保存离开保护，从「平台总览」等入口离开仍会静默卸载工作台并丢失修改。已新增统一导航守卫模块 `src/utils/unsavedGuard.ts`，由 `E9ImplementationWorkbenchPanel.tsx` 注册并在卸载时清理，统一拦截系统管理一级/二级导航、连接器切换与全局侧边栏模块跳转，复用同一套 `保存并继续` / `放弃修改` / `取消切换` 三选项对话框。 | `tests/browser/e9_round21_acceptance.spec.ts` |
+| R21 P2-01 | P2 | 保存新规则后旧冻结批次仍显示「已冻结 / 通过」且「发布并锁定」可点击，触发 `409 BATCH_STALE_CONFLICT` 后按钮依旧可点。已从 `publishBatch` 抽离只读校验 `evaluateFrozenBatchStaleness` 并接入 `listBatches`/`getBatchById` 输出 `isStale`/`staleReason`/`staleWorkflowIds`；前端批次台账立即将过期冻结批次标注为「已过期，需重新验收」、展示过期原因、禁用「发布并锁定」并提供「重新验收并重新冻结」入口（同时在捕获并发 `409` 时即时锁定该批次并刷新列表）。 | `tests/e9_round21_fixes.test.ts`、`tests/browser/e9_round21_acceptance.spec.ts` |
+

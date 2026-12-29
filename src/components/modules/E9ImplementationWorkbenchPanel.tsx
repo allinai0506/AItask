@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiRequest } from '../../services/apiClient';
+import { registerUnsavedGuard } from '../../utils/unsavedGuard';
 import type {
   E9AcceptanceCase,
   E9AmountUnit,
@@ -291,6 +292,7 @@ export function E9ImplementationWorkbenchPanel({
   } | null>(null);
   const [switchModalSaving, setSwitchModalSaving] = useState(false);
   const [switchModalError, setSwitchModalError] = useState<string | null>(null);
+  const [staleBatchErrors, setStaleBatchErrors] = useState<Record<string, string>>({});
   const [selectedTemplateId, setSelectedTemplateId] = useState('expense_payment');
   const [selectedTemplateWfIds, setSelectedTemplateWfIds] = useState<string[]>([]);
   const [formKind, setFormKind] = useState<FormKind>('expense_payment');
@@ -439,12 +441,15 @@ export function E9ImplementationWorkbenchPanel({
   }, [executePendingSwitch]);
 
   useEffect(() => {
-    if (!onLeaveGuardReady) return;
-    onLeaveGuardReady((proceed: () => void, label?: string) => {
+    const guard = (proceed: () => void, label?: string) => {
       requestSwitch({ onConfirm: proceed, label: label || '离开当前实施工作台' });
-    });
+    };
+    const isDirty = () => Boolean(mappingDirtyRef.current || rulesDirtyRef.current);
+    registerUnsavedGuard(guard, isDirty);
+    onLeaveGuardReady?.(guard);
     return () => {
-      onLeaveGuardReady(null);
+      registerUnsavedGuard(null);
+      onLeaveGuardReady?.(null);
     };
   }, [onLeaveGuardReady, requestSwitch]);
 
@@ -1182,6 +1187,11 @@ export function E9ImplementationWorkbenchPanel({
   };
 
   const handlePublishBatch = (batch: E9WorkflowBatch) => runAction(`pub-${batch.id}`, async () => {
+    if (batch.isStale || staleBatchErrors[batch.id]) {
+      throw new Error(
+        staleBatchErrors[batch.id] || batch.staleReason || '该冻结批次已过期，请重新验收并重新冻结后再发布。'
+      );
+    }
     if ((mappingDirtyRef.current || rulesDirtyRef.current) && batch.targetWorkflowIds.includes(selectedWfIdRef.current)) {
       const parts = [
         mappingDirtyRef.current ? '字段映射' : '',
@@ -1191,11 +1201,30 @@ export function E9ImplementationWorkbenchPanel({
         `流程 #${selectedWfIdRef.current} 存在未保存的${parts}修改，已阻止直接发布旧冻结版本；请先保存草稿、重新验收并重新冻结。`
       );
     }
-    await apiRequest(`/e9-workbench/batches/${encodeURIComponent(batch.id)}/publish`, {
-      method: 'POST',
-      body: { expectedConcurrencyToken: batch.concurrencyToken },
-    });
-    showNotice('success', `批次 ${batch.batchName} 已整批原子发布并锁定生效`);
+    try {
+      await apiRequest(`/e9-workbench/batches/${encodeURIComponent(batch.id)}/publish`, {
+        method: 'POST',
+        body: { expectedConcurrencyToken: batch.concurrencyToken },
+      });
+      setStaleBatchErrors((prev) => {
+        if (!(batch.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[batch.id];
+        return next;
+      });
+      showNotice('success', `批次 ${batch.batchName} 已整批原子发布并锁定生效`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      const errStatus = (err as { status?: number })?.status;
+      if (errStatus === 409 || msg.includes('过期批次冲突') || msg.includes('BATCH_STALE_CONFLICT')) {
+        setStaleBatchErrors((prev) => ({
+          ...prev,
+          [batch.id]: msg || '过期批次冲突：资产自冻结以来已发生变化，请重新验证并重新冻结。',
+        }));
+        void loadAll();
+      }
+      throw err;
+    }
   });
 
   const handleRollbackBatch = (batchId: string) => runAction(`rb-${batchId}`, async () => {
@@ -2759,17 +2788,24 @@ export function E9ImplementationWorkbenchPanel({
               <div className="space-y-2">
                 {batches.map((bt) => {
                   const isLegacyBlockedFrozen = bt.status === 'frozen' && bt.validationSummary.blocked > 0;
+                  const staleMessage = bt.status === 'frozen' && !isLegacyBlockedFrozen
+                    ? (staleBatchErrors[bt.id] || (bt.isStale ? (bt.staleReason || '过期批次冲突：配置或线上版本自冻结以来已发生变化，请重新验证并重新冻结。') : ''))
+                    : '';
+                  const isStaleFrozen = Boolean(staleMessage);
                   const publishBlockedByUnsaved =
                     bt.status === 'frozen' &&
                     bt.validationSummary.blocked === 0 &&
                     hasUnsavedChanges &&
                     Boolean(selectedWfId) &&
                     bt.targetWorkflowIds.includes(selectedWfId);
+                  const publishDisabled = busy !== null || publishBlockedByUnsaved || isStaleFrozen;
+                  const recheckWfId = bt.staleWorkflowIds?.[0] || bt.targetWorkflowIds[0] || selectedWfId;
                   return (
                     <div
                       key={bt.id}
+                      data-testid={`e9-batch-card-${bt.id}`}
                       className={`rounded-lg border p-3 space-y-2 text-xs ${
-                        isLegacyBlockedFrozen
+                        isLegacyBlockedFrozen || isStaleFrozen
                           ? 'border-[#FECACA] bg-[#FEF2F2]/60'
                           : publishBlockedByUnsaved
                             ? 'border-[#FDE68A] bg-[#FFFBEB]/60'
@@ -2785,31 +2821,53 @@ export function E9ImplementationWorkbenchPanel({
                                 历史异常冻结（已阻断，禁止发布）
                               </span>
                             )}
-                            {publishBlockedByUnsaved && (
+                            {isStaleFrozen && (
+                              <span
+                                data-testid="e9-batch-stale-badge"
+                                className="px-2 py-0.5 rounded border border-[#FECACA] bg-[#FEF2F2] text-[#991B1B] text-[10px]"
+                              >
+                                已过期，需重新验收
+                              </span>
+                            )}
+                            {publishBlockedByUnsaved && !isStaleFrozen && (
                               <span className="px-2 py-0.5 rounded border border-[#FDE68A] bg-[#FFFBEB] text-[#92400E] text-[10px]">
                                 包含未保存修改 · 禁止发布旧版本
                               </span>
                             )}
                           </div>
                           <div className="text-[#465B78]">
-                            状态：{isLegacyBlockedFrozen ? '异常冻结（已失效/不可发布）' : (STATUS_LABEL[bt.status] || bt.status)} · 流程数：{bt.targetWorkflowIds.length} · 通过：{bt.validationSummary.passed} · 阻断：{bt.validationSummary.blocked}
+                            状态：
+                            {isLegacyBlockedFrozen
+                              ? '异常冻结（已失效/不可发布）'
+                              : isStaleFrozen
+                                ? '已过期，需重新验收'
+                                : (STATUS_LABEL[bt.status] || bt.status)}{' '}
+                            · 流程数：{bt.targetWorkflowIds.length} · 通过：{bt.validationSummary.passed} · 阻断：{bt.validationSummary.blocked}
                           </div>
                           {bt.failureReason && (
                             <div className="text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded px-2 py-1 mt-1">
                               阻断原因：{bt.failureReason}
                             </div>
                           )}
+                          {isStaleFrozen && staleMessage && (
+                            <div
+                              data-testid="e9-batch-stale-reason"
+                              className="text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded px-2 py-1 mt-1"
+                            >
+                              {staleMessage}
+                            </div>
+                          )}
                         </div>
                         {canManage && (
                           <div className="flex items-center gap-2">
-                            {isLegacyBlockedFrozen && (
+                            {(isLegacyBlockedFrozen || isStaleFrozen) && (
                               <button
                                 type="button"
+                                data-testid="e9-batch-recheck-btn"
                                 onClick={() => {
-                                  const targetId = bt.targetWorkflowIds[0] || selectedWfId;
-                                  const targetName = inventory.find((w) => w.workflowId === targetId)?.workflowName || targetId;
+                                  const targetName = inventory.find((w) => w.workflowId === recheckWfId)?.workflowName || recheckWfId;
                                   requestSwitch({
-                                    targetWfId: targetId,
+                                    targetWfId: recheckWfId,
                                     targetTab: 'rules',
                                     label: `切换到流程「${targetName}」`,
                                   });
@@ -2823,7 +2881,7 @@ export function E9ImplementationWorkbenchPanel({
                               <button
                                 type="button"
                                 onClick={() => void handlePublishBatch(bt)}
-                                disabled={busy !== null || publishBlockedByUnsaved}
+                                disabled={publishDisabled}
                                 className={btnPrimary}
                               >
                                 发布并锁定

@@ -229,3 +229,8 @@ PR #1 审核发现的 2 处失实表述，逐条对照代码验证后修正：
 ## [2026-12-29] fix | 修复泛微 E9 第二十轮复验 2 项 P1 问题（切换流程丢失未保存修改、冻结后未保存仍能发布旧版本）
 
 在 `src/components/modules/E9ImplementationWorkbenchPanel.tsx` 拦截全部流程切换入口（清单「配置」、映射/规则目标流程下拉、异常批次重验跳转、离线快录不自动切换），新增 `onLeaveGuardReady` 并接入 `src/components/modules/ConnectorDetailWorkspace.tsx`（返回与页签切换）及 `beforeunload` 页面关闭提示（P1-01）；存在未保存修改时统一弹出三选项确认框（`保存并继续` / `放弃修改` / `取消切换`），仅在明确放弃或保存成功且无并发新编辑后才切换。在发布批次台账中对包含当前未保存流程的冻结批次禁用「发布并锁定」并显示阻断警示（附快捷跳转保存入口），同时在 `handlePublishBatch` 中增加前置拦截（P1-02）。新增 `tests/browser/e9_round20_acceptance.spec.ts`，同步更新 `docs/E9_WORKBENCH_REGRESSION_MATRIX.md` 与 `wiki/connectors-integrations.md`。
+
+## [2026-12-29] fix | 修复泛微 E9 第二十一轮复查 2 项遗漏（全局导航层未保存守卫、过期冻结批次状态与禁发）
+
+新增统一导航守卫模块 `src/utils/unsavedGuard.ts`，由 `src/components/modules/E9ImplementationWorkbenchPanel.tsx` 注册并清理，并接入 `src/components/modules/SystemAdminConsoleView.tsx`（一级导航、二级集成导航、连接器切换）与 `src/store/useAppStore.ts`（`navigate`/`goBack`/`setWorkspaceMode`），确保所有会卸载工作台的正常导航入口均弹出同一套 `保存并继续`/`放弃修改`/`取消切换` 确认框（P1-01）；从 `server/connectors/e9WorkbenchService.ts#publishBatch` 抽离只读校验 `evaluateFrozenBatchStaleness` 并接入 `listBatches`/`getBatchById` 返回 `isStale`/`staleReason`/`staleWorkflowIds`（保留 `publishBatch` 409/422 强拦截），前端批次台账立即将过期冻结批次标注为「已过期，需重新验收」、展示原因、禁用「发布并锁定」并提供「重新验收并重新冻结」入口（捕获并发 `409` 时即时锁定并刷新列表）（P2-01）。新增 `tests/e9_round21_fixes.test.ts` 与 `tests/browser/e9_round21_acceptance.spec.ts`，同步更新 `docs/E9_WORKBENCH_REGRESSION_MATRIX.md` 与 `wiki/connectors-integrations.md`。
+

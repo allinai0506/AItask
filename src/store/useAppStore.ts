@@ -6,6 +6,7 @@ import {
   setMemoryAuthToken,
   subscribeUnauthorized,
 } from '../services/apiClient';
+import { hasActiveUnsavedChanges, requestGuardedNavigation } from '../utils/unsavedGuard';
 import {
   Agent,
   AgentDistilledRule,
@@ -1081,114 +1082,141 @@ export const useAppStore = create<AppState>()((set, get) => {
     },
 
     setViewportMode: (mode) => set({ viewportMode: mode }),
-    setWorkspaceMode: (mode) =>
-      set((state) => {
+    setWorkspaceMode: (mode) => {
+      const state = get();
+      const core: NavModule[] = ['dashboard', 'approvalagent', 'inbox', 'workitems', 'projects'];
+      const keep = mode !== 'executive' || core.includes(state.activeModule);
+      const nextModuleRaw = keep
+        ? state.activeModule
+        : isNavModuleEnabled(state.capabilities.enabledPacks, 'dashboard')
+          ? 'dashboard'
+          : state.capabilities.defaultModule;
+      const nextModule = isNavModuleEnabled(state.capabilities.enabledPacks, nextModuleRaw)
+        ? nextModuleRaw
+        : state.capabilities.defaultModule;
+      const commit = () => {
         try { window.localStorage.setItem('haflow_workspace_mode', mode); } catch { /* ignore */ }
-        const core: NavModule[] = ['dashboard', 'approvalagent', 'inbox', 'workitems', 'projects'];
-        const keep = mode !== 'executive' || core.includes(state.activeModule);
-        const nextModule = keep
-          ? state.activeModule
-          : isNavModuleEnabled(state.capabilities.enabledPacks, 'dashboard')
-            ? 'dashboard'
-            : state.capabilities.defaultModule;
-        return {
-          workspaceMode: mode,
-          activeModule: isNavModuleEnabled(state.capabilities.enabledPacks, nextModule)
-            ? nextModule
-            : state.capabilities.defaultModule,
-        };
-      }),
+        set({ workspaceMode: mode, activeModule: nextModule });
+      };
+      if (nextModule !== state.activeModule && hasActiveUnsavedChanges()) {
+        requestGuardedNavigation(commit, '切换工作模式');
+        return;
+      }
+      commit();
+    },
     setDashboardIncludeDemo: (includeDemo) => set({ dashboardIncludeDemo: includeDemo, dashboardDemoToggledByUser: true }),
 
-    navigate: (module, opts) =>
-      set((s) => {
-        const isUnifiedPm = module === 'projects' || module === 'workitems';
-        const candidateModule: NavModule = isUnifiedPm ? 'projects' : module;
-        const resolvedModule: NavModule = isNavModuleEnabled(s.capabilities.enabledPacks, candidateModule)
-          ? candidateModule
-          : s.capabilities.defaultModule;
-        const nextProjectId =
-          opts && 'projectId' in opts
-            ? opts.projectId ?? null
-            : module === 'projects' && !opts?.workItemId
-              ? null
-              : isUnifiedPm
-                ? s.selectedProjectId
+    navigate: (module, opts) => {
+      const cur = get();
+      const isUnifiedPm = module === 'projects' || module === 'workitems';
+      const candidateModule: NavModule = isUnifiedPm ? 'projects' : module;
+      const resolvedModule: NavModule = isNavModuleEnabled(cur.capabilities.enabledPacks, candidateModule)
+        ? candidateModule
+        : cur.capabilities.defaultModule;
+      const commit = () =>
+        set((s) => {
+          const isUnified = module === 'projects' || module === 'workitems';
+          const cand: NavModule = isUnified ? 'projects' : module;
+          const resMod: NavModule = isNavModuleEnabled(s.capabilities.enabledPacks, cand)
+            ? cand
+            : s.capabilities.defaultModule;
+          const nextProjectId =
+            opts && 'projectId' in opts
+              ? opts.projectId ?? null
+              : module === 'projects' && !opts?.workItemId
+                ? null
+                : isUnified
+                  ? s.selectedProjectId
+                  : null;
+          const nextWorkItemId =
+            opts && 'workItemId' in opts
+              ? opts.workItemId ?? null
+              : isUnified && module === 'workitems'
+                ? s.selectedWorkItemId
                 : null;
-        const nextWorkItemId =
-          opts && 'workItemId' in opts
-            ? opts.workItemId ?? null
-            : isUnifiedPm && module === 'workitems'
-              ? s.selectedWorkItemId
-              : null;
-        const nextView = opts?.projectsView
-          ? opts.projectsView
-          : module === 'workitems'
-            ? 'tasks'
-            : s.projectsWorkspaceView;
-        const moduleChanged = s.activeModule !== resolvedModule;
-        const projectChanged = s.selectedProjectId !== nextProjectId;
-        let nextHistory = moduleChanged
-          ? s.navHistory.filter((entry) => !(entry.kind === 'subview' && entry.module === s.activeModule))
-          : s.navHistory;
-        if (moduleChanged || projectChanged) {
-          const prevEntry: NavHistoryEntry = {
-            kind: 'module',
-            module: s.activeModule,
-            selectedProjectId: s.selectedProjectId,
-            selectedWorkItemId: s.selectedWorkItemId,
-            projectsWorkspaceView: s.projectsWorkspaceView,
-          };
-          const top = nextHistory[nextHistory.length - 1];
-          const isDup =
-            top &&
-            top.kind === 'module' &&
-            top.module === prevEntry.module &&
-            top.selectedProjectId === prevEntry.selectedProjectId &&
-            top.selectedWorkItemId === prevEntry.selectedWorkItemId;
-          if (!isDup) {
-            nextHistory = [...nextHistory.slice(-24), prevEntry];
+          const nextView = opts?.projectsView
+            ? opts.projectsView
+            : module === 'workitems'
+              ? 'tasks'
+              : s.projectsWorkspaceView;
+          const moduleChanged = s.activeModule !== resMod;
+          const projectChanged = s.selectedProjectId !== nextProjectId;
+          let nextHistory = moduleChanged
+            ? s.navHistory.filter((entry) => !(entry.kind === 'subview' && entry.module === s.activeModule))
+            : s.navHistory;
+          if (moduleChanged || projectChanged) {
+            const prevEntry: NavHistoryEntry = {
+              kind: 'module',
+              module: s.activeModule,
+              selectedProjectId: s.selectedProjectId,
+              selectedWorkItemId: s.selectedWorkItemId,
+              projectsWorkspaceView: s.projectsWorkspaceView,
+            };
+            const top = nextHistory[nextHistory.length - 1];
+            const isDup =
+              top &&
+              top.kind === 'module' &&
+              top.module === prevEntry.module &&
+              top.selectedProjectId === prevEntry.selectedProjectId &&
+              top.selectedWorkItemId === prevEntry.selectedWorkItemId;
+            if (!isDup) {
+              nextHistory = [...nextHistory.slice(-24), prevEntry];
+            }
           }
-        }
-        return {
-          activeModule: resolvedModule,
-          navHistory: nextHistory,
-          selectedWorkItemId: nextWorkItemId,
-          selectedProjectId: nextProjectId,
-          projectsWorkspaceView: nextView,
-          selectedSignalId: opts && 'signalId' in opts ? opts.signalId ?? null : s.selectedSignalId,
-          selectedDiscoveryId: opts && 'discoveryId' in opts ? opts.discoveryId ?? null : s.selectedDiscoveryId,
-          selectedRiskId: opts && 'riskId' in opts ? opts.riskId ?? null : s.selectedRiskId,
-          selectedExecutionId: opts && 'executionId' in opts ? opts.executionId ?? null : s.selectedExecutionId,
-          workItemFilterDeptId: opts && 'filterDeptId' in opts ? opts.filterDeptId ?? null : isUnifiedPm ? s.workItemFilterDeptId : null,
-          workItemFilterOwnerId: opts && 'filterOwnerId' in opts ? opts.filterOwnerId ?? null : isUnifiedPm ? s.workItemFilterOwnerId : null,
-          workItemFilterProjectId: opts && 'filterProjectId' in opts ? opts.filterProjectId ?? null : isUnifiedPm ? s.workItemFilterProjectId : null,
-          approvalAgentBucket: opts && opts.approvalBucket ? opts.approvalBucket : s.approvalAgentBucket,
-          approvalAgentTab: opts && opts.approvalTab ? opts.approvalTab : s.approvalAgentTab,
-          approvalAgentJumpSeq: opts && (opts.approvalBucket || opts.approvalTab) ? s.approvalAgentJumpSeq + 1 : s.approvalAgentJumpSeq,
-        };
-      }),
+          return {
+            activeModule: resMod,
+            navHistory: nextHistory,
+            selectedWorkItemId: nextWorkItemId,
+            selectedProjectId: nextProjectId,
+            projectsWorkspaceView: nextView,
+            selectedSignalId: opts && 'signalId' in opts ? opts.signalId ?? null : s.selectedSignalId,
+            selectedDiscoveryId: opts && 'discoveryId' in opts ? opts.discoveryId ?? null : s.selectedDiscoveryId,
+            selectedRiskId: opts && 'riskId' in opts ? opts.riskId ?? null : s.selectedRiskId,
+            selectedExecutionId: opts && 'executionId' in opts ? opts.executionId ?? null : s.selectedExecutionId,
+            workItemFilterDeptId: opts && 'filterDeptId' in opts ? opts.filterDeptId ?? null : isUnified ? s.workItemFilterDeptId : null,
+            workItemFilterOwnerId: opts && 'filterOwnerId' in opts ? opts.filterOwnerId ?? null : isUnified ? s.workItemFilterOwnerId : null,
+            workItemFilterProjectId: opts && 'filterProjectId' in opts ? opts.filterProjectId ?? null : isUnified ? s.workItemFilterProjectId : null,
+            approvalAgentBucket: opts && opts.approvalBucket ? opts.approvalBucket : s.approvalAgentBucket,
+            approvalAgentTab: opts && opts.approvalTab ? opts.approvalTab : s.approvalAgentTab,
+            approvalAgentJumpSeq: opts && (opts.approvalBucket || opts.approvalTab) ? s.approvalAgentJumpSeq + 1 : s.approvalAgentJumpSeq,
+          };
+        });
+      if (resolvedModule !== cur.activeModule && hasActiveUnsavedChanges()) {
+        requestGuardedNavigation(commit, '切换系统模块');
+        return;
+      }
+      commit();
+    },
 
     goBack: () => {
       const state = get();
       if (state.navHistory.length === 0) return;
-      const target = state.navHistory[state.navHistory.length - 1];
-      const nextHistory = state.navHistory.slice(0, -1);
-      if (target.kind === 'subview' && target.restore) {
-        set({ navHistory: nextHistory });
-        target.restore();
+      const commit = () => {
+        const cur = get();
+        if (cur.navHistory.length === 0) return;
+        const target = cur.navHistory[cur.navHistory.length - 1];
+        const nextHistory = cur.navHistory.slice(0, -1);
+        if (target.kind === 'subview' && target.restore) {
+          set({ navHistory: nextHistory });
+          target.restore();
+          return;
+        }
+        const resolvedModule: NavModule = isNavModuleEnabled(cur.capabilities.enabledPacks, target.module)
+          ? target.module
+          : cur.capabilities.defaultModule;
+        set({
+          activeModule: resolvedModule,
+          navHistory: nextHistory,
+          selectedProjectId: target.selectedProjectId,
+          selectedWorkItemId: target.selectedWorkItemId,
+          projectsWorkspaceView: target.projectsWorkspaceView,
+        });
+      };
+      if (hasActiveUnsavedChanges()) {
+        requestGuardedNavigation(commit, '返回上一页面');
         return;
       }
-      const resolvedModule: NavModule = isNavModuleEnabled(state.capabilities.enabledPacks, target.module)
-        ? target.module
-        : state.capabilities.defaultModule;
-      set({
-        activeModule: resolvedModule,
-        navHistory: nextHistory,
-        selectedProjectId: target.selectedProjectId,
-        selectedWorkItemId: target.selectedWorkItemId,
-        projectsWorkspaceView: target.projectsWorkspaceView,
-      });
+      commit();
     },
 
     pushSubViewBack: (module, label, restore) =>

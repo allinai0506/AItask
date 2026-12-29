@@ -13,6 +13,7 @@ import {
 import { isRuleRelevantToScope } from '../../utils/agentRulesMatcher';
 import { isPackEnabled } from '../../utils/capabilities';
 import { useRefreshOnModuleReactivated } from '../../utils/moduleVisibility';
+import { requestGuardedNavigation } from '../../utils/unsavedGuard';
 import {
   btnDanger,
   btnPrimary,
@@ -233,10 +234,17 @@ export function SystemAdminConsoleView() {
   );
 
   const goToIntegration = useCallback((sub: IntegrationTab, connectorId: string | null = null) => {
-    setDomain('integrations');
-    setIntegrationTab(sub);
-    setDetailConnectorId(connectorId);
-  }, []);
+    const apply = () => {
+      setDomain('integrations');
+      setIntegrationTab(sub);
+      setDetailConnectorId(connectorId);
+    };
+    if (domain === 'integrations' && (sub !== integrationTab || connectorId !== detailConnectorId)) {
+      requestGuardedNavigation(apply, '切换连接器配置页面');
+      return;
+    }
+    apply();
+  }, [domain, integrationTab, detailConnectorId]);
 
   const openWeaverConnector = useCallback(() => {
     const weaver = sources.find(
@@ -426,7 +434,10 @@ export function SystemAdminConsoleView() {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setDomain(item.id)}
+                  onClick={() => {
+                    if (item.id === domain) return;
+                    requestGuardedNavigation(() => setDomain(item.id), `切换到「${item.label}」`);
+                  }}
                   className={`relative pb-2.5 pt-1 text-[14px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     active
                       ? 'text-[#0D306F] font-semibold'
@@ -493,8 +504,13 @@ export function SystemAdminConsoleView() {
                 label="外部系统"
                 count={sources.length}
                 onClick={() => {
-                  setIntegrationTab('connectors');
-                  setDetailConnectorId(null);
+                  const apply = () => {
+                    setIntegrationTab('connectors');
+                    setDetailConnectorId(null);
+                  };
+                  if (integrationTab !== 'connectors' || detailConnectorId !== null) {
+                    requestGuardedNavigation(apply, '返回「外部系统」');
+                  }
                 }}
               />
             )}
@@ -504,8 +520,11 @@ export function SystemAdminConsoleView() {
                 label="邮箱配置"
                 count={mailboxCount}
                 onClick={() => {
-                  setIntegrationTab('mailboxes');
-                  setDetailConnectorId(null);
+                  if (integrationTab === 'mailboxes') return;
+                  requestGuardedNavigation(() => {
+                    setIntegrationTab('mailboxes');
+                    setDetailConnectorId(null);
+                  }, '切换到「邮箱配置」');
                 }}
               />
             )}
@@ -515,19 +534,28 @@ export function SystemAdminConsoleView() {
                   active={integrationTab === 'action_templates'}
                   label="动作模板库"
                   count={actionTemplates.length}
-                  onClick={() => setIntegrationTab('action_templates')}
+                  onClick={() => {
+                    if (integrationTab === 'action_templates') return;
+                    requestGuardedNavigation(() => setIntegrationTab('action_templates'), '切换到「动作模板库」');
+                  }}
                 />
                 <SubTabButton
                   active={integrationTab === 'workflows'}
                   label="低代码工作流"
                   count={workflows.length}
-                  onClick={() => setIntegrationTab('workflows')}
+                  onClick={() => {
+                    if (integrationTab === 'workflows') return;
+                    requestGuardedNavigation(() => setIntegrationTab('workflows'), '切换到「低代码工作流」');
+                  }}
                 />
                 <SubTabButton
                   active={integrationTab === 'transactions'}
                   label="跨系统事务"
                   count={transactions.length}
-                  onClick={() => setIntegrationTab('transactions')}
+                  onClick={() => {
+                    if (integrationTab === 'transactions') return;
+                    requestGuardedNavigation(() => setIntegrationTab('transactions'), '切换到「跨系统事务」');
+                  }}
                 />
               </>
             )}
@@ -1291,13 +1319,19 @@ export function SystemAdminConsoleView() {
             embedded
             controlledTab={integrationTab}
             onTabChange={(next) => {
-              setIntegrationTab(next);
-              if (next !== 'connectors') setDetailConnectorId(null);
+              if (next === integrationTab) return;
+              requestGuardedNavigation(() => {
+                setIntegrationTab(next);
+                if (next !== 'connectors') setDetailConnectorId(null);
+              }, '切换集成页签');
             }}
             actionTemplates={actionTemplates}
             onRefreshTemplates={loadAll}
             detailConnectorId={detailConnectorId}
-            onDetailConnectorChange={setDetailConnectorId}
+            onDetailConnectorChange={(nextId) => {
+              if (nextId === detailConnectorId) return;
+              requestGuardedNavigation(() => setDetailConnectorId(nextId), nextId ? '切换连接器' : '返回外部系统列表');
+            }}
             onSuccess={(text) => setNotice({ type: 'success', text })}
             onError={(err) => setNotice({ type: 'error', text: err instanceof Error ? err.message : '操作失败' })}
           />
