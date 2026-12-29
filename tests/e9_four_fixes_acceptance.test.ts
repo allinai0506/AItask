@@ -153,6 +153,8 @@ test('P0-1: Workbench dry-run without nodeId & formal embed-pre-review enforce s
         ],
       }),
     });
+    assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/901/acceptance-cases/generate`, { method: 'POST', headers: adminH })).status, 200);
+    assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/901/validation/run`, { method: 'POST', headers: adminH })).status, 200);
     const freezeRes = (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
       method: 'POST',
       headers: adminH,
@@ -487,6 +489,8 @@ test('P0-3: Thin-loader page vs REST critical-field conflicts block pass decisio
         ],
       }),
     });
+    assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/902/acceptance-cases/generate`, { method: 'POST', headers: adminH })).status, 200);
+    assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/902/validation/run`, { method: 'POST', headers: adminH })).status, 200);
     const fr = (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
       method: 'POST',
       headers: adminH,

@@ -6,6 +6,8 @@
  * Strictly factual & fail-closed: never invents missing values or treats unknown states as pass.
  */
 
+import type { E9AmountUnit, E9ContractReconciliation } from '../../src/types/domain';
+
 export type E9FormRuleStatus = 'pass' | 'warning' | 'missing' | 'unverified';
 
 export interface E9FormRuleFinding {
@@ -21,6 +23,121 @@ export interface E9FormValidationReport {
   overallStatus: 'pass' | 'needs_action' | 'unverified';
   summary: string;
   findings: E9FormRuleFinding[];
+  contractReconciliation?: E9ContractReconciliation;
+}
+
+export type ParsedFenResult =
+  | { ok: true; fen: number; yuan: number; normalizedText: string }
+  | { ok: false; reason: 'missing' | 'invalid'; raw: string };
+
+/**
+ * Pure decimal-string shift into exact integer fen (1 yuan = 100 fen).
+ * Zero IEEE 754 float drift: "100000.01" -> 10000001, "3.1234" wan -> 3123400.
+ */
+export function convertDecimalTextToFen(rawStr: string, extraRightShift: number): ParsedFenResult {
+  const cleaned = rawStr.trim();
+  if (!cleaned) return { ok: false, reason: 'missing', raw: rawStr };
+  const match = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(cleaned);
+  if (!match) return { ok: false, reason: 'invalid', raw: rawStr };
+  const sign = match[1] === '-' ? -1 : 1;
+  const intPart = match[2];
+  const fracPart = match[3] || '';
+  const totalShift = 2 + extraRightShift;
+  const combinedDigits = intPart + fracPart;
+  const fracLen = fracPart.length;
+
+  let fenStr: string;
+  if (totalShift >= fracLen) {
+    fenStr = combinedDigits + '0'.repeat(totalShift - fracLen);
+  } else {
+    const cut = combinedDigits.length - (fracLen - totalShift);
+    const tail = combinedDigits.slice(cut);
+    // Reject sub-fen non-zero precision rather than silently truncating/rounding financial amounts
+    if (/[1-9]/.test(tail)) {
+      return { ok: false, reason: 'invalid', raw: rawStr };
+    }
+    fenStr = combinedDigits.slice(0, cut) || '0';
+  }
+  const normalizedFenStr = fenStr.replace(/^0+(?=\d)/, '') || '0';
+  const fen = sign * Number(normalizedFenStr);
+  if (!Number.isSafeInteger(fen)) {
+    return { ok: false, reason: 'invalid', raw: rawStr };
+  }
+  return {
+    ok: true,
+    fen,
+    yuan: fen / 100,
+    normalizedText: formatFenToYuan(fen),
+  };
+}
+
+export function formatFenToYuan(fen: number): string {
+  const sign = fen < 0 ? '-' : '';
+  const abs = Math.abs(Math.trunc(fen));
+  const intPart = Math.floor(abs / 100);
+  const fracPart = String(abs % 100).padStart(2, '0');
+  return `${sign}${intPart}.${fracPart}`;
+}
+
+export function parseAmountToFen(raw: unknown): ParsedFenResult {
+  if (raw === undefined || raw === null) return { ok: false, reason: 'missing', raw: '' };
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return { ok: false, reason: 'invalid', raw: String(raw) };
+    // Avoid scientific notation drift
+    const text = Math.abs(raw) < 1e-6 && raw !== 0 ? raw.toFixed(6) : String(raw);
+    return convertDecimalTextToFen(text, 0);
+  }
+  const original = String(raw);
+  const stripped = original.replace(/[,，￥¥元\s]/g, '');
+  if (!stripped) return { ok: false, reason: 'missing', raw: original };
+  return convertDecimalTextToFen(stripped, 0);
+}
+
+export function convertRawAmountToFen(
+  raw: unknown,
+  unit: E9AmountUnit | 'unknown' | undefined
+): ParsedFenResult & { multiplier: number; hasWanText: boolean; warning?: string } {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return { ok: false, reason: 'missing', raw: '', multiplier: 1, hasWanText: false };
+  }
+  const original = String(raw);
+  const hasWanText = /万/.test(original);
+  const cleaned = original.replace(/[,，￥¥元万\s]/g, '');
+  if (!cleaned) {
+    return { ok: false, reason: 'missing', raw: original, multiplier: 1, hasWanText };
+  }
+  if (unit === 'unknown' && !hasWanText) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      raw: original,
+      multiplier: 1,
+      hasWanText,
+      warning: '金额单位未明确（元/万元），禁止静默按元计算',
+    };
+  }
+  const isWan = unit === 'wan' || hasWanText;
+  const shift = isWan ? 4 : 0;
+  const res = convertDecimalTextToFen(cleaned, shift);
+  if (!res.ok) {
+    return {
+      ...res,
+      multiplier: isWan ? 10000 : 1,
+      hasWanText,
+      warning: `金额字段「${original.slice(0, 24)}」无法解析为合法数值`,
+    };
+  }
+  if (res.fen < 0) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      raw: original,
+      multiplier: isWan ? 10000 : 1,
+      hasWanText,
+      warning: `金额不能为负数（输入：${res.normalizedText} 元）`,
+    };
+  }
+  return { ...res, multiplier: isWan ? 10000 : 1, hasWanText };
 }
 
 export interface EmployeeExpenseRuleInput {
@@ -208,71 +325,223 @@ export function evaluateExpensePaymentRules(input: ExpensePaymentRuleInput): E9F
   const payType = String(input.paymentType || '').trim();
   const isPrepayOrDeposit = PREPAY_OR_DEPOSIT_TYPES.has(payType);
 
-  // 1. Contract reconciliation
+  // 1. Contract reconciliation (exact integer-fen arithmetic, zero epsilon tolerance)
+  let contractReconciliation: E9ContractReconciliation;
   if (input.hasContract === true) {
-    const cAmt = Number(input.contractAmountYuan);
-    const hasHist = input.historicalPaidYuan !== undefined && input.historicalPaidYuan !== null && String(input.historicalPaidYuan).trim() !== '';
-    const hist = hasHist ? Number(input.historicalPaidYuan) : NaN;
-    const curr = Number(input.currentPaymentYuan);
-    if (!hasHist || !Number.isFinite(hist) || hist < 0) {
+    const cParsed = parseAmountToFen(input.contractAmountYuan);
+    const hParsed = parseAmountToFen(input.historicalPaidYuan);
+    const currParsed = parseAmountToFen(input.currentPaymentYuan);
+
+    if (!hParsed.ok && hParsed.reason === 'missing') {
+      const detail = '已标记存在合同，但缺少可信的「历史已付金额」数据（禁止默认按 0 计算累计付款）。';
+      contractReconciliation = {
+        hasContract: true,
+        status: 'unverified',
+        reconciliationCode: 'missing_historical_paid',
+        contractAmountYuan: cParsed.ok ? cParsed.yuan : null,
+        historicalPaidYuan: null,
+        currentPaymentYuan: currParsed.ok ? currParsed.yuan : null,
+        cumulativeYuan: null,
+        remainingBeforeYuan: null,
+        remainingAfterYuan: null,
+        exceededYuan: null,
+        explanation: detail,
+      };
       findings.push({
         code: 'PAY_CONTRACT_CAP',
         label: '合同总额勾稽',
         status: 'unverified',
-        detail: '已标记存在合同，但缺少可信的「历史已付金额」数据（禁止默认按 0 计算累计付款）。',
+        detail,
         nextAction: '请补充合同台账中的历史已付金额后重新核验。',
       });
-    } else if (Number.isFinite(cAmt) && cAmt > 0 && Number.isFinite(curr) && curr >= 0) {
-      const total = Number((hist + curr).toFixed(2));
-      if (total > cAmt + 0.01) {
+    } else if (!hParsed.ok || hParsed.fen < 0) {
+      const detail = `已标记存在合同，但「历史已付金额」非合法非负数值（${String(input.historicalPaidYuan ?? '')}），禁止按 0 计算。`;
+      contractReconciliation = {
+        hasContract: true,
+        status: 'unverified',
+        reconciliationCode: 'invalid_historical_paid',
+        contractAmountYuan: cParsed.ok ? cParsed.yuan : null,
+        historicalPaidYuan: null,
+        currentPaymentYuan: currParsed.ok ? currParsed.yuan : null,
+        cumulativeYuan: null,
+        remainingBeforeYuan: null,
+        remainingAfterYuan: null,
+        exceededYuan: null,
+        explanation: detail,
+      };
+      findings.push({
+        code: 'PAY_CONTRACT_CAP',
+        label: '合同总额勾稽',
+        status: 'unverified',
+        detail,
+        nextAction: '请修正历史已付金额为合法非负数值后重新核验。',
+      });
+    } else if (!cParsed.ok || cParsed.fen <= 0) {
+      const detail = '已标记存在合同，但「合同总金额」缺失、为零或非合法正数，无法完成合同勾稽。';
+      contractReconciliation = {
+        hasContract: true,
+        status: 'unverified',
+        reconciliationCode: 'contract_amount_invalid',
+        contractAmountYuan: null,
+        historicalPaidYuan: hParsed.yuan,
+        currentPaymentYuan: currParsed.ok ? currParsed.yuan : null,
+        cumulativeYuan: null,
+        remainingBeforeYuan: null,
+        remainingAfterYuan: null,
+        exceededYuan: null,
+        explanation: detail,
+      };
+      findings.push({
+        code: 'PAY_CONTRACT_CAP',
+        label: '合同总额勾稽',
+        status: 'unverified',
+        detail,
+      });
+    } else if (!currParsed.ok || currParsed.fen < 0) {
+      const detail = '已标记存在合同，但「本次付款金额」缺失或非合法非负数值，无法完成合同勾稽。';
+      contractReconciliation = {
+        hasContract: true,
+        status: 'unverified',
+        reconciliationCode: 'current_amount_invalid',
+        contractAmountYuan: cParsed.yuan,
+        historicalPaidYuan: hParsed.yuan,
+        currentPaymentYuan: null,
+        cumulativeYuan: null,
+        remainingBeforeYuan: (cParsed.fen - hParsed.fen) / 100,
+        remainingAfterYuan: null,
+        exceededYuan: null,
+        explanation: detail,
+      };
+      findings.push({
+        code: 'PAY_CONTRACT_CAP',
+        label: '合同总额勾稽',
+        status: 'unverified',
+        detail,
+      });
+    } else {
+      const totalFen = hParsed.fen + currParsed.fen;
+      const remainingBeforeFen = cParsed.fen - hParsed.fen;
+      const remainingAfterFen = cParsed.fen - totalFen;
+      const exceededFen = totalFen > cParsed.fen ? totalFen - cParsed.fen : 0;
+
+      if (exceededFen > 0) {
+        const detail = `累计付款（已付 ${formatFenToYuan(hParsed.fen)} + 本次 ${formatFenToYuan(currParsed.fen)} = ${formatFenToYuan(totalFen)} 元）超过合同金额 ${formatFenToYuan(cParsed.fen)} 元，超付 ${formatFenToYuan(exceededFen)} 元。`;
+        contractReconciliation = {
+          hasContract: true,
+          status: 'warning',
+          reconciliationCode: 'overrun',
+          contractAmountYuan: cParsed.yuan,
+          historicalPaidYuan: hParsed.yuan,
+          currentPaymentYuan: currParsed.yuan,
+          cumulativeYuan: totalFen / 100,
+          remainingBeforeYuan: remainingBeforeFen / 100,
+          remainingAfterYuan: remainingAfterFen / 100,
+          exceededYuan: exceededFen / 100,
+          explanation: detail,
+        };
         findings.push({
           code: 'PAY_CONTRACT_CAP',
           label: '合同总额勾稽',
           status: 'warning',
-          detail: `累计付款（已付 ${hist.toFixed(2)} + 本次 ${curr.toFixed(2)} = ${total.toFixed(2)} 元）超过合同金额 ${cAmt.toFixed(2)} 元。`,
+          detail,
           nextAction: '请核对历史付款台账或补充合同变更/补充协议。',
         });
       } else {
-        const expectedRatio = Number(((curr / cAmt) * 100).toFixed(2));
+        const expectedRatio = Number(((currParsed.fen / cParsed.fen) * 100).toFixed(2));
         const ratio = Number(input.paymentRatioPercent);
-        if (Number.isFinite(ratio) && Math.abs(ratio - expectedRatio) > 0.5) {
+        if (input.paymentRatioPercent !== undefined && input.paymentRatioPercent !== null && String(input.paymentRatioPercent).trim() !== '' && Number.isFinite(ratio) && Math.abs(ratio - expectedRatio) > 0.5) {
+          const detail = `表单填写付款比例 ${ratio}% 与计算值（${formatFenToYuan(currParsed.fen)} / ${formatFenToYuan(cParsed.fen)} = ${expectedRatio}%）存在差异。`;
+          contractReconciliation = {
+            hasContract: true,
+            status: 'warning',
+            reconciliationCode: 'ratio_mismatch',
+            contractAmountYuan: cParsed.yuan,
+            historicalPaidYuan: hParsed.yuan,
+            currentPaymentYuan: currParsed.yuan,
+            cumulativeYuan: totalFen / 100,
+            remainingBeforeYuan: remainingBeforeFen / 100,
+            remainingAfterYuan: remainingAfterFen / 100,
+            exceededYuan: 0,
+            explanation: detail,
+          };
           findings.push({
             code: 'PAY_CONTRACT_CAP',
             label: '本次付款比例勾稽',
             status: 'warning',
-            detail: `表单填写付款比例 ${ratio}% 与计算值（${curr.toFixed(2)} / ${cAmt.toFixed(2)} = ${expectedRatio}%）存在差异。`,
+            detail,
             nextAction: '请确认合同金额与付款比例口径是否一致。',
           });
         } else {
+          const detail = `累计付款 ${formatFenToYuan(totalFen)} 元（已付 ${formatFenToYuan(hParsed.fen)} + 本次 ${formatFenToYuan(currParsed.fen)}）未超过合同金额 ${formatFenToYuan(cParsed.fen)} 元，剩余额度 ${formatFenToYuan(remainingAfterFen)} 元（本次占比 ${expectedRatio}%）。`;
+          contractReconciliation = {
+            hasContract: true,
+            status: 'pass',
+            reconciliationCode: 'ok',
+            contractAmountYuan: cParsed.yuan,
+            historicalPaidYuan: hParsed.yuan,
+            currentPaymentYuan: currParsed.yuan,
+            cumulativeYuan: totalFen / 100,
+            remainingBeforeYuan: remainingBeforeFen / 100,
+            remainingAfterYuan: remainingAfterFen / 100,
+            exceededYuan: 0,
+            explanation: detail,
+          };
           findings.push({
             code: 'PAY_CONTRACT_CAP',
             label: '合同总额勾稽',
             status: 'pass',
-            detail: `累计付款 ${total.toFixed(2)} 元未超过合同金额 ${cAmt.toFixed(2)} 元（本次占比 ${expectedRatio}%）。`,
+            detail,
           });
         }
       }
-    } else {
-      findings.push({
-        code: 'PAY_CONTRACT_CAP',
-        label: '合同总额勾稽',
-        status: 'unverified',
-        detail: '已标记存在合同，但缺少可信的合同金额或本次付款金额数值。',
-      });
     }
   } else if (input.hasContract === false) {
+    const detail = '单据标记无关联框架/采购合同，不执行合同累计额超付比对。';
+    contractReconciliation = {
+      hasContract: false,
+      status: 'pass',
+      reconciliationCode: 'no_contract',
+      contractAmountYuan: null,
+      historicalPaidYuan: null,
+      currentPaymentYuan: (() => {
+        const c = parseAmountToFen(input.currentPaymentYuan);
+        return c.ok ? c.yuan : null;
+      })(),
+      cumulativeYuan: null,
+      remainingBeforeYuan: null,
+      remainingAfterYuan: null,
+      exceededYuan: null,
+      explanation: detail,
+    };
     findings.push({
       code: 'PAY_CONTRACT_CAP',
       label: '合同总额勾稽',
       status: 'pass',
-      detail: '单据标记无关联框架/采购合同，不执行合同累计额超付比对。',
+      detail,
     });
   } else {
+    const detail = '未提供「是否有合同」字段，暂不判定合同勾稽。';
+    contractReconciliation = {
+      hasContract: 'unknown',
+      status: 'unverified',
+      reconciliationCode: 'has_contract_unknown',
+      contractAmountYuan: null,
+      historicalPaidYuan: null,
+      currentPaymentYuan: (() => {
+        const c = parseAmountToFen(input.currentPaymentYuan);
+        return c.ok ? c.yuan : null;
+      })(),
+      cumulativeYuan: null,
+      remainingBeforeYuan: null,
+      remainingAfterYuan: null,
+      exceededYuan: null,
+      explanation: detail,
+    };
     findings.push({
       code: 'PAY_CONTRACT_CAP',
       label: '合同总额勾稽',
       status: 'unverified',
-      detail: '未提供「是否有合同」字段，暂不判定合同勾稽。',
+      detail,
     });
   }
 
@@ -406,6 +675,7 @@ export function evaluateExpensePaymentRules(input: ExpensePaymentRuleInput): E9F
         ? '部分付款核验项缺少可信业务数据，当前为未核验状态。'
         : '费用款项支付已提供的规则项核验通过。',
     findings,
+    contractReconciliation,
   };
 }
 
@@ -478,15 +748,15 @@ function evalStructuredPredicate(
   if (actual === undefined || actual === null || String(actual).trim() === '') return null;
   const sAct = String(actual).trim();
   const sExp = String(expected ?? '').trim();
-  const nAct = Number(sAct.replace(/[,，￥¥元\s]/g, ''));
-  const nExp = Number(sExp.replace(/[,，￥¥元\s]/g, ''));
+  const fAct = parseAmountToFen(actual);
+  const fExp = parseAmountToFen(expected);
   switch (operator) {
-    case 'eq': return sAct === sExp || (Number.isFinite(nAct) && Number.isFinite(nExp) && nAct === nExp);
-    case 'neq': return !(sAct === sExp || (Number.isFinite(nAct) && Number.isFinite(nExp) && nAct === nExp));
-    case 'gt': return Number.isFinite(nAct) && Number.isFinite(nExp) ? nAct > nExp : null;
-    case 'gte': return Number.isFinite(nAct) && Number.isFinite(nExp) ? nAct >= nExp : null;
-    case 'lt': return Number.isFinite(nAct) && Number.isFinite(nExp) ? nAct < nExp : null;
-    case 'lte': return Number.isFinite(nAct) && Number.isFinite(nExp) ? nAct <= nExp : null;
+    case 'eq': return sAct === sExp || (fAct.ok && fExp.ok && fAct.fen === fExp.fen);
+    case 'neq': return !(sAct === sExp || (fAct.ok && fExp.ok && fAct.fen === fExp.fen));
+    case 'gt': return fAct.ok && fExp.ok ? fAct.fen > fExp.fen : null;
+    case 'gte': return fAct.ok && fExp.ok ? fAct.fen >= fExp.fen : null;
+    case 'lt': return fAct.ok && fExp.ok ? fAct.fen < fExp.fen : null;
+    case 'lte': return fAct.ok && fExp.ok ? fAct.fen <= fExp.fen : null;
     case 'contains': return sAct.includes(sExp);
     case 'in': {
       const arr = Array.isArray(expected) ? expected.map((x) => String(x).trim()) : sExp.split(/[,，、;]/).map((x) => x.trim()).filter(Boolean);
@@ -537,23 +807,34 @@ export function evaluateConfiguredRuleBundle(params: {
     explicitRuleCodes.add(code);
 
     if (code === 'PARAM_APPROVAL_THRESHOLD') {
-      const th = Number(rule.params?.threshold);
-      const amt = Number(params.amountYuan ?? params.fields.currentPaymentYuan ?? params.fields.amountYuan ?? params.fields.amount ?? NaN);
+      const thParsed = parseAmountToFen(rule.params?.threshold);
+      const rawAmt = params.amountYuan ?? params.fields.currentPaymentYuan ?? params.fields.amountYuan ?? params.fields.amount;
+      const amtParsed = parseAmountToFen(rawAmt);
+      const op = rule.operator || 'gt';
+      const opLabel = op === 'gte' ? '大于等于' : op === 'lt' ? '小于' : op === 'lte' ? '小于等于' : '超过';
       const cite = rule.policyRef ? `（依据：${rule.policyRef}）` : '';
-      if (Number.isFinite(th) && th > 0 && Number.isFinite(amt)) {
+      if (thParsed.ok && thParsed.fen > 0 && amtParsed.ok && amtParsed.fen >= 0) {
+        const hit =
+          op === 'gte'
+            ? amtParsed.fen >= thParsed.fen
+            : op === 'lt'
+              ? amtParsed.fen < thParsed.fen
+              : op === 'lte'
+                ? amtParsed.fen <= thParsed.fen
+                : amtParsed.fen > thParsed.fen;
         findings.push(
-          amt > th
+          hit
             ? {
                 code: 'PARAM_APPROVAL_THRESHOLD',
                 label: rule.name || '客户配置审批阈值',
                 status: rule.action === 'block' ? 'missing' : 'warning',
-                detail: `金额 ${amt} 元超过配置阈值 ${th} 元，须人工升级复核。${cite}`,
+                detail: `金额 ${amtParsed.normalizedText} 元${opLabel}配置阈值 ${thParsed.normalizedText} 元，须人工升级复核。${cite}`,
               }
             : {
                 code: 'PARAM_APPROVAL_THRESHOLD',
                 label: rule.name || '客户配置审批阈值',
                 status: 'pass',
-                detail: `金额 ${amt} 元未超过配置阈值 ${th} 元。${cite}`,
+                detail: `金额 ${amtParsed.normalizedText} 元未触发配置阈值（${opLabel} ${thParsed.normalizedText} 元）。${cite}`,
               }
         );
       } else {
@@ -561,7 +842,7 @@ export function evaluateConfiguredRuleBundle(params: {
           code: 'PARAM_APPROVAL_THRESHOLD',
           label: rule.name || '客户配置审批阈值',
           status: 'unverified',
-          detail: `缺少可信金额或阈值参数，无法执行阈值核验（Fail-Closed）。${cite}`,
+          detail: `缺少可信非负金额或阈值参数，无法执行阈值核验（Fail-Closed）。${cite}`,
         });
       }
       continue;
@@ -642,6 +923,7 @@ export function evaluateConfiguredRuleBundle(params: {
         ? '存在未核验或不可执行规则项（Fail-Closed），需人工确认。'
         : '全部已启用规则与硬性护栏核验通过。',
     findings: finalFindings,
+    contractReconciliation: params.baseReport.contractReconciliation,
   };
 }
 

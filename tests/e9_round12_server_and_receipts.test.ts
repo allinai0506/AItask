@@ -187,6 +187,27 @@ async function setupR12Server() {
       ],
     }),
   });
+  const ruleRes = await fetch(`${baseUrl}/api/e9-workbench/workflows/301/rules`, {
+    method: 'POST',
+    headers: ownerHeaders,
+    body: JSON.stringify({
+      formKind: 'generic',
+      rules: [
+        { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '大额阈值', layer: 'global_fallback', enabled: true, action: 'warn', params: { threshold: 50000 } },
+      ],
+    }),
+  });
+  assert.equal(ruleRes.status, 200, await ruleRes.text());
+  const genRes = await fetch(`${baseUrl}/api/e9-workbench/workflows/301/acceptance-cases/generate`, {
+    method: 'POST',
+    headers: ownerHeaders,
+  });
+  assert.equal(genRes.status, 200, await genRes.text());
+  const valRes = await fetch(`${baseUrl}/api/e9-workbench/workflows/301/validation/run`, {
+    method: 'POST',
+    headers: ownerHeaders,
+  });
+  assert.equal(valRes.status, 200, await valRes.text());
   const freezeRes = await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
     method: 'POST',
     headers: ownerHeaders,

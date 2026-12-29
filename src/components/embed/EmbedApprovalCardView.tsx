@@ -539,24 +539,24 @@ export function EmbedApprovalCardView() {
       const shouldNotifyForOp = () => isViewingOpRecord() || isViewingSameBillForHistorical();
 
       try {
-        const resData = await apiRequest<{ entry?: unknown }>(
-          `/approval-agent/embed-ledger/${encodeURIComponent(opSnapshot.ledgerId)}/feedback`,
-          {
-            method: 'POST',
-            skipCache: true,
-            requireJsonBody: true,
-            body: {
-              action: opSnapshot.action,
-              finalOpinion: opSnapshot.opinion,
-              verifiedReadBack: true,
-              attemptId: opSnapshot.attemptId,
-              opinionHash: opSnapshot.opinionHash,
-              requestId: opSnapshot.requestId || undefined,
-              reviseAfterAdoption: opSnapshot.isRevision === true,
-              revisionSeq: opSnapshot.revisionSeq,
-            },
-          }
-        );
+        const feedbackUrl = opSnapshot.ledgerId.startsWith('edl-')
+          ? `/demo/e9-forms/ledger/${encodeURIComponent(opSnapshot.ledgerId)}/feedback`
+          : `/approval-agent/embed-ledger/${encodeURIComponent(opSnapshot.ledgerId)}/feedback`;
+        const resData = await apiRequest<{ entry?: unknown }>(feedbackUrl, {
+          method: 'POST',
+          skipCache: true,
+          requireJsonBody: true,
+          body: {
+            action: opSnapshot.action,
+            finalOpinion: opSnapshot.opinion,
+            verifiedReadBack: true,
+            attemptId: opSnapshot.attemptId,
+            opinionHash: opSnapshot.opinionHash,
+            requestId: opSnapshot.requestId || undefined,
+            reviseAfterAdoption: opSnapshot.isRevision === true,
+            revisionSeq: opSnapshot.revisionSeq,
+          },
+        });
 
         // If user logged out/switched session mid-flight, ignore stale callback completely.
         if (!isSameSession()) {
@@ -746,7 +746,11 @@ export function EmbedApprovalCardView() {
       setReviewError(null);
 
       try {
-        const res = await apiRequest<EmbedPreReviewResponse>('/approval-agent/embed-pre-review', {
+        const preReviewUrl =
+          initialQuery.demoHost === 'e9-forms' && v2MetaRef.current.demoShowcase
+            ? '/demo/e9-forms/pre-review'
+            : '/approval-agent/embed-pre-review';
+        const res = await apiRequest<EmbedPreReviewResponse>(preReviewUrl, {
           method: 'POST',
           skipCache: true,
           signal: ac.signal,
@@ -811,7 +815,7 @@ export function EmbedApprovalCardView() {
         }
       }
     },
-    [clearAuthenticatedSession, invalidateActiveDecision, showNotice]
+    [clearAuthenticatedSession, initialQuery.demoHost, invalidateActiveDecision, showNotice]
   );
 
   const scheduleAutoReReview = useCallback(
@@ -1700,19 +1704,19 @@ export function EmbedApprovalCardView() {
       };
 
       try {
-        const resData = await apiRequest<{ entry?: unknown }>(
-          `/approval-agent/embed-ledger/${encodeURIComponent(frozen.ledgerId)}/feedback`,
-          {
-            method: 'POST',
-            skipCache: true,
-            requireJsonBody: true,
-            body: {
-              action,
-              finalOpinion: finalOpinion !== undefined ? finalOpinion : null,
-              requestId: frozen.requestId || undefined,
-            },
-          }
-        );
+        const feedbackUrl = frozen.ledgerId.startsWith('edl-')
+          ? `/demo/e9-forms/ledger/${encodeURIComponent(frozen.ledgerId)}/feedback`
+          : `/approval-agent/embed-ledger/${encodeURIComponent(frozen.ledgerId)}/feedback`;
+        const resData = await apiRequest<{ entry?: unknown }>(feedbackUrl, {
+          method: 'POST',
+          skipCache: true,
+          requireJsonBody: true,
+          body: {
+            action,
+            finalOpinion: finalOpinion !== undefined ? finalOpinion : null,
+            requestId: frozen.requestId || undefined,
+          },
+        });
         if (action === 'ignored' && ignoreToken) {
           const verified = verifyIgnoredFeedbackReceipt(
             { ledgerId: frozen.ledgerId, requestId: frozen.requestId },
@@ -1985,7 +1989,7 @@ export function EmbedApprovalCardView() {
     }
 
     const currentOpinionHash = computeSha256Hex(text);
-    const curLedgerId = meta.demoShowcase ? '' : frozenFill.ledgerId;
+    const curLedgerId = frozenFill.ledgerId;
 
     // P0-1 & P0-2: Re-verify live server request/workflow/node/version/pageBaseline/attachment content & readability BEFORE posting backfill!
     const token = getMemoryAuthToken();

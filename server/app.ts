@@ -3197,12 +3197,12 @@ export function createHAFlowApp(options?: {
         return;
       }
       if (ledgerId) {
-        const row = db.getEmbedPreReviewLedgerById(ledgerId);
+        const row = db.getEmbedPreReviewLedgerById(ledgerId, 'demo');
         if (!row || row.userId !== req.auth!.user.id || (requestId && row.externalId && row.externalId !== requestId)) {
           res.status(403).json({
             allowed: false,
             code: 'LEDGER_SCOPE_MISMATCH',
-            reason: '预审记录归属或单号校验未通过，已阻止回填。',
+            reason: '演示预审记录归属或单号校验未通过，已阻止回填。',
             workflowId,
             commentWritable: false,
           });
@@ -3216,6 +3216,167 @@ export function createHAFlowApp(options?: {
         currentNodeId: E9_DEMO_NODE_ID,
         commentWritable: true,
         reason: '本地演示表单校验通过（未连接真实泛微 E9 流程引擎）。',
+      });
+    });
+
+    api.post('/demo/e9-forms/pre-review', security.requireAuth, async (req, res) => {
+      if (isProductionEnv()) {
+        res.status(403).json({
+          error: '生产环境已禁用 /e9-forms 本地演示预审接口。',
+          code: 'DEMO_DISABLED_IN_PRODUCTION',
+        });
+        return;
+      }
+      try {
+        const b = (req.body || {}) as Record<string, unknown>;
+        const processId = String(b.processId || '').trim();
+        if (processId && !E9_DEMO_WORKFLOW_IDS.has(processId)) {
+          res.status(400).json({
+            error: '该接口仅支持本地演示表单（wf_employee_expense_e9 / wf_expense_pay_e9）。',
+            code: 'DEMO_WORKFLOW_NOT_ALLOWED',
+          });
+          return;
+        }
+        const title = String(b.title || '').trim();
+        if (!title) {
+          res.status(400).json({ error: '缺少审批单标题（title）' });
+          return;
+        }
+        const amountYuan =
+          b.amountYuan !== null && b.amountYuan !== undefined && Number.isFinite(Number(b.amountYuan))
+            ? Number(b.amountYuan)
+            : null;
+        const amountWan =
+          b.amountWan !== null && b.amountWan !== undefined && Number.isFinite(Number(b.amountWan))
+            ? Number(b.amountWan)
+            : null;
+        const pageBaselineHash = typeof b.pageBaselineHash === 'string' ? b.pageBaselineHash.trim() : '';
+        const evidenceItems = Array.isArray(b.evidenceItems)
+          ? (b.evidenceItems as Parameters<typeof approvalAgent.evaluateExternalItem>[1]['evidenceItems'])
+          : undefined;
+        const result = await approvalAgent.evaluateExternalItem(
+          req.auth!,
+          {
+            externalId: typeof b.externalId === 'string' ? b.externalId.trim() || undefined : undefined,
+            title,
+            detailText: typeof b.detailText === 'string' ? b.detailText : undefined,
+            sourceSystem: '泛微OA（本地演示）',
+            processId: processId || undefined,
+            processName: typeof b.processName === 'string' ? b.processName : undefined,
+            formName: typeof b.formName === 'string' ? b.formName : undefined,
+            applicant: typeof b.applicant === 'string' ? b.applicant : undefined,
+            ownerName: typeof b.ownerName === 'string' ? b.ownerName : undefined,
+            amountWan,
+            amountYuan,
+            priority: b.priority as Parameters<typeof approvalAgent.evaluateExternalItem>[1]['priority'],
+            evidenceCount: Number.isFinite(Number(b.evidenceCount)) ? Number(b.evidenceCount) : 0,
+            evidenceStatus: b.evidenceStatus as Parameters<typeof approvalAgent.evaluateExternalItem>[1]['evidenceStatus'],
+            evidenceItems,
+            contactOwner: typeof b.contactOwner === 'string' ? b.contactOwner : undefined,
+            returnUrl: typeof b.returnUrl === 'string' ? b.returnUrl : undefined,
+            oaStatus: typeof b.oaStatus === 'string' ? b.oaStatus : undefined,
+            paymentReviewMode: Boolean(b.paymentReviewMode),
+            isOverdue: Boolean(b.isOverdue),
+            formFields:
+              b.formFields && typeof b.formFields === 'object' && !Array.isArray(b.formFields)
+                ? (b.formFields as Record<string, unknown>)
+                : undefined,
+            useAi: Boolean(b.useAi),
+            persistLedger: true,
+            ledgerKind: 'demo',
+            snapshotVersion: 'v2',
+            snapshotHash: pageBaselineHash || undefined,
+          },
+          []
+        );
+        res.json({
+          ...result,
+          ...(pageBaselineHash ? { pageBaselineHash } : {}),
+          demoShowcase: true,
+          ledgerWritten: true,
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : '演示预审执行失败';
+        res.status(400).json({ error: message });
+      }
+    });
+
+    api.post('/demo/e9-forms/ledger/:id/feedback', security.requireAuth, (req, res) => {
+      if (isProductionEnv()) {
+        res.status(403).json({
+          error: '生产环境已禁用 /e9-forms 本地演示台账接口。',
+          code: 'DEMO_DISABLED_IN_PRODUCTION',
+        });
+        return;
+      }
+      try {
+        const b = (req.body || {}) as Record<string, unknown>;
+        const entry = approvalAgent.recordEmbedFeedback(req.auth!, req.params.id, {
+          action: String(b.action || ''),
+          finalOpinion: typeof b.finalOpinion === 'string' ? b.finalOpinion : null,
+          verifiedReadBack: b.verifiedReadBack,
+          attemptId: typeof b.attemptId === 'string' ? b.attemptId : undefined,
+          opinionHash: typeof b.opinionHash === 'string' ? b.opinionHash : undefined,
+          requestId: typeof b.requestId === 'string' ? b.requestId : undefined,
+          reviseAfterAdoption: b.reviseAfterAdoption === true,
+          revisionSeq: typeof b.revisionSeq === 'number' ? b.revisionSeq : undefined,
+          expectedRevision: typeof b.expectedRevision === 'number' ? b.expectedRevision : undefined,
+          ledgerKind: 'demo',
+        });
+        res.json({ entry, demoShowcase: true });
+      } catch (err) {
+        if (err instanceof Error && err.message.startsWith('NOT_FOUND:')) {
+          res.status(404).json({ error: err.message.slice('NOT_FOUND:'.length) });
+          return;
+        }
+        if (err && typeof err === 'object' && 'statusCode' in err) {
+          const sc = Number((err as { statusCode?: number }).statusCode);
+          const extra = err as {
+            code?: string;
+            currentAdoptedRevision?: number;
+            currentAdoptedSeq?: number;
+            currentAttemptId?: string | null;
+            currentOpinionHash?: string | null;
+          };
+          const finalStatus = sc >= 400 && sc < 600 ? sc : 400;
+          res.status(finalStatus).json({
+            error: err instanceof Error ? err.message : String(err),
+            ...(extra.code ? { code: extra.code } : {}),
+            ...(extra.currentAdoptedRevision !== undefined ? { currentAdoptedRevision: extra.currentAdoptedRevision } : {}),
+            ...(extra.currentAdoptedSeq !== undefined ? { currentAdoptedSeq: extra.currentAdoptedSeq } : {}),
+            ...(extra.currentAttemptId !== undefined ? { currentAttemptId: extra.currentAttemptId } : {}),
+            ...(extra.currentOpinionHash !== undefined ? { currentOpinionHash: extra.currentOpinionHash } : {}),
+          });
+          return;
+        }
+        if (err instanceof Error && /权限不足/.test(err.message)) {
+          res.status(403).json({ error: err.message });
+          return;
+        }
+        res.status(400).json({ error: err instanceof Error ? err.message : '演示台账反馈失败' });
+      }
+    });
+
+    api.get('/demo/e9-forms/ledger', security.requireAuth, (req, res) => {
+      if (isProductionEnv()) {
+        res.status(403).json({
+          error: '生产环境已禁用 /e9-forms 本地演示台账接口。',
+          code: 'DEMO_DISABLED_IN_PRODUCTION',
+        });
+        return;
+      }
+      const limit = req.query.limit ? Number(req.query.limit) : undefined;
+      const decision = typeof req.query.decision === 'string' ? req.query.decision.trim() : '';
+      const feedbackAction = typeof req.query.feedbackAction === 'string' ? req.query.feedbackAction.trim() : '';
+      res.json({
+        ...approvalAgent.getEmbedLedgerAndStats(req.auth!, {
+          scope: 'self',
+          ledgerKind: 'demo',
+          decision: (decision || undefined) as NonNullable<Parameters<typeof approvalAgent.getEmbedLedgerAndStats>[1]>['decision'],
+          feedbackAction: (feedbackAction || undefined) as NonNullable<Parameters<typeof approvalAgent.getEmbedLedgerAndStats>[1]>['feedbackAction'],
+          limit: limit && Number.isFinite(limit) ? limit : undefined,
+        }),
+        demoShowcase: true,
       });
     });
 

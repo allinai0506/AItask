@@ -2220,10 +2220,18 @@ export class HAFlowDatabase {
     };
   }
 
-  public insertEmbedPreReviewLedger(entry: EmbedPreReviewLedgerEntry): EmbedPreReviewLedgerEntry {
+  private resolveEmbedLedgerTable(kind: 'official' | 'demo' = 'official'): 'embed_prereview_ledger' | 'e9_demo_prereview_ledger' {
+    return kind === 'demo' ? 'e9_demo_prereview_ledger' : 'embed_prereview_ledger';
+  }
+
+  public insertEmbedPreReviewLedger(
+    entry: EmbedPreReviewLedgerEntry,
+    tableKind: 'official' | 'demo' = 'official'
+  ): EmbedPreReviewLedgerEntry {
+    const table = this.resolveEmbedLedgerTable(tableKind);
     this.db
       .prepare(
-        `INSERT INTO embed_prereview_ledger (
+        `INSERT INTO ${table} (
            id, user_id, source_system, external_id, title, process_type, amount,
            decision, confidence, risk_flags_json, matched_rule_ids_json, knowledge_refs_count,
            suggested_note, reason, feedback_action, final_opinion, feedback_at, distilled_rule_id,
@@ -2263,8 +2271,12 @@ export class HAFlowDatabase {
     return entry;
   }
 
-  public getEmbedPreReviewLedgerById(id: string): EmbedPreReviewLedgerEntry | null {
-    const row = this.db.prepare('SELECT * FROM embed_prereview_ledger WHERE id = ?').get(id) as SqlRow | undefined;
+  public getEmbedPreReviewLedgerById(
+    id: string,
+    tableKind: 'official' | 'demo' = 'official'
+  ): EmbedPreReviewLedgerEntry | null {
+    const table = this.resolveEmbedLedgerTable(tableKind);
+    const row = this.db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id) as SqlRow | undefined;
     return row ? this.mapEmbedPreReviewLedgerRow(row) : null;
   }
 
@@ -2278,10 +2290,13 @@ export class HAFlowDatabase {
     adoptedOpinionHash?: string | null;
     adoptedRevision?: number;
     adoptedSeq?: number;
+    tableKind?: 'official' | 'demo';
   }): EmbedPreReviewLedgerEntry | null {
+    const tableKind = params.tableKind ?? 'official';
+    const table = this.resolveEmbedLedgerTable(tableKind);
     this.db
       .prepare(
-        `UPDATE embed_prereview_ledger
+        `UPDATE ${table}
          SET feedback_action = ?, final_opinion = ?, feedback_at = ?, updated_at = ?,
              adopted_attempt_id = COALESCE(?, adopted_attempt_id),
              adopted_opinion_hash = COALESCE(?, adopted_opinion_hash),
@@ -2300,7 +2315,7 @@ export class HAFlowDatabase {
         params.adoptedSeq ?? null,
         params.id
       );
-    return this.getEmbedPreReviewLedgerById(params.id);
+    return this.getEmbedPreReviewLedgerById(params.id, tableKind);
   }
 
   /**
@@ -2320,13 +2335,16 @@ export class HAFlowDatabase {
     mode: 'monotonic_revision' | 'monotonic_seq_only' | 'first_adoption' | 'cas_increment' | 'ignore_if_unadopted';
     nextSeq?: number;
     expectedRevision?: number;
+    tableKind?: 'official' | 'demo';
   }): { updated: boolean; entry: EmbedPreReviewLedgerEntry | null } {
+    const tableKind = params.tableKind ?? 'official';
+    const table = this.resolveEmbedLedgerTable(tableKind);
     let changes = 0;
     if (params.mode === 'monotonic_revision') {
       const nextSeq = Math.floor(Number(params.nextSeq ?? 0));
       const res = this.db
         .prepare(
-          `UPDATE embed_prereview_ledger
+          `UPDATE ${table}
            SET feedback_action = ?, final_opinion = ?, feedback_at = ?, updated_at = ?,
                adopted_attempt_id = COALESCE(?, adopted_attempt_id),
                adopted_opinion_hash = COALESCE(?, adopted_opinion_hash),
@@ -2351,7 +2369,7 @@ export class HAFlowDatabase {
       const nextSeq = Math.floor(Number(params.nextSeq ?? 0));
       const res = this.db
         .prepare(
-          `UPDATE embed_prereview_ledger
+          `UPDATE ${table}
            SET adopted_seq = ?,
                adopted_attempt_id = COALESCE(?, adopted_attempt_id),
                feedback_action = COALESCE(?, feedback_action),
@@ -2373,7 +2391,7 @@ export class HAFlowDatabase {
     } else if (params.mode === 'first_adoption') {
       const res = this.db
         .prepare(
-          `UPDATE embed_prereview_ledger
+          `UPDATE ${table}
            SET feedback_action = ?, final_opinion = ?, feedback_at = ?, updated_at = ?,
                adopted_attempt_id = COALESCE(?, adopted_attempt_id),
                adopted_opinion_hash = COALESCE(?, adopted_opinion_hash),
@@ -2399,7 +2417,7 @@ export class HAFlowDatabase {
       const expectedRev = Math.floor(Number(params.expectedRevision ?? 0));
       const res = this.db
         .prepare(
-          `UPDATE embed_prereview_ledger
+          `UPDATE ${table}
            SET feedback_action = ?, final_opinion = ?, feedback_at = ?, updated_at = ?,
                adopted_attempt_id = COALESCE(?, adopted_attempt_id),
                adopted_opinion_hash = COALESCE(?, adopted_opinion_hash),
@@ -2422,7 +2440,7 @@ export class HAFlowDatabase {
     } else {
       const res = this.db
         .prepare(
-          `UPDATE embed_prereview_ledger
+          `UPDATE ${table}
            SET feedback_action = ?, final_opinion = ?, feedback_at = ?, updated_at = ?
            WHERE id = ? AND user_id = ?
              AND adopted_revision = 0
@@ -2441,7 +2459,7 @@ export class HAFlowDatabase {
     }
     return {
       updated: changes > 0,
-      entry: this.getEmbedPreReviewLedgerById(params.id),
+      entry: this.getEmbedPreReviewLedgerById(params.id, tableKind),
     };
   }
 
@@ -2465,7 +2483,9 @@ export class HAFlowDatabase {
     decision?: PersonalApprovalDecision;
     feedbackAction?: EmbedPreReviewFeedbackAction | 'pending';
     limit?: number;
+    tableKind?: 'official' | 'demo';
   } = {}): EmbedPreReviewLedgerEntry[] {
+    const table = this.resolveEmbedLedgerTable(opts.tableKind ?? 'official');
     const clauses: string[] = [];
     const args: SqlVal[] = [];
     if (opts.userId) {
@@ -2486,7 +2506,7 @@ export class HAFlowDatabase {
     const limit = Math.min(2000, Math.max(1, Math.floor(opts.limit ?? 200)));
     args.push(limit);
     const rows = this.db
-      .prepare(`SELECT * FROM embed_prereview_ledger ${whereSql} ORDER BY created_at DESC, id DESC LIMIT ?`)
+      .prepare(`SELECT * FROM ${table} ${whereSql} ORDER BY created_at DESC, id DESC LIMIT ?`)
       .all(...args) as SqlRow[];
     return rows.map((r) => this.mapEmbedPreReviewLedgerRow(r));
   }

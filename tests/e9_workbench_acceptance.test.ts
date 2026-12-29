@@ -231,6 +231,29 @@ test('Acceptance 01–08: 300-workflow inventory, drift stop, RBAC/identity isol
     const liveDryErr = (await liveDryRes.json()) as { code?: string };
     assert.equal(liveDryErr.code, 'EXTERNAL_ENV_REQUIRED');
 
+    // Map contract source fields so PAY_CONTRACT_CAP has real production sources before publishing
+    for (const wfId of ['1000', '1001']) {
+      const mRes = await fetch(`${baseUrl}/api/e9-workbench/workflows/${wfId}/field-mapping`, {
+        method: 'POST',
+        headers: adminH,
+        body: JSON.stringify({
+          formKind: 'expense_payment',
+          remarkFieldId: 'remark',
+          entries: [
+            { semanticKey: 'title', semanticLabel: '单据标题', physicalFieldId: 'field10001', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
+            { semanticKey: 'amount', semanticLabel: '本次金额', physicalFieldId: 'field10004', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: true },
+            { semanticKey: 'paymentType', semanticLabel: '付款类型', physicalFieldId: 'field10005', fieldType: 'select', source: 'wfform_main', visibility: 'visible', required: true },
+            { semanticKey: 'hasContract', semanticLabel: '是否有合同', physicalFieldId: 'field10006', fieldType: 'boolean', source: 'wfform_main', visibility: 'visible', required: false },
+            { semanticKey: 'contractAmountYuan', semanticLabel: '合同总金额', physicalFieldId: 'field10007', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: false },
+            { semanticKey: 'historicalPaidYuan', semanticLabel: '历史已付金额', physicalFieldId: 'field10008', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: false },
+          ],
+        }),
+      });
+      assert.equal(mRes.status, 200);
+      assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/${wfId}/acceptance-cases/generate`, { method: 'POST', headers: adminH })).status, 200);
+      assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/${wfId}/validation/run`, { method: 'POST', headers: adminH })).status, 200);
+    }
+
     // === 05. Batch freeze -> idempotent publish -> concurrency conflict -> runtime manifest locking -> gray exclusion -> kill-switch -> drift stop -> rollback ===
     const freezeRes = await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
       method: 'POST',
@@ -573,6 +596,9 @@ test('Acceptance 10: Formal embed-pre-review executes exact immutable locked rul
       }),
     });
 
+    assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/301/acceptance-cases/generate`, { method: 'POST', headers: adminH })).status, 200);
+    assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/301/validation/run`, { method: 'POST', headers: adminH })).status, 200);
+
     // 3. Freeze & publish v1.0.0
     const fr1 = (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
       method: 'POST',
@@ -656,7 +682,12 @@ test('Acceptance 10: Formal embed-pre-review executes exact immutable locked rul
     assert.equal(preStillV1.activeProcessVersion, 'v1.0.0');
     assert.equal(preStillV1.formValidationReport.findings.find((f) => f.code === 'PARAM_APPROVAL_THRESHOLD')?.status, 'warning');
 
+    assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/301/acceptance-cases/generate`, { method: 'POST', headers: adminH })).status, 200);
+    assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/301/validation/run`, { method: 'POST', headers: adminH })).status, 200);
+
     // 6. Freeze & publish 1.0.1 -> 60k now passes threshold!
+    assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/301/acceptance-cases/generate`, { method: 'POST', headers: adminH })).status, 200);
+    assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/301/validation/run`, { method: 'POST', headers: adminH })).status, 200);
     const fr2 = (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
       method: 'POST',
       headers: adminH,
@@ -804,6 +835,9 @@ test('Acceptance 11 (Round 2 Audit Fixes): wan unit conversion (6 wan -> 60000 y
       }),
     });
 
+    assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/301/acceptance-cases/generate`, { method: 'POST', headers: adminH })).status, 200);
+    assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/301/validation/run`, { method: 'POST', headers: adminH })).status, 200);
+
     // Publish #301 v1.0.0 globally (no gray scope)
     const fr1 = (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
       method: 'POST',
@@ -837,7 +871,7 @@ test('Acceptance 11 (Round 2 Audit Fixes): wan unit conversion (6 wan -> 60000 y
     };
     const thWan = preWan.formValidationReport.findings.find((f) => f.code === 'PARAM_APPROVAL_THRESHOLD');
     assert.equal(thWan?.status, 'warning', '6 wan MUST be converted to 60,000 yuan and exceed 50,000 threshold');
-    assert.match(thWan?.detail || '', /60000 元/);
+    assert.match(thWan?.detail || '', /60000(?:\.00)? 元/);
     assert.equal(preWan.item.extractedAmountWan, 6);
 
     // P0-2a: Node-level hiddenFieldIds ['field30005'] MUST be stripped from allowedFieldReadPlan
@@ -1015,7 +1049,7 @@ test('Acceptance 11 (Round 2 Audit Fixes): wan unit conversion (6 wan -> 60000 y
     });
     const liveTh = liveRes.findings.find((f) => f.code === 'PARAM_APPROVAL_THRESHOLD');
     assert.equal(liveTh?.status, 'pass', 'live E9 6 wan (60,000) vs active v1.0.1 (80,000) passes cleanly with live value');
-    assert.match(liveTh?.detail || '', /60000 元/, 'must use live E9 value (60000), NEVER manual override (10000)!');
+    assert.match(liveTh?.detail || '', /60000(?:\.00)? 元/, 'must use live E9 value (60000), NEVER manual override (10000)!');
 
     // Verify all 7 templates have distinct ruleCode sets!
     const allTpls = wbDirect.getWorkflowTemplateLibrary();
@@ -1176,11 +1210,15 @@ test('Acceptance 12 (Round 3 Audit Regression): P0-1 contract-vs-invoice, P0-2 h
         }),
       });
     };
-    const freeze = async (name: string) => (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
-      method: 'POST',
-      headers: adminH,
-      body: JSON.stringify({ batchName: name, workflowIds: ['502'] }),
-    })).json()) as { batch: { id: string; concurrencyToken: string } };
+    const freeze = async (name: string) => {
+      assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/502/acceptance-cases/generate`, { method: 'POST', headers: adminH })).status, 200);
+      assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/502/validation/run`, { method: 'POST', headers: adminH })).status, 200);
+      return (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
+        method: 'POST',
+        headers: adminH,
+        body: JSON.stringify({ batchName: name, workflowIds: ['502'] }),
+      })).json()) as { batch: { id: string; concurrencyToken: string } };
+    };
 
     // Publish V1 (50k)
     await saveRules(50000);
@@ -1260,8 +1298,8 @@ test('Acceptance 12 (Round 3 Audit Regression): P0-1 contract-vs-invoice, P0-2 h
     assert.equal(dryTh?.status, 'warning', 'live dry-run must map field002 -> amount=60000 and trigger 50k warning');
     assert.equal(preTh?.status, 'warning');
     assert.equal(visibleDry.overallStatus, formalPre.formValidationReport.overallStatus);
-    assert.match(dryTh?.detail || '', /60000 元/);
-    assert.match(preTh?.detail || '', /60000 元/);
+    assert.match(dryTh?.detail || '', /60000(?:\.00)? 元/);
+    assert.match(preTh?.detail || '', /60000(?:\.00)? 元/);
     assert.equal('field009' in visibleDry.normalizedFields, false);
 
     // === P0-3: Stale frozen batch V2 MUST NOT overwrite newer published V3 (HTTP 409) ===
@@ -1283,7 +1321,7 @@ test('Acceptance 12 (Round 3 Audit Regression): P0-1 contract-vs-invoice, P0-2 h
       }),
     })).json()) as { formValidationReport: { findings: Array<{ code: string; status: string; detail: string }> } };
     assert.equal(preV3.formValidationReport.findings.find((f) => f.code === 'PARAM_APPROVAL_THRESHOLD')?.status, 'warning');
-    assert.match(preV3.formValidationReport.findings.find((f) => f.code === 'PARAM_APPROVAL_THRESHOLD')?.detail || '', /40000 元/);
+    assert.match(preV3.formValidationReport.findings.find((f) => f.code === 'PARAM_APPROVAL_THRESHOLD')?.detail || '', /40000(?:\.00)? 元/);
 
     // Attempt to publish stale V2 -> MUST return 409 BATCH_STALE_CONFLICT!
     const stalePubRes = await fetch(`${baseUrl}/api/e9-workbench/batches/${b2.batch.id}/publish`, {
@@ -1303,7 +1341,7 @@ test('Acceptance 12 (Round 3 Audit Regression): P0-1 contract-vs-invoice, P0-2 h
       }),
     })).json()) as { formValidationReport: { findings: Array<{ code: string; status: string; detail: string }> } };
     assert.equal(preStillV3.formValidationReport.findings.find((f) => f.code === 'PARAM_APPROVAL_THRESHOLD')?.status, 'warning');
-    assert.match(preStillV3.formValidationReport.findings.find((f) => f.code === 'PARAM_APPROVAL_THRESHOLD')?.detail || '', /40000 元/);
+    assert.match(preStillV3.formValidationReport.findings.find((f) => f.code === 'PARAM_APPROVAL_THRESHOLD')?.detail || '', /40000(?:\.00)? 元/);
 
     // === P1-1: 300 workflows discovered & incrementally enriched across pages (NO 10-item cap!) ===
     const all300 = Array.from({ length: 300 }, (_, i) => ({

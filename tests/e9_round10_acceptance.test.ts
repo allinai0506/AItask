@@ -124,6 +124,16 @@ async function setupRound10Server() {
       ],
     }),
   });
+  const genRes = await fetch(`${baseUrl}/api/e9-workbench/workflows/910/acceptance-cases/generate`, {
+    method: 'POST',
+    headers: authHeaders,
+  });
+  assert.equal(genRes.status, 200, await genRes.text());
+  const valRes = await fetch(`${baseUrl}/api/e9-workbench/workflows/910/validation/run`, {
+    method: 'POST',
+    headers: authHeaders,
+  });
+  assert.equal(valRes.status, 200, await valRes.text());
   const freezeRes = await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
     method: 'POST',
     headers: authHeaders,
@@ -426,7 +436,10 @@ test('Round 10 P1-A: loader snippet is byte-synced and haflow:reread-page-result
 test('Round 10 P1-A/P1-B UI contract: duplicate guard runs after check-backfill, verifies commentState hash, and exposes 重试同步台账 without WfForm rewrite', () => {
   const cardSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/embed/EmbedApprovalCardView.tsx'), 'utf8');
 
-  const checkIdx = cardSrc.indexOf("fetch('/api/e9-workbench/runtime/check-backfill'");
+  const directCheckIdx = cardSrc.indexOf("fetch('/api/e9-workbench/runtime/check-backfill'");
+  const dynamicCheckDefIdx = cardSrc.indexOf("'/api/e9-workbench/runtime/check-backfill'");
+  const dynamicCheckCallIdx = dynamicCheckDefIdx > 0 ? cardSrc.indexOf('fetch(checkUrl', dynamicCheckDefIdx) : -1;
+  const checkIdx = directCheckIdx > 0 ? directCheckIdx : dynamicCheckCallIdx;
   const dupGuardIdx = cardSrc.indexOf('const liveCommentMatches = commentState?.status === \'ok\' && commentState.hash === currentOpinionHash;');
   assert.ok(checkIdx > 0 && dupGuardIdx > checkIdx, 'Duplicate backfill guard MUST run AFTER /api/e9-workbench/runtime/check-backfill');
 

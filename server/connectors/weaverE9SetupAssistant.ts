@@ -259,6 +259,16 @@ function parseNumLoose(val: unknown): number | undefined {
   return Number.isFinite(n) ? n : undefined;
 }
 
+function preserveRawOrNum(val: unknown): number | string | undefined {
+  if (val === undefined || val === null) return undefined;
+  if (typeof val === 'number') return Number.isFinite(val) ? val : String(val);
+  const s = String(val).trim();
+  if (!s) return undefined;
+  const cleaned = s.replace(/[,，￥¥元\s]/g, '');
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : s;
+}
+
 /**
  * Normalizes raw physical Weaver E9 formFields (fieldXXXX -> value) into semantic keys
  * using a saved WeaverFieldMappingProfile. Existing semantic keys win if already provided.
@@ -290,12 +300,12 @@ export function buildPaymentRuleInputFromContext(params: {
   return {
     paymentType: f.paymentType !== undefined ? String(f.paymentType || '').trim() || undefined : undefined,
     hasContract: parseBoolLoose(f.hasContract),
-    contractAmountYuan: parseNumLoose(f.contractAmountYuan),
-    historicalPaidYuan: parseNumLoose(f.historicalPaidYuan),
+    contractAmountYuan: preserveRawOrNum(f.contractAmountYuan) as number | undefined,
+    historicalPaidYuan: preserveRawOrNum(f.historicalPaidYuan) as number | undefined,
     currentPaymentYuan:
       params.amountYuan !== undefined && params.amountYuan !== null && Number.isFinite(params.amountYuan)
         ? params.amountYuan
-        : parseNumLoose(f.amount),
+        : (preserveRawOrNum(f.currentPaymentYuan ?? f.amount) as number | undefined),
     paymentRatioPercent: parseNumLoose(f.paymentRatio ?? f.paymentRatioPercent),
     isOutsourcing: parseBoolLoose(f.isOutsourcing),
     crmCode: f.crmCode !== undefined ? String(f.crmCode || '').trim() || undefined : undefined,

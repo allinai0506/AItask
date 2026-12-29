@@ -146,6 +146,22 @@ test('Round 5 P0-1 & Boundary: unified final decision writes must_review + non-a
         ],
       }),
     });
+    assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/301/acceptance-cases/generate`, { method: 'POST', headers })).status, 200);
+    assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/301/validation/run`, { method: 'POST', headers })).status, 200);
+    assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/301/acceptance-cases/generate`, { method: 'POST', headers })).status, 200);
+    assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/301/validation/run`, { method: 'POST', headers })).status, 200);
+    assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/401/acceptance-cases`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        name: '401 发票红线必测验收',
+        sourceBasis: 'standard_yuan',
+        inputFields: { title: '保密发票单据', amount: 1000, paymentType: '含票付款' },
+        expectedAmountYuan: 1000,
+        required: true,
+      }),
+    })).status, 200);
+    assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/401/validation/run`, { method: 'POST', headers })).status, 200);
     const freeze = (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
       method: 'POST',
       headers,

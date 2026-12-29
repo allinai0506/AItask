@@ -18,16 +18,19 @@ import {
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiRequest } from '../../services/apiClient';
 import type {
+  E9AcceptanceCase,
   E9AmountUnit,
   E9CapabilityDiagnosticReport,
   E9DryRunResult,
   E9FieldMappingEntry,
   E9GlobalControlState,
   E9LegacyMigrationRecord,
+  E9ProductionDataReadiness,
   E9StructuredRuleItem,
   E9WorkflowBatch,
   E9WorkflowGroupSuggestion,
   E9WorkflowInventoryItem,
+  E9WorkflowValidationRun,
 } from '../../types/domain';
 import {
   btnDanger,
@@ -298,10 +301,27 @@ export function E9ImplementationWorkbenchPanel({
   const [dryRequestId, setDryRequestId] = useState('');
   const [dryAmount, setDryAmount] = useState('60000');
   const [dryPayType, setDryPayType] = useState('含票付款');
-  const [dryHasContract, setDryHasContract] = useState<'yes' | 'no'>('yes');
+  const [dryHasContract, setDryHasContract] = useState<'yes' | 'no' | 'unknown'>('yes');
   const [dryContractAmt, setDryContractAmt] = useState('100000');
   const [dryHistPaid, setDryHistPaid] = useState('');
   const [dryResult, setDryResult] = useState<E9DryRunResult | null>(null);
+
+  // Acceptance cases & release quality gate
+  const [acceptanceCases, setAcceptanceCases] = useState<E9AcceptanceCase[]>([]);
+  const [latestValidation, setLatestValidation] = useState<E9WorkflowValidationRun | null>(null);
+  const [validationStale, setValidationStale] = useState(true);
+  const [prodReadiness, setProdReadiness] = useState<E9ProductionDataReadiness | null>(null);
+  const [caseName, setCaseName] = useState('');
+  const [caseExpectedAmt, setCaseExpectedAmt] = useState('');
+  const [caseExpectedStatus, setCaseExpectedStatus] = useState<'' | 'pass' | 'needs_action' | 'unverified'>('');
+  const [caseExpectedContractStatus, setCaseExpectedContractStatus] = useState<'' | 'pass' | 'warning' | 'unverified'>('');
+  const [caseExpectedExceeded, setCaseExpectedExceeded] = useState('');
+  const [caseExpectedHitRule, setCaseExpectedHitRule] = useState('');
+  const [editingCaseId, setEditingCaseId] = useState<string | null>(null);
+  const [editCaseExpectedAmt, setEditCaseExpectedAmt] = useState('');
+  const [editCaseExpectedStatus, setEditCaseExpectedStatus] = useState<'' | 'pass' | 'needs_action' | 'unverified'>('');
+  const [editCaseExpectedContractStatus, setEditCaseExpectedContractStatus] = useState<'' | 'pass' | 'warning' | 'unverified'>('');
+  const [editCaseExpectedExceeded, setEditCaseExpectedExceeded] = useState('');
 
   // Batch freeze & real org directory picker
   const [batchName, setBatchName] = useState('第一批：对公付款试点流程');
@@ -371,6 +391,18 @@ export function E9ImplementationWorkbenchPanel({
       } else {
         setRules(DEFAULT_RULES);
       }
+      const [caseRes, valRes] = await Promise.all([
+        apiRequest<{ cases: E9AcceptanceCase[] }>(`/e9-workbench/workflows/${encodeURIComponent(wfId)}/acceptance-cases`),
+        apiRequest<{
+          latestRun: E9WorkflowValidationRun | null;
+          isStale: boolean;
+          productionDataReadiness: E9ProductionDataReadiness;
+        }>(`/e9-workbench/workflows/${encodeURIComponent(wfId)}/validation/latest`),
+      ]);
+      setAcceptanceCases(caseRes.cases || []);
+      setLatestValidation(valRes.latestRun || null);
+      setValidationStale(Boolean(valRes.isStale));
+      setProdReadiness(valRes.productionDataReadiness || null);
     } catch (err) {
       onError?.(err);
     }
@@ -653,6 +685,33 @@ export function E9ImplementationWorkbenchPanel({
     showNotice('success', `已保存 3 层结构化业务规则包${verNote}`);
   });
 
+  const parseDryInputField = (raw: string): string | number | undefined => {
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    const cleaned = trimmed.replace(/[,，￥¥元\s]/g, '');
+    const n = Number(cleaned);
+    return Number.isFinite(n) && /^[+-]?\d+(?:\.\d+)?$/.test(cleaned) ? n : trimmed;
+  };
+
+  const buildCurrentDryRawFields = (): Record<string, unknown> => {
+    const amtVal = parseDryInputField(dryAmount);
+    const out: Record<string, unknown> = {
+      paymentType: dryPayType,
+      hasContract: dryHasContract === 'yes' ? true : dryHasContract === 'no' ? false : 'unknown',
+    };
+    if (amtVal !== undefined) {
+      out.amount = amtVal;
+      out.currentPaymentYuan = amtVal;
+    }
+    if (dryHasContract === 'yes') {
+      const cVal = parseDryInputField(dryContractAmt);
+      if (cVal !== undefined) out.contractAmountYuan = cVal;
+      const hVal = parseDryInputField(dryHistPaid);
+      if (hVal !== undefined) out.historicalPaidYuan = hVal;
+    }
+    return out;
+  };
+
   const handleDryRun = () => runAction('dry-run', async () => {
     if (!selectedWfId) throw new Error('请先选择一条流程');
     const isLive = dryMode === 'live_e9_readonly';
@@ -666,20 +725,94 @@ export function E9ImplementationWorkbenchPanel({
         formKind,
         sampleLabel: `${dryMode} · ${dryTargetMode === 'active' ? '生效锁定版本' : '候选草稿版本'}`,
         // STRICT LIVE DATA ISOLATION: never send synthetic sample fields during live E9 readonly dry-run!
-        rawFields: isLive
-          ? {}
-          : {
-              amount: Number(dryAmount) || 0,
-              currentPaymentYuan: Number(dryAmount) || 0,
-              paymentType: dryPayType,
-              hasContract: dryHasContract === 'yes',
-              contractAmountYuan: dryHasContract === 'yes' ? Number(dryContractAmt) || 0 : undefined,
-              historicalPaidYuan: dryHistPaid.trim() !== '' ? Number(dryHistPaid) : undefined,
-            },
+        rawFields: isLive ? {} : buildCurrentDryRawFields(),
       },
     });
     setDryResult(res.result);
     showNotice('success', '试跑完成：严格隔离运行，未写入正式预审台账或 ROI');
+  });
+
+  const handleGenerateCases = () => runAction('gen-cases', async () => {
+    if (!selectedWfId) throw new Error('请先选择一条流程');
+    const res = await apiRequest<{ cases: E9AcceptanceCase[] }>(
+      `/e9-workbench/workflows/${encodeURIComponent(selectedWfId)}/acceptance-cases/generate`,
+      { method: 'POST', body: {} }
+    );
+    setAcceptanceCases(res.cases || []);
+    showNotice('success', `已按当前启用规则定义自动生成 ${res.cases.length} 条验收用例（含边界与未核验用例）`);
+  });
+
+  const handleRunValidation = () => runAction('run-validation', async () => {
+    if (!selectedWfId) throw new Error('请先选择一条流程');
+    const res = await apiRequest<{ run: E9WorkflowValidationRun }>(
+      `/e9-workbench/workflows/${encodeURIComponent(selectedWfId)}/validation/run`,
+      { method: 'POST', body: {} }
+    );
+    setLatestValidation(res.run);
+    setValidationStale(false);
+    showNotice(
+      res.run.overallGateStatus === 'passed' ? 'success' : 'warning',
+      res.run.overallGateStatus === 'passed'
+        ? `发布前验收通过：${res.run.passedCases}/${res.run.totalCases} 条通过，可进入冻结与发布`
+        : `发布前验收已阻断：${res.run.blockingReasons.join('；')}`
+    );
+  });
+
+  const handleSaveSampleAsCase = () => runAction('save-case', async () => {
+    if (!selectedWfId) throw new Error('请先选择一条流程');
+    const name = caseName.trim() || `业务样本（金额 ${dryAmount || '空'} 元）`;
+    await apiRequest(`/e9-workbench/workflows/${encodeURIComponent(selectedWfId)}/acceptance-cases`, {
+      method: 'POST',
+      body: {
+        name,
+        sourceBasis: 'standard_yuan',
+        inputFields: buildCurrentDryRawFields(),
+        expectedAmountYuan: caseExpectedAmt.trim() !== '' ? Number(caseExpectedAmt) : null,
+        expectedStatus: caseExpectedStatus || null,
+        expectedContractStatus: caseExpectedContractStatus || null,
+        expectedContractExceededYuan: caseExpectedExceeded.trim() !== '' ? Number(caseExpectedExceeded) : null,
+        expectedHitRuleCodes: caseExpectedHitRule.trim() ? [caseExpectedHitRule.trim()] : [],
+        required: true,
+      },
+    });
+    setCaseName('');
+    setCaseExpectedAmt('');
+    setCaseExpectedStatus('');
+    setCaseExpectedContractStatus('');
+    setCaseExpectedExceeded('');
+    setCaseExpectedHitRule('');
+    showNotice('success', `已保存必测验收用例「${name}」，请重新运行发布前验收校验`);
+  });
+
+  const handleStartEditCase = (c: E9AcceptanceCase) => {
+    setEditingCaseId(c.id);
+    setEditCaseExpectedAmt(c.expectedAmountYuan !== null ? String(c.expectedAmountYuan) : '');
+    setEditCaseExpectedStatus(c.expectedStatus || '');
+    setEditCaseExpectedContractStatus(c.expectedContractStatus || '');
+    setEditCaseExpectedExceeded(c.expectedContractExceededYuan !== null ? String(c.expectedContractExceededYuan) : '');
+  };
+
+  const handleUpdateCase = (caseId: string) => runAction(`edit-case-${caseId}`, async () => {
+    if (!selectedWfId) throw new Error('请先选择一条流程');
+    await apiRequest(`/e9-workbench/workflows/${encodeURIComponent(selectedWfId)}/acceptance-cases/${encodeURIComponent(caseId)}`, {
+      method: 'PUT',
+      body: {
+        expectedAmountYuan: editCaseExpectedAmt.trim() !== '' ? Number(editCaseExpectedAmt) : null,
+        expectedStatus: editCaseExpectedStatus || null,
+        expectedContractStatus: editCaseExpectedContractStatus || null,
+        expectedContractExceededYuan: editCaseExpectedExceeded.trim() !== '' ? Number(editCaseExpectedExceeded) : null,
+      },
+    });
+    setEditingCaseId(null);
+    showNotice('success', '已更新验收用例预期值，旧校验结果已自动失效，请重新运行验收');
+  });
+
+  const handleDeleteCase = (caseId: string) => runAction(`del-case-${caseId}`, async () => {
+    if (!selectedWfId) throw new Error('请先选择一条流程');
+    await apiRequest(`/e9-workbench/workflows/${encodeURIComponent(selectedWfId)}/acceptance-cases/${encodeURIComponent(caseId)}`, {
+      method: 'DELETE',
+    });
+    showNotice('success', '已删除验收用例，请重新运行发布前验收校验');
   });
 
   const handleFreezeBatch = () => runAction('freeze', async () => {
@@ -1118,6 +1251,7 @@ export function E9ImplementationWorkbenchPanel({
               </div>
             )}
           </Card>
+          </div>
         </div>
       )}
 
@@ -1478,6 +1612,19 @@ export function E9ImplementationWorkbenchPanel({
                   <div className="flex flex-wrap items-center gap-2">
                     {r.ruleCode === 'PARAM_APPROVAL_THRESHOLD' && (
                       <>
+                        <select
+                          aria-label="阈值比较方式"
+                          value={r.operator || 'gt'}
+                          onChange={(e) => {
+                            const next = [...rules];
+                            next[idx] = { ...r, operator: e.target.value as E9StructuredRuleItem['operator'] };
+                            setRules(next);
+                          }}
+                          className={selectCls}
+                        >
+                          <option value="gt">大于(&gt;)</option>
+                          <option value="gte">大于等于(&ge;)</option>
+                        </select>
                         <label className="inline-flex items-center gap-1">
                           阈值(元)：
                           <input
@@ -1618,16 +1765,22 @@ export function E9ImplementationWorkbenchPanel({
                     </select>
                   </Field>
                   <Field label="是否有合同">
-                    <select value={dryHasContract} onChange={(e) => setDryHasContract(e.target.value as 'yes' | 'no')} className={`${selectCls} w-full`}>
+                    <select
+                      aria-label="试跑是否有合同"
+                      value={dryHasContract}
+                      onChange={(e) => setDryHasContract(e.target.value as 'yes' | 'no' | 'unknown')}
+                      className={`${selectCls} w-full`}
+                    >
                       <option value="yes">有合同</option>
                       <option value="no">无合同</option>
+                      <option value="unknown">未知（未提供）</option>
                     </select>
                   </Field>
                   <Field label="合同总额(元)">
-                    <input value={dryContractAmt} onChange={(e) => setDryContractAmt(e.target.value)} className={`${inputCls} w-full`} />
+                    <input value={dryContractAmt} onChange={(e) => setDryContractAmt(e.target.value)} disabled={dryHasContract !== 'yes'} className={`${inputCls} w-full`} />
                   </Field>
                   <Field label="历史已付(元，留空=缺失)">
-                    <input value={dryHistPaid} onChange={(e) => setDryHistPaid(e.target.value)} placeholder="留空触发未核验" className={`${inputCls} w-full`} />
+                    <input value={dryHistPaid} onChange={(e) => setDryHistPaid(e.target.value)} disabled={dryHasContract !== 'yes'} placeholder="留空触发未核验" className={`${inputCls} w-full`} />
                   </Field>
                 </>
               )}
@@ -1651,6 +1804,60 @@ export function E9ImplementationWorkbenchPanel({
                   </div>
                   <span className="text-[#065F46] font-medium">台账隔离：未写入正式台账</span>
                 </div>
+
+                {/* Amount Unit Reconciliation Breakdown */}
+                {dryResult.amountReconciliation && Object.keys(dryResult.amountReconciliation).length > 0 && (
+                  <div className="rounded border border-[#DCE5F2] bg-white px-2.5 py-2 space-y-1 text-[11px]">
+                    <div className="font-semibold text-[#0F2544]">金额口径与换算核对</div>
+                    {Object.values(dryResult.amountReconciliation).map((item) => (
+                      <div key={item.fieldKey} className="flex flex-wrap items-center justify-between gap-2 text-[#334155]">
+                        <span>{item.explanation}</span>
+                        <span className={item.warning ? 'text-[#991B1B] font-medium' : 'text-[#065F46] font-medium'}>
+                          {item.normalizedYuan !== null ? `规范化：${item.normalizedYuan.toFixed(2)} 元` : '未解析'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Contract Cumulative Reconciliation Breakdown */}
+                {dryResult.contractReconciliation && (
+                  <div className="rounded border border-[#DCE5F2] bg-white px-2.5 py-2 space-y-1 text-[11px]">
+                    <div className="font-semibold text-[#0F2544]">合同累计付款勾稽核对</div>
+                    <div className="text-[#334155]">{dryResult.contractReconciliation.explanation}</div>
+                    {dryResult.contractReconciliation.hasContract === true && dryResult.contractReconciliation.cumulativeYuan !== null && (
+                      <div className="flex flex-wrap gap-4 text-[#465B78]">
+                        <span>合同总额：<strong>{dryResult.contractReconciliation.contractAmountYuan?.toFixed(2)} 元</strong></span>
+                        <span>历史已付：<strong>{dryResult.contractReconciliation.historicalPaidYuan?.toFixed(2)} 元</strong></span>
+                        <span>本次付款：<strong>{dryResult.contractReconciliation.currentPaymentYuan?.toFixed(2)} 元</strong></span>
+                        <span>累计付款：<strong>{dryResult.contractReconciliation.cumulativeYuan?.toFixed(2)} 元</strong></span>
+                        {dryResult.contractReconciliation.exceededYuan && dryResult.contractReconciliation.exceededYuan > 0 ? (
+                          <span className="text-[#991B1B] font-semibold">超付：{dryResult.contractReconciliation.exceededYuan.toFixed(2)} 元</span>
+                        ) : (
+                          <span className="text-[#065F46]">剩余额度：<strong>{dryResult.contractReconciliation.remainingAfterYuan?.toFixed(2)} 元</strong></span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Production Data Readiness Warning */}
+                {dryResult.productionDataReadiness && !dryResult.productionDataReadiness.ready && (
+                  <div className="rounded border border-[#FDE68A] bg-[#FFFBEB] px-2.5 py-2 space-y-1 text-[11px] text-[#92400E]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold">模拟逻辑已验证，但正式表单数据来源尚未就绪</span>
+                      <button type="button" onClick={() => setTab('mapping')} className="underline font-medium cursor-pointer">
+                        前往补齐字段映射
+                      </button>
+                    </div>
+                    <ul className="list-disc list-inside space-y-0.5">
+                      {dryResult.productionDataReadiness.missingSources.map((ms) => (
+                        <li key={ms.semanticKey}>{ms.label}：{ms.reason}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#465B78]">
                   <span>服务端解析节点：{dryResult.resolvedNodeId || '未返回（按 Fail-Closed 受限处理）'}</span>
                   {dryResult.strippedHiddenFields && dryResult.strippedHiddenFields.length > 0 && (
@@ -1687,8 +1894,230 @@ export function E9ImplementationWorkbenchPanel({
                 </div>
               </div>
             )}
+
+            {/* Save current sample as acceptance case */}
+            {canManage && dryMode !== 'live_e9_readonly' && (
+              <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-2 text-xs">
+                <div className="font-semibold text-[#0D306F]">将当前试跑样本保存为必测验收用例</div>
+                <div className="grid grid-cols-2 md:grid-cols-6 gap-2">
+                  <Field label="用例名称">
+                    <input value={caseName} onChange={(e) => setCaseName(e.target.value)} placeholder="如 合同超付校验" className={`${inputCls} w-full`} />
+                  </Field>
+                  <Field label="预期金额(元)">
+                    <input value={caseExpectedAmt} onChange={(e) => setCaseExpectedAmt(e.target.value)} placeholder="如 30000" className={`${inputCls} w-full`} />
+                  </Field>
+                  <Field label="预期整体结论">
+                    <select value={caseExpectedStatus} onChange={(e) => setCaseExpectedStatus(e.target.value as '' | 'pass' | 'needs_action' | 'unverified')} className={`${selectCls} w-full`}>
+                      <option value="">不限定</option>
+                      <option value="pass">通过</option>
+                      <option value="needs_action">需人工复核</option>
+                      <option value="unverified">未核验</option>
+                    </select>
+                  </Field>
+                  <Field label="预期合同结论">
+                    <select value={caseExpectedContractStatus} onChange={(e) => setCaseExpectedContractStatus(e.target.value as '' | 'pass' | 'warning' | 'unverified')} className={`${selectCls} w-full`}>
+                      <option value="">不限定</option>
+                      <option value="pass">通过</option>
+                      <option value="warning">超付预警</option>
+                      <option value="unverified">未核验</option>
+                    </select>
+                  </Field>
+                  <Field label="预期超付(元)">
+                    <input value={caseExpectedExceeded} onChange={(e) => setCaseExpectedExceeded(e.target.value)} placeholder="如 20000" className={`${inputCls} w-full`} />
+                  </Field>
+                  <Field label="预期触发规则">
+                    <select value={caseExpectedHitRule} onChange={(e) => setCaseExpectedHitRule(e.target.value)} className={`${selectCls} w-full`}>
+                      <option value="">不限定</option>
+                      <option value="PARAM_APPROVAL_THRESHOLD">审批阈值预警</option>
+                      <option value="PAY_CONTRACT_CAP">合同累计超付</option>
+                      <option value="PAY_TYPE_INVOICE">含票付款核验</option>
+                    </select>
+                  </Field>
+                </div>
+                <button type="button" onClick={() => void handleSaveSampleAsCase()} disabled={busy !== null} className={btnSecondary}>
+                  <Plus className="w-3.5 h-3.5" />
+                  保存为必测验收用例
+                </button>
+              </div>
+            )}
+
             {dryRuns.length > 0 && (
               <div className="text-[11px] text-[#64748B]">历史试跑记录共 {dryRuns.length} 条（均与正式台账隔离存储）。</div>
+            )}
+          </Card>
+
+          {/* Release Quality Gate Card */}
+          <div data-testid="e9-release-gate-card">
+          <Card className="p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-semibold text-[#0D306F]">发布前业务验收门禁（服务端强校验 · 刷新不丢失）</span>
+                  {latestValidation && !validationStale && latestValidation.overallGateStatus === 'passed' ? (
+                    <span className="px-2 py-0.5 rounded border text-[11px] font-semibold bg-[#ECFDF5] text-[#065F46] border-[#A7F3D0]">
+                      通过 · 可冻结发布
+                    </span>
+                  ) : validationStale && latestValidation ? (
+                    <span className="px-2 py-0.5 rounded border text-[11px] font-semibold bg-[#FFFBEB] text-[#92400E] border-[#FDE68A]">
+                      配置已变更，需重跑
+                    </span>
+                  ) : latestValidation ? (
+                    <span className="px-2 py-0.5 rounded border text-[11px] font-semibold bg-[#FEF2F2] text-[#991B1B] border-[#FECACA]">
+                      已阻断，禁止发布
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded border text-[11px] font-semibold bg-[#F8FAFC] text-[#475569] border-[#CBD5E1]">
+                      尚未运行验收
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-4 text-[11px] text-[#465B78]">
+                  <span>必测用例：{acceptanceCases.filter((c) => c.required && c.enabled).length} 条</span>
+                  {latestValidation && (
+                    <span>最近结果：{latestValidation.passedCases}/{latestValidation.totalCases} 通过（失败 {latestValidation.failedCases}）</span>
+                  )}
+                  <span>
+                    正式数据来源：
+                    {prodReadiness?.ready ? (
+                      <strong className="text-[#065F46]">已就绪</strong>
+                    ) : (
+                      <strong className="text-[#991B1B]">缺失 {prodReadiness?.missingSources.filter((m) => m.blocking).length || 0} 项</strong>
+                    )}
+                  </span>
+                </div>
+              </div>
+              {canManage && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button type="button" onClick={() => void handleGenerateCases()} disabled={busy !== null} className={btnSecondary}>
+                    <Sparkles className="w-3.5 h-3.5" />
+                    一键生成规则边界用例
+                  </button>
+                  <button type="button" onClick={() => void handleRunValidation()} disabled={busy !== null} className={btnPrimary}>
+                    <Play className="w-3.5 h-3.5" />
+                    运行全部必测验收
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {prodReadiness && !prodReadiness.ready && (
+              <div className="rounded border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs text-[#991B1B] space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+                  <span>正式数据来源缺失（阻断发布）</span>
+                  <button type="button" onClick={() => setTab('mapping')} className="underline cursor-pointer">
+                    检查字段映射
+                  </button>
+                </div>
+                {prodReadiness.missingSources.map((ms) => (
+                  <div key={ms.semanticKey}>{ms.label}：{ms.reason}</div>
+                ))}
+              </div>
+            )}
+
+            {latestValidation && latestValidation.blockingReasons.length > 0 && !validationStale && (
+              <div className="rounded border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs text-[#991B1B] space-y-0.5">
+                <div className="font-semibold">阻断原因</div>
+                {latestValidation.blockingReasons.map((reason, i) => (
+                  <div key={i}>• {reason}</div>
+                ))}
+              </div>
+            )}
+
+            {acceptanceCases.length === 0 ? (
+              <EmptyBox title="暂无业务验收用例" desc="点击「一键生成规则边界用例」或保存当前试跑样本为必测用例，通过后方可冻结发布。" />
+            ) : (
+              <div className="space-y-2">
+                {acceptanceCases.map((c) => {
+                  const res = latestValidation?.results.find((r) => r.caseId === c.id);
+                  const isEditing = editingCaseId === c.id;
+                  return (
+                    <div key={c.id} className="rounded-lg border border-[#DCE5F2] bg-white p-2.5 text-xs space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2 font-semibold text-[#0F2544]">
+                          <span>{c.name}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-[#F1F5F9] text-[#475569] text-[10px]">
+                            {c.origin === 'auto_template' ? '规则边界自动生成' : '顾问自定义'}
+                          </span>
+                          {c.required && (
+                            <span className="px-1.5 py-0.5 rounded bg-[#EFF6FF] text-[#1D4ED8] text-[10px]">必测</span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {res && !validationStale && (
+                            <span className={`px-1.5 py-0.5 rounded border text-[10px] font-medium ${res.passed ? STATUS_BADGE.pass : STATUS_BADGE.fail}`}>
+                              {res.passed ? '通过' : '未通过'}
+                            </span>
+                          )}
+                          {canManage && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => (isEditing ? setEditingCaseId(null) : handleStartEditCase(c))}
+                                className="text-[11px] text-[#21569E] underline cursor-pointer"
+                              >
+                                {isEditing ? '取消' : '编辑预期'}
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`删除用例${c.name}`}
+                                onClick={() => void handleDeleteCase(c.id)}
+                                className="p-1 text-[#991B1B] hover:bg-red-50 rounded cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      {res && (
+                        <div className="text-[11px] text-[#465B78] space-y-0.5">
+                          <div>预期：{res.expectedSummary}</div>
+                          <div>实际：{res.actualSummary}</div>
+                          {!res.passed && res.mismatches.length > 0 && (
+                            <div className="text-[#991B1B] flex flex-wrap items-center gap-2">
+                              <span>差异：{res.mismatches.join('；')}</span>
+                              {res.fixTarget === 'mapping' && (
+                                <button type="button" onClick={() => setTab('mapping')} className="underline font-medium cursor-pointer">
+                                  检查金额/字段映射
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      {isEditing && (
+                        <div className="rounded border border-[#C6D8EE] bg-[#F8FAFC] p-2 grid grid-cols-2 md:grid-cols-5 gap-2 items-end">
+                          <Field label="预期金额(元)">
+                            <input aria-label="编辑预期金额" value={editCaseExpectedAmt} onChange={(e) => setEditCaseExpectedAmt(e.target.value)} className={`${inputCls} w-full`} />
+                          </Field>
+                          <Field label="预期整体结论">
+                            <select value={editCaseExpectedStatus} onChange={(e) => setEditCaseExpectedStatus(e.target.value as '' | 'pass' | 'needs_action' | 'unverified')} className={`${selectCls} w-full`}>
+                              <option value="">不限定</option>
+                              <option value="pass">通过</option>
+                              <option value="needs_action">需人工复核</option>
+                              <option value="unverified">未核验</option>
+                            </select>
+                          </Field>
+                          <Field label="预期合同结论">
+                            <select value={editCaseExpectedContractStatus} onChange={(e) => setEditCaseExpectedContractStatus(e.target.value as '' | 'pass' | 'warning' | 'unverified')} className={`${selectCls} w-full`}>
+                              <option value="">不限定</option>
+                              <option value="pass">通过</option>
+                              <option value="warning">超付预警</option>
+                              <option value="unverified">未核验</option>
+                            </select>
+                          </Field>
+                          <Field label="预期超付(元)">
+                            <input value={editCaseExpectedExceeded} onChange={(e) => setEditCaseExpectedExceeded(e.target.value)} className={`${inputCls} w-full`} />
+                          </Field>
+                          <button type="button" onClick={() => void handleUpdateCase(c.id)} disabled={busy !== null} className={btnPrimary}>
+                            保存修改
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </Card>
         </div>
@@ -1797,10 +2226,26 @@ export function E9ImplementationWorkbenchPanel({
                       <div className="text-[#465B78]">
                         状态：{STATUS_LABEL[bt.status] || bt.status} · 流程数：{bt.targetWorkflowIds.length} · 通过：{bt.validationSummary.passed} · 阻断：{bt.validationSummary.blocked}
                       </div>
-                      {bt.failureReason && <div className="text-[#991B1B]">{bt.failureReason}</div>}
+                      {bt.failureReason && (
+                        <div className="text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded px-2 py-1 mt-1">
+                          阻断原因：{bt.failureReason}
+                        </div>
+                      )}
                     </div>
                     {canManage && (
                       <div className="flex items-center gap-2">
+                        {bt.status === 'frozen' && bt.validationSummary.blocked > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (bt.targetWorkflowIds[0]) setSelectedWfId(bt.targetWorkflowIds[0]);
+                              setTab('rules');
+                            }}
+                            className={btnSecondary}
+                          >
+                            前往验收门禁排查
+                          </button>
+                        )}
                         {bt.status === 'frozen' && bt.validationSummary.blocked === 0 && (
                           <button type="button" onClick={() => void handlePublishBatch(bt)} disabled={busy !== null} className={btnPrimary}>
                             发布并锁定

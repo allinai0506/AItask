@@ -473,6 +473,7 @@ export function WeaverE9FormPreviewView() {
         if (data.correlationId !== corrIdRef.current) return;
         const p = data.payload;
         const attemptId = String(p.attemptId || '');
+        const ledgerId = typeof p.ledgerId === 'string' ? p.ledgerId : '';
         const requestId = String(p.requestId || '');
         const workflowId = String(p.workflowId || '');
         const formId = String(p.formId || '');
@@ -493,6 +494,7 @@ export function WeaverE9FormPreviewView() {
               correlationId: corrIdRef.current,
               payload: {
                 attemptId,
+                ...(ledgerId ? { ledgerId } : {}),
                 requestId,
                 workflowId,
                 formId,

@@ -258,11 +258,24 @@ test('Acceptance 09: Zero-ID UI-driven workbench workflow (discover -> Chinese d
     await wbPage.getByRole('button', { name: '保存字段映射草稿' }).click();
     await expect(wbPage.getByText(/已保存字段映射与流程配置草稿/).first()).toBeVisible({ timeout: 10000 });
 
-    // Switch to 规则与试跑 tab, verify threshold is 50000 & save
+    // Switch to 规则与试跑 tab, disable optional PAY_CONTRACT_CAP (mock form has no contract fields), set threshold=50000 & save
     await wbPage.getByRole('button', { name: '规则与试跑' }).click();
+    const contractRow = wbPage
+      .locator('div')
+      .filter({ hasText: '合同累计付款上限校验' })
+      .filter({ has: wbPage.getByRole('checkbox', { name: '启用' }) })
+      .last();
+    await expect(contractRow.getByRole('checkbox', { name: '启用' })).toBeVisible({ timeout: 10000 });
+    await contractRow.getByRole('checkbox', { name: '启用' }).uncheck();
     await wbPage.getByLabel('审批阈值(元)').fill('50000');
     await wbPage.getByRole('button', { name: '保存规则包草稿' }).click();
     await expect(wbPage.getByText(/已保存 3 层结构化业务规则包/).first()).toBeVisible({ timeout: 10000 });
+
+    // Generate & run acceptance cases (required release quality gate!)
+    await wbPage.getByRole('button', { name: '一键生成规则边界用例' }).click();
+    await expect(wbPage.getByText('阈值下方').first()).toBeVisible({ timeout: 10000 });
+    await wbPage.getByRole('button', { name: '运行全部必测验收' }).click();
+    await expect(wbPage.getByTestId('e9-release-gate-card')).toContainText('通过 · 可冻结发布', { timeout: 10000 });
 
     // Switch to 批次与灰度发布 tab, freeze & publish v1.0.0
     await wbPage.getByRole('button', { name: '批次与灰度发布' }).click();
@@ -314,6 +327,12 @@ test('Acceptance 09: Zero-ID UI-driven workbench workflow (discover -> Chinese d
     await wbPage.getByRole('button', { name: '保存规则包草稿' }).click();
     await expect(wbPage.getByText(/自动创建新草稿版本 v?1\.0\.1/).first()).toBeVisible({ timeout: 10000 });
 
+    // Re-generate & re-run acceptance cases after rule change
+    await wbPage.getByRole('button', { name: '一键生成规则边界用例' }).click();
+    await expect(wbPage.getByText(/80000/).first()).toBeVisible({ timeout: 10000 });
+    await wbPage.getByRole('button', { name: '运行全部必测验收' }).click();
+    await expect(wbPage.getByTestId('e9-release-gate-card')).toContainText('通过 · 可冻结发布', { timeout: 10000 });
+
     await wbPage.getByRole('button', { name: '批次与灰度发布' }).click();
     await wbPage.getByRole('button', { name: '校验并冻结批次' }).click();
     await expect(wbPage.getByText(/已冻结批次/).first()).toBeVisible({ timeout: 10000 });
@@ -325,7 +344,7 @@ test('Acceptance 09: Zero-ID UI-driven workbench workflow (discover -> Chinese d
     const frame2 = e9Page.frameLocator('#haflow-copilot-frame');
     await expect(frame2.getByTestId('e9-form-validation-card')).toBeVisible({ timeout: 15000 });
     await expect(frame2.getByTestId('e9-form-validation-card')).toContainText('锁定版本 v1.0.1');
-    await expect(frame2.getByTestId('e9-form-validation-card')).toContainText('未超过配置阈值 80000 元');
+    await expect(frame2.getByTestId('e9-form-validation-card')).toContainText(/未触发配置阈值（超过 80000(?:\.00)? 元）/);
 
     // === 3. Return to Workbench UI: Rollback workflow #301 -> restores v1.0.0 ===
     await wbPage.getByRole('button', { name: '体检与盘点' }).click();
@@ -337,7 +356,7 @@ test('Acceptance 09: Zero-ID UI-driven workbench workflow (discover -> Chinese d
     const frame3 = e9Page.frameLocator('#haflow-copilot-frame');
     await expect(frame3.getByTestId('e9-form-validation-card')).toBeVisible({ timeout: 15000 });
     await expect(frame3.getByTestId('e9-form-validation-card')).toContainText('锁定版本 v1.0.0');
-    await expect(frame3.getByTestId('e9-form-validation-card')).toContainText('超过配置阈值 50000 元');
+    await expect(frame3.getByTestId('e9-form-validation-card')).toContainText(/超过配置阈值 50000(?:\.00)? 元/);
   } finally {
     await context.close();
     await new Promise<void>((done, reject) => hostServer.close((err) => (err ? reject(err) : done())));

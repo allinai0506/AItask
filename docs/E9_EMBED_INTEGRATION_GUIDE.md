@@ -1,5 +1,6 @@
 # HAFlow × 泛微 OA E9 原位嵌入审批副驾 — 阶段 2 详细集成与协议说明书
 
+> **关联实施文档**：[零代码实施操作手册（#301 标准作业）](./E9_ZERO_CODE_IMPLEMENTATION_MANUAL.md) · [试跑一致性与发布质量门禁规范](./E9_WORKBENCH_VALIDATION_AND_RELEASE.md) · [回归测试矩阵](./E9_WORKBENCH_REGRESSION_MATRIX.md)
 > **适用对象**：企业 IT / 泛微 Ecology 9（E9）实施顾问 / 私有化部署运维 / HAFlow 二次开发工程师。  
 > **状态**：阶段 2 已落地并通过类型检查、生产构建、服务端集成测试（`tests/embed_approval_card.test.ts`）与浏览器端到端实测。本文档所有路径、字段名、协议与安全策略均与仓库真实代码严格对齐。
 

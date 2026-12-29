@@ -3998,6 +3998,122 @@ export interface E9DryRunDiffSummary {
   liveVersion: string | null;
 }
 
+export interface E9AmountReconciliationItem {
+  fieldKey: string;
+  inputValue: unknown;
+  inputUnitBasis: 'standard_yuan' | 'mapped_raw';
+  mappedUnit: E9AmountUnit | 'unknown';
+  conversionApplied: boolean;
+  multiplier: number;
+  normalizedYuan: number | null;
+  normalizedFen: number | null;
+  warning?: string;
+  explanation: string;
+}
+
+export interface E9ContractReconciliation {
+  hasContract: boolean | 'unknown';
+  status: 'pass' | 'warning' | 'unverified';
+  reconciliationCode:
+    | 'ok'
+    | 'overrun'
+    | 'ratio_mismatch'
+    | 'no_contract'
+    | 'has_contract_unknown'
+    | 'missing_historical_paid'
+    | 'invalid_historical_paid'
+    | 'contract_amount_invalid'
+    | 'current_amount_invalid';
+  contractAmountYuan: number | null;
+  historicalPaidYuan: number | null;
+  currentPaymentYuan: number | null;
+  cumulativeYuan: number | null;
+  remainingBeforeYuan: number | null;
+  remainingAfterYuan: number | null;
+  exceededYuan: number | null;
+  explanation: string;
+}
+
+export interface E9MissingProdSourceItem {
+  semanticKey: string;
+  label: string;
+  ruleCode: string;
+  blocking: boolean;
+  reason: string;
+  fixTarget: 'mapping' | 'rules';
+}
+
+export interface E9ProductionDataReadiness {
+  ready: boolean;
+  missingSources: E9MissingProdSourceItem[];
+  runtimeDisclosures: string[];
+}
+
+export interface E9AcceptanceCase {
+  id: string;
+  workflowId: string;
+  name: string;
+  description: string;
+  sourceBasis: 'standard_yuan' | 'mapped_raw' | 'live_readonly_sample';
+  inputFields: Record<string, unknown>;
+  attachments: E9AttachmentVerificationItem[];
+  expectedStatus: 'pass' | 'needs_action' | 'unverified' | null;
+  expectedAmountYuan: number | null;
+  expectedHitRuleCodes: string[];
+  expectedNotHitRuleCodes: string[];
+  expectedRuleStatuses: Record<string, 'pass' | 'warning' | 'missing' | 'unverified'>;
+  expectedContractStatus: 'pass' | 'warning' | 'unverified' | null;
+  expectedContractExceededYuan: number | null;
+  required: boolean;
+  enabled: boolean;
+  origin: 'auto_template' | 'consultant';
+  caseVersion: number;
+  ruleBasisHash: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface E9AcceptanceCaseResult {
+  caseId: string;
+  name: string;
+  required: boolean;
+  passed: boolean;
+  actualStatus: 'pass' | 'needs_action' | 'unverified';
+  actualAmountYuan: number | null;
+  actualHitRuleCodes: string[];
+  actualContractStatus: 'pass' | 'warning' | 'unverified' | null;
+  actualContractExceededYuan: number | null;
+  expectedSummary: string;
+  actualSummary: string;
+  mismatches: string[];
+  fixTarget?: 'mapping' | 'rules' | 'cases';
+}
+
+export interface E9WorkflowValidationRun {
+  id: string;
+  workflowId: string;
+  configFingerprint: string;
+  isStale?: boolean;
+  mappingVersion: string;
+  mappingHash: string;
+  ruleVersion: string;
+  ruleHash: string;
+  casesHash: string;
+  evaluatorVersion: string;
+  totalCases: number;
+  requiredCases: number;
+  passedCases: number;
+  failedCases: number;
+  overallGateStatus: 'passed' | 'blocked';
+  blockingReasons: string[];
+  missingProdSources: E9MissingProdSourceItem[];
+  runtimeDisclosures?: string[];
+  results: E9AcceptanceCaseResult[];
+  executedBy: string;
+  executedAt: string;
+}
+
 export interface E9DryRunResult {
   id: string;
   workflowId: string;
@@ -4012,6 +4128,10 @@ export interface E9DryRunResult {
   attachments: E9AttachmentVerificationItem[];
   diff: E9DryRunDiffSummary;
   normalizedFields: Record<string, unknown>;
+  amountReconciliation?: Record<string, E9AmountReconciliationItem>;
+  contractReconciliation?: E9ContractReconciliation;
+  productionDataReadiness?: E9ProductionDataReadiness;
+  unmappedSyntheticFields?: string[];
   strippedHiddenFields?: string[];
   strippedUnauthorizedFields?: string[];
   resolvedNodeId?: string | null;

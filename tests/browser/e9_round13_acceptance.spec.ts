@@ -283,6 +283,10 @@ async function createR13Harness(): Promise<R13Harness> {
       ],
     }),
   });
+  const genRes = await fetch(`${haflowOrigin}/api/e9-workbench/workflows/301/acceptance-cases/generate`, { method: 'POST', headers: authHeaders });
+  expect(genRes.status).toBe(200);
+  const valRes = await fetch(`${haflowOrigin}/api/e9-workbench/workflows/301/validation/run`, { method: 'POST', headers: authHeaders });
+  expect(valRes.status).toBe(200);
   const freezeRes = await fetch(`${haflowOrigin}/api/e9-workbench/batches/freeze`, {
     method: 'POST',
     headers: authHeaders,

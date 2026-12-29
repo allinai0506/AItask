@@ -536,6 +536,17 @@ async function setupLiveE9Server(options?: {
   const ruleText = await ruleRes.text();
   assert.equal(ruleRes.status, 200, `rules save failed: ${ruleText}`);
 
+  const genRes = await fetch(`${baseUrl}/api/e9-workbench/workflows/301/acceptance-cases/generate`, {
+    method: 'POST',
+    headers: authHeaders,
+  });
+  assert.equal(genRes.status, 200, `acceptance-cases generate failed: ${await genRes.text()}`);
+  const valRes = await fetch(`${baseUrl}/api/e9-workbench/workflows/301/validation/run`, {
+    method: 'POST',
+    headers: authHeaders,
+  });
+  assert.equal(valRes.status, 200, `validation/run failed: ${await valRes.text()}`);
+
   const freezeRes = await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
     method: 'POST',
     headers: authHeaders,

@@ -326,6 +326,153 @@ export function createE9WorkbenchRouter(deps: E9WorkbenchRouterDeps): Router {
     } catch (err) { handleErr(err, res); }
   });
 
+  // ---- D2. Business Acceptance Cases & Release Quality Gate ----
+  router.get('/e9-workbench/workflows/:workflowId/acceptance-cases', security.requireAuth, (req, res) => {
+    try {
+      res.json({ cases: e9Workbench.listAcceptanceCases(req.params.workflowId) });
+    } catch (err) { handleErr(err, res); }
+  });
+
+  router.post('/e9-workbench/workflows/:workflowId/acceptance-cases/generate', security.requireAuth, (req, res) => {
+    try {
+      if (!requireConfigAdmin(req, res, '生成规则边界验收用例')) return;
+      const cases = e9Workbench.generateAcceptanceCasesFromRules(
+        req.params.workflowId,
+        { id: req.auth!.user.id, name: req.auth!.user.name }
+      );
+      res.json({ cases });
+    } catch (err) { handleErr(err, res); }
+  });
+
+  router.post('/e9-workbench/workflows/:workflowId/acceptance-cases', security.requireAuth, (req, res) => {
+    try {
+      if (!requireConfigAdmin(req, res, '新增业务验收用例')) return;
+      const b = req.body || {};
+      const acceptanceCase = e9Workbench.createAcceptanceCase({
+        workflowId: req.params.workflowId,
+        name: String(b.name || ''),
+        description: typeof b.description === 'string' ? b.description : undefined,
+        sourceBasis:
+          b.sourceBasis === 'mapped_raw' || b.sourceBasis === 'live_readonly_sample'
+            ? b.sourceBasis
+            : 'standard_yuan',
+        inputFields: b.inputFields && typeof b.inputFields === 'object' ? b.inputFields : {},
+        attachments: Array.isArray(b.attachments) ? b.attachments : undefined,
+        expectedStatus:
+          b.expectedStatus === 'pass' || b.expectedStatus === 'needs_action' || b.expectedStatus === 'unverified'
+            ? b.expectedStatus
+            : null,
+        expectedAmountYuan:
+          b.expectedAmountYuan === '' || b.expectedAmountYuan === undefined || b.expectedAmountYuan === null
+            ? null
+            : Number.isFinite(Number(b.expectedAmountYuan))
+              ? Number(b.expectedAmountYuan)
+              : null,
+        expectedHitRuleCodes: Array.isArray(b.expectedHitRuleCodes) ? b.expectedHitRuleCodes.map(String) : undefined,
+        expectedNotHitRuleCodes: Array.isArray(b.expectedNotHitRuleCodes) ? b.expectedNotHitRuleCodes.map(String) : undefined,
+        expectedRuleStatuses:
+          b.expectedRuleStatuses && typeof b.expectedRuleStatuses === 'object' ? b.expectedRuleStatuses : undefined,
+        expectedContractStatus:
+          b.expectedContractStatus === 'pass' ||
+          b.expectedContractStatus === 'warning' ||
+          b.expectedContractStatus === 'unverified'
+            ? b.expectedContractStatus
+            : null,
+        expectedContractExceededYuan:
+          b.expectedContractExceededYuan === '' ||
+          b.expectedContractExceededYuan === undefined ||
+          b.expectedContractExceededYuan === null
+            ? null
+            : Number.isFinite(Number(b.expectedContractExceededYuan))
+              ? Number(b.expectedContractExceededYuan)
+              : null,
+        required: b.required !== false,
+        enabled: b.enabled !== false,
+        origin: 'consultant',
+        actor: { id: req.auth!.user.id, name: req.auth!.user.name },
+      });
+      res.json({ acceptanceCase });
+    } catch (err) { handleErr(err, res); }
+  });
+
+  router.put('/e9-workbench/workflows/:workflowId/acceptance-cases/:caseId', security.requireAuth, (req, res) => {
+    try {
+      if (!requireConfigAdmin(req, res, '修改业务验收用例')) return;
+      const b = req.body || {};
+      const patch: Parameters<typeof e9Workbench.updateAcceptanceCase>[2] = {};
+      if (typeof b.name === 'string') patch.name = b.name;
+      if (typeof b.description === 'string') patch.description = b.description;
+      if (b.sourceBasis === 'standard_yuan' || b.sourceBasis === 'mapped_raw' || b.sourceBasis === 'live_readonly_sample') {
+        patch.sourceBasis = b.sourceBasis;
+      }
+      if (b.inputFields && typeof b.inputFields === 'object') patch.inputFields = b.inputFields;
+      if (b.expectedStatus !== undefined) {
+        patch.expectedStatus =
+          b.expectedStatus === 'pass' || b.expectedStatus === 'needs_action' || b.expectedStatus === 'unverified'
+            ? b.expectedStatus
+            : null;
+      }
+      if (b.expectedAmountYuan !== undefined) {
+        patch.expectedAmountYuan =
+          b.expectedAmountYuan === '' || b.expectedAmountYuan === null
+            ? null
+            : Number.isFinite(Number(b.expectedAmountYuan))
+              ? Number(b.expectedAmountYuan)
+              : null;
+      }
+      if (Array.isArray(b.expectedHitRuleCodes)) patch.expectedHitRuleCodes = b.expectedHitRuleCodes.map(String);
+      if (Array.isArray(b.expectedNotHitRuleCodes)) patch.expectedNotHitRuleCodes = b.expectedNotHitRuleCodes.map(String);
+      if (b.expectedRuleStatuses && typeof b.expectedRuleStatuses === 'object') {
+        patch.expectedRuleStatuses = b.expectedRuleStatuses;
+      }
+      if (b.expectedContractStatus !== undefined) {
+        patch.expectedContractStatus =
+          b.expectedContractStatus === 'pass' ||
+          b.expectedContractStatus === 'warning' ||
+          b.expectedContractStatus === 'unverified'
+            ? b.expectedContractStatus
+            : null;
+      }
+      if (b.expectedContractExceededYuan !== undefined) {
+        patch.expectedContractExceededYuan =
+          b.expectedContractExceededYuan === '' || b.expectedContractExceededYuan === null
+            ? null
+            : Number.isFinite(Number(b.expectedContractExceededYuan))
+              ? Number(b.expectedContractExceededYuan)
+              : null;
+      }
+      if (typeof b.required === 'boolean') patch.required = b.required;
+      if (typeof b.enabled === 'boolean') patch.enabled = b.enabled;
+      const acceptanceCase = e9Workbench.updateAcceptanceCase(req.params.workflowId, req.params.caseId, patch);
+      res.json({ acceptanceCase });
+    } catch (err) { handleErr(err, res); }
+  });
+
+  router.delete('/e9-workbench/workflows/:workflowId/acceptance-cases/:caseId', security.requireAuth, (req, res) => {
+    try {
+      if (!requireConfigAdmin(req, res, '删除业务验收用例')) return;
+      const deleted = e9Workbench.deleteAcceptanceCase(req.params.workflowId, req.params.caseId);
+      res.json({ deleted });
+    } catch (err) { handleErr(err, res); }
+  });
+
+  router.post('/e9-workbench/workflows/:workflowId/validation/run', security.requireAuth, (req, res) => {
+    try {
+      if (!requireConfigAdmin(req, res, '执行发布前业务验收校验')) return;
+      const run = e9Workbench.runWorkflowAcceptanceValidation(
+        req.params.workflowId,
+        { id: req.auth!.user.id, name: req.auth!.user.name }
+      );
+      res.json({ run });
+    } catch (err) { handleErr(err, res); }
+  });
+
+  router.get('/e9-workbench/workflows/:workflowId/validation/latest', security.requireAuth, (req, res) => {
+    try {
+      res.json(e9Workbench.getLatestValidationRun(req.params.workflowId));
+    } catch (err) { handleErr(err, res); }
+  });
+
   // ---- E. Legacy Mapping Migration ----
   router.get('/e9-workbench/legacy-migrations', security.requireAuth, (req, res) => {
     try {

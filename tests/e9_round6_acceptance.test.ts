@@ -125,6 +125,8 @@ async function seedAndPublishWorkflow301(baseUrl: string, headers: Record<string
       ],
     }),
   });
+  assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/301/acceptance-cases/generate`, { method: 'POST', headers })).status, 200);
+  assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/301/validation/run`, { method: 'POST', headers })).status, 200);
   const freeze = (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
     method: 'POST',
     headers,
@@ -297,6 +299,8 @@ test('Round 6 P0-1: decision snapshot binding blocks stale backfill across amoun
         ],
       }),
     });
+    assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/301/acceptance-cases/generate`, { method: 'POST', headers: adminHeaders })).status, 200);
+    assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/301/validation/run`, { method: 'POST', headers: adminHeaders })).status, 200);
     const freeze2 = (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
       method: 'POST',
       headers: adminHeaders,

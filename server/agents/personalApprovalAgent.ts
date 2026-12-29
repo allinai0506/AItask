@@ -1180,6 +1180,7 @@ export class PersonalApprovalAgentService {
       formFields?: Record<string, unknown>;
       useAi?: boolean;
       persistLedger?: boolean;
+      ledgerKind?: 'official' | 'demo';
       snapshotHash?: string;
       snapshotVersion?: string;
       snapshotPayloadJson?: string;
@@ -1770,40 +1771,45 @@ export class PersonalApprovalAgentService {
     }
 
     const shouldPersistLedger = input.persistLedger !== false;
+    const ledgerKind = input.ledgerKind === 'demo' ? 'demo' : 'official';
+    const ledgerPrefix = ledgerKind === 'demo' ? 'edl' : 'epl';
     const ledgerId = shouldPersistLedger
-      ? `epl-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`
+      ? `${ledgerPrefix}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`
       : `dry-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
     const ledgerTs = nowTimestamp();
     if (shouldPersistLedger) {
-      this.db.insertEmbedPreReviewLedger({
-        id: ledgerId,
-        userId: auth.user.id,
-        sourceSystem: item.sourceSystem,
-        externalId,
-        title: item.title.slice(0, 200),
-        processType: String(item.processName || input.formName || '').trim().slice(0, 100),
-        amountWan: item.extractedAmountWan,
-        decision: item.decision,
-        confidence: item.confidence,
-        riskFlags: item.riskFlags || [],
-        matchedRuleIds: item.matchedRuleId ? [item.matchedRuleId] : [],
-        knowledgeRefsCount: (knowledgeRefs || []).length,
-        suggestedNote: String(item.suggestedNote || '').slice(0, E9_MAX_OPINION_LENGTH),
-        reason: String(item.reason || '').slice(0, E9_MAX_OPINION_LENGTH),
-        feedbackAction: null,
-        finalOpinion: null,
-        feedbackAt: null,
-        distilledRuleId: null,
-        snapshotHash: input.snapshotHash || '',
-        snapshotVersion: input.snapshotVersion || '',
-        snapshotPayloadJson: input.snapshotPayloadJson || '',
-        adoptedAttemptId: null,
-        adoptedOpinionHash: null,
-        adoptedRevision: 0,
-        adoptedSeq: 0,
-        createdAt: ledgerTs,
-        updatedAt: ledgerTs,
-      });
+      this.db.insertEmbedPreReviewLedger(
+        {
+          id: ledgerId,
+          userId: auth.user.id,
+          sourceSystem: item.sourceSystem,
+          externalId,
+          title: item.title.slice(0, 200),
+          processType: String(item.processName || input.formName || '').trim().slice(0, 100),
+          amountWan: item.extractedAmountWan,
+          decision: item.decision,
+          confidence: item.confidence,
+          riskFlags: item.riskFlags || [],
+          matchedRuleIds: item.matchedRuleId ? [item.matchedRuleId] : [],
+          knowledgeRefsCount: (knowledgeRefs || []).length,
+          suggestedNote: String(item.suggestedNote || '').slice(0, E9_MAX_OPINION_LENGTH),
+          reason: String(item.reason || '').slice(0, E9_MAX_OPINION_LENGTH),
+          feedbackAction: null,
+          finalOpinion: null,
+          feedbackAt: null,
+          distilledRuleId: null,
+          snapshotHash: input.snapshotHash || '',
+          snapshotVersion: input.snapshotVersion || '',
+          snapshotPayloadJson: input.snapshotPayloadJson || '',
+          adoptedAttemptId: null,
+          adoptedOpinionHash: null,
+          adoptedRevision: 0,
+          adoptedSeq: 0,
+          createdAt: ledgerTs,
+          updatedAt: ledgerTs,
+        },
+        ledgerKind
+      );
     }
 
     return {
@@ -1838,6 +1844,7 @@ export class PersonalApprovalAgentService {
       reviseAfterAdoption?: boolean;
       revisionSeq?: number;
       expectedRevision?: number;
+      ledgerKind?: 'official' | 'demo';
       verifyWeaverUser?: (auth: AuthContext) => {
         ok: boolean;
         e9UserId?: string;
@@ -1846,7 +1853,8 @@ export class PersonalApprovalAgentService {
       };
     }
   ): EmbedPreReviewLedgerEntry {
-    const existing = this.db.getEmbedPreReviewLedgerById(ledgerId);
+    const ledgerKind = input.ledgerKind === 'demo' ? 'demo' : 'official';
+    const existing = this.db.getEmbedPreReviewLedgerById(ledgerId, ledgerKind);
     if (!existing) {
       throw new Error('NOT_FOUND:未找到指定的外部预审台账记录');
     }
@@ -1862,9 +1870,10 @@ export class PersonalApprovalAgentService {
       existing.snapshotVersion === 'v2' ||
       String(existing.sourceSystem || '').trim().toLowerCase() === 'weaver_oa_e9';
 
-    // P1-A: Every E9 ledger feedback (first adoption, retry, same-text re-click, historical backfill, and ignored)
+    // P1-A: Every official E9 ledger feedback (first adoption, retry, same-text re-click, historical backfill, and ignored)
     // MUST pass active unique 1:1 self Weaver E9 user mapping verification AND match snapshot e9UserId if recorded.
-    if (isWeaverE9StrictLedger && input.verifyWeaverUser) {
+    // The isolated 'demo' table (e9_demo_prereview_ledger) never touches real E9 records and is disabled in production.
+    if (ledgerKind !== 'demo' && isWeaverE9StrictLedger && input.verifyWeaverUser) {
       const identity = input.verifyWeaverUser(auth);
       if (!identity.ok || !identity.e9UserId || !String(identity.e9UserId).trim()) {
         const reason = identity.reason || '当前登录账号的泛微 E9 人员身份映射无效或已停用，禁止提交或补录台账反馈。';
@@ -2120,6 +2129,7 @@ export class PersonalApprovalAgentService {
       mode: atomicMode,
       nextSeq: revisionSeq,
       expectedRevision: expectedRevision ?? currentRevision,
+      tableKind: ledgerKind,
     });
 
     if (!updateRes.entry) {
@@ -2210,9 +2220,12 @@ export class PersonalApprovalAgentService {
       decision?: PersonalApprovalDecision;
       feedbackAction?: EmbedPreReviewFeedbackAction | 'pending';
       limit?: number;
+      ledgerKind?: 'official' | 'demo';
     } = {}
   ): EmbedPreReviewLedgerResponse {
-    const canViewEnterprise = this.security.resolveEffectiveDataAccess(auth).isEnterprise;
+    const ledgerKind = opts.ledgerKind === 'demo' ? 'demo' : 'official';
+    const canViewEnterprise =
+      ledgerKind === 'official' && this.security.resolveEffectiveDataAccess(auth).isEnterprise;
     const requestedScope = opts.scope === 'enterprise' ? 'enterprise' : 'self';
     if (requestedScope === 'enterprise' && !canViewEnterprise) {
       throw new Error('权限不足：仅企业全局视角角色可查看全企业预审 ROI 汇总');
@@ -2221,12 +2234,13 @@ export class PersonalApprovalAgentService {
     const userIdFilter = scope === 'enterprise' ? undefined : auth.user.id;
 
     // Aggregate ROI stats across all records in scope (up to 2000 recent entries)
-    const allInScope = this.db.listEmbedPreReviewLedger({ userId: userIdFilter, limit: 2000 });
+    const allInScope = this.db.listEmbedPreReviewLedger({ userId: userIdFilter, limit: 2000, tableKind: ledgerKind });
     const filtered = this.db.listEmbedPreReviewLedger({
       userId: userIdFilter,
       decision: opts.decision,
       feedbackAction: opts.feedbackAction,
       limit: Math.min(500, Math.max(1, Math.floor(opts.limit ?? 100))),
+      tableKind: ledgerKind,
     });
 
     const directAdoptMinutes = 3;

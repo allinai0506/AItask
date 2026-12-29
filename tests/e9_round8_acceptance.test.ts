@@ -215,6 +215,17 @@ async function setupRound8Server(attachmentsRef: { items: DynamicAttachment[] },
   });
   assert.equal(ruleRes.status, 200, await ruleRes.text());
 
+  const genRes = await fetch(`${baseUrl}/api/e9-workbench/workflows/801/acceptance-cases/generate`, {
+    method: 'POST',
+    headers: authHeaders,
+  });
+  assert.equal(genRes.status, 200, await genRes.text());
+  const valRes = await fetch(`${baseUrl}/api/e9-workbench/workflows/801/validation/run`, {
+    method: 'POST',
+    headers: authHeaders,
+  });
+  assert.equal(valRes.status, 200, await valRes.text());
+
   const freezeRes = await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
     method: 'POST',
     headers: authHeaders,

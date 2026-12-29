@@ -108,6 +108,71 @@ test('Real Weaver E9 dual forms (/e9-forms): payment read-only card + live edits
       timeout: 5000,
     });
 
+    // Wait for adoption receipt sync to settle & verify Ignore button is disabled
+    await expect(frame.getByText('修订后的意见草稿已回填并同步更新采纳台账')).toBeVisible({ timeout: 5000 });
+    const ignoreBtn = frame.getByRole('button', { name: '忽略' });
+    await expect(ignoreBtn).toBeDisabled();
+
+    // Verify isolated demo DB table recorded both operations (rev=2, seq=2) while official table stays empty
+    const officialCount = (
+      instance.db.db.prepare('SELECT COUNT(*) AS c FROM embed_prereview_ledger').get() as { c: number }
+    ).c;
+    expect(officialCount).toBe(0);
+
+    const expenseRows = instance.db.db
+      .prepare(
+        `SELECT id, external_id, feedback_action, final_opinion, adopted_revision, adopted_seq, snapshot_version
+         FROM e9_demo_prereview_ledger
+         WHERE process_type = '员工通用费用报销'
+         ORDER BY created_at DESC`
+      )
+      .all() as Array<{
+      id: string;
+      external_id: string;
+      feedback_action: string | null;
+      final_opinion: string | null;
+      adopted_revision: number;
+      adopted_seq: number;
+      snapshot_version: string;
+    }>;
+    expect(expenseRows.length).toBeGreaterThanOrEqual(1);
+    const latestExpense = expenseRows[0];
+    expect(latestExpense.id.startsWith('edl-')).toBe(true);
+    expect(latestExpense.snapshot_version).toBe('v2');
+    expect(latestExpense.feedback_action === 'adopted_direct' || latestExpense.feedback_action === 'adopted_edited').toBe(true);
+    expect(latestExpense.final_opinion).toBe('已复核两张电子发票，同意报销并请财务安排付款。');
+    expect(latestExpense.adopted_revision).toBe(2);
+    expect(latestExpense.adopted_seq).toBe(2);
+
+    // Direct API check using the iframe's session cookie (via page.request): cannot downgrade to ignored, cannot cross-write official ledger
+    const demoLedgerRes = await page.request.get(`${baseURL}/api/demo/e9-forms/ledger`);
+    expect(demoLedgerRes.status()).toBe(200);
+    const demoLedgerJson = (await demoLedgerRes.json()) as {
+      stats: { adoptedDirectCount: number; adoptedEditedCount: number; ignoredCount: number };
+      entries: Array<{ id: string }>;
+    };
+    expect(demoLedgerJson.stats.adoptedDirectCount + demoLedgerJson.stats.adoptedEditedCount).toBe(1);
+    expect(demoLedgerJson.stats.ignoredCount).toBe(0);
+
+    const officialLedgerRes = await page.request.get(`${baseURL}/api/approval-agent/embed-ledger`);
+    expect(officialLedgerRes.status()).toBe(200);
+    const officialLedgerJson = (await officialLedgerRes.json()) as { stats: { totalCount: number } };
+    expect(officialLedgerJson.stats.totalCount).toBe(0);
+
+    const downgradeRes = await page.request.post(`${baseURL}/api/demo/e9-forms/ledger/${latestExpense.id}/feedback`, {
+      headers: { Origin: baseURL },
+      data: { action: 'ignored', requestId: latestExpense.external_id },
+    });
+    expect(downgradeRes.status()).toBe(409);
+    const downgradeBody = (await downgradeRes.json()) as { code?: string };
+    expect(downgradeBody.code).toBe('ALREADY_ADOPTED');
+
+    const crossTableRes = await page.request.post(`${baseURL}/api/approval-agent/embed-ledger/${latestExpense.id}/feedback`, {
+      headers: { Origin: baseURL },
+      data: { action: 'ignored', requestId: latestExpense.external_id },
+    });
+    expect(crossTableRes.status()).toBe(404);
+
     if (ARTIFACT_DIR) {
       await page.screenshot({ path: join(ARTIFACT_DIR, 'e9_real_expense_form.png'), fullPage: false });
     }

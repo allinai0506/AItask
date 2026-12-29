@@ -334,6 +334,19 @@ export function createConfigAssetRouter(params: {
   }));
 
   router.post('/config-assets/:assetId/publish', auth, orgAdmin, wrapConfigAsset((req, res) => {
+    const targetAsset = configAssets.getAssetById(req.params.assetId);
+    if (
+      targetAsset &&
+      (targetAsset.assetKey.startsWith('e9.process.') ||
+        targetAsset.assetKey.startsWith('e9.mapping.') ||
+        targetAsset.assetKey.startsWith('e9.rules.'))
+    ) {
+      res.status(422).json({
+        error: '泛微 E9 流程配置、字段映射与业务规则禁止绕过发布质量门禁直接发布，请在「泛微 E9 零代码实施工作台」通过必测验收校验后经发布批次原子发布。',
+        code: 'E9_PUBLISH_REQUIRES_WORKBENCH_GATE',
+      });
+      return;
+    }
     const result = configAssets.publishAsset(
       req.params.assetId,
       { validationRunId: typeof req.body?.validationRunId === 'string' ? req.body.validationRunId : undefined },
