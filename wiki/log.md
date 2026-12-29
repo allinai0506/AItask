@@ -222,4 +222,9 @@ PR #1 审核发现的 2 处失实表述，逐条对照代码验证后修正：
 
 在 `src/components/modules/E9ImplementationWorkbenchPanel.tsx` 以 `onErrorRef`/`onSuccessRef` 稳定回调、加入 `detailRequestSeqRef`、`selectedWfIdRef`、`mappingDirtyRef`/`rulesDirtyRef` 与切流程禁用保护（P0-01），防止迟到 `/detail` 回包覆盖未保存的 `wan`/规则草稿并显示「有未保存修改」提示；在 `server/connectors/e9WorkbenchService.ts#runWorkflowAcceptanceValidation` 将 `actualHitRuleCodes` 严格限定为 `warning`/`missing`，`unverified` 既不得视为规则命中也不得视为确认未触发，摘要区分「风险命中」与「无法核验」（P0-02）；在 `src/components/modules/IntegrationsView.tsx` 与 `src/components/modules/ConnectorDetailWorkspace.tsx` 透传 `canManageConnector`（`connector:manage`）解锁泛微 E9 配置、实施工作台与腾讯会议配置操作按钮（P1-01，对齐后端权限矩阵，普通成员仍保持只读）；在 `server/connectors/e9WorkbenchService.ts#generateAcceptanceCasesFromRules` 的 `fill_missing` 分支先按 `ruleBasisHash` 原地刷新过期 `auto_template` 用例并删除已废弃自动用例（保留当前哈希用例与全部 `consultant` 用例），再补齐缺失覆盖槽位（P1-02）。新增 `tests/e9_round18_fixes.test.ts` 与 `tests/browser/e9_round18_acceptance.spec.ts`，同步更新 `docs/E9_WORKBENCH_REGRESSION_MATRIX.md` 与 `wiki/connectors-integrations.md`。
 
+## [2026-12-29] fix | 修复泛微 E9 第十九轮复验 3 项遗漏（保存期编辑版本号保护、未保存状态阻断冻结、未执行规则禁判通过）
+
+在 `src/components/modules/E9ImplementationWorkbenchPanel.tsx` 新增单调编辑版本号 `mappingEditRevRef`/`rulesEditRevRef` 与 `clearMappingDirtyIfUnchanged`/`clearRulesDirtyIfUnchanged`（P0-01），覆盖 `handleSaveMapping`、`handleSaveRules`、`handleApplyTemplate` 及 `loadWorkflowDetail`，确保保存/应用模板在途期间顾问的新编辑不会被旧响应清除脏标记或覆盖回旧值（并明确提示需再次保存）；在工作台头部、发布门禁卡片、批次流程标签与冻结卡片全链路同步未保存状态（P1-01），存在未保存修改时撤销「通过 · 可冻结发布」状态并阻断直接运行验收与冻结批次（附跳转保存入口）；在 `server/connectors/e9WorkbenchService.ts#runWorkflowAcceptanceValidation` 对 `expectedNotHitRuleCodes` 严格要求对应规则实际执行且状态为 `pass`（P1-02），未配置、未启用或未产生执行结果一律阻断验收与冻结（返回 `422 BATCH_FREEZE_BLOCKED`）。新增 `tests/e9_round19_fixes.test.ts` 与 `tests/browser/e9_round19_acceptance.spec.ts`，同步更新 `docs/E9_WORKBENCH_REGRESSION_MATRIX.md` 与 `wiki/connectors-integrations.md`。
+
+
 

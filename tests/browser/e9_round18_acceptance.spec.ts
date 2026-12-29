@@ -195,7 +195,7 @@ test('Round 18 browser acceptance: delayed /detail race (P0-01), unverified hit 
     await page.getByRole('button', { name: '分组、模板与字段映射' }).click();
     await unitSelect.selectOption('wan');
     await expect(unitSelect).toHaveValue('wan');
-    await expect(page.getByText(/有未保存修改/)).toBeVisible();
+    await expect(page.getByText(/有未保存修改/).first()).toBeVisible();
 
     // Release the delayed stale /detail response returning unit: 'yuan'
     releaseStaleDetail();
@@ -221,7 +221,7 @@ test('Round 18 browser acceptance: delayed /detail race (P0-01), unverified hit 
 
     // Change threshold 50000 -> 80000 and save
     await page.getByLabel('审批阈值(元)').fill('80000');
-    await page.getByRole('button', { name: '保存规则包草稿' }).click();
+    await page.getByRole('button', { name: '保存规则包草稿' }).first().click();
     await expect(page.getByRole('button', { name: '一键补齐缺失用例' })).toBeVisible({ timeout: 10000 });
 
     // Click fill_missing -> run validation -> must pass 18/18 (no stale 50000.01 failure!)

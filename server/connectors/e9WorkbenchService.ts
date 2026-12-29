@@ -33,6 +33,7 @@ import type {
   WeaverFormValidationFindingView,
 } from '../../src/types/domain';
 import {
+  canonicalizeE9RuleCode,
   convertRawAmountToFen,
   evaluateEmployeeExpenseRules,
   evaluateExpensePaymentRules,
@@ -5801,7 +5802,8 @@ export class E9WorkbenchService {
           fixTarget = 'mapping';
         }
       }
-      for (const hitCode of c.expectedHitRuleCodes || []) {
+      for (const rawHitCode of c.expectedHitRuleCodes || []) {
+        const hitCode = canonicalizeE9RuleCode(rawHitCode);
         if (!actualHitRuleCodes.includes(hitCode)) {
           const actSt = statusByCode.get(hitCode);
           mismatches.push(
@@ -5812,7 +5814,8 @@ export class E9WorkbenchService {
           fixTarget = fixTarget || 'rules';
         }
       }
-      for (const notHitCode of c.expectedNotHitRuleCodes || []) {
+      for (const rawNotHitCode of c.expectedNotHitRuleCodes || []) {
+        const notHitCode = canonicalizeE9RuleCode(rawNotHitCode);
         const actSt = statusByCode.get(notHitCode);
         if (actualHitRuleCodes.includes(notHitCode)) {
           mismatches.push(`期望不触发规则「${notHitCode}」，实际触发（状态：${actSt}）`);
@@ -5822,9 +5825,20 @@ export class E9WorkbenchService {
             `期望确认未触发规则「${notHitCode}」，但实际为「unverified（无法核验/缺少必要数据）」，未核验不得视为未触发，请补齐数据或改用预期规则状态=unverified`
           );
           fixTarget = fixTarget || 'cases';
+        } else if (actSt !== 'pass') {
+          const isConfiguredEnabled = snap.rules.some(
+            (r) => canonicalizeE9RuleCode(r.ruleCode) === notHitCode && r.enabled
+          );
+          mismatches.push(
+            isConfiguredEnabled
+              ? `期望确认未触发规则「${notHitCode}」，但该规则本次未产生执行结果（未执行不得视为验收通过）`
+              : `期望确认未触发规则「${notHitCode}」，但当前流程未配置或未启用该规则（无有效执行结果，未执行不得视为验收通过）`
+          );
+          fixTarget = fixTarget || 'cases';
         }
       }
-      for (const [rc, expSt] of Object.entries(c.expectedRuleStatuses || {})) {
+      for (const [rawRc, expSt] of Object.entries(c.expectedRuleStatuses || {})) {
+        const rc = canonicalizeE9RuleCode(rawRc);
         const actSt = statusByCode.get(rc);
         if (actSt !== expSt) {
           mismatches.push(`规则「${rc}」期望状态「${expSt}」，实际「${actSt || '未产生'}」`);

@@ -268,7 +268,7 @@ test('Acceptance 09: Zero-ID UI-driven workbench workflow (discover -> Chinese d
     await expect(contractRow.getByRole('checkbox', { name: '启用' })).toBeVisible({ timeout: 10000 });
     await contractRow.getByRole('checkbox', { name: '启用' }).uncheck();
     await wbPage.getByLabel('审批阈值(元)').fill('50000');
-    await wbPage.getByRole('button', { name: '保存规则包草稿' }).click();
+    await wbPage.getByRole('button', { name: '保存规则包草稿' }).first().click();
     await expect(wbPage.getByText(/已保存 3 层结构化业务规则包/).first()).toBeVisible({ timeout: 10000 });
 
     // Generate & run acceptance cases (required release quality gate!)
@@ -324,7 +324,7 @@ test('Acceptance 09: Zero-ID UI-driven workbench workflow (discover -> Chinese d
     // === 2. Return to Workbench UI: edit threshold 50000 -> 80000 (auto-branches 1.0.1!) & publish ===
     await wbPage.getByRole('button', { name: '规则与试跑' }).click();
     await wbPage.getByLabel('审批阈值(元)').fill('80000');
-    await wbPage.getByRole('button', { name: '保存规则包草稿' }).click();
+    await wbPage.getByRole('button', { name: '保存规则包草稿' }).first().click();
     await expect(wbPage.getByText(/自动创建新草稿版本 v?1\.0\.1/).first()).toBeVisible({ timeout: 10000 });
 
     // Re-generate & re-run acceptance cases after rule change

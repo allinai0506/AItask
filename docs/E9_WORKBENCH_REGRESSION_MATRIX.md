@@ -45,3 +45,12 @@
 | R18 P1-01 | P1 | `IntegrationsView.tsx` 与 `ConnectorDetailWorkspace.tsx` 仅检查 `org:manage`，导致 `INTEGRATION_ADMIN`（`connector:manage`）看不到工作台操作按钮。已对齐后端 `connector:manage \|\| org:manage` 权限矩阵，普通成员仍保持只读且后端返回 `403`。 | `tests/e9_round18_fixes.test.ts`、`tests/browser/e9_round18_acceptance.spec.ts` |
 | R18 P1-02 | P1 | `generateAcceptanceCasesFromRules` 的 `fill_missing` 模式仅补增缺失项，未更新旧 `ruleBasisHash` 的过期 `auto_template` 用例（如阈值 50k → 80k 后残留 `50000.01`）。已调整为先按 `ruleBasisHash` 原地刷新过期自动模板用例并移除已禁用规则的废弃自动用例（保留当前哈希用例 ID/版本与全部 `consultant` 手工用例），再补齐缺失槽位。 | `tests/e9_round18_fixes.test.ts`、`tests/browser/e9_round18_acceptance.spec.ts` |
 
+## 五、第十九轮复验整改项（针对 `95af3d41` 复验报告 3 项遗漏）
+
+| 编号 | 级别 | 根因与修复 | 验证测试 |
+| :--- | :--- | :--- | :--- |
+| R19 P0-01 | P0 | `handleSaveMapping`/`handleSaveRules`/`handleApplyTemplate` 成功后无条件清空脏标记，若保存请求在途期间顾问继续编辑（如 `yuan` → `wan`），旧保存响应回来会清除未保存提示并被后续详情刷新覆盖回 `yuan`。已引入单调编辑版本号 `mappingEditRevRef`/`rulesEditRevRef` 与 `clear*DirtyIfUnchanged`，仅当版本号未变化时才清除脏标记，并同步为 `loadWorkflowDetail` 增加版本号校验；保存期间有新编辑时保留最新值、保持未保存提示并明确警示需再次保存。 | `tests/browser/e9_round19_acceptance.spec.ts` |
+| R19 P1-01 | P1 | 存在未保存修改时（如界面阈值改 `95000` 未保存），门禁卡片仍显示 `通过 · 可冻结发布` 且批次页可直接冻结发布旧的 `50000` 版本。已在工作台顶部、门禁卡片、批次流程勾选列表与冻结卡片全链路同步未保存警示，存在未保存修改时撤销「可冻结发布」徽章并禁用「运行全部必测验收」与「校验并冻结批次」（含跳转保存快捷按钮与服务端前防拦截）。 | `tests/browser/e9_round19_acceptance.spec.ts` |
+| R19 P1-02 | P1 | `runWorkflowAcceptanceValidation` 的 `expectedNotHitRuleCodes` 此前仅拦截命中与 `unverified`，未拦截规则未配置/未启用/未执行（`statusByCode.get(...) === undefined`）。已统一为仅当对应规则**实际执行且返回 `pass`** 时才允许判定预期不触发通过；未配置、未启用、未执行、`unverified` 或命中风险一律阻断验收与冻结（HTTP `422 BATCH_FREEZE_BLOCKED`）。 | `tests/e9_round19_fixes.test.ts`、`tests/browser/e9_round19_acceptance.spec.ts` |
+
+

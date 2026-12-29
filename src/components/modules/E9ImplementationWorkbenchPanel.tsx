@@ -343,26 +343,48 @@ export function E9ImplementationWorkbenchPanel({
   const detailRequestSeqRef = useRef(0);
   const mappingDirtyRef = useRef(false);
   const rulesDirtyRef = useRef(false);
+  const mappingEditRevRef = useRef(0);
+  const rulesEditRevRef = useRef(0);
 
   useEffect(() => { onErrorRef.current = onError; }, [onError]);
   useEffect(() => { onSuccessRef.current = onSuccess; }, [onSuccess]);
   useEffect(() => { selectedWfIdRef.current = selectedWfId; }, [selectedWfId]);
 
   const markMappingDirty = useCallback(() => {
+    mappingEditRevRef.current += 1;
     mappingDirtyRef.current = true;
     setMappingDirty(true);
   }, []);
   const clearMappingDirty = useCallback(() => {
+    mappingEditRevRef.current += 1;
     mappingDirtyRef.current = false;
     setMappingDirty(false);
   }, []);
+  const clearMappingDirtyIfUnchanged = useCallback((wfId: string, capturedRev: number): boolean => {
+    if (selectedWfIdRef.current === wfId && mappingEditRevRef.current === capturedRev) {
+      mappingDirtyRef.current = false;
+      setMappingDirty(false);
+      return true;
+    }
+    return false;
+  }, []);
   const markRulesDirty = useCallback(() => {
+    rulesEditRevRef.current += 1;
     rulesDirtyRef.current = true;
     setRulesDirty(true);
   }, []);
   const clearRulesDirty = useCallback(() => {
+    rulesEditRevRef.current += 1;
     rulesDirtyRef.current = false;
     setRulesDirty(false);
+  }, []);
+  const clearRulesDirtyIfUnchanged = useCallback((wfId: string, capturedRev: number): boolean => {
+    if (selectedWfIdRef.current === wfId && rulesEditRevRef.current === capturedRev) {
+      rulesDirtyRef.current = false;
+      setRulesDirty(false);
+      return true;
+    }
+    return false;
   }, []);
 
   const showNotice = useCallback((tone: 'success' | 'warning' | 'error', text: string) => {
@@ -420,11 +442,16 @@ export function E9ImplementationWorkbenchPanel({
       clearRulesDirty();
       setDetailLoading(true);
     }
+    const mapRevAtReq = mappingEditRevRef.current;
+    const ruleRevAtReq = rulesEditRevRef.current;
     try {
       const d = await apiRequest<WorkflowDetailPayload>(`/e9-workbench/workflows/${encodeURIComponent(wfId)}/detail`);
       if (seq !== detailRequestSeqRef.current || wfId !== selectedWfIdRef.current) return;
       setWfDetail(d);
-      if (opts?.forceHydrateMapping || !mappingDirtyRef.current) {
+      if (
+        (opts?.forceHydrateMapping && mappingEditRevRef.current === mapRevAtReq) ||
+        (!mappingDirtyRef.current && mappingEditRevRef.current === mapRevAtReq)
+      ) {
         setFormKind(d.formKind || 'expense_payment');
         setRemarkFieldId(d.remarkFieldId || 'remark');
         if (d.mappingEntries && d.mappingEntries.length > 0) {
@@ -435,7 +462,10 @@ export function E9ImplementationWorkbenchPanel({
           setMappingRows(DEFAULT_MAPPING_ROWS);
         }
       }
-      if (opts?.forceHydrateRules || !rulesDirtyRef.current) {
+      if (
+        (opts?.forceHydrateRules && rulesEditRevRef.current === ruleRevAtReq) ||
+        (!rulesDirtyRef.current && rulesEditRevRef.current === ruleRevAtReq)
+      ) {
         if (d.rules && d.rules.length > 0) {
           setRules(d.rules);
         } else {
@@ -661,6 +691,9 @@ export function E9ImplementationWorkbenchPanel({
         ? [selectedWfId]
         : [];
     if (targetIds.length === 0) throw new Error('请先选择至少一条目标流程');
+    const wfIdAtApply = selectedWfIdRef.current;
+    const mapRevAtApply = mappingEditRevRef.current;
+    const ruleRevAtApply = rulesEditRevRef.current;
     const res = await apiRequest<{ template: TemplateLibraryItem; updatedCount: number }>(
       '/e9-workbench/templates/apply',
       {
@@ -668,26 +701,35 @@ export function E9ImplementationWorkbenchPanel({
         body: { workflowIds: targetIds, templateId: selectedTemplateId },
       }
     );
-    const affectsCurrent = targetIds.includes(selectedWfIdRef.current);
+    const affectsCurrent = targetIds.includes(wfIdAtApply);
+    let keptLocalEdit = false;
     if (affectsCurrent) {
-      clearMappingDirty();
-      clearRulesDirty();
+      const clearedMap = clearMappingDirtyIfUnchanged(wfIdAtApply, mapRevAtApply);
+      const clearedRules = clearRulesDirtyIfUnchanged(wfIdAtApply, ruleRevAtApply);
+      if (!clearedMap || !clearedRules) keptLocalEdit = true;
     }
-    showNotice('success', `已将「${res.template.name}」模板批量应用至 ${res.updatedCount} 条流程并推荐字段与默认规则（仅更新草稿）`);
+    showNotice(
+      keptLocalEdit ? 'warning' : 'success',
+      keptLocalEdit
+        ? `已将「${res.template.name}」模板应用至 ${res.updatedCount} 条流程，但执行期间您又有新的未保存修改，当前界面已保留您的最新编辑，请确认后再次保存。`
+        : `已将「${res.template.name}」模板批量应用至 ${res.updatedCount} 条流程并推荐字段与默认规则（仅更新草稿）`
+    );
   });
 
   const handleSaveMapping = () => runAction('save-map', async () => {
     if (!selectedWfId) throw new Error('请先选择一条流程');
     if (isDetailSwitching) throw new Error('流程配置正在加载，请稍候再保存');
+    const wfIdAtSave = selectedWfId;
+    const revAtSave = mappingEditRevRef.current;
     const res = await apiRequest<{
       blockingIssues: string[];
       createdNewVersion?: boolean;
       version?: string;
       publishedVersion?: string | null;
-    }>(`/e9-workbench/workflows/${encodeURIComponent(selectedWfId)}/field-mapping`, {
+    }>(`/e9-workbench/workflows/${encodeURIComponent(wfIdAtSave)}/field-mapping`, {
       method: 'POST',
       body: {
-        workflowName: selectedWorkflow?.workflowName || selectedWfId,
+        workflowName: selectedWorkflow?.workflowName || wfIdAtSave,
         formId: selectedWorkflow?.formId || '',
         isBill: selectedWorkflow?.isBill || '',
         formKind,
@@ -695,10 +737,17 @@ export function E9ImplementationWorkbenchPanel({
         remarkFieldId,
       },
     });
-    clearMappingDirty();
+    const savedMatchesLatest = clearMappingDirtyIfUnchanged(wfIdAtSave, revAtSave);
     const verNote = res.createdNewVersion && res.publishedVersion
       ? `（已基于线上 ${res.publishedVersion} 自动创建新草稿版本 ${res.version}，发布前不影响线上版本）`
       : res.version ? `（草稿版本 ${res.version}）` : '';
+    if (!savedMatchesLatest) {
+      showNotice(
+        'warning',
+        `已保存请求发出前的字段映射草稿${verNote}，但保存期间您又有新的未保存修改，当前界面已保留最新编辑，请再次点击「保存字段映射草稿」`
+      );
+      return;
+    }
     showNotice(
       res.blockingIssues.length > 0 ? 'warning' : 'success',
       res.blockingIssues.length > 0
@@ -753,18 +802,27 @@ export function E9ImplementationWorkbenchPanel({
   const handleSaveRules = () => runAction('save-rules', async () => {
     if (!selectedWfId) throw new Error('请先选择一条流程');
     if (isDetailSwitching) throw new Error('流程配置正在加载，请稍候再保存');
+    const wfIdAtSave = selectedWfId;
+    const revAtSave = rulesEditRevRef.current;
     const res = await apiRequest<{
       createdNewVersion?: boolean;
       version?: string;
       publishedVersion?: string | null;
-    }>(`/e9-workbench/workflows/${encodeURIComponent(selectedWfId)}/rules`, {
+    }>(`/e9-workbench/workflows/${encodeURIComponent(wfIdAtSave)}/rules`, {
       method: 'POST',
       body: { formKind, rules },
     });
-    clearRulesDirty();
+    const savedMatchesLatest = clearRulesDirtyIfUnchanged(wfIdAtSave, revAtSave);
     const verNote = res.createdNewVersion && res.publishedVersion
       ? `（已基于线上 ${res.publishedVersion} 自动创建新草稿版本 ${res.version}，发布前不影响线上版本）`
       : res.version ? `（草稿版本 ${res.version}）` : '';
+    if (!savedMatchesLatest) {
+      showNotice(
+        'warning',
+        `已保存请求发出前的规则包草稿${verNote}，但保存期间您又有新的未保存修改，当前界面已保留最新编辑，请再次点击「保存规则包草稿」`
+      );
+      return;
+    }
     showNotice('success', `已保存 3 层结构化业务规则包${verNote}`);
   });
 
@@ -844,6 +902,13 @@ export function E9ImplementationWorkbenchPanel({
 
   const handleRunValidation = () => runAction('run-validation', async () => {
     if (!selectedWfId) throw new Error('请先选择一条流程');
+    if (mappingDirtyRef.current || rulesDirtyRef.current) {
+      const parts = [
+        mappingDirtyRef.current ? '字段映射' : '',
+        rulesDirtyRef.current ? '业务规则' : '',
+      ].filter(Boolean).join('、');
+      throw new Error(`当前存在未保存的${parts}修改，请先保存草稿后再运行验收，以免误验旧版本。`);
+    }
     const res = await apiRequest<{ run: E9WorkflowValidationRun }>(
       `/e9-workbench/workflows/${encodeURIComponent(selectedWfId)}/validation/run`,
       { method: 'POST', body: {} }
@@ -963,6 +1028,15 @@ export function E9ImplementationWorkbenchPanel({
   const handleFreezeBatch = () => runAction('freeze', async () => {
     const ids = selectedBatchWfIds.length > 0 ? selectedBatchWfIds : selectedWfId ? [selectedWfId] : [];
     if (ids.length === 0) throw new Error('请先勾选至少一条待发布流程');
+    if ((mappingDirtyRef.current || rulesDirtyRef.current) && ids.includes(selectedWfIdRef.current)) {
+      const parts = [
+        mappingDirtyRef.current ? '字段映射' : '',
+        rulesDirtyRef.current ? '业务规则' : '',
+      ].filter(Boolean).join('、');
+      throw new Error(
+        `流程 #${selectedWfIdRef.current} 存在未保存的${parts}修改，已阻止直接冻结旧版本；请先保存草稿并重新运行验收。`
+      );
+    }
     const grayScope: { userIds?: string[]; departmentIds?: string[] } = {};
     if (selectedGrayUserIds.length > 0) grayScope.userIds = selectedGrayUserIds;
     if (selectedGrayDeptIds.length > 0) grayScope.departmentIds = selectedGrayDeptIds;
@@ -1015,6 +1089,11 @@ export function E9ImplementationWorkbenchPanel({
 
   const m = overview?.metrics;
 
+  const hasUnsavedChanges = mappingDirty || rulesDirty;
+  const dirtyLabels = [mappingDirty ? '字段映射' : '', rulesDirty ? '业务规则' : ''].filter(Boolean).join('、');
+  const effectiveBatchIds = selectedBatchWfIds.length > 0 ? selectedBatchWfIds : selectedWfId ? [selectedWfId] : [];
+  const freezeBlockedByUnsaved = hasUnsavedChanges && effectiveBatchIds.includes(selectedWfId);
+
   return (
     <div className="space-y-4">
       {/* Header & Control Plane */}
@@ -1026,6 +1105,14 @@ export function E9ImplementationWorkbenchPanel({
               <span className="px-2 py-0.5 text-[11px] rounded border border-[#C6D8EE] bg-[#F4F7FB] text-[#21569E] font-medium">
                 统一加载器 v{overview?.loaderVersion || '2.0.0'} · 协议 v{overview?.protocolVersion || '2.0'}
               </span>
+              {hasUnsavedChanges && (
+                <span
+                  data-testid="e9-global-unsaved-badge"
+                  className="px-2 py-0.5 text-[11px] rounded border border-[#FDE68A] bg-[#FFFBEB] text-[#92400E] font-semibold"
+                >
+                  有未保存修改（{dirtyLabels}）· 禁止直接冻结
+                </span>
+              )}
               {overview?.control.killSwitchEnabled && (
                 <span className="px-2 py-0.5 text-[11px] rounded border border-[#FECACA] bg-[#FEF2F2] text-[#991B1B] font-semibold">
                   全局紧急停用已开启
@@ -2135,7 +2222,11 @@ export function E9ImplementationWorkbenchPanel({
               <div className="space-y-0.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-semibold text-[#0D306F]">发布前业务验收门禁（服务端强校验 · 刷新不丢失）</span>
-                  {latestValidation && !validationStale && latestValidation.overallGateStatus === 'passed' ? (
+                  {hasUnsavedChanges ? (
+                    <span className="px-2 py-0.5 rounded border text-[11px] font-semibold bg-[#FFFBEB] text-[#92400E] border-[#FDE68A]">
+                      存在未保存修改（{dirtyLabels}），待保存重验
+                    </span>
+                  ) : latestValidation && !validationStale && latestValidation.overallGateStatus === 'passed' ? (
                     <span className="px-2 py-0.5 rounded border text-[11px] font-semibold bg-[#ECFDF5] text-[#065F46] border-[#A7F3D0]">
                       通过 · 可冻结发布
                     </span>
@@ -2156,7 +2247,7 @@ export function E9ImplementationWorkbenchPanel({
                 <div className="flex flex-wrap items-center gap-4 text-[11px] text-[#465B78]">
                   <span>必测用例：{acceptanceCases.filter((c) => c.required && c.enabled).length} 条</span>
                   {latestValidation && (
-                    <span>最近结果：{latestValidation.passedCases}/{latestValidation.totalCases} 通过（失败 {latestValidation.failedCases}）</span>
+                    <span>最近结果：{latestValidation.passedCases}/{latestValidation.totalCases} 通过（失败 {latestValidation.failedCases}）{hasUnsavedChanges ? '（基于上次已保存版本）' : ''}</span>
                   )}
                   <span>
                     正式数据来源：
@@ -2180,13 +2271,36 @@ export function E9ImplementationWorkbenchPanel({
                     <Sparkles className="w-3.5 h-3.5" />
                     一键生成规则边界用例
                   </button>
-                  <button type="button" onClick={() => void handleRunValidation()} disabled={busy !== null} className={btnPrimary}>
+                  <button type="button" onClick={() => void handleRunValidation()} disabled={busy !== null || hasUnsavedChanges} className={btnPrimary}>
                     <Play className="w-3.5 h-3.5" />
                     运行全部必测验收
                   </button>
                 </div>
               )}
             </div>
+
+            {hasUnsavedChanges && (
+              <div
+                data-testid="e9-gate-unsaved-warning"
+                className="rounded border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2 text-xs text-[#92400E] flex flex-wrap items-center justify-between gap-2"
+              >
+                <span>
+                  当前流程（{selectedWorkflow?.workflowName || selectedWfId}）存在未保存的 <strong>{dirtyLabels}</strong> 修改。为避免误验或误发旧版本，已暂停验收与冻结；请先保存最新草稿后再重新验收。
+                </span>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {mappingDirty && (
+                    <button type="button" onClick={() => setTab('mapping')} className="underline font-semibold cursor-pointer">
+                      前往保存字段映射
+                    </button>
+                  )}
+                  {rulesDirty && (
+                    <button type="button" onClick={() => void handleSaveRules()} disabled={busy !== null} className="underline font-semibold cursor-pointer">
+                      保存规则包草稿
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
             {ruleCoverage && (
               <div
@@ -2392,6 +2506,9 @@ export function E9ImplementationWorkbenchPanel({
                             : wf.activeVersion
                               ? `历史 ${wf.activeVersion}`
                               : '未发布'}）
+                        {hasUnsavedChanges && wf.workflowId === selectedWfId && (
+                          <span className="ml-1.5 text-[#92400E] font-semibold">· 有未保存修改</span>
+                        )}
                       </label>
                     );
                   })}
@@ -2447,7 +2564,30 @@ export function E9ImplementationWorkbenchPanel({
                 </div>
               </div>
 
-              <button type="button" onClick={() => void handleFreezeBatch()} disabled={busy !== null} className={btnPrimary}>
+              {freezeBlockedByUnsaved && (
+                <div
+                  data-testid="e9-freeze-unsaved-warning"
+                  className="rounded border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2 text-xs text-[#92400E] flex flex-wrap items-center justify-between gap-2"
+                >
+                  <span>
+                    已阻止直接冻结：流程 <strong>{selectedWorkflow?.workflowName || selectedWfId}</strong> 存在未保存的 <strong>{dirtyLabels}</strong> 修改，请先保存草稿并重新运行验收，避免误将旧版本发布生效。
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {mappingDirty && (
+                      <button type="button" onClick={() => setTab('mapping')} className="underline font-semibold cursor-pointer">
+                        前往保存字段映射
+                      </button>
+                    )}
+                    {rulesDirty && (
+                      <button type="button" onClick={() => setTab('rules')} className="underline font-semibold cursor-pointer">
+                        前往保存规则
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <button type="button" onClick={() => void handleFreezeBatch()} disabled={busy !== null || freezeBlockedByUnsaved} className={btnPrimary}>
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 校验并冻结批次
               </button>
