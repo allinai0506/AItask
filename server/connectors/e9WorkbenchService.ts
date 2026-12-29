@@ -9,12 +9,9 @@ import type {
   E9CapabilityCheckItem,
   E9CapabilityDiagnosticReport,
   E9CapabilityStatus,
-  E9ChangedFieldDiff,
   E9ContractReconciliation,
-  E9DraftExpectedRevision,
   E9DriftDetail,
   E9DryRunResult,
-  E9ExpectedFreezeConfig,
   E9FieldMappingEntry,
   E9FrozenBatchItem,
   E9GlobalControlState,
@@ -29,7 +26,6 @@ import type {
   E9RuntimeManifestResponse,
   E9StructuredRuleItem,
   E9WorkflowBatch,
-  E9WorkflowConfigRevision,
   E9WorkflowGroupSuggestion,
   E9WorkflowInventoryItem,
   E9WorkflowValidationRun,
@@ -46,7 +42,6 @@ import {
   parseAmountToFen,
   type StructuredBundleRule,
 } from '../agents/weaverE9FormRules';
-import { computeContentHash } from '../configAssets/canonicalJson';
 import { ConfigAssetService } from '../configAssets/configAssetService';
 import { HAFlowDatabase } from '../db/database';
 import { nowTimestamp } from '../db/seedBootstrap';
@@ -73,14 +68,6 @@ import {
   evaluateRuleCoverage,
   validateAcceptanceCaseExpectation,
 } from './e9AcceptanceGate';
-import {
-  buildFrozenConfigSummary,
-  computeMappingDiffFields,
-  computeRuleDiffFields,
-  computeWorkflowRevisionToken,
-  computeWorkflowStructureHash,
-  verifyDraftExpectedRevision,
-} from './e9RevisionControl';
 import type { WeaverOaService } from './weaverOaService';
 
 const httpErr = (msg: string, statusCode: number, extra?: Record<string, unknown>) =>
@@ -1724,195 +1711,6 @@ export class E9WorkbenchService {
     return { updatedCount };
   }
 
-  /**
-   * Computes a deterministic hash of all reachable config_asset_dependencies starting from the given assets.
-   * Uses asset contentHash, currentVersion, and revisionSeq (NOT mutable draft/published lifecycle status)
-   * so locking assets from draft -> published during batch freeze keeps the hash stable while any real
-   * edit or shared-asset update immediately invalidates dependent validations and frozen batches.
-   */
-  private computeAssetDependencyGraphHash(rootAssetIds: string[]): string {
-    const visited = new Set<string>();
-    const queue = rootAssetIds.filter(Boolean);
-    const edges: Array<{
-      fromAssetId: string;
-      toAssetId: string;
-      dependencyKind: string;
-      required: number;
-      targetVersion: string;
-      targetContentHash: string;
-      targetRevisionSeq: number;
-    }> = [];
-    const rootStates: Array<{
-      assetId: string;
-      version: string;
-      contentHash: string;
-      revisionSeq: number;
-    }> = [];
-
-    while (queue.length > 0) {
-      const currentId = queue.shift()!;
-      if (visited.has(currentId)) continue;
-      visited.add(currentId);
-      const curAsset = this.configAssets.getAssetById(currentId);
-      if (curAsset) {
-        rootStates.push({
-          assetId: curAsset.assetId,
-          version: curAsset.currentVersion,
-          contentHash: curAsset.contentHash,
-          revisionSeq: Number(curAsset.revisionSeq ?? 1),
-        });
-      }
-      const deps = this.configAssets.getDependencies(currentId);
-      for (const dep of deps) {
-        const target = this.configAssets.getAssetById(dep.toAssetId);
-        edges.push({
-          fromAssetId: dep.fromAssetId,
-          toAssetId: dep.toAssetId,
-          dependencyKind: dep.dependencyKind,
-          required: dep.required ? 1 : 0,
-          targetVersion: target?.currentVersion || '',
-          targetContentHash: target?.contentHash || '',
-          targetRevisionSeq: Number(target?.revisionSeq ?? 0),
-        });
-        if (!visited.has(dep.toAssetId)) {
-          queue.push(dep.toAssetId);
-        }
-      }
-    }
-
-    rootStates.sort((a, b) => a.assetId.localeCompare(b.assetId));
-    edges.sort((a, b) =>
-      `${a.fromAssetId}|${a.toAssetId}|${a.dependencyKind}`.localeCompare(
-        `${b.fromAssetId}|${b.toAssetId}|${b.dependencyKind}`
-      )
-    );
-    return computeContentHash({ rootStates, edges }).slice(0, 32);
-  }
-
-  private extractMappingView(mappingAsset: ReturnType<ConfigAssetService['getAssetByKey']>): {
-    entries: E9FieldMappingEntry[];
-    remarkFieldId: string;
-    formKind: 'expense_payment' | 'employee_expense' | 'generic';
-  } {
-    const mapContent = (mappingAsset?.content || {}) as Record<string, unknown>;
-    const fieldSpecs = (mapContent.fieldSpecs || {}) as Record<string, Record<string, unknown>>;
-    const entries: E9FieldMappingEntry[] = Object.entries(fieldSpecs).map(([semKey, spec]) => ({
-      semanticKey: semKey,
-      semanticLabel: String(spec.label || semKey),
-      physicalFieldId: String(spec.physicalFieldId || ''),
-      fieldType: (String(spec.fieldType || 'text') as E9FieldMappingEntry['fieldType']),
-      source: (String(spec.source || 'wfform_main') as E9FieldMappingEntry['source']),
-      visibility: (String(spec.visibility || 'visible') as E9FieldMappingEntry['visibility']),
-      unit: spec.unit ? (String(spec.unit) as E9AmountUnit | 'unknown') : undefined,
-      required: Boolean(spec.required),
-      tableMark: spec.tableMark ? String(spec.tableMark) : undefined,
-    }));
-    const rawFk = String(mapContent.formKind || 'expense_payment');
-    const formKind: 'expense_payment' | 'employee_expense' | 'generic' =
-      rawFk === 'employee_expense' ? 'employee_expense' : rawFk === 'generic' ? 'generic' : 'expense_payment';
-    return {
-      entries,
-      remarkFieldId: String(mapContent.remarkFieldId || 'remark'),
-      formKind,
-    };
-  }
-
-  private extractRuleView(ruleAsset: ReturnType<ConfigAssetService['getAssetByKey']>): {
-    rules: E9StructuredRuleItem[];
-    formKind: 'expense_payment' | 'employee_expense' | 'generic';
-  } {
-    const ruleContent = (ruleAsset?.content || {}) as Record<string, unknown>;
-    const rules: E9StructuredRuleItem[] = Array.isArray(ruleContent.rules)
-      ? (ruleContent.rules as E9StructuredRuleItem[])
-      : [];
-    const rawFk = String(ruleContent.formKind || 'expense_payment');
-    const formKind: 'expense_payment' | 'employee_expense' | 'generic' =
-      rawFk === 'employee_expense' ? 'employee_expense' : rawFk === 'generic' ? 'generic' : 'expense_payment';
-    return { rules, formKind };
-  }
-
-  public computeWorkflowRevision(workflowId: string): E9WorkflowConfigRevision {
-    const wfId = String(workflowId || '').trim();
-    const inv = this.getInventoryItem(wfId);
-    const processAsset = this.configAssets.getAssetByKey('default', 'process_config', `e9.process.${wfId}`);
-    const mappingAsset = this.configAssets.getAssetByKey('default', 'field_mapping', `e9.mapping.${wfId}`);
-    const ruleAsset = this.configAssets.getAssetByKey('default', 'rule_bundle', `e9.rules.${wfId}`);
-    const dependencyGraphHash = this.computeAssetDependencyGraphHash([
-      processAsset?.assetId || '',
-      mappingAsset?.assetId || '',
-      ruleAsset?.assetId || '',
-    ]);
-    const workflowStructureHash = computeWorkflowStructureHash({
-      workflowId: wfId,
-      formId: inv?.formId || String((mappingAsset?.content as Record<string, unknown>)?.formId || ''),
-      isBill: inv?.isBill || String((mappingAsset?.content as Record<string, unknown>)?.isBill || ''),
-      e9Status: inv?.e9Status || 'active',
-      schemaFingerprint: inv?.schemaFingerprint || '',
-      nodesSnapshot: inv?.nodesSnapshot || [],
-    });
-    const fpSnap = this.computeWorkflowConfigFingerprint(wfId, dependencyGraphHash);
-    const revInput = {
-      workflowId: wfId,
-      processAssetId: processAsset?.assetId || null,
-      processVersion: processAsset?.currentVersion || null,
-      processContentHash: processAsset?.contentHash || null,
-      processRevisionSeq: Number(processAsset?.revisionSeq ?? 0),
-      mappingAssetId: mappingAsset?.assetId || null,
-      mappingVersion: mappingAsset?.currentVersion || null,
-      mappingContentHash: mappingAsset?.contentHash || null,
-      mappingRevisionSeq: Number(mappingAsset?.revisionSeq ?? 0),
-      ruleAssetId: ruleAsset?.assetId || null,
-      ruleVersion: ruleAsset?.currentVersion || null,
-      ruleContentHash: ruleAsset?.contentHash || null,
-      ruleRevisionSeq: Number(ruleAsset?.revisionSeq ?? 0),
-      dependencyGraphHash,
-      workflowStructureHash,
-      configFingerprint: fpSnap.fingerprint,
-    };
-    return {
-      ...revInput,
-      revisionToken: computeWorkflowRevisionToken(revInput),
-    };
-  }
-
-  private findHistoricalRuleContentByHash(ruleAssetId: string | null, ruleHash: string): E9StructuredRuleItem[] | null {
-    if (!ruleAssetId || !ruleHash) return null;
-    const row = this.db.db
-      .prepare('SELECT content_json FROM config_asset_versions WHERE asset_id = ? AND content_hash = ? ORDER BY created_at DESC LIMIT 1')
-      .get(ruleAssetId, ruleHash) as { content_json?: string } | undefined;
-    if (!row?.content_json) return null;
-    const parsed = safeJson<Record<string, unknown>>(row.content_json, {});
-    return Array.isArray(parsed.rules) ? (parsed.rules as E9StructuredRuleItem[]) : null;
-  }
-
-  private findHistoricalMappingContentByHash(
-    mappingAssetId: string | null,
-    mappingHash: string
-  ): { entries: E9FieldMappingEntry[]; remarkFieldId: string; formKind?: string } | null {
-    if (!mappingAssetId || !mappingHash) return null;
-    const row = this.db.db
-      .prepare('SELECT content_json FROM config_asset_versions WHERE asset_id = ? AND content_hash = ? ORDER BY created_at DESC LIMIT 1')
-      .get(mappingAssetId, mappingHash) as { content_json?: string } | undefined;
-    if (!row?.content_json) return null;
-    const parsed = safeJson<Record<string, unknown>>(row.content_json, {});
-    const fieldSpecs = (parsed.fieldSpecs || {}) as Record<string, Record<string, unknown>>;
-    return {
-      entries: Object.entries(fieldSpecs).map(([semKey, spec]) => ({
-        semanticKey: semKey,
-        semanticLabel: String(spec.label || semKey),
-        physicalFieldId: String(spec.physicalFieldId || ''),
-        fieldType: (String(spec.fieldType || 'text') as E9FieldMappingEntry['fieldType']),
-        source: (String(spec.source || 'wfform_main') as E9FieldMappingEntry['source']),
-        visibility: (String(spec.visibility || 'visible') as E9FieldMappingEntry['visibility']),
-        unit: spec.unit ? (String(spec.unit) as E9AmountUnit | 'unknown') : undefined,
-        required: Boolean(spec.required),
-        tableMark: spec.tableMark ? String(spec.tableMark) : undefined,
-      })),
-      remarkFieldId: String(parsed.remarkFieldId || 'remark'),
-      formKind: parsed.formKind ? String(parsed.formKind) : undefined,
-    };
-  }
-
   private upsertOrBranchAssetDraft(params: {
     assetType: 'field_mapping' | 'process_config' | 'rule_bundle';
     assetKey: string;
@@ -1920,9 +1718,6 @@ export class E9WorkbenchService {
     content: Record<string, unknown>;
     changeReason: string;
     actor: { id: string; name: string };
-    expectedRevisionSeq?: number;
-    expectedContentHash?: string;
-    expectedVersion?: string;
   }): { asset: ReturnType<ConfigAssetService['createAsset']>; createdNewVersion: boolean } {
     const existing = this.configAssets.getAssetByKey('default', params.assetType, params.assetKey);
     if (!existing) {
@@ -1956,9 +1751,6 @@ export class E9WorkbenchService {
         name: params.name,
         content: params.content,
         changeReason: params.changeReason,
-        expectedRevisionSeq: params.expectedRevisionSeq ?? Number(existing.revisionSeq ?? 1),
-        expectedContentHash: params.expectedContentHash,
-        expectedVersion: params.expectedVersion,
       }, params.actor),
       createdNewVersion: false,
     };
@@ -2293,11 +2085,6 @@ export class E9WorkbenchService {
         }))
       : [];
 
-    const revision = this.computeWorkflowRevision(wfId);
-    const acceptanceCases = this.listAcceptanceCases(wfId);
-    const latestValPack = this.getLatestValidationRun(wfId);
-    const currentSnap = this.computeWorkflowConfigFingerprint(wfId, revision.dependencyGraphHash);
-
     return {
       inventory: inv,
       formKind: String(mapContent.formKind || ruleContent.formKind || 'expense_payment') as 'expense_payment' | 'employee_expense' | 'generic',
@@ -2305,22 +2092,17 @@ export class E9WorkbenchService {
       mappingEntries,
       rules,
       mappingAssetVersion: mappingAsset?.currentVersion || null,
+      mappingContentHash: mappingAsset?.contentHash || null,
       mappingPublishedVersion: mappingAsset?.publishedVersion || null,
       ruleAssetVersion: ruleAsset?.currentVersion || null,
+      ruleContentHash: ruleAsset?.contentHash || null,
       rulePublishedVersion: ruleAsset?.publishedVersion || null,
       processAssetVersion: processAsset?.currentVersion || null,
+      processContentHash: processAsset?.contentHash || null,
       processPublishedVersion: processAsset?.publishedVersion || null,
       activeBinding,
       versionHistory,
       fieldCandidates: this.inferFieldMappingCandidates(wfId),
-      revision,
-      acceptanceCases,
-      latestValidation: latestValPack.latestRun,
-      validationStale: latestValPack.isStale,
-      currentFingerprint: latestValPack.currentFingerprint,
-      testCaseSetFingerprint: currentSnap.casesHash,
-      productionDataReadiness: latestValPack.productionDataReadiness,
-      ruleCoverage: latestValPack.ruleCoverage,
     };
   }
 
@@ -2339,145 +2121,143 @@ export class E9WorkbenchService {
   public applyTemplateToWorkflows(input: {
     workflowIds: string[];
     templateId: string;
-    expectedRevisions?: Record<string, E9DraftExpectedRevision>;
     actor: { id: string; name: string };
   }) {
     const tpl = this.getWorkflowTemplateLibrary().find((t) => t.id === input.templateId);
     if (!tpl) throw httpErr('未找到指定的业务模板', 400);
-    const defaultRulesByTemplate: Record<string, E9StructuredRuleItem[]> = {
-      expense_payment: [
-        { ruleCode: 'PAY_TYPE_INVOICE', name: '含票付款须具备已核验发票（通用合同不可替代）', layer: 'hard_guardrail', enabled: true, immutable: true, action: 'block', policyRef: '财务内控红线', sourceOrigin: 'template' },
-        { ruleCode: 'PAY_CONTRACT_CAP', name: '合同累计付款上限校验', layer: 'workflow_node', enabled: true, action: 'must_review', policyRef: '合同付款管理规定', sourceOrigin: 'template' },
-        { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '大额付款升级复核阈值（元）', layer: 'global_fallback', enabled: true, action: 'warn', params: { threshold: 50000 }, policyRef: '分级授权审批表', sourceOrigin: 'template' },
-      ],
-      employee_expense: [
-        { ruleCode: 'EXP_OVER_STANDARD_REASON', name: '超标费用须说明原因', layer: 'workflow_node', enabled: true, action: 'warn', policyRef: '费用报销管理制度', sourceOrigin: 'template' },
-        { ruleCode: 'EXP_PETTY_CASH', name: '备用金冲销核验', layer: 'workflow_node', enabled: true, action: 'must_review', policyRef: '费用报销管理制度', sourceOrigin: 'template' },
-        { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '大额报销升级复核阈值（元）', layer: 'global_fallback', enabled: true, action: 'warn', params: { threshold: 10000 }, policyRef: '分级授权审批表', sourceOrigin: 'template' },
-      ],
-      procurement: [
-        { ruleCode: 'PROC_CONTRACT_CHECK', name: '采购单据关联框架/采购合同核验', layer: 'workflow_node', enabled: true, action: 'warn', conditionField: 'hasContract', operator: 'is_false', policyRef: '采购管理制度·合同与比价条款', description: '未关联采购合同或框架协议，请人工核对三方询比价与预算批复。', sourceOrigin: 'template' },
-        { ruleCode: 'PROC_REMARK_CHECK', name: '采购事由与规格说明完整性检查', layer: 'workflow_node', enabled: true, action: 'warn', conditionField: 'paymentRemark', operator: 'is_empty', policyRef: '采购管理制度·立项规范', description: '缺少采购用途/比价说明备注，建议补充后再行签批。', sourceOrigin: 'template' },
-        { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '采购申请大额复核阈值（元）', layer: 'global_fallback', enabled: true, action: 'warn', params: { threshold: 30000 }, policyRef: '采购分级授权表', sourceOrigin: 'template' },
-      ],
-      contract: [
-        { ruleCode: 'CONTRACT_COUNTERPARTY_REQ', name: '合同相对方主体名称必填', layer: 'hard_guardrail', enabled: true, immutable: true, action: 'block', conditionField: 'vendorName', operator: 'is_empty', policyRef: '合同法务管理规定·主体核验', description: '缺少合同相对方主体名称，无法完成合规会签。', sourceOrigin: 'template' },
-        { ruleCode: 'CONTRACT_LEGAL_THRESHOLD', name: '高额合同强制法务复核（>= 10 万元）', layer: 'workflow_node', enabled: true, action: 'must_review', conditionField: 'amount', operator: 'gte', expectedValue: 100000, policyRef: '合同分级审批制度', description: '合同金额达到 10 万元及以上，须法务与财务双线会签确认核心条款。', sourceOrigin: 'template' },
-        { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '合同审批升级复核阈值（元）', layer: 'global_fallback', enabled: true, action: 'warn', params: { threshold: 100000 }, policyRef: '合同分级授权表', sourceOrigin: 'template' },
-      ],
-      seal: [
-        { ruleCode: 'SEAL_TITLE_REQ', name: '用印文件标题/用途必填', layer: 'hard_guardrail', enabled: true, immutable: true, action: 'block', conditionField: 'title', operator: 'is_empty', policyRef: '印章管理规定·登记红线', description: '缺少用印文件名称或事由，禁止直接加盖公章。', sourceOrigin: 'template' },
-        { ruleCode: 'SEAL_BASIS_CHECK', name: '用印依据关联审批单检查', layer: 'workflow_node', enabled: true, action: 'warn', conditionField: 'hasContract', operator: 'is_false', policyRef: '印章管理规定·依据核验', description: '未关联生效合同或审批依据，请人工确认用印文件内容与授权链一致。', sourceOrigin: 'template' },
-        { ruleCode: 'SEAL_SENSITIVE_TYPE', name: '公章外借或重要证照双人复核提醒', layer: 'workflow_node', enabled: true, action: 'must_review', conditionField: 'paymentType', operator: 'in', expectedValue: '公章外借,营业执照原件,授权委托书,法定代表人章', policyRef: '印章外借与保管制度', description: '涉及高风险用印或证照外借，请核对归还期限与保管人登记。', sourceOrigin: 'template' },
-      ],
-      hr: [
-        { ruleCode: 'HR_SENSITIVE_REVIEW', name: '人事异动/薪酬审批强制人工亲审', layer: 'hard_guardrail', enabled: true, immutable: true, action: 'must_review', conditionField: 'title', operator: 'not_empty', policyRef: '人力资源权限与薪酬保密制度', description: '涉及组织编制、薪酬或人事关系变动，须直属负责人与 HRBP 人工亲审确认。', sourceOrigin: 'template' },
-        { ruleCode: 'HR_REMARK_CHECK', name: '异动原因与生效说明完整性检查', layer: 'workflow_node', enabled: true, action: 'warn', conditionField: 'paymentRemark', operator: 'is_empty', policyRef: '员工异动管理规范', description: '请补充异动原因、生效日期及编制占用说明。', sourceOrigin: 'template' },
-      ],
-      admin_generic: [
-        { ruleCode: 'ADMIN_TITLE_REQ', name: '审批单据标题必填', layer: 'hard_guardrail', enabled: true, immutable: true, action: 'block', conditionField: 'title', operator: 'is_empty', policyRef: '综合办公流程规范', description: '缺少审批单标题，无法开展事项审查。', sourceOrigin: 'template' },
-        { ruleCode: 'ADMIN_REMARK_CHECK', name: '事项背景与办理说明提醒', layer: 'workflow_node', enabled: true, action: 'warn', conditionField: 'paymentRemark', operator: 'is_empty', policyRef: '综合办公流程规范', description: '建议补充办理背景或期限说明以减少沟通往返。', sourceOrigin: 'template' },
-        { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '通用审批大额复核阈值（元）', layer: 'global_fallback', enabled: true, action: 'warn', params: { threshold: 20000 }, policyRef: '综合办公授权表', sourceOrigin: 'template' },
-      ],
-    };
-
-    const updated: Array<{ workflowId: string; mappingVersion: string; ruleVersion: string; blockingIssues: string[]; revision: E9WorkflowConfigRevision }> = [];
-    this.db.runInTransaction(() => {
-      // Phase 1: pre-check EVERY workflow's revision precondition before mutating ANY row
-      for (const wfId of input.workflowIds || []) {
-        const inv = this.getInventoryItem(wfId);
-        if (!inv) continue;
-        const mapAsset = this.configAssets.getAssetByKey('default', 'field_mapping', `e9.mapping.${wfId}`);
-        const ruleAsset = this.configAssets.getAssetByKey('default', 'rule_bundle', `e9.rules.${wfId}`);
-        const currentRev = this.computeWorkflowRevision(wfId);
-        const expected = input.expectedRevisions?.[wfId] ?? null;
-
-        const mapCheck = verifyDraftExpectedRevision({
-          scope: 'mapping',
-          assetExists: Boolean(mapAsset),
-          currentVersion: mapAsset?.currentVersion || null,
-          currentContentHash: mapAsset?.contentHash || null,
-          currentRevisionSeq: Number(mapAsset?.revisionSeq ?? 0),
-          currentRevision: currentRev,
-          expected,
-        });
-        const ruleCheck = verifyDraftExpectedRevision({
-          scope: 'rules',
-          assetExists: Boolean(ruleAsset),
-          currentVersion: ruleAsset?.currentVersion || null,
-          currentContentHash: ruleAsset?.contentHash || null,
-          currentRevisionSeq: Number(ruleAsset?.revisionSeq ?? 0),
-          currentRevision: currentRev,
-          expected,
-        });
-        const failure = mapCheck || ruleCheck;
-        if (failure) {
-          this.security.recordAudit({
-            actorType: 'human',
-            actorId: input.actor.id,
-            actorName: input.actor.name,
-            category: '系统集成',
-            entityType: 'Source',
-            entityId: 'src-weaver-oa',
-            action: '批量套用泛微 E9 模板触发草稿版本冲突',
-            result: '失败',
-            detail: `workflowId=${wfId}，templateId=${tpl.id}，code=${failure.code}`,
-          });
-          const curMap = this.extractMappingView(mapAsset);
-          const curRule = this.extractRuleView(ruleAsset);
-          throw httpErr(failure.message, failure.statusCode, {
-            code: failure.code,
-            workflowId: wfId,
-            conflictScope: 'template',
-            changedFields: [],
-            requiresRefresh: true,
-            currentRevision: currentRev,
-            currentMapping: curMap.entries,
-            currentRemarkFieldId: curMap.remarkFieldId,
-            currentFormKind: curMap.formKind,
-            currentRules: curRule.rules,
-          });
-        }
-      }
-
-      // Phase 2: apply templates atomically
-      for (const wfId of input.workflowIds || []) {
-        const inv = this.getInventoryItem(wfId);
-        if (!inv) continue;
-        const expected = input.expectedRevisions?.[wfId];
-        const inferred = this.inferFieldMappingCandidates(wfId);
-        const mapRes = this.saveWorkflowFieldMappingDraft({
-          workflowId: wfId,
-          workflowName: inv.workflowName,
-          formId: inv.formId,
-          isBill: inv.isBill,
-          formKind: tpl.formKind,
-          entries: inferred.candidates.filter((c) => c.required || Boolean(c.physicalFieldId)),
-          remarkFieldId: 'remark',
-          expectedRevision: expected,
-          actor: input.actor,
-        });
-        const defaultRules: E9StructuredRuleItem[] = defaultRulesByTemplate[tpl.id] || defaultRulesByTemplate.admin_generic;
-        const ruleRes = this.saveWorkflowRuleBundleDraft({
-          workflowId: wfId,
-          formKind: tpl.formKind,
-          rules: defaultRules,
-          expectedRevision: {
-            ...expected,
-            revisionToken: undefined,
-          },
-          actor: input.actor,
-        });
-        updated.push({
-          workflowId: wfId,
-          mappingVersion: mapRes.mappingAsset.currentVersion,
-          ruleVersion: ruleRes.ruleAsset.currentVersion,
-          blockingIssues: mapRes.blockingIssues,
-          revision: ruleRes.revision,
-        });
-      }
-    });
+    const updated: Array<{ workflowId: string; mappingVersion: string; ruleVersion: string; blockingIssues: string[] }> = [];
+    for (const wfId of input.workflowIds || []) {
+      const inv = this.getInventoryItem(wfId);
+      if (!inv) continue;
+      const inferred = this.inferFieldMappingCandidates(wfId);
+      const mapRes = this.saveWorkflowFieldMappingDraft({
+        workflowId: wfId,
+        workflowName: inv.workflowName,
+        formId: inv.formId,
+        isBill: inv.isBill,
+        formKind: tpl.formKind,
+        entries: inferred.candidates.filter((c) => c.required || Boolean(c.physicalFieldId)),
+        remarkFieldId: 'remark',
+        actor: input.actor,
+      });
+      const defaultRulesByTemplate: Record<string, E9StructuredRuleItem[]> = {
+        expense_payment: [
+          { ruleCode: 'PAY_TYPE_INVOICE', name: '含票付款须具备已核验发票（通用合同不可替代）', layer: 'hard_guardrail', enabled: true, immutable: true, action: 'block', policyRef: '财务内控红线', sourceOrigin: 'template' },
+          { ruleCode: 'PAY_CONTRACT_CAP', name: '合同累计付款上限校验', layer: 'workflow_node', enabled: true, action: 'must_review', policyRef: '合同付款管理规定', sourceOrigin: 'template' },
+          { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '大额付款升级复核阈值（元）', layer: 'global_fallback', enabled: true, action: 'warn', params: { threshold: 50000 }, policyRef: '分级授权审批表', sourceOrigin: 'template' },
+        ],
+        employee_expense: [
+          { ruleCode: 'EXP_OVER_STANDARD_REASON', name: '超标费用须说明原因', layer: 'workflow_node', enabled: true, action: 'warn', policyRef: '费用报销管理制度', sourceOrigin: 'template' },
+          { ruleCode: 'EXP_PETTY_CASH', name: '备用金冲销核验', layer: 'workflow_node', enabled: true, action: 'must_review', policyRef: '费用报销管理制度', sourceOrigin: 'template' },
+          { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '大额报销升级复核阈值（元）', layer: 'global_fallback', enabled: true, action: 'warn', params: { threshold: 10000 }, policyRef: '分级授权审批表', sourceOrigin: 'template' },
+        ],
+        procurement: [
+          { ruleCode: 'PROC_CONTRACT_CHECK', name: '采购单据关联框架/采购合同核验', layer: 'workflow_node', enabled: true, action: 'warn', conditionField: 'hasContract', operator: 'is_false', policyRef: '采购管理制度·合同与比价条款', description: '未关联采购合同或框架协议，请人工核对三方询比价与预算批复。', sourceOrigin: 'template' },
+          { ruleCode: 'PROC_REMARK_CHECK', name: '采购事由与规格说明完整性检查', layer: 'workflow_node', enabled: true, action: 'warn', conditionField: 'paymentRemark', operator: 'is_empty', policyRef: '采购管理制度·立项规范', description: '缺少采购用途/比价说明备注，建议补充后再行签批。', sourceOrigin: 'template' },
+          { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '采购申请大额复核阈值（元）', layer: 'global_fallback', enabled: true, action: 'warn', params: { threshold: 30000 }, policyRef: '采购分级授权表', sourceOrigin: 'template' },
+        ],
+        contract: [
+          { ruleCode: 'CONTRACT_COUNTERPARTY_REQ', name: '合同相对方主体名称必填', layer: 'hard_guardrail', enabled: true, immutable: true, action: 'block', conditionField: 'vendorName', operator: 'is_empty', policyRef: '合同法务管理规定·主体核验', description: '缺少合同相对方主体名称，无法完成合规会签。', sourceOrigin: 'template' },
+          { ruleCode: 'CONTRACT_LEGAL_THRESHOLD', name: '高额合同强制法务复核（>= 10 万元）', layer: 'workflow_node', enabled: true, action: 'must_review', conditionField: 'amount', operator: 'gte', expectedValue: 100000, policyRef: '合同分级审批制度', description: '合同金额达到 10 万元及以上，须法务与财务双线会签确认核心条款。', sourceOrigin: 'template' },
+          { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '合同审批升级复核阈值（元）', layer: 'global_fallback', enabled: true, action: 'warn', params: { threshold: 100000 }, policyRef: '合同分级授权表', sourceOrigin: 'template' },
+        ],
+        seal: [
+          { ruleCode: 'SEAL_TITLE_REQ', name: '用印文件标题/用途必填', layer: 'hard_guardrail', enabled: true, immutable: true, action: 'block', conditionField: 'title', operator: 'is_empty', policyRef: '印章管理规定·登记红线', description: '缺少用印文件名称或事由，禁止直接加盖公章。', sourceOrigin: 'template' },
+          { ruleCode: 'SEAL_BASIS_CHECK', name: '用印依据关联审批单检查', layer: 'workflow_node', enabled: true, action: 'warn', conditionField: 'hasContract', operator: 'is_false', policyRef: '印章管理规定·依据核验', description: '未关联生效合同或审批依据，请人工确认用印文件内容与授权链一致。', sourceOrigin: 'template' },
+          { ruleCode: 'SEAL_SENSITIVE_TYPE', name: '公章外借或重要证照双人复核提醒', layer: 'workflow_node', enabled: true, action: 'must_review', conditionField: 'paymentType', operator: 'in', expectedValue: '公章外借,营业执照原件,授权委托书,法定代表人章', policyRef: '印章外借与保管制度', description: '涉及高风险用印或证照外借，请核对归还期限与保管人登记。', sourceOrigin: 'template' },
+        ],
+        hr: [
+          { ruleCode: 'HR_SENSITIVE_REVIEW', name: '人事异动/薪酬审批强制人工亲审', layer: 'hard_guardrail', enabled: true, immutable: true, action: 'must_review', conditionField: 'title', operator: 'not_empty', policyRef: '人力资源权限与薪酬保密制度', description: '涉及组织编制、薪酬或人事关系变动，须直属负责人与 HRBP 人工亲审确认。', sourceOrigin: 'template' },
+          { ruleCode: 'HR_REMARK_CHECK', name: '异动原因与生效说明完整性检查', layer: 'workflow_node', enabled: true, action: 'warn', conditionField: 'paymentRemark', operator: 'is_empty', policyRef: '员工异动管理规范', description: '请补充异动原因、生效日期及编制占用说明。', sourceOrigin: 'template' },
+        ],
+        admin_generic: [
+          { ruleCode: 'ADMIN_TITLE_REQ', name: '审批单据标题必填', layer: 'hard_guardrail', enabled: true, immutable: true, action: 'block', conditionField: 'title', operator: 'is_empty', policyRef: '综合办公流程规范', description: '缺少审批单标题，无法开展事项审查。', sourceOrigin: 'template' },
+          { ruleCode: 'ADMIN_REMARK_CHECK', name: '事项背景与办理说明提醒', layer: 'workflow_node', enabled: true, action: 'warn', conditionField: 'paymentRemark', operator: 'is_empty', policyRef: '综合办公流程规范', description: '建议补充办理背景或期限说明以减少沟通往返。', sourceOrigin: 'template' },
+          { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '通用审批大额复核阈值（元）', layer: 'global_fallback', enabled: true, action: 'warn', params: { threshold: 20000 }, policyRef: '综合办公授权表', sourceOrigin: 'template' },
+        ],
+      };
+      const defaultRules: E9StructuredRuleItem[] = defaultRulesByTemplate[tpl.id] || defaultRulesByTemplate.admin_generic;
+      const ruleRes = this.saveWorkflowRuleBundleDraft({
+        workflowId: wfId,
+        formKind: tpl.formKind,
+        rules: defaultRules,
+        actor: input.actor,
+      });
+      updated.push({
+        workflowId: wfId,
+        mappingVersion: mapRes.mappingAsset.currentVersion,
+        ruleVersion: ruleRes.ruleAsset.currentVersion,
+        blockingIssues: mapRes.blockingIssues,
+      });
+    }
     return { template: tpl, updatedCount: updated.length, updated };
+  }
+
+  private extractMappingSnapshotFromAsset(asset: ReturnType<ConfigAssetService['getAssetByKey']>) {
+    const mapContent = (asset?.content || {}) as Record<string, unknown>;
+    const fieldSpecs = (mapContent.fieldSpecs || {}) as Record<string, Record<string, unknown>>;
+    const entries: E9FieldMappingEntry[] = Object.entries(fieldSpecs).map(([semKey, spec]) => ({
+      semanticKey: semKey,
+      semanticLabel: String(spec.label || semKey),
+      physicalFieldId: String(spec.physicalFieldId || ''),
+      fieldType: (String(spec.fieldType || 'text') as E9FieldMappingEntry['fieldType']),
+      source: (String(spec.source || 'wfform_main') as E9FieldMappingEntry['source']),
+      visibility: (String(spec.visibility || 'visible') as E9FieldMappingEntry['visibility']),
+      unit: spec.unit ? (String(spec.unit) as E9AmountUnit | 'unknown') : undefined,
+      required: Boolean(spec.required),
+      tableMark: spec.tableMark ? String(spec.tableMark) : undefined,
+    }));
+    const rawFk = String(mapContent.formKind || 'expense_payment');
+    const formKind: 'expense_payment' | 'employee_expense' | 'generic' =
+      rawFk === 'employee_expense' ? 'employee_expense' : rawFk === 'generic' ? 'generic' : 'expense_payment';
+    return {
+      version: asset?.currentVersion || null,
+      contentHash: asset?.contentHash || null,
+      formKind,
+      remarkFieldId: String(mapContent.remarkFieldId || 'remark'),
+      entries,
+    };
+  }
+
+  private extractRulesSnapshotFromAsset(asset: ReturnType<ConfigAssetService['getAssetByKey']>) {
+    const ruleContent = (asset?.content || {}) as Record<string, unknown>;
+    const rawFk = String(ruleContent.formKind || 'expense_payment');
+    const formKind: 'expense_payment' | 'employee_expense' | 'generic' =
+      rawFk === 'employee_expense' ? 'employee_expense' : rawFk === 'generic' ? 'generic' : 'expense_payment';
+    return {
+      version: asset?.currentVersion || null,
+      contentHash: asset?.contentHash || null,
+      formKind,
+      rules: Array.isArray(ruleContent.rules) ? (ruleContent.rules as E9StructuredRuleItem[]) : [],
+    };
+  }
+
+  private assertOptimisticMatch(
+    asset: ReturnType<ConfigAssetService['getAssetByKey']>,
+    expectedContentHash: string | null | undefined,
+    expectedVersion: string | null | undefined,
+    scope: 'field_mapping' | 'rules'
+  ) {
+    const hasHash = expectedContentHash !== undefined;
+    const hasVer = expectedVersion !== undefined;
+    if (!hasHash && !hasVer) return;
+    const actualHash = asset?.contentHash || null;
+    const actualVer = asset?.currentVersion || null;
+    const normExpHash = expectedContentHash === '__none__' ? null : expectedContentHash;
+    const normExpVer = expectedVersion === '__none__' ? null : expectedVersion;
+    const hashMismatch = hasHash && normExpHash !== actualHash;
+    const verMismatch = hasVer && normExpVer !== actualVer;
+    if (hashMismatch || verMismatch) {
+      const latest = scope === 'field_mapping'
+        ? this.extractMappingSnapshotFromAsset(asset)
+        : this.extractRulesSnapshotFromAsset(asset);
+      const label = scope === 'field_mapping' ? '字段映射' : '业务规则';
+      throw httpErr(
+        `${label}存在多人并发修改冲突（您的基线版本：${normExpVer || '未创建'}，最新已保存版本：${actualVer || '未创建'}），请逐项选择保留值后再合并保存。`,
+        409,
+        { code: 'CONFIG_VERSION_CONFLICT', scope, latest }
+      );
+    }
   }
 
   public saveWorkflowFieldMappingDraft(input: {
@@ -2488,173 +2268,91 @@ export class E9WorkbenchService {
     formKind: 'expense_payment' | 'employee_expense' | 'generic';
     entries: E9FieldMappingEntry[];
     remarkFieldId?: string;
-    expectedRevision?: E9DraftExpectedRevision | null;
-    baseEntries?: E9FieldMappingEntry[];
-    baseRemarkFieldId?: string;
-    baseFormKind?: 'expense_payment' | 'employee_expense' | 'generic';
+    expectedVersion?: string | null;
+    expectedContentHash?: string | null;
+    force?: boolean;
     actor: { id: string; name: string };
   }) {
+    if (input.force) {
+      throw httpErr('禁止使用 force 参数强制覆盖并发修改，请先比对冲突并逐项确认合并。', 400, {
+        code: 'FORCE_OVERRIDE_FORBIDDEN',
+      });
+    }
     const wfId = String(input.workflowId || '').trim();
     if (!wfId) throw httpErr('缺少 workflowId', 400);
+    const inv = this.getInventoryItem(wfId);
+    const blockingIssues: string[] = [];
+    const fieldMap: Record<string, string> = {};
+    const fieldSpecs: Record<string, Record<string, unknown>> = {};
+    const attachmentFieldIds: string[] = [];
+    const detailTables: Record<string, string> = {};
+
+    for (const e of input.entries || []) {
+      const fid = String(e.physicalFieldId || '').trim();
+      if (e.required && !fid) {
+        blockingIssues.push(`必填字段「${e.semanticLabel}」尚未绑定`);
+      }
+      if (e.visibility === 'hidden' && e.required) {
+        blockingIssues.push(`字段「${e.semanticLabel}」在当前节点为隐藏状态，禁止静默放行`);
+      }
+      if ((e.semanticKey === 'amount' || e.semanticKey === 'contractAmountYuan' || e.semanticKey === 'historicalPaidYuan') && (!e.unit || e.unit === 'unknown')) {
+        blockingIssues.push(`金额字段「${e.semanticLabel}」单位未明确（请选择「元」或「万元」）`);
+      }
+      if (!fid) continue;
+      if (e.source === 'attachment_field') attachmentFieldIds.push(fid);
+      if (e.source === 'wfform_detail' && e.tableMark) detailTables[e.semanticKey] = e.tableMark;
+      fieldMap[e.semanticKey] = fid;
+      fieldSpecs[e.semanticKey] = {
+        physicalFieldId: fid,
+        label: e.semanticLabel,
+        fieldType: e.fieldType,
+        source: e.source,
+        visibility: e.visibility,
+        unit: e.unit || 'unknown',
+        required: Boolean(e.required),
+        tableMark: e.tableMark,
+        maskedSample: e.maskedSample ? maskSensitiveSample(e.maskedSample) : '',
+      };
+    }
+
+    const mappingKey = `e9.mapping.${wfId}`;
+    const processKey = `e9.process.${wfId}`;
+    const remarkFieldId = String(input.remarkFieldId || 'remark').trim() || 'remark';
+    const mappingContent = {
+      schemaVersion: '1.0.0',
+      system: 'weaver_e9',
+      workflowId: wfId,
+      workflowName: input.workflowName || inv?.workflowName || wfId,
+      formId: input.formId ?? inv?.formId ?? '',
+      isBill: input.isBill ?? inv?.isBill ?? '',
+      formKind: input.formKind,
+      fieldMap,
+      fieldSpecs,
+      detailTables,
+      attachmentFieldIds,
+      remarkFieldId,
+    };
 
     return this.db.runInTransaction(() => {
-      const inv = this.getInventoryItem(wfId);
-      const mappingKey = `e9.mapping.${wfId}`;
-      const processKey = `e9.process.${wfId}`;
-      const existingMapping = this.configAssets.getAssetByKey('default', 'field_mapping', mappingKey);
-      const revisionBefore = this.computeWorkflowRevision(wfId);
+      const currentMapAsset = this.configAssets.getAssetByKey('default', 'field_mapping', mappingKey);
+      this.assertOptimisticMatch(currentMapAsset, input.expectedContentHash, input.expectedVersion, 'field_mapping');
 
-      const check = verifyDraftExpectedRevision({
-        scope: 'mapping',
-        assetExists: Boolean(existingMapping),
-        currentVersion: existingMapping?.currentVersion || null,
-        currentContentHash: existingMapping?.contentHash || null,
-        currentRevisionSeq: Number(existingMapping?.revisionSeq ?? 0),
-        currentRevision: revisionBefore,
-        expected: input.expectedRevision,
+      const mapSaved = this.upsertOrBranchAssetDraft({
+        assetType: 'field_mapping',
+        assetKey: mappingKey,
+        name: `E9 字段映射 · ${mappingContent.workflowName}`,
+        content: mappingContent,
+        changeReason: '实施工作台保存字段映射草稿',
+        actor: input.actor,
       });
-      if (check) {
-        const currentView = this.extractMappingView(existingMapping);
-        const changedFields: E9ChangedFieldDiff[] = existingMapping
-          ? computeMappingDiffFields(
-              input.baseEntries || [],
-              input.baseRemarkFieldId || 'remark',
-              currentView.entries,
-              currentView.remarkFieldId,
-              input.baseFormKind,
-              currentView.formKind
-            )
-          : [];
-        this.security.recordAudit({
-          actorType: 'human',
-          actorId: input.actor.id,
-          actorName: input.actor.name,
-          category: '系统集成',
-          entityType: 'Source',
-          entityId: 'src-weaver-oa',
-          action: '泛微 E9 字段映射草稿保存冲突（已拦截覆盖）',
-          result: '失败',
-          detail: `workflowId=${wfId}，code=${check.code}，当前版本=${existingMapping?.currentVersion || '无'}，预期版本=${input.expectedRevision?.mappingVersion || (input.expectedRevision?.expectAbsent ? '无(新建)' : '未提供')}`,
-        });
-        throw httpErr(check.message, check.statusCode, {
-          code: check.code,
-          workflowId: wfId,
-          conflictScope: 'mapping',
-          changedFields,
-          requiresRefresh: true,
-          currentRevision: revisionBefore,
-          currentMapping: currentView.entries,
-          currentRemarkFieldId: currentView.remarkFieldId,
-          currentFormKind: currentView.formKind,
-        });
-      }
-
-      const blockingIssues: string[] = [];
-      const fieldMap: Record<string, string> = {};
-      const fieldSpecs: Record<string, Record<string, unknown>> = {};
-      const attachmentFieldIds: string[] = [];
-      const detailTables: Record<string, string> = {};
-
-      for (const e of input.entries || []) {
-        const fid = String(e.physicalFieldId || '').trim();
-        if (e.required && !fid) {
-          blockingIssues.push(`必填字段「${e.semanticLabel}」尚未绑定`);
-        }
-        if (e.visibility === 'hidden' && e.required) {
-          blockingIssues.push(`字段「${e.semanticLabel}」在当前节点为隐藏状态，禁止静默放行`);
-        }
-        if ((e.semanticKey === 'amount' || e.semanticKey === 'contractAmountYuan' || e.semanticKey === 'historicalPaidYuan') && (!e.unit || e.unit === 'unknown')) {
-          blockingIssues.push(`金额字段「${e.semanticLabel}」单位未明确（请选择「元」或「万元」）`);
-        }
-        if (!fid) continue;
-        if (e.source === 'attachment_field') attachmentFieldIds.push(fid);
-        if (e.source === 'wfform_detail' && e.tableMark) detailTables[e.semanticKey] = e.tableMark;
-        fieldMap[e.semanticKey] = fid;
-        fieldSpecs[e.semanticKey] = {
-          physicalFieldId: fid,
-          label: e.semanticLabel,
-          fieldType: e.fieldType,
-          source: e.source,
-          visibility: e.visibility,
-          unit: e.unit || 'unknown',
-          required: Boolean(e.required),
-          tableMark: e.tableMark,
-          maskedSample: e.maskedSample ? maskSensitiveSample(e.maskedSample) : '',
-        };
-      }
-
-      const remarkFieldId = String(input.remarkFieldId || 'remark').trim() || 'remark';
-      const mappingContent = {
-        schemaVersion: '1.0.0',
-        system: 'weaver_e9',
-        workflowId: wfId,
-        workflowName: input.workflowName || inv?.workflowName || wfId,
-        formId: input.formId ?? inv?.formId ?? '',
-        isBill: input.isBill ?? inv?.isBill ?? '',
-        formKind: input.formKind,
-        fieldMap,
-        fieldSpecs,
-        detailTables,
-        attachmentFieldIds,
-        remarkFieldId,
-      };
-
-      let mapSaved: ReturnType<E9WorkbenchService['upsertOrBranchAssetDraft']>;
-      try {
-        mapSaved = this.upsertOrBranchAssetDraft({
-          assetType: 'field_mapping',
-          assetKey: mappingKey,
-          name: `E9 字段映射 · ${mappingContent.workflowName}`,
-          content: mappingContent,
-          changeReason: '实施工作台保存字段映射草稿',
-          actor: input.actor,
-          expectedRevisionSeq: existingMapping ? Number(existingMapping.revisionSeq ?? 1) : undefined,
-          expectedContentHash: existingMapping ? existingMapping.contentHash : undefined,
-          expectedVersion: existingMapping ? existingMapping.currentVersion : undefined,
-        });
-      } catch (err) {
-        const code = (err as { code?: string })?.code;
-        if (code === 'ASSET_ALREADY_EXISTS' || code === 'CONFIG_VERSION_CONFLICT') {
-          const latestMap = this.configAssets.getAssetByKey('default', 'field_mapping', mappingKey);
-          const latestRev = this.computeWorkflowRevision(wfId);
-          const latestView = this.extractMappingView(latestMap);
-          throw httpErr('该流程字段映射刚被其他窗口保存或创建，请查看最新配置后再决定如何保存。', 409, {
-            code: 'E9_DRAFT_VERSION_CONFLICT',
-            workflowId: wfId,
-            conflictScope: 'mapping',
-            changedFields: latestMap
-              ? computeMappingDiffFields(
-                  input.baseEntries || [],
-                  input.baseRemarkFieldId || 'remark',
-                  latestView.entries,
-                  latestView.remarkFieldId,
-                  input.baseFormKind,
-                  latestView.formKind
-                )
-              : [],
-            requiresRefresh: true,
-            currentRevision: latestRev,
-            currentMapping: latestView.entries,
-            currentRemarkFieldId: latestView.remarkFieldId,
-            currentFormKind: latestView.formKind,
-          });
-        }
-        throw err;
-      }
       const mappingAsset = mapSaved.asset;
 
-      // Re-read fresh process & rule assets inside transaction to preserve rule fields
-      const existingProcess = this.configAssets.getAssetByKey('default', 'process_config', processKey);
       const existingRule = this.configAssets.getAssetByKey('default', 'rule_bundle', `e9.rules.${wfId}`);
       const existingRuleCodes = Array.isArray((existingRule?.content as Record<string, unknown>)?.rules)
-        ? ((existingRule!.content as Record<string, unknown>).rules as Array<{ ruleCode?: string; enabled?: boolean }>)
-            .filter((r) => r.enabled !== false)
-            .map((r) => String(r.ruleCode || ''))
-            .filter(Boolean)
+        ? ((existingRule!.content as Record<string, unknown>).rules as Array<{ ruleCode?: string }>).map((r) => String(r.ruleCode || '')).filter(Boolean)
         : ['PAY_CONTRACT_CAP', 'PAY_TYPE_INVOICE', 'PAY_REMARK_LEN'];
 
       const processContent = {
-        ...((existingProcess?.content as Record<string, unknown>) || {}),
         schemaVersion: '1.0.0',
         system: 'weaver_e9',
         workflowId: wfId,
@@ -2674,7 +2372,6 @@ export class E9WorkbenchService {
         content: processContent,
         changeReason: '同步字段映射草稿',
         actor: input.actor,
-        expectedRevisionSeq: existingProcess ? Number(existingProcess.revisionSeq ?? 1) : undefined,
       });
       const processAsset = procSaved.asset;
 
@@ -2702,28 +2399,16 @@ export class E9WorkbenchService {
         );
       }
 
-      const nextRevision = this.computeWorkflowRevision(wfId);
-      this.security.recordAudit({
-        actorType: 'human',
-        actorId: input.actor.id,
-        actorName: input.actor.name,
-        category: '系统集成',
-        entityType: 'Source',
-        entityId: 'src-weaver-oa',
-        action: '保存泛微 E9 字段映射草稿',
-        result: '成功',
-        detail: `workflowId=${wfId}，版本 ${existingMapping?.currentVersion || '新建'} → ${mappingAsset.currentVersion}，序号 ${existingMapping?.revisionSeq ?? 0} → ${mappingAsset.revisionSeq ?? 1}，remarkFieldId=${remarkFieldId}`,
-      });
-
+      const savedSnapshot = this.extractMappingSnapshotFromAsset(mappingAsset);
       return {
         mappingAsset,
         processAsset,
         blockingIssues,
         createdNewVersion: mapSaved.createdNewVersion || procSaved.createdNewVersion,
         version: mappingAsset.currentVersion,
+        contentHash: mappingAsset.contentHash,
         publishedVersion: mappingAsset.publishedVersion,
-        revision: nextRevision,
-        previousRevision: revisionBefore,
+        snapshot: savedSnapshot,
       };
     });
   }
@@ -2732,115 +2417,50 @@ export class E9WorkbenchService {
     workflowId: string;
     formKind: 'expense_payment' | 'employee_expense' | 'generic';
     rules: E9StructuredRuleItem[];
-    expectedRevision?: E9DraftExpectedRevision | null;
-    baseRules?: E9StructuredRuleItem[];
-    baseFormKind?: 'expense_payment' | 'employee_expense' | 'generic';
+    expectedVersion?: string | null;
+    expectedContentHash?: string | null;
+    force?: boolean;
     actor: { id: string; name: string };
   }) {
+    if (input.force) {
+      throw httpErr('禁止使用 force 参数强制覆盖并发修改，请先比对冲突并逐项确认合并。', 400, {
+        code: 'FORCE_OVERRIDE_FORBIDDEN',
+      });
+    }
     const wfId = String(input.workflowId || '').trim();
     if (!wfId) throw httpErr('缺少 workflowId', 400);
+    // Ensure hard guardrails cannot be disabled or downgraded
+    const sanitizedRules = (input.rules || []).map((r) => ({
+      ...r,
+      enabled: r.layer === 'hard_guardrail' || r.immutable ? true : r.enabled !== false,
+      immutable: r.layer === 'hard_guardrail' ? true : Boolean(r.immutable),
+      action: r.layer === 'hard_guardrail' ? 'block' : r.action,
+    }));
+
+    const bundleKey = `e9.rules.${wfId}`;
+    const inv = this.getInventoryItem(wfId);
+    const content = {
+      schemaVersion: '1.0.0',
+      formKind: input.formKind,
+      conflictPolicy: 'hard_guardrail > workflow_node > global_fallback',
+      rules: sanitizedRules,
+    };
 
     return this.db.runInTransaction(() => {
-      const bundleKey = `e9.rules.${wfId}`;
-      const existingRule = this.configAssets.getAssetByKey('default', 'rule_bundle', bundleKey);
-      const revisionBefore = this.computeWorkflowRevision(wfId);
+      const currentRuleAsset = this.configAssets.getAssetByKey('default', 'rule_bundle', bundleKey);
+      this.assertOptimisticMatch(currentRuleAsset, input.expectedContentHash, input.expectedVersion, 'rules');
 
-      const check = verifyDraftExpectedRevision({
-        scope: 'rules',
-        assetExists: Boolean(existingRule),
-        currentVersion: existingRule?.currentVersion || null,
-        currentContentHash: existingRule?.contentHash || null,
-        currentRevisionSeq: Number(existingRule?.revisionSeq ?? 0),
-        currentRevision: revisionBefore,
-        expected: input.expectedRevision,
+      const saved = this.upsertOrBranchAssetDraft({
+        assetType: 'rule_bundle',
+        assetKey: bundleKey,
+        name: `E9 业务规则包 · ${inv?.workflowName || wfId}`,
+        content,
+        changeReason: '实施工作台保存 3 层结构化规则',
+        actor: input.actor,
       });
-      if (check) {
-        const currentView = this.extractRuleView(existingRule);
-        const changedFields: E9ChangedFieldDiff[] = existingRule
-          ? computeRuleDiffFields(
-              input.baseRules || [],
-              currentView.rules,
-              input.baseFormKind,
-              currentView.formKind
-            )
-          : [];
-        this.security.recordAudit({
-          actorType: 'human',
-          actorId: input.actor.id,
-          actorName: input.actor.name,
-          category: '系统集成',
-          entityType: 'Source',
-          entityId: 'src-weaver-oa',
-          action: '泛微 E9 业务规则草稿保存冲突（已拦截覆盖）',
-          result: '失败',
-          detail: `workflowId=${wfId}，code=${check.code}，当前版本=${existingRule?.currentVersion || '无'}，预期版本=${input.expectedRevision?.ruleVersion || (input.expectedRevision?.expectAbsent ? '无(新建)' : '未提供')}`,
-        });
-        throw httpErr(check.message, check.statusCode, {
-          code: check.code,
-          workflowId: wfId,
-          conflictScope: 'rules',
-          changedFields,
-          requiresRefresh: true,
-          currentRevision: revisionBefore,
-          currentRules: currentView.rules,
-          currentFormKind: currentView.formKind,
-        });
-      }
-
-      // Ensure hard guardrails cannot be disabled or downgraded
-      const sanitizedRules = (input.rules || []).map((r) => ({
-        ...r,
-        enabled: r.layer === 'hard_guardrail' || r.immutable ? true : r.enabled !== false,
-        immutable: r.layer === 'hard_guardrail' ? true : Boolean(r.immutable),
-        action: r.layer === 'hard_guardrail' ? 'block' : r.action,
-      }));
-
-      const inv = this.getInventoryItem(wfId);
-      const content = {
-        schemaVersion: '1.0.0',
-        formKind: input.formKind,
-        conflictPolicy: 'hard_guardrail > workflow_node > global_fallback',
-        rules: sanitizedRules,
-      };
-
-      let saved: ReturnType<E9WorkbenchService['upsertOrBranchAssetDraft']>;
-      try {
-        saved = this.upsertOrBranchAssetDraft({
-          assetType: 'rule_bundle',
-          assetKey: bundleKey,
-          name: `E9 业务规则包 · ${inv?.workflowName || wfId}`,
-          content,
-          changeReason: '实施工作台保存 3 层结构化规则',
-          actor: input.actor,
-          expectedRevisionSeq: existingRule ? Number(existingRule.revisionSeq ?? 1) : undefined,
-          expectedContentHash: existingRule ? existingRule.contentHash : undefined,
-          expectedVersion: existingRule ? existingRule.currentVersion : undefined,
-        });
-      } catch (err) {
-        const code = (err as { code?: string })?.code;
-        if (code === 'ASSET_ALREADY_EXISTS' || code === 'CONFIG_VERSION_CONFLICT') {
-          const latestRule = this.configAssets.getAssetByKey('default', 'rule_bundle', bundleKey);
-          const latestRev = this.computeWorkflowRevision(wfId);
-          const latestView = this.extractRuleView(latestRule);
-          throw httpErr('该流程业务规则刚被其他窗口保存或创建，请查看最新配置后再决定如何保存。', 409, {
-            code: 'E9_DRAFT_VERSION_CONFLICT',
-            workflowId: wfId,
-            conflictScope: 'rules',
-            changedFields: latestRule
-              ? computeRuleDiffFields(input.baseRules || [], latestView.rules, input.baseFormKind, latestView.formKind)
-              : [],
-            requiresRefresh: true,
-            currentRevision: latestRev,
-            currentRules: latestView.rules,
-            currentFormKind: latestView.formKind,
-          });
-        }
-        throw err;
-      }
       const ruleAsset = saved.asset;
 
       // Keep process_config asset synchronized & auto-branched if already published
-      // Re-read fresh process_config inside transaction so concurrent mapping edits are never clobbered.
       const processAsset = this.configAssets.getAssetByKey('default', 'process_config', `e9.process.${wfId}`);
       if (processAsset) {
         const nextProcContent = {
@@ -2855,7 +2475,6 @@ export class E9WorkbenchService {
           content: nextProcContent,
           changeReason: `同步规则包版本 ${ruleAsset.currentVersion}`,
           actor: input.actor,
-          expectedRevisionSeq: Number(processAsset.revisionSeq ?? 1),
         });
         this.db.db.prepare(`
           INSERT OR REPLACE INTO config_asset_dependencies (
@@ -2872,27 +2491,15 @@ export class E9WorkbenchService {
         this.db.db.prepare('UPDATE e9_workflow_inventory SET draft_rule_asset_id = ?, updated_at = ? WHERE workflow_id = ?').run(ruleAsset.assetId, nowTimestamp(), wfId);
       }
 
-      const nextRevision = this.computeWorkflowRevision(wfId);
-      this.security.recordAudit({
-        actorType: 'human',
-        actorId: input.actor.id,
-        actorName: input.actor.name,
-        category: '系统集成',
-        entityType: 'Source',
-        entityId: 'src-weaver-oa',
-        action: '保存泛微 E9 业务规则草稿',
-        result: '成功',
-        detail: `workflowId=${wfId}，版本 ${existingRule?.currentVersion || '新建'} → ${ruleAsset.currentVersion}，序号 ${existingRule?.revisionSeq ?? 0} → ${ruleAsset.revisionSeq ?? 1}，规则数=${sanitizedRules.length}`,
-      });
-
+      const savedSnapshot = this.extractRulesSnapshotFromAsset(ruleAsset);
       return {
         ruleAsset,
         rules: sanitizedRules,
         createdNewVersion: saved.createdNewVersion,
         version: ruleAsset.currentVersion,
+        contentHash: ruleAsset.contentHash,
         publishedVersion: ruleAsset.publishedVersion,
-        revision: nextRevision,
-        previousRevision: revisionBefore,
+        snapshot: savedSnapshot,
       };
     });
   }
@@ -4487,7 +4094,6 @@ export class E9WorkbenchService {
             visibility: 'visible',
             unit: /amount/i.test(semKey) ? 'yuan' : 'unknown',
           })),
-          expectedRevision: { expectAbsent: true },
           actor,
         });
         migratedItems.push({
@@ -4689,33 +4295,6 @@ export class E9WorkbenchService {
           continue;
         }
       }
-
-      // Revision-level staleness check (catches ABA edits, shared dependency changes, structure changes, and test case changes)
-      if (item.revisionToken) {
-        const liveRev = this.computeWorkflowRevision(item.workflowId);
-        const snap = this.computeWorkflowConfigFingerprint(item.workflowId, liveRev.dependencyGraphHash);
-        if (item.dependencyGraphHash && liveRev.dependencyGraphHash !== item.dependencyGraphHash) {
-          staleWorkflowIds.push(item.workflowId);
-          if (!firstReason) {
-            firstReason = `过期批次冲突：流程 #${item.workflowId} 的依赖资产（含共享规则或字段映射）自冻结以来已发生变化，请重新验收并重新冻结。`;
-          }
-          continue;
-        }
-        if (liveRev.revisionToken !== item.revisionToken) {
-          staleWorkflowIds.push(item.workflowId);
-          if (!firstReason) {
-            firstReason = `过期批次冲突：流程 #${item.workflowId} 的配置版本或流程结构自冻结以来已发生变化（含同值回改），请重新验收并重新冻结。`;
-          }
-          continue;
-        }
-        if (item.testCaseSetFingerprint && snap.casesHash !== item.testCaseSetFingerprint) {
-          staleWorkflowIds.push(item.workflowId);
-          if (!firstReason) {
-            firstReason = `过期批次冲突：流程 #${item.workflowId} 的必测验收用例集合自冻结以来已发生变化，请重新验收并重新冻结。`;
-          }
-          continue;
-        }
-      }
     }
 
     if (staleWorkflowIds.length > 0) {
@@ -4758,319 +4337,156 @@ export class E9WorkbenchService {
     grayScope?: E9GrayScope;
     confirmationNotes?: string;
     idempotencyKey?: string;
-    expectedConfigurations?: E9ExpectedFreezeConfig[];
-    requireExpectedConfigurations?: boolean;
     actor: { id: string; name: string };
   }): E9WorkflowBatch {
+    if (input.idempotencyKey) {
+      const existing = this.db.db.prepare('SELECT * FROM e9_workflow_batches WHERE idempotency_key = ?').get(input.idempotencyKey) as Record<string, unknown> | undefined;
+      if (existing) return this.mapBatchRow(existing);
+    }
+
     const wfIds = Array.from(new Set((input.workflowIds || []).map((s) => String(s || '').trim()).filter(Boolean)));
     if (wfIds.length === 0) throw httpErr('请至少选择一条待发布流程', 400);
 
-    const createdBatchId = this.db.runInTransaction(() => {
-      if (input.idempotencyKey) {
-        const existing = this.db.db.prepare('SELECT * FROM e9_workflow_batches WHERE idempotency_key = ?').get(input.idempotencyKey) as Record<string, unknown> | undefined;
-        if (existing) return String(existing.id);
+    // STRICT PRE-VALIDATION PASS (P1-01):
+    // Validate ALL workflows BEFORE publishing ANY dependency asset or creating a frozen batch.
+    interface PreValidatedItem {
+      wfId: string;
+      workflowName: string;
+      processAsset: NonNullable<ReturnType<ConfigAssetService['getAssetByKey']>>;
+      mappingAsset: NonNullable<ReturnType<ConfigAssetService['getAssetByKey']>>;
+      ruleAsset: ReturnType<ConfigAssetService['getAssetByKey']> | null;
+      inv: ReturnType<E9WorkbenchService['getInventoryItem']>;
+      warnings: number;
+    }
+
+    const preValidated: PreValidatedItem[] = [];
+    const batchBlockingReasons: string[] = [];
+    const workflowReports: Array<{
+      workflowId: string;
+      workflowName: string;
+      status: 'passed' | 'blocked';
+      reasons: string[];
+    }> = [];
+    let warnings = 0;
+
+    for (const wfId of wfIds) {
+      const inv = this.getInventoryItem(wfId);
+      const wfName = inv?.workflowName || wfId;
+      const processAsset = this.configAssets.getAssetByKey('default', 'process_config', `e9.process.${wfId}`);
+      const mappingAsset = this.configAssets.getAssetByKey('default', 'field_mapping', `e9.mapping.${wfId}`);
+      const ruleAsset = this.configAssets.getAssetByKey('default', 'rule_bundle', `e9.rules.${wfId}`);
+      const reasons: string[] = [];
+
+      if (!processAsset || !mappingAsset) {
+        reasons.push(`流程 #${wfId} 缺少字段映射或流程配置草稿`);
+        workflowReports.push({ workflowId: wfId, workflowName: wfName, status: 'blocked', reasons });
+        batchBlockingReasons.push(...reasons);
+        continue;
       }
 
-      const expectedMap = new Map<string, E9ExpectedFreezeConfig>();
-      for (const ec of input.expectedConfigurations || []) {
-        if (ec?.workflowId) expectedMap.set(String(ec.workflowId).trim(), ec);
-      }
+      const isDisabled = inv?.e9Status === 'disabled';
+      const isDriftBlocked = inv?.driftStatus === 'blocking';
+      if (isDisabled) reasons.push(`流程 #${wfId} 在泛微 E9 中已停用`);
+      if (isDriftBlocked) reasons.push(`流程 #${wfId} 存在阻断性字段漂移`);
 
-      // Phase 0: Check expectedConfigurations preconditions (prevents freezing silently updated server version!)
-      const missingExpectedIds: string[] = [];
-      const conflictWorkflows: Array<{
-        workflowId: string;
-        workflowName: string;
-        reason: string;
-        changedFields: E9ChangedFieldDiff[];
-        expectedVersion: { revisionToken: string; configFingerprint: string; validationRunId: string; testCaseSetFingerprint: string };
-        currentVersion: { revisionToken: string; configFingerprint: string; validationRunId: string; testCaseSetFingerprint: string };
-        currentRevision: E9WorkflowConfigRevision;
-        currentRules: E9StructuredRuleItem[];
-        currentMapping: E9FieldMappingEntry[];
-      }> = [];
-
-      for (const wfId of wfIds) {
-        const expected = expectedMap.get(wfId);
-        if (!expected) {
-          if (input.requireExpectedConfigurations !== false) {
-            missingExpectedIds.push(wfId);
-          }
-          continue;
-        }
-        const inv = this.getInventoryItem(wfId);
-        const wfName = inv?.workflowName || wfId;
-        const liveRev = this.computeWorkflowRevision(wfId);
-        const latestVal = this.getLatestValidationRun(wfId);
-        const liveSnap = this.computeWorkflowConfigFingerprint(wfId, liveRev.dependencyGraphHash);
-        const liveValRunId = latestVal.latestRun?.id || '';
-        const revMismatch = !expected.revisionToken || expected.revisionToken !== liveRev.revisionToken;
-        const fpMismatch = !expected.configFingerprint || expected.configFingerprint !== liveRev.configFingerprint;
-        const valMismatch = typeof expected.validationRunId !== 'string' || expected.validationRunId !== liveValRunId;
-        const casesMismatch = typeof expected.testCaseSetFingerprint !== 'string' || !expected.testCaseSetFingerprint || expected.testCaseSetFingerprint !== liveSnap.casesHash;
-
-        if (revMismatch || fpMismatch || valMismatch || casesMismatch) {
-          const curRuleAsset = this.configAssets.getAssetByKey('default', 'rule_bundle', `e9.rules.${wfId}`);
-          const curMapAsset = this.configAssets.getAssetByKey('default', 'field_mapping', `e9.mapping.${wfId}`);
-          const curRuleView = this.extractRuleView(curRuleAsset);
-          const curMapView = this.extractMappingView(curMapAsset);
-
-          const changedFields: E9ChangedFieldDiff[] = [];
-          const expRunRow = expected.validationRunId
-            ? (this.db.db.prepare('SELECT rule_hash, mapping_hash, cases_hash FROM e9_validation_runs WHERE id = ?').get(expected.validationRunId) as { rule_hash?: string; mapping_hash?: string; cases_hash?: string } | undefined)
-            : undefined;
-          if (expRunRow?.rule_hash && curRuleAsset && expRunRow.rule_hash !== curRuleAsset.contentHash) {
-            const oldRules = this.findHistoricalRuleContentByHash(curRuleAsset.assetId, expRunRow.rule_hash);
-            if (oldRules) {
-              changedFields.push(...computeRuleDiffFields(oldRules, curRuleView.rules));
-            } else {
-              changedFields.push({ key: 'ruleBundle', label: '业务规则包', oldValue: '旧验收版本', currentValue: curRuleAsset.currentVersion, kind: 'modified' });
-            }
-          }
-          if (expRunRow?.mapping_hash && curMapAsset && expRunRow.mapping_hash !== curMapAsset.contentHash) {
-            const oldMap = this.findHistoricalMappingContentByHash(curMapAsset.assetId, expRunRow.mapping_hash);
-            if (oldMap) {
-              changedFields.push(...computeMappingDiffFields(oldMap.entries, oldMap.remarkFieldId, curMapView.entries, curMapView.remarkFieldId, oldMap.formKind, curMapView.formKind));
-            } else {
-              changedFields.push({ key: 'fieldMapping', label: '字段映射', oldValue: '旧验收版本', currentValue: curMapAsset.currentVersion, kind: 'modified' });
-            }
-          }
-          if (casesMismatch) {
-            changedFields.push({ key: 'acceptanceCases', label: '必测验收用例集', oldValue: '已变更', currentValue: `${liveSnap.enabledCases.length} 条启用用例`, kind: 'modified' });
-          }
-          if (changedFields.length === 0) {
-            changedFields.push({
-              key: 'revision',
-              label: '配置或验收版本',
-              oldValue: expected.validationRunId || expected.revisionToken.slice(0, 8),
-              currentValue: liveValRunId || liveRev.revisionToken.slice(0, 8),
-              kind: 'modified',
-            });
-          }
-
-          const reasons: string[] = [];
-          if (revMismatch || fpMismatch) reasons.push('配置内容或版本序号已变化');
-          if (valMismatch) reasons.push('最新验收运行记录已变化');
-          if (casesMismatch) reasons.push('验收用例集合已变化');
-
-          conflictWorkflows.push({
-            workflowId: wfId,
-            workflowName: wfName,
-            reason: `流程 #${wfId}（${wfName}）自您查看/确认以来已发生变更（${reasons.join('、')}）`,
-            changedFields,
-            expectedVersion: {
-              revisionToken: expected.revisionToken,
-              configFingerprint: expected.configFingerprint,
-              validationRunId: expected.validationRunId,
-              testCaseSetFingerprint: expected.testCaseSetFingerprint,
-            },
-            currentVersion: {
-              revisionToken: liveRev.revisionToken,
-              configFingerprint: liveRev.configFingerprint,
-              validationRunId: liveValRunId,
-              testCaseSetFingerprint: liveSnap.casesHash,
-            },
-            currentRevision: liveRev,
-            currentRules: curRuleView.rules,
-            currentMapping: curMapView.entries,
-          });
-        }
-      }
-
-      if (missingExpectedIds.length > 0) {
-        throw httpErr(
-          `冻结批次必须携带您已确认的配置与验收版本基线（缺少流程：${missingExpectedIds.map((id) => `#${id}`).join('、')}），请刷新并确认最新配置后再冻结。`,
-          428,
-          {
-            code: 'E9_FREEZE_PRECONDITION_REQUIRED',
-            workflowId: missingExpectedIds[0],
-            missingWorkflowIds: missingExpectedIds,
-            requiresRefresh: true,
-          }
-        );
-      }
-
-      if (conflictWorkflows.length > 0) {
-        this.security.recordAudit({
-          actorType: 'human',
-          actorId: input.actor.id,
-          actorName: input.actor.name,
-          category: '系统集成',
-          entityType: 'Source',
-          entityId: 'src-weaver-oa',
-          action: '拦截泛微 E9 批次冻结版本冲突（禁止冻结未确认的新版本）',
-          result: '失败',
-          detail: `冲突流程=${conflictWorkflows.map((c) => `#${c.workflowId}(${c.changedFields.map((f) => f.label).join('/')})`).join('；')}；未创建冻结批次，未发布任何资产。`,
-        });
-        throw httpErr(
-          `冻结已阻止：${conflictWorkflows.length} 条流程的配置或验收结果与您当前页面确认的版本不一致（${conflictWorkflows[0].reason}）。请刷新查看最新变更并确认后再冻结。`,
-          409,
-          {
-            code: 'E9_FREEZE_VERSION_CONFLICT',
-            workflowId: conflictWorkflows[0].workflowId,
-            conflictScope: 'freeze',
-            changedFields: conflictWorkflows[0].changedFields,
-            requiresRefresh: true,
-            conflictWorkflows,
-          }
-        );
-      }
-
-      // STRICT PRE-VALIDATION PASS (P1-01):
-      // Validate ALL workflows BEFORE publishing ANY dependency asset or creating a frozen batch.
-      interface PreValidatedItem {
-        wfId: string;
-        workflowName: string;
-        processAsset: NonNullable<ReturnType<ConfigAssetService['getAssetByKey']>>;
-        mappingAsset: NonNullable<ReturnType<ConfigAssetService['getAssetByKey']>>;
-        ruleAsset: ReturnType<ConfigAssetService['getAssetByKey']> | null;
-        inv: ReturnType<E9WorkbenchService['getInventoryItem']>;
-        warnings: number;
-        revision: E9WorkflowConfigRevision;
-        casesHash: string;
-        latestValidationRun: E9WorkflowValidationRun | null;
-      }
-
-      const preValidated: PreValidatedItem[] = [];
-      const batchBlockingReasons: string[] = [];
-      const workflowReports: Array<{
-        workflowId: string;
-        workflowName: string;
-        status: 'passed' | 'blocked';
-        reasons: string[];
-      }> = [];
-      let warnings = 0;
-
-      for (const wfId of wfIds) {
-        const inv = this.getInventoryItem(wfId);
-        const wfName = inv?.workflowName || wfId;
-        const processAsset = this.configAssets.getAssetByKey('default', 'process_config', `e9.process.${wfId}`);
-        const mappingAsset = this.configAssets.getAssetByKey('default', 'field_mapping', `e9.mapping.${wfId}`);
-        const ruleAsset = this.configAssets.getAssetByKey('default', 'rule_bundle', `e9.rules.${wfId}`);
-        const reasons: string[] = [];
-
-        if (!processAsset || !mappingAsset) {
-          reasons.push(`流程 #${wfId} 缺少字段映射或流程配置草稿`);
-          workflowReports.push({ workflowId: wfId, workflowName: wfName, status: 'blocked', reasons });
-          batchBlockingReasons.push(...reasons);
-          continue;
-        }
-
-        const isDisabled = inv?.e9Status === 'disabled';
-        const isDriftBlocked = inv?.driftStatus === 'blocking';
-        if (isDisabled) reasons.push(`流程 #${wfId} 在泛微 E9 中已停用`);
-        if (isDriftBlocked) reasons.push(`流程 #${wfId} 存在阻断性字段漂移`);
-
-        const gateCheck = this.evaluateWorkflowReleaseGate(wfId);
-        if (!gateCheck.allowed) {
-          if (gateCheck.blockingReasons.length > 0) {
-            reasons.push(...gateCheck.blockingReasons.map((r) => `流程 #${wfId}：${r}`));
-          } else {
-            reasons.push(`流程 #${wfId} 未通过发布前验收门禁`);
-          }
-        }
-
-        let wfWarnings = 0;
-        const mapVal = this.configAssets.validateAsset(mappingAsset.assetId, { actor: input.actor, targetEnv: 'production' });
-        wfWarnings += mapVal.warnings.length;
-        if (!mapVal.passed) {
-          reasons.push(`流程 #${wfId} 字段映射资产校验未通过：${mapVal.errors?.map((e) => e.message).join('；') || '存在阻断项'}`);
-        }
-
-        if (ruleAsset) {
-          const ruleVal = this.configAssets.validateAsset(ruleAsset.assetId, { actor: input.actor, targetEnv: 'production' });
-          wfWarnings += ruleVal.warnings.length;
-          if (!ruleVal.passed) {
-            reasons.push(`流程 #${wfId} 规则包资产校验未通过：${ruleVal.errors?.map((e) => e.message).join('；') || '存在阻断项'}`);
-          }
-        }
-
-        const procVal = this.configAssets.validateAsset(processAsset.assetId, { actor: input.actor, targetEnv: 'production' });
-        wfWarnings += procVal.warnings.length;
-        if (!procVal.passed) {
-          reasons.push(`流程 #${wfId} 流程配置资产校验未通过：${procVal.errors?.map((e) => e.message).join('；') || '存在阻断项'}`);
-        }
-
-        if (reasons.length > 0) {
-          workflowReports.push({ workflowId: wfId, workflowName: wfName, status: 'blocked', reasons });
-          batchBlockingReasons.push(...reasons);
+      const gateCheck = this.evaluateWorkflowReleaseGate(wfId);
+      if (!gateCheck.allowed) {
+        if (gateCheck.blockingReasons.length > 0) {
+          reasons.push(...gateCheck.blockingReasons.map((r) => `流程 #${wfId}：${r}`));
         } else {
-          const liveRev = this.computeWorkflowRevision(wfId);
-          const liveSnap = this.computeWorkflowConfigFingerprint(wfId, liveRev.dependencyGraphHash);
-          workflowReports.push({ workflowId: wfId, workflowName: wfName, status: 'passed', reasons: [] });
-          warnings += wfWarnings;
-          preValidated.push({
-            wfId,
-            workflowName: wfName,
-            processAsset,
-            mappingAsset,
-            ruleAsset: ruleAsset || null,
-            inv,
-            warnings: wfWarnings,
-            revision: liveRev,
-            casesHash: liveSnap.casesHash,
-            latestValidationRun: gateCheck.latestRun,
-          });
+          reasons.push(`流程 #${wfId} 未通过发布前验收门禁`);
         }
       }
 
-      const blockedWorkflows = workflowReports.filter((r) => r.status === 'blocked');
-      if (blockedWorkflows.length > 0) {
-        this.security.recordAudit({
-          actorType: 'human',
-          actorId: input.actor.id,
-          actorName: input.actor.name,
-          category: '系统集成',
-          entityType: 'Source',
-          entityId: 'src-weaver-oa',
-          action: '拦截未通过质量门禁的泛微 E9 批次冻结',
-          result: '失败',
-          detail: `目标流程=${wfIds.join(',')}，阻断 ${blockedWorkflows.length}/${wfIds.length} 条；未发布任何依赖资产，未生成 frozen 批次。原因：${batchBlockingReasons.join(' | ')}`,
-        });
-        throw httpErr(
-          `批次冻结已阻断：${blockedWorkflows.length}/${wfIds.length} 条流程未通过验收或存在阻断项（${batchBlockingReasons[0] || '请先完成业务验收校验'}）。未发布任何依赖资产，未创建冻结批次。`,
-          422,
-          {
-            code: 'BATCH_FREEZE_BLOCKED',
-            blockingReasons: batchBlockingReasons,
-            blockingReport: {
-              total: wfIds.length,
-              passed: workflowReports.length - blockedWorkflows.length,
-              blocked: blockedWorkflows.length,
-              workflows: workflowReports,
-            },
-          }
-        );
+      let wfWarnings = 0;
+      const mapVal = this.configAssets.validateAsset(mappingAsset.assetId, { actor: input.actor, targetEnv: 'production' });
+      wfWarnings += mapVal.warnings.length;
+      if (!mapVal.passed) {
+        reasons.push(`流程 #${wfId} 字段映射资产校验未通过：${mapVal.errors?.map((e) => e.message).join('；') || '存在阻断项'}`);
       }
 
-      // ALL workflows passed — atomically publish unpublished dependency assets and insert frozen batch
-      const frozenManifest: E9FrozenBatchItem[] = [];
-      const priorBindingsSnapshot: Record<string, E9ActiveWorkflowBinding | null> = {};
-      const ctrl = this.getGlobalControl();
-      const ts = nowTimestamp();
-      const batchId = makeId('E9BAT');
-      const concurrencyToken = crypto.randomBytes(8).toString('hex');
+      if (ruleAsset) {
+        const ruleVal = this.configAssets.validateAsset(ruleAsset.assetId, { actor: input.actor, targetEnv: 'production' });
+        wfWarnings += ruleVal.warnings.length;
+        if (!ruleVal.passed) {
+          reasons.push(`流程 #${wfId} 规则包资产校验未通过：${ruleVal.errors?.map((e) => e.message).join('；') || '存在阻断项'}`);
+        }
+      }
 
+      const procVal = this.configAssets.validateAsset(processAsset.assetId, { actor: input.actor, targetEnv: 'production' });
+      wfWarnings += procVal.warnings.length;
+      if (!procVal.passed) {
+        reasons.push(`流程 #${wfId} 流程配置资产校验未通过：${procVal.errors?.map((e) => e.message).join('；') || '存在阻断项'}`);
+      }
+
+      if (reasons.length > 0) {
+        workflowReports.push({ workflowId: wfId, workflowName: wfName, status: 'blocked', reasons });
+        batchBlockingReasons.push(...reasons);
+      } else {
+        workflowReports.push({ workflowId: wfId, workflowName: wfName, status: 'passed', reasons: [] });
+        warnings += wfWarnings;
+        preValidated.push({
+          wfId,
+          workflowName: wfName,
+          processAsset,
+          mappingAsset,
+          ruleAsset: ruleAsset || null,
+          inv,
+          warnings: wfWarnings,
+        });
+      }
+    }
+
+    const blockedWorkflows = workflowReports.filter((r) => r.status === 'blocked');
+    if (blockedWorkflows.length > 0) {
+      this.security.recordAudit({
+        actorType: 'human',
+        actorId: input.actor.id,
+        actorName: input.actor.name,
+        category: '系统集成',
+        entityType: 'Source',
+        entityId: 'src-weaver-oa',
+        action: '拦截未通过质量门禁的泛微 E9 批次冻结',
+        result: '失败',
+        detail: `目标流程=${wfIds.join(',')}，阻断 ${blockedWorkflows.length}/${wfIds.length} 条；未发布任何依赖资产，未生成 frozen 批次。原因：${batchBlockingReasons.join(' | ')}`,
+      });
+      throw httpErr(
+        `批次冻结已阻断：${blockedWorkflows.length}/${wfIds.length} 条流程未通过验收或存在阻断项（${batchBlockingReasons[0] || '请先完成业务验收校验'}）。未发布任何依赖资产，未创建冻结批次。`,
+        422,
+        {
+          code: 'BATCH_FREEZE_BLOCKED',
+          blockingReasons: batchBlockingReasons,
+          blockingReport: {
+            total: wfIds.length,
+            passed: workflowReports.length - blockedWorkflows.length,
+            blocked: blockedWorkflows.length,
+            workflows: workflowReports,
+          },
+        }
+      );
+    }
+
+    // ALL workflows passed — atomically publish unpublished dependency assets and insert frozen batch
+    const frozenManifest: E9FrozenBatchItem[] = [];
+    const priorBindingsSnapshot: Record<string, E9ActiveWorkflowBinding | null> = {};
+    const ctrl = this.getGlobalControl();
+    const ts = nowTimestamp();
+    const batchId = makeId('E9BAT');
+    const concurrencyToken = crypto.randomBytes(8).toString('hex');
+
+    this.db.runInTransaction(() => {
       for (const item of preValidated) {
         const mapVal = this.configAssets.validateAsset(item.mappingAsset.assetId, { actor: input.actor, targetEnv: 'production' });
         let publishedMap = item.mappingAsset;
         if (item.mappingAsset.publishedVersion !== item.mappingAsset.currentVersion) {
-          publishedMap = this.configAssets.publishAsset(
-            item.mappingAsset.assetId,
-            { validationRunId: mapVal.runId, preserveUpstreamAssetIds: [item.processAsset.assetId] },
-            input.actor
-          ).asset;
+          publishedMap = this.configAssets.publishAsset(item.mappingAsset.assetId, { validationRunId: mapVal.runId }, input.actor).asset;
         }
 
         let publishedRule = item.ruleAsset;
         if (item.ruleAsset) {
           const ruleVal = this.configAssets.validateAsset(item.ruleAsset.assetId, { actor: input.actor, targetEnv: 'production' });
           if (item.ruleAsset.publishedVersion !== item.ruleAsset.currentVersion) {
-            publishedRule = this.configAssets.publishAsset(
-              item.ruleAsset.assetId,
-              { validationRunId: ruleVal.runId, preserveUpstreamAssetIds: [item.processAsset.assetId] },
-              input.actor
-            ).asset;
+            publishedRule = this.configAssets.publishAsset(item.ruleAsset.assetId, { validationRunId: ruleVal.runId }, input.actor).asset;
           }
         }
 
@@ -5097,23 +4513,6 @@ export class E9WorkbenchService {
 
         const prior = this.getActiveBinding(item.wfId);
         priorBindingsSnapshot[item.wfId] = prior;
-        const ruleView = this.extractRuleView(publishedRule);
-        const priorThresholdYuan = (() => {
-          if (!prior?.ruleAssetId || !prior?.ruleContentHash) return null;
-          const oldRules = this.findHistoricalRuleContentByHash(prior.ruleAssetId, prior.ruleContentHash);
-          const t = oldRules?.find((r) => r.ruleCode === 'PARAM_APPROVAL_THRESHOLD' && r.enabled !== false)?.params?.threshold;
-          return typeof t === 'number' && Number.isFinite(t) ? t : null;
-        })();
-
-        const configSummary = buildFrozenConfigSummary({
-          workflowName: item.workflowName,
-          formKind: String(mapContent.formKind || ruleView.formKind || 'expense_payment'),
-          fieldSpecs: mapSpecs,
-          rules: ruleView.rules,
-          grayScope: input.grayScope,
-          validationRun: item.latestValidationRun,
-          priorThresholdYuan,
-        });
 
         frozenManifest.push({
           workflowId: item.wfId,
@@ -5132,18 +4531,13 @@ export class E9WorkbenchService {
           knowledgePolicyAssetId: null,
           knowledgePolicyVersion: null,
           snapshotId: procVal.runId, // replaced with real execution snapshotId at publish time
-          dependencyGraphHash: item.revision.dependencyGraphHash,
+          dependencyGraphHash: procVal.contentHash,
           validationHash: procVal.runId,
           schemaFingerprint: item.inv?.schemaFingerprint || '',
           allowedFields,
           priorVersion: prior?.processVersion || null,
           priorStatus: prior?.status || null,
           compatibilityCheck: item.warnings > 0 ? 'warning' : 'ok',
-          revisionToken: item.revision.revisionToken,
-          configFingerprint: item.revision.configFingerprint,
-          validationRunId: item.latestValidationRun?.id || '',
-          testCaseSetFingerprint: item.casesHash,
-          configSummary,
         });
       }
 
@@ -5181,23 +4575,9 @@ export class E9WorkbenchService {
         ts,
         ts
       );
-
-      this.security.recordAudit({
-        actorType: 'human',
-        actorId: input.actor.id,
-        actorName: input.actor.name,
-        category: '系统集成',
-        entityType: 'Source',
-        entityId: 'src-weaver-oa',
-        action: '创建并冻结泛微 E9 发布批次',
-        result: '成功',
-        detail: `batchId=${batchId}，共冻结 ${frozenManifest.length} 条流程：${frozenManifest.map((m) => `#${m.workflowId}(${m.processVersion}, val=${m.validationRunId || '-'}, 阈值=${m.configSummary?.approvalThresholdYuan ?? '-'})`).join('；')}`,
-      });
-
-      return batchId;
     });
 
-    return this.getBatchById(createdBatchId)!;
+    return this.getBatchById(batchId)!;
   }
 
   public publishBatch(input: {
@@ -5327,7 +4707,7 @@ export class E9WorkbenchService {
         actorType: 'human', actorId: input.actor.id, actorName: input.actor.name,
         category: '系统集成', entityType: 'Source', entityId: 'src-weaver-oa',
         action: '批量发布泛微 E9 流程配置批次', result: '成功',
-        detail: `batchId=${batch.id}，共发布锁定 ${batch.frozenManifest.length} 条流程：${batch.frozenManifest.map((m) => `#${m.workflowId}(${m.processVersion}, val=${m.validationRunId || '-'})`).join('；')}。`,
+        detail: `batchId=${batch.id}，共发布锁定 ${batch.frozenManifest.length} 条流程。`,
       });
       return this.getBatchById(batch.id)!;
     } catch (err) {
@@ -5952,23 +5332,13 @@ export class E9WorkbenchService {
     };
   }
 
-  private mapValidationRunRow(
-    r: Record<string, unknown>,
-    currentFingerprint?: string,
-    currentRevisionToken?: string
-  ): E9WorkflowValidationRun {
+  private mapValidationRunRow(r: Record<string, unknown>, currentFingerprint?: string): E9WorkflowValidationRun {
     const fp = String(r.config_fingerprint || '');
-    const revToken = String(r.revision_token || '');
-    const depHash = String(r.dependency_graph_hash || '');
-    const fpStale = currentFingerprint ? fp !== currentFingerprint : false;
-    const revStale = Boolean(currentRevisionToken && revToken && revToken !== currentRevisionToken);
     return {
       id: String(r.id || ''),
       workflowId: String(r.workflow_id || ''),
       configFingerprint: fp,
-      revisionToken: revToken,
-      dependencyGraphHash: depHash,
-      isStale: currentFingerprint || currentRevisionToken ? (fpStale || revStale) : undefined,
+      isStale: currentFingerprint ? fp !== currentFingerprint : undefined,
       mappingVersion: String(r.mapping_version || ''),
       mappingHash: String(r.mapping_hash || ''),
       ruleVersion: String(r.rule_version || ''),
@@ -6373,12 +5743,8 @@ export class E9WorkbenchService {
     return this.listAcceptanceCases(wfId);
   }
 
-  public computeWorkflowConfigFingerprint(
-    workflowId: string,
-    precomputedDependencyGraphHash?: string
-  ): {
+  public computeWorkflowConfigFingerprint(workflowId: string): {
     fingerprint: string;
-    dependencyGraphHash: string;
     mappingVersion: string;
     mappingHash: string;
     ruleVersion: string;
@@ -6392,7 +5758,6 @@ export class E9WorkbenchService {
   } {
     const wfId = String(workflowId || '').trim();
     const inv = this.getInventoryItem(wfId);
-    const processAsset = this.configAssets.getAssetByKey('default', 'process_config', `e9.process.${wfId}`);
     const mappingAsset = this.configAssets.getAssetByKey('default', 'field_mapping', `e9.mapping.${wfId}`);
     const ruleAsset = this.configAssets.getAssetByKey('default', 'rule_bundle', `e9.rules.${wfId}`);
     const mapContent = (mappingAsset?.content || {}) as Record<string, unknown>;
@@ -6407,9 +5772,7 @@ export class E9WorkbenchService {
           ? 'generic'
           : 'expense_payment';
 
-    const enabledCases = this.listAcceptanceCases(wfId)
-      .filter((c) => c.enabled)
-      .sort((a, b) => a.id.localeCompare(b.id));
+    const enabledCases = this.listAcceptanceCases(wfId).filter((c) => c.enabled);
     const casesHash = crypto
       .createHash('sha256')
       .update(
@@ -6419,7 +5782,6 @@ export class E9WorkbenchService {
             v: c.caseVersion,
             basis: c.sourceBasis,
             in: c.inputFields,
-            att: c.attachments || [],
             es: c.expectedStatus,
             ea: c.expectedAmountYuan,
             eh: c.expectedHitRuleCodes,
@@ -6442,13 +5804,6 @@ export class E9WorkbenchService {
     const mappingHash = mappingAsset?.contentHash || '';
     const ruleVersion = ruleAsset?.currentVersion || '';
     const ruleHash = ruleAsset?.contentHash || '';
-    const dependencyGraphHash =
-      precomputedDependencyGraphHash ??
-      this.computeAssetDependencyGraphHash([
-        processAsset?.assetId || '',
-        mappingAsset?.assetId || '',
-        ruleAsset?.assetId || '',
-      ]);
 
     const fingerprint = crypto
       .createHash('sha256')
@@ -6466,7 +5821,6 @@ export class E9WorkbenchService {
           ruleAssetId: ruleAsset?.assetId || '',
           ruleVersion,
           ruleHash,
-          dependencyGraphHash,
           casesHash,
           evaluatorVersion: E9_EVALUATOR_VERSION,
         })
@@ -6476,7 +5830,6 @@ export class E9WorkbenchService {
 
     return {
       fingerprint,
-      dependencyGraphHash,
       mappingVersion,
       mappingHash,
       ruleVersion,
@@ -6496,9 +5849,7 @@ export class E9WorkbenchService {
   ): E9WorkflowValidationRun {
     const wfId = String(workflowId || '').trim();
     if (!wfId) throw httpErr('缺少 workflowId', 400);
-    // Capture exact revision snapshot at start so mid-validation edits keep this run bound strictly to old config.
-    const revisionBefore = this.computeWorkflowRevision(wfId);
-    const snap = this.computeWorkflowConfigFingerprint(wfId, revisionBefore.dependencyGraphHash);
+    const snap = this.computeWorkflowConfigFingerprint(wfId);
     const readiness = this.evaluateProductionDataReadiness({
       workflowId: wfId,
       formKind: snap.formKind,
@@ -6738,18 +6089,16 @@ export class E9WorkbenchService {
 
     this.db.db.prepare(`
       INSERT INTO e9_validation_runs (
-        id, workflow_id, config_fingerprint, revision_token, dependency_graph_hash,
-        mapping_version, mapping_hash, rule_version, rule_hash, cases_hash, evaluator_version,
+        id, workflow_id, config_fingerprint, mapping_version, mapping_hash,
+        rule_version, rule_hash, cases_hash, evaluator_version,
         total_cases, required_cases, passed_cases, failed_cases,
         overall_gate_status, blocking_reasons_json, missing_prod_sources_json,
         results_json, executed_by, executed_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       wfId,
       snap.fingerprint,
-      revisionBefore.revisionToken,
-      revisionBefore.dependencyGraphHash,
       snap.mappingVersion,
       snap.mappingHash,
       snap.ruleVersion,
@@ -6768,42 +6117,23 @@ export class E9WorkbenchService {
       ts
     );
 
-    const revisionAfter = this.computeWorkflowRevision(wfId);
-    const staleByMidEdit = revisionAfter.revisionToken !== revisionBefore.revisionToken;
-
-    // Only update inventory validation status if config did NOT change mid-validation
-    if (!staleByMidEdit) {
-      this.db.db.prepare(`
-        UPDATE e9_workflow_inventory
-        SET validation_status = ?, exception_reason = ?, updated_at = ?
-        WHERE workflow_id = ?
-      `).run(
-        overallGateStatus === 'passed' ? 'passed' : 'blocked',
-        overallGateStatus === 'passed' ? '' : blockingReasons[0] || '验收门禁未通过',
-        ts,
-        wfId
-      );
-    }
-
-    this.security.recordAudit({
-      actorType: 'human',
-      actorId: actor.id,
-      actorName: actor.name,
-      category: '系统集成',
-      entityType: 'Source',
-      entityId: 'src-weaver-oa',
-      action: '执行泛微 E9 发布前业务验收校验',
-      result: overallGateStatus === 'passed' ? '成功' : '失败',
-      detail: `workflowId=${wfId}，runId=${id}，结果=${passedCount}/${results.length}，revisionToken=${revisionBefore.revisionToken}${staleByMidEdit ? '（验收期间配置已变更，结果已立即标为过期）' : ''}`,
-    });
+    // Update inventory validation status honestly
+    this.db.db.prepare(`
+      UPDATE e9_workflow_inventory
+      SET validation_status = ?, exception_reason = ?, updated_at = ?
+      WHERE workflow_id = ?
+    `).run(
+      overallGateStatus === 'passed' ? 'passed' : 'blocked',
+      overallGateStatus === 'passed' ? '' : blockingReasons[0] || '验收门禁未通过',
+      ts,
+      wfId
+    );
 
     return {
       id,
       workflowId: wfId,
       configFingerprint: snap.fingerprint,
-      revisionToken: revisionBefore.revisionToken,
-      dependencyGraphHash: revisionBefore.dependencyGraphHash,
-      isStale: staleByMidEdit,
+      isStale: false,
       mappingVersion: snap.mappingVersion,
       mappingHash: snap.mappingHash,
       ruleVersion: snap.ruleVersion,
@@ -6828,14 +6158,12 @@ export class E9WorkbenchService {
   public getLatestValidationRun(workflowId: string): {
     latestRun: E9WorkflowValidationRun | null;
     currentFingerprint: string;
-    currentRevision: E9WorkflowConfigRevision;
     isStale: boolean;
     productionDataReadiness: E9ProductionDataReadiness;
     ruleCoverage: E9RuleCoverageSummary;
   } {
     const wfId = String(workflowId || '').trim();
-    const currentRevision = this.computeWorkflowRevision(wfId);
-    const snap = this.computeWorkflowConfigFingerprint(wfId, currentRevision.dependencyGraphHash);
+    const snap = this.computeWorkflowConfigFingerprint(wfId);
     const readiness = this.evaluateProductionDataReadiness({
       workflowId: wfId,
       formKind: snap.formKind,
@@ -6856,17 +6184,15 @@ export class E9WorkbenchService {
       return {
         latestRun: null,
         currentFingerprint: snap.fingerprint,
-        currentRevision,
         isStale: true,
         productionDataReadiness: readiness,
         ruleCoverage,
       };
     }
-    const mapped = this.mapValidationRunRow(row, snap.fingerprint, currentRevision.revisionToken);
+    const mapped = this.mapValidationRunRow(row, snap.fingerprint);
     return {
       latestRun: { ...mapped, runtimeDisclosures: readiness.runtimeDisclosures, ruleCoverage },
       currentFingerprint: snap.fingerprint,
-      currentRevision,
       isStale: Boolean(mapped.isStale),
       productionDataReadiness: readiness,
       ruleCoverage,

@@ -32,19 +32,10 @@ function handleErr(err: unknown, res: Response) {
   res.status(status >= 400 && status < 600 ? status : 500).json({
     error: msg,
     ...(code ? { code } : {}),
-    ...(errObj.workflowId ? { workflowId: errObj.workflowId } : {}),
-    ...(errObj.conflictScope ? { conflictScope: errObj.conflictScope } : {}),
-    ...(Array.isArray(errObj.changedFields) ? { changedFields: errObj.changedFields } : {}),
-    ...(errObj.requiresRefresh !== undefined ? { requiresRefresh: Boolean(errObj.requiresRefresh) } : {}),
-    ...(errObj.currentRevision ? { currentRevision: errObj.currentRevision } : {}),
-    ...(Array.isArray(errObj.currentMapping) ? { currentMapping: errObj.currentMapping } : {}),
-    ...(typeof errObj.currentRemarkFieldId === 'string' ? { currentRemarkFieldId: errObj.currentRemarkFieldId } : {}),
-    ...(typeof errObj.currentFormKind === 'string' ? { currentFormKind: errObj.currentFormKind } : {}),
-    ...(Array.isArray(errObj.currentRules) ? { currentRules: errObj.currentRules } : {}),
-    ...(Array.isArray(errObj.conflictWorkflows) ? { conflictWorkflows: errObj.conflictWorkflows } : {}),
-    ...(Array.isArray(errObj.missingWorkflowIds) ? { missingWorkflowIds: errObj.missingWorkflowIds } : {}),
     ...(Array.isArray(errObj.blockingReasons) ? { blockingReasons: errObj.blockingReasons } : {}),
     ...(errObj.blockingReport ? { blockingReport: errObj.blockingReport } : {}),
+    ...(typeof errObj.scope === 'string' ? { scope: errObj.scope } : {}),
+    ...(errObj.latest !== undefined ? { latest: errObj.latest } : {}),
   });
 }
 
@@ -208,7 +199,6 @@ export function createE9WorkbenchRouter(deps: E9WorkbenchRouterDeps): Router {
       res.json(e9Workbench.applyTemplateToWorkflows({
         workflowIds,
         templateId,
-        expectedRevisions: b.expectedRevisions && typeof b.expectedRevisions === 'object' ? b.expectedRevisions : undefined,
         actor: { id: req.auth!.user.id, name: req.auth!.user.name },
       }));
     } catch (err) { handleErr(err, res); }
@@ -250,13 +240,9 @@ export function createE9WorkbenchRouter(deps: E9WorkbenchRouterDeps): Router {
         formKind,
         entries: Array.isArray(b.entries) ? b.entries : [],
         remarkFieldId: typeof b.remarkFieldId === 'string' ? b.remarkFieldId : undefined,
-        expectedRevision: b.expectedRevision && typeof b.expectedRevision === 'object' ? b.expectedRevision : null,
-        baseEntries: Array.isArray(b.baseEntries) ? b.baseEntries : undefined,
-        baseRemarkFieldId: typeof b.baseRemarkFieldId === 'string' ? b.baseRemarkFieldId : undefined,
-        baseFormKind:
-          b.baseFormKind === 'employee_expense' || b.baseFormKind === 'generic' || b.baseFormKind === 'expense_payment'
-            ? b.baseFormKind
-            : undefined,
+        expectedVersion: b.expectedVersion === null ? null : typeof b.expectedVersion === 'string' ? b.expectedVersion : undefined,
+        expectedContentHash: b.expectedContentHash === null ? null : typeof b.expectedContentHash === 'string' ? b.expectedContentHash : undefined,
+        force: Boolean(b.force),
         actor: { id: req.auth!.user.id, name: req.auth!.user.name },
       });
       res.json(result);
@@ -273,12 +259,9 @@ export function createE9WorkbenchRouter(deps: E9WorkbenchRouterDeps): Router {
         workflowId: req.params.workflowId,
         formKind,
         rules: Array.isArray(b.rules) ? b.rules : [],
-        expectedRevision: b.expectedRevision && typeof b.expectedRevision === 'object' ? b.expectedRevision : null,
-        baseRules: Array.isArray(b.baseRules) ? b.baseRules : undefined,
-        baseFormKind:
-          b.baseFormKind === 'employee_expense' || b.baseFormKind === 'generic' || b.baseFormKind === 'expense_payment'
-            ? b.baseFormKind
-            : undefined,
+        expectedVersion: b.expectedVersion === null ? null : typeof b.expectedVersion === 'string' ? b.expectedVersion : undefined,
+        expectedContentHash: b.expectedContentHash === null ? null : typeof b.expectedContentHash === 'string' ? b.expectedContentHash : undefined,
+        force: Boolean(b.force),
         actor: { id: req.auth!.user.id, name: req.auth!.user.name },
       });
       res.json(result);
@@ -499,8 +482,6 @@ export function createE9WorkbenchRouter(deps: E9WorkbenchRouterDeps): Router {
         grayScope: b.grayScope && typeof b.grayScope === 'object' ? b.grayScope : {},
         confirmationNotes: typeof b.confirmationNotes === 'string' ? b.confirmationNotes : undefined,
         idempotencyKey: typeof b.idempotencyKey === 'string' ? b.idempotencyKey : undefined,
-        expectedConfigurations: Array.isArray(b.expectedConfigurations) ? b.expectedConfigurations : undefined,
-        requireExpectedConfigurations: true,
         actor: { id: req.auth!.user.id, name: req.auth!.user.name },
       });
       res.json({ batch });

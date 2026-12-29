@@ -67,27 +67,13 @@
 | R21 P1-01 | P1 | `SystemAdminConsoleView.tsx` 一级/二级导航及全局 `useAppStore.ts`（`navigate`/`goBack`/`setWorkspaceMode`）未接入未保存离开保护，从「平台总览」等入口离开仍会静默卸载工作台并丢失修改。已新增统一导航守卫模块 `src/utils/unsavedGuard.ts`，由 `E9ImplementationWorkbenchPanel.tsx` 注册并在卸载时清理，统一拦截系统管理一级/二级导航、连接器切换与全局侧边栏模块跳转，复用同一套 `保存并继续` / `放弃修改` / `取消切换` 三选项对话框。 | `tests/browser/e9_round21_acceptance.spec.ts` |
 | R21 P2-01 | P2 | 保存新规则后旧冻结批次仍显示「已冻结 / 通过」且「发布并锁定」可点击，触发 `409 BATCH_STALE_CONFLICT` 后按钮依旧可点。已从 `publishBatch` 抽离只读校验 `evaluateFrozenBatchStaleness` 并接入 `listBatches`/`getBatchById` 输出 `isStale`/`staleReason`/`staleWorkflowIds`；前端批次台账立即将过期冻结批次标注为「已过期，需重新验收」、展示过期原因、禁用「发布并锁定」并提供「重新验收并重新冻结」入口（同时在捕获并发 `409` 时即时锁定该批次并刷新列表）。 | `tests/e9_round21_fixes.test.ts`、`tests/browser/e9_round21_acceptance.spec.ts` |
 
-## 八、第二十二轮并发控制与配置版本一致性矩阵（R22-01 ~ R22-40）
+## 八、第二十二轮复查整改项（多人并发隔离基线与显式三方合并）
 
-> 基线说明：问题基线为 `ba661f27086885563aadafc6cab1a356b034fed3`（`feat(workbench): add global unsaved navigation guards and batch staleness checks`）。当前工作区无 `.git` 目录（`NO_GIT`）。
+> 说明：当前容器不含 `.git` 目录，且工作区未包含外部复查提及的 R22 提交或 40 项矩阵文件；以下并发乐观锁、隔离基线与显式冲突合并均在本工作区直接实现并由新增单测、API 并发测试与双浏览器 Playwright 验收覆盖。
 
-| 编号范围 | 覆盖场景 | 关键预期 | 验证测试 / 证据 |
+| 编号 | 级别 | 根因与修复 | 验证测试 |
 | :--- | :--- | :--- | :--- |
-| R22-01 | 双窗口同基线 50k，B 改阈值 99k 后 A 仅改 `policyRef` 保存（P1-01） | `409 E9_DRAFT_VERSION_CONFLICT`，不覆盖 99k，弹窗展示差异并保留 A 草稿 | `tests/e9_round22_revision_consistency.test.ts`、`tests/browser/e9_round22_multiwindow.spec.ts`（`01-multiwindow-conflict-modal.png`） |
-| R22-02 ~ R22-03 | 规则启停/动作冲突与数组乱序提交 | 按稳定 `ruleCode` 输出业务差异 `changedFields` | `tests/e9_round22_revision_consistency.test.ts` |
-| R22-04 ~ R22-06 | 映射单位 `yuan`/`wan`、可见性与 `remarkFieldId` 冲突 | `409`，按 `semanticKey` 报告差异并保留最新值 | `tests/e9_round22_revision_consistency.test.ts` |
-| R22-07 ~ R22-08 | 并发首次创建映射/规则（`expectAbsent: true`） | 仅 1 笔 `200`，另 1 笔 `409`（零覆盖竞态） | `tests/e9_round22_revision_consistency.test.ts` |
-| R22-09 | ABA 同值回退（50k → 99k → 50k） | 旧窗口原 `revisionSeq` 仍判 `409` | `tests/e9_round22_revision_consistency.test.ts` |
-| R22-10 ~ R22-11 | 缺版本保存返 `428`；映射与规则作用域独立 | 无基线 `428`；仅改映射不阻塞合法基线的规则保存 | `tests/e9_round22_revision_consistency.test.ts` |
-| R22-12 ~ R22-16 | 模板批量应用前置校验、禁 `force: true` 绕过、非管理员 `403` RBAC | 缺前置 `428`、过期 `409`、合法 `200`、`force:true` 拒绕过、普通员工 `403` | `tests/e9_round22_revision_consistency.test.ts` |
-| R22-17 ~ R22-18 | `PATCH /api/config-assets/:id` 直改 `e9.*` 资产护栏；缺初始 `expectAbsent: true` | 缺前置 `428 E9_REVISION_PRECONDITION_REQUIRED`，旧序号 `409 CONFIG_VERSION_CONFLICT` | `tests/e9_round22_revision_consistency.test.ts` |
-| R22-19 ~ R22-27 | 验收绑定、改规则/改用例/改流程结构均触发 `isStale: true` | 旧验收立即失效，冻结拦截 `409`，清单状态绝不误升 `active` | `tests/e9_round22_revision_consistency.test.ts` |
-| R22-28 ~ R22-30 | P1-02：旧窗口 50k 冻结合法 99k 已验收时尝试冻结 | `409 E9_FREEZE_VERSION_CONFLICT`；缺 `expectedConfigurations` 返 `428 E9_FREEZE_PRECONDITION_REQUIRED` | `tests/e9_round22_revision_consistency.test.ts`、`tests/browser/e9_round22_multiwindow.spec.ts`（`03`~`05` 截图） |
-| R22-31 ~ R22-34 | 冻结 4 字段（`revisionToken`/`configFingerprint`/`validationRunId`/`testCaseSetFingerprint`）单字段错配 | 逐项均返回 `409 E9_FREEZE_VERSION_CONFLICT` | `tests/e9_round22_revision_consistency.test.ts` |
-| R22-35 ~ R22-36 | 多流程原子批次冻结（302 变更阻断整批）与无关流程 303 隔离 | 整批失败零残留批次；无关 303 不阻断 301 冻结与发布，运行时锁定 50k 快照 | `tests/e9_round22_revision_consistency.test.ts` |
-| R22-37 | 共享规则资产变更导致依赖流程失效 | `validation.isStale === true` 且关联冻结批次发布返 `409 BATCH_STALE_CONFLICT` | `tests/e9_round22_revision_consistency.test.ts` |
-| R22-38 | 首次发布回滚与版本间回滚（99k → 50k → 停用） | 80k 随版本准确切换预警/放行；首次回滚返回 `allowed: false / bindingMode: 'blocked'` | `tests/e9_round22_revision_consistency.test.ts`、`tests/browser/e9_round22_consultant.spec.ts` |
-| R22-39 ~ R22-40 | 冻结幂等键重试、审计日志留痕与 300 流程盘点性能 | 同 `idempotencyKey` 返回同一批次；关键生命周期记录审计；300 流程导入+查询 < 10s | `tests/e9_round22_revision_consistency.test.ts`、`tests/browser/e9_round22_consultant.spec.ts`（`06`~`08` 截图） |
-
-> 浏览器多窗口交互覆盖：`保存并继续` 遇冲突暂停跳转、弹窗 4 按钮（`查看最新配置` / `返回当前编辑` / `放弃我的修改并加载最新配置` / `确认差异后重新应用我的修改` 三方合并）、过期批次 `重新验收并重新冻结` 重载 120k 并展示黄色确认横幅、冻结确认弹窗与不可变批次摘要卡片均在 `tests/browser/e9_round22_multiwindow.spec.ts` 实测验证；22 步零代码顾问全链路在 `tests/browser/e9_round22_consultant.spec.ts` 实测验证。
+| R22 P1-01 | P1 | 字段映射与业务规则若共用详情快照版本基线，保存映射后会误刷新规则基线，导致继续保存规则时静默覆盖他人刚保存的新阈值（如 `99,000` 元）。已将前后端乐观锁彻底拆分为独立域：后端 `saveWorkflowFieldMappingDraft`/`saveWorkflowRuleBundleDraft` 在事务内仅校验各自资产的 `expectedVersion`/`expectedContentHash`（冲突返 `409 CONFIG_VERSION_CONFLICT` + `scope` + `latest`，禁 `force: true` 返 `400 FORCE_OVERRIDE_FORBIDDEN`）；前端 `E9ImplementationWorkbenchPanel.tsx` 维护严格隔离的 `mappingBaseRef` 与 `rulesBaseRef`（保存映射绝不更新 `rulesBaseRef`），覆盖手动保存与「保存并继续」两条路径。 | `tests/e9_round22_concurrency.test.ts`、`tests/browser/e9_round22_concurrency.spec.ts` |
+| R22 P1-02 | P1 | 反向场景：先保存业务规则再保存字段映射时，若规则保存污染映射基线，可能把他人刚改的 `amount.unit='wan'` 静默覆盖回 `'yuan'`（万元/元 10,000 倍金额误差）。通过 `rulesBaseRef` 与 `mappingBaseRef` 严格隔离及服务端映射资产独立哈希校验，拦截陈旧映射提交并打开字段映射冲突合并弹窗，保留双方无冲突单位修改。 | `tests/e9_round22_concurrency.test.ts`、`tests/browser/e9_round22_concurrency.spec.ts` |
+| R22 P2-01 | P2 | 同字段/结构增删冲突时严禁默认选中「采用最新」。纯逻辑模块 `src/utils/e9ConflictMerge.ts` 将所有冲突项的初始 `choice` 固定为 `null`，未全部显式选择前 `allConflictsResolved` 返回 `false` 且 `apply*MergePlan` 抛错；冲突合并弹窗初始不勾选任一单选框并禁用「确认合并保存」，直至实施顾问逐项明确选择「保留我的」或「采用最新」。 | `tests/e9_round22_concurrency.test.ts`、`tests/browser/e9_round22_concurrency.spec.ts` |
 
