@@ -183,7 +183,28 @@ export function createConfigAssetRouter(params: {
   }));
 
   router.patch('/config-assets/:assetId', auth, orgAdmin, wrapConfigAsset((req, res) => {
-    const updated = configAssets.updateAssetDraft(req.params.assetId, req.body || {}, actorOf(req));
+    const existing = configAssets.getAssetById(req.params.assetId);
+    const body = req.body || {};
+    const isE9Asset = Boolean(
+      existing &&
+      (existing.assetKey.startsWith('e9.process.') ||
+        existing.assetKey.startsWith('e9.mapping.') ||
+        existing.assetKey.startsWith('e9.rules.'))
+    );
+    if (isE9Asset) {
+      const hasPrecondition =
+        typeof body.expectedRevisionSeq === 'number' ||
+        (typeof body.expectedContentHash === 'string' && body.expectedContentHash.trim() !== '') ||
+        (typeof body.expectedVersion === 'string' && body.expectedVersion.trim() !== '');
+      if (!hasPrecondition) {
+        res.status(428).json({
+          error: '修改泛微 E9 配置资产必须携带版本基线信息（expectedRevisionSeq / expectedContentHash / expectedVersion），已拒绝无条件覆盖。',
+          code: 'E9_REVISION_PRECONDITION_REQUIRED',
+        });
+        return;
+      }
+    }
+    const updated = configAssets.updateAssetDraft(req.params.assetId, body, actorOf(req));
     auditHuman(
       security,
       req,
@@ -191,7 +212,7 @@ export function createConfigAssetRouter(params: {
       'System',
       updated.assetId,
       '更新配置资产草稿',
-      `${req.auth!.user.name} 更新配置资产「${updated.name}」（版本 ${updated.currentVersion}，摘要 ${updated.contentHash.slice(0, 12)}）。`
+      `${req.auth!.user.name} 更新配置资产「${updated.name}」（版本 ${updated.currentVersion}，序号 ${updated.revisionSeq ?? 1}，摘要 ${updated.contentHash.slice(0, 12)}）。`
     );
     res.json(updated);
   }));

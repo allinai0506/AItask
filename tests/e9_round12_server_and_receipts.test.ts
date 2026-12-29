@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { fetchExpectedConfigurations, fetchExpectedRevision } from './helpers/e9RevisionHelper.ts';
 import crypto from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
@@ -180,6 +181,7 @@ async function setupR12Server() {
     body: JSON.stringify({
       formKind: 'generic',
       remarkFieldId: 'remark',
+      expectedRevision: await fetchExpectedRevision(baseUrl, '301', ownerHeaders, 'mapping'),
       entries: [
         { semanticKey: 'title', semanticLabel: '标题', physicalFieldId: 'requestname', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
         { semanticKey: 'amount', semanticLabel: '本次付款金额', physicalFieldId: 'field30004', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: true },
@@ -192,6 +194,7 @@ async function setupR12Server() {
     headers: ownerHeaders,
     body: JSON.stringify({
       formKind: 'generic',
+      expectedRevision: await fetchExpectedRevision(baseUrl, '301', ownerHeaders, 'rules'),
       rules: [
         { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '大额阈值', layer: 'global_fallback', enabled: true, action: 'warn', params: { threshold: 50000 } },
       ],
@@ -214,6 +217,7 @@ async function setupR12Server() {
     body: JSON.stringify({
       batchName: 'R12 Batch',
       workflowIds: ['301'],
+      expectedConfigurations: await fetchExpectedConfigurations(baseUrl, ['301'], ownerHeaders),
       grayScope: { workflowIds: ['301'], userIds: [owner.id, other.id] },
       confirmationNotes: 'r12',
     }),

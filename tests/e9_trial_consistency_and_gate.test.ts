@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { buildExpectedFreezeConfigFromDetail, buildExpectedRevisionFromDetail } from './helpers/e9RevisionHelper.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -153,8 +154,10 @@ async function setupWorkflow301(
     });
   }
 
+  const mapDetail = await api('GET', `/api/e9-workbench/workflows/${wfId}/detail`);
   const mapRes = await api('POST', `/api/e9-workbench/workflows/${wfId}/field-mapping`, {
     formKind: 'expense_payment',
+    expectedRevision: buildExpectedRevisionFromDetail(mapDetail.body, 'mapping'),
     entries,
   });
   assert.equal(mapRes.status, 200);
@@ -191,8 +194,10 @@ async function setupWorkflow301(
       sourceOrigin: 'consultant',
     },
   ];
+  const ruleDetail = await api('GET', `/api/e9-workbench/workflows/${wfId}/detail`);
   const ruleRes = await api('POST', `/api/e9-workbench/workflows/${wfId}/rules`, {
     formKind: 'expense_payment',
+    expectedRevision: buildExpectedRevisionFromDetail(ruleDetail.body, 'rules'),
     rules,
   });
   assert.equal(ruleRes.status, 200);
@@ -589,11 +594,13 @@ test('C01-C10: Acceptance cases, release gate blocking, hash invalidation, bypas
     const countFrozen = () =>
       (instance.db.db.prepare("SELECT COUNT(*) AS c FROM e9_workflow_batches WHERE status = 'frozen'").get() as { c: number }).c;
 
+    const expCfg = async (id: string) => [buildExpectedFreezeConfigFromDetail((await api('GET', `/api/e9-workbench/workflows/${id}/detail`)).body)];
+
     // C01: No acceptance cases / no validation run -> freeze MUST fail with 422 and create 0 frozen batches!
     const c01 = await api<{ code?: string; blockingReport?: { blocked: number } }>(
       'POST',
       '/api/e9-workbench/batches/freeze',
-      { batchName: 'C01-未验证批次', workflowIds: [wfId] }
+      { batchName: 'C01-未验证批次', workflowIds: [wfId], expectedConfigurations: await expCfg(wfId) }
     );
     assert.equal(c01.status, 422);
     assert.equal(c01.body.code, 'BATCH_FREEZE_BLOCKED');
@@ -635,7 +642,7 @@ test('C01-C10: Acceptance cases, release gate blocking, hash invalidation, bypas
     const c02Freeze = await api<{ code?: string; blockingReport?: { blocked: number } }>(
       'POST',
       '/api/e9-workbench/batches/freeze',
-      { batchName: 'C02-失败用例批次', workflowIds: [wfId] }
+      { batchName: 'C02-失败用例批次', workflowIds: [wfId], expectedConfigurations: await expCfg(wfId) }
     );
     assert.equal(c02Freeze.status, 422);
     assert.equal(c02Freeze.body.code, 'BATCH_FREEZE_BLOCKED');
@@ -654,7 +661,7 @@ test('C01-C10: Acceptance cases, release gate blocking, hash invalidation, bypas
     const c04Freeze = await api<{ code?: string; blockingReport?: { blocked: number } }>(
       'POST',
       '/api/e9-workbench/batches/freeze',
-      { batchName: 'C04-改用例未重跑', workflowIds: [wfId] }
+      { batchName: 'C04-改用例未重跑', workflowIds: [wfId], expectedConfigurations: await expCfg(wfId) }
     );
     assert.equal(c04Freeze.status, 422);
     assert.equal(c04Freeze.body.code, 'BATCH_FREEZE_BLOCKED');
@@ -674,7 +681,7 @@ test('C01-C10: Acceptance cases, release gate blocking, hash invalidation, bypas
     const okFreeze = await api<{ batch: { id: string; concurrencyToken: string; validationSummary: { blocked: number } } }>(
       'POST',
       '/api/e9-workbench/batches/freeze',
-      { batchName: 'C03-通过批次', workflowIds: [wfId] }
+      { batchName: 'C03-通过批次', workflowIds: [wfId], expectedConfigurations: await expCfg(wfId) }
     );
     assert.equal(okFreeze.status, 200);
     assert.equal(okFreeze.body.batch.validationSummary.blocked, 0);
@@ -732,7 +739,7 @@ test('C01-C10: Acceptance cases, release gate blocking, hash invalidation, bypas
     const c05Freeze = await api<{ code?: string; blockingReport?: { blocked: number } }>(
       'POST',
       '/api/e9-workbench/batches/freeze',
-      { batchName: 'C05-改阈值未重跑', workflowIds: [wfId] }
+      { batchName: 'C05-改阈值未重跑', workflowIds: [wfId], expectedConfigurations: await expCfg(wfId) }
     );
     assert.equal(c05Freeze.status, 422);
     assert.equal(c05Freeze.body.code, 'BATCH_FREEZE_BLOCKED');
@@ -747,7 +754,7 @@ test('C01-C10: Acceptance cases, release gate blocking, hash invalidation, bypas
     const c07Freeze = await api<{ code?: string; blockingReport?: { blocked: number } }>(
       'POST',
       '/api/e9-workbench/batches/freeze',
-      { batchName: 'C07-改运算符未重跑', workflowIds: [wfId] }
+      { batchName: 'C07-改运算符未重跑', workflowIds: [wfId], expectedConfigurations: await expCfg(wfId) }
     );
     assert.equal(c07Freeze.status, 422);
     assert.equal(c07Freeze.body.code, 'BATCH_FREEZE_BLOCKED');
@@ -890,10 +897,11 @@ test('D01-D06: Cross-check unit + contract + invoice + production data readiness
     await api('POST', '/api/e9-workbench/workflows/330/acceptance-cases/generate', {});
     const d06Val = await api<{ run: { overallGateStatus: string } }>('POST', '/api/e9-workbench/workflows/330/validation/run', {});
     assert.equal(d06Val.body.run.overallGateStatus, 'passed');
+    const d06Detail = await api('GET', '/api/e9-workbench/workflows/330/detail');
     const d06Fr = await api<{ batch: { id: string; concurrencyToken: string; validationSummary: { blocked: number } } }>(
       'POST',
       '/api/e9-workbench/batches/freeze',
-      { batchName: 'D06-一致性批次', workflowIds: ['330'] }
+      { batchName: 'D06-一致性批次', workflowIds: ['330'], expectedConfigurations: [buildExpectedFreezeConfigFromDetail(d06Detail.body)] }
     );
     assert.equal(d06Fr.body.batch.validationSummary.blocked, 0);
     const d06Pub = await api<{ batch: { status: string } }>(

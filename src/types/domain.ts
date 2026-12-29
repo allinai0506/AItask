@@ -3474,6 +3474,7 @@ export interface ConfigAsset {
   createdAt: string;
   updatedAt: string;
   publishedAt: string | null;
+  revisionSeq?: number;
 }
 
 export interface ConfigAssetVersion {
@@ -4135,6 +4136,8 @@ export interface E9WorkflowValidationRun {
   results: E9AcceptanceCaseResult[];
   executedBy: string;
   executedAt: string;
+  revisionToken?: string;
+  dependencyGraphHash?: string;
 }
 
 export interface E9DryRunResult {
@@ -4238,6 +4241,11 @@ export interface E9FrozenBatchItem {
   priorVersion: string | null;
   priorStatus: string | null;
   compatibilityCheck: 'ok' | 'warning' | 'blocked';
+  revisionToken?: string;
+  configFingerprint?: string;
+  validationRunId?: string;
+  testCaseSetFingerprint?: string;
+  configSummary?: E9FrozenConfigSummary;
 }
 
 export interface E9WorkflowBatch {
@@ -4333,6 +4341,85 @@ export interface E9RuntimeManifestResponse {
     formId: string;
     reason: string;
   } | null;
+}
+
+export interface E9WorkflowConfigRevision {
+  workflowId: string;
+  processAssetId: string | null;
+  processVersion: string | null;
+  processContentHash: string | null;
+  processRevisionSeq: number;
+  mappingAssetId: string | null;
+  mappingVersion: string | null;
+  mappingContentHash: string | null;
+  mappingRevisionSeq: number;
+  ruleAssetId: string | null;
+  ruleVersion: string | null;
+  ruleContentHash: string | null;
+  ruleRevisionSeq: number;
+  dependencyGraphHash: string;
+  workflowStructureHash: string;
+  configFingerprint: string;
+  revisionToken: string;
+}
+
+export interface E9DraftExpectedRevision {
+  expectAbsent?: boolean;
+  processVersion?: string | null;
+  processContentHash?: string | null;
+  processRevisionSeq?: number;
+  mappingVersion?: string | null;
+  mappingContentHash?: string | null;
+  mappingRevisionSeq?: number;
+  ruleVersion?: string | null;
+  ruleContentHash?: string | null;
+  ruleRevisionSeq?: number;
+  revisionToken?: string;
+}
+
+export interface E9ChangedFieldDiff {
+  key: string;
+  label: string;
+  oldValue: unknown;
+  currentValue: unknown;
+  kind?: 'added' | 'removed' | 'modified';
+}
+
+export interface E9DraftConflictPayload {
+  code: 'E9_DRAFT_VERSION_CONFLICT' | 'E9_REVISION_PRECONDITION_REQUIRED' | 'E9_FREEZE_VERSION_CONFLICT';
+  message: string;
+  workflowId: string;
+  conflictScope: 'mapping' | 'rules' | 'freeze' | 'template';
+  changedFields: E9ChangedFieldDiff[];
+  requiresRefresh: boolean;
+  currentRevision?: E9WorkflowConfigRevision;
+  currentMapping?: E9FieldMappingEntry[];
+  currentRemarkFieldId?: string;
+  currentFormKind?: 'expense_payment' | 'employee_expense' | 'generic';
+  currentRules?: E9StructuredRuleItem[];
+}
+
+export interface E9ExpectedFreezeConfig {
+  workflowId: string;
+  revisionToken: string;
+  configFingerprint: string;
+  validationRunId: string;
+  testCaseSetFingerprint: string;
+}
+
+export interface E9FrozenConfigSummary {
+  workflowName: string;
+  formKind: string;
+  approvalThresholdYuan: number | null;
+  thresholdOperator: string;
+  amountUnit: E9AmountUnit | 'unknown';
+  contractCapEnabled: boolean;
+  invoiceCheckEnabled: boolean;
+  enabledRulesCount: number;
+  totalRulesCount: number;
+  validationSummaryText: string;
+  grayScopeLabel: string;
+  highlights: string[];
 }
 
 

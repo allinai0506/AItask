@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { fetchExpectedConfigurations, fetchExpectedRevision } from './helpers/e9RevisionHelper.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -108,6 +109,7 @@ async function setupRound10Server() {
     body: JSON.stringify({
       formKind: 'generic',
       remarkFieldId: 'remark',
+      expectedRevision: await fetchExpectedRevision(baseUrl, '910', authHeaders, 'mapping'),
       entries: [
         { semanticKey: 'title', semanticLabel: '标题', physicalFieldId: 'field9202', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
         { semanticKey: 'amount', semanticLabel: '本次付款金额', physicalFieldId: 'field9201', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: true },
@@ -119,6 +121,7 @@ async function setupRound10Server() {
     headers: authHeaders,
     body: JSON.stringify({
       formKind: 'generic',
+      expectedRevision: await fetchExpectedRevision(baseUrl, '910', authHeaders, 'rules'),
       rules: [
         { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '大额阈值', layer: 'global_fallback', enabled: true, action: 'warn', params: { threshold: 50000 } },
       ],
@@ -140,6 +143,7 @@ async function setupRound10Server() {
     body: JSON.stringify({
       batchName: 'R10 验收批次',
       workflowIds: ['910'],
+      expectedConfigurations: await fetchExpectedConfigurations(baseUrl, ['910'], authHeaders),
       grayScope: { workflowIds: ['910'], userIds: [loginBody.user.id] },
       confirmationNotes: 'round10',
     }),

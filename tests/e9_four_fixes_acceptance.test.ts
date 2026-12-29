@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { fetchExpectedConfigurations, fetchExpectedRevision } from './helpers/e9RevisionHelper.ts';
 import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -136,6 +137,7 @@ test('P0-1: Workbench dry-run without nodeId & formal embed-pre-review enforce s
       body: JSON.stringify({
         formKind: 'expense_payment',
         remarkFieldId: 'remark',
+        expectedRevision: await fetchExpectedRevision(baseUrl, '901', adminH, 'mapping'),
         entries: [
           { semanticKey: 'title', semanticLabel: '单据标题', physicalFieldId: 'field001', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
           { semanticKey: 'amount', semanticLabel: '付款金额', physicalFieldId: 'field002', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: true },
@@ -148,6 +150,7 @@ test('P0-1: Workbench dry-run without nodeId & formal embed-pre-review enforce s
       headers: adminH,
       body: JSON.stringify({
         formKind: 'expense_payment',
+        expectedRevision: await fetchExpectedRevision(baseUrl, '901', adminH, 'rules'),
         rules: [
           { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '大额阈值', layer: 'global_fallback', enabled: true, action: 'warn', params: { threshold: 80000 } },
         ],
@@ -158,7 +161,7 @@ test('P0-1: Workbench dry-run without nodeId & formal embed-pre-review enforce s
     const freezeRes = (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
       method: 'POST',
       headers: adminH,
-      body: JSON.stringify({ batchName: 'B901', workflowIds: ['901'] }),
+      body: JSON.stringify({ batchName: 'B901', workflowIds: ['901'], expectedConfigurations: await fetchExpectedConfigurations(baseUrl, ['901'], adminH) }),
     })).json()) as { batch: { id: string; concurrencyToken: string } };
     assert.equal(
       (await fetch(`${baseUrl}/api/e9-workbench/batches/${freezeRes.batch.id}/publish`, {
@@ -470,6 +473,7 @@ test('P0-3: Thin-loader page vs REST critical-field conflicts block pass decisio
       body: JSON.stringify({
         formKind: 'expense_payment',
         remarkFieldId: 'remark',
+        expectedRevision: await fetchExpectedRevision(baseUrl, '902', adminH, 'mapping'),
         entries: [
           { semanticKey: 'title', semanticLabel: '标题', physicalFieldId: 'field001', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
           { semanticKey: 'amount', semanticLabel: '付款金额', physicalFieldId: 'field002', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: true },
@@ -484,6 +488,7 @@ test('P0-3: Thin-loader page vs REST critical-field conflicts block pass decisio
       headers: adminH,
       body: JSON.stringify({
         formKind: 'expense_payment',
+        expectedRevision: await fetchExpectedRevision(baseUrl, '902', adminH, 'rules'),
         rules: [
           { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '大额付款阈值', layer: 'global_fallback', enabled: true, action: 'warn', params: { threshold: 80000 } },
         ],
@@ -494,7 +499,7 @@ test('P0-3: Thin-loader page vs REST critical-field conflicts block pass decisio
     const fr = (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
       method: 'POST',
       headers: adminH,
-      body: JSON.stringify({ batchName: 'B902', workflowIds: ['902'] }),
+      body: JSON.stringify({ batchName: 'B902', workflowIds: ['902'], expectedConfigurations: await fetchExpectedConfigurations(baseUrl, ['902'], adminH) }),
     })).json()) as { batch: { id: string; concurrencyToken: string } };
     assert.equal(
       (await fetch(`${baseUrl}/api/e9-workbench/batches/${fr.batch.id}/publish`, {

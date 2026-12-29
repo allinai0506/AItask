@@ -376,3 +376,22 @@ sequenceDiagram
   - `deploy/e9-lite/e9-mock-host.html` 与 `tests/browser/e9_embed_e2e.spec.ts`：沿用旧版 v1 协议（`haflow:approval-context` / `haflow:fill-opinion`）用于历史联调对照；在 v2.1.0 下 `EmbedApprovalCardView.tsx` 已移除 v1 写入旁路，旧宿主仅作只读建议预览，后续需在带 Chromium 的 CI 环境迁移至 v2.1.0 宿主回归。
   - `deploy/e9-lite/e9-field-probe.js`：仅供特殊排查场景可选使用的只读字段诊断工具，常规实施无需顾问打开 F12 执行。
   - `deploy/e9-lite/l3-headless-pre-review-example.ts`：旧版 L3 服务端集成参考样例（默认安全预演），非当前零代码实施工作台必需路径。
+
+---
+
+## R22 工作台草稿并发控制与配置版本一致性契约（`428` / `409`）
+
+为防止多窗口并发保存静默覆盖（P1-01）与过期窗口冻结发布未确认版本（P1-02），以下写接口强制执行服务端乐观锁与版本绑定校验，**不支持 `force: true` 绕过**：
+
+| 接口 | 必填前置条件 | 缺失返回 | 过期/冲突返回 |
+| --- | --- | --- | --- |
+| `POST /api/e9-workbench/workflows/:workflowId/field-mapping` | `expectedRevision`（首次创建须传 `{ expectAbsent: true }`，更新须带 `mappingVersion` / `mappingContentHash` / `mappingRevisionSeq`） | `428 E9_REVISION_PRECONDITION_REQUIRED` | `409 E9_DRAFT_VERSION_CONFLICT`（附 `changedFields` 与当前最新配置预览） |
+| `POST /api/e9-workbench/workflows/:workflowId/rules` | `expectedRevision`（首次创建须传 `{ expectAbsent: true }`，更新须带 `ruleVersion` / `ruleContentHash` / `ruleRevisionSeq`） | `428 E9_REVISION_PRECONDITION_REQUIRED` | `409 E9_DRAFT_VERSION_CONFLICT`（按 `ruleCode` 稳定比对） |
+| `POST /api/e9-workbench/templates/apply` | `expectedRevisions`（按 `workflowId` 键映射，首次须传 `{ expectAbsent: true }`） | `428 E9_REVISION_PRECONDITION_REQUIRED` | `409 E9_DRAFT_VERSION_CONFLICT` |
+| `PATCH /api/config-assets/:assetId`（`e9.process.*` / `e9.mapping.*` / `e9.rules.*`） | `expectedRevisionSeq` / `expectedContentHash` / `expectedVersion` 至少一项 | `428 E9_REVISION_PRECONDITION_REQUIRED` | `409 CONFIG_VERSION_CONFLICT` |
+| `POST /api/e9-workbench/batches/freeze` | `expectedConfigurations[]`，逐流程绑定 `workflowId`、`revisionToken`、`configFingerprint`、`validationRunId`、`testCaseSetFingerprint` | `428 E9_FREEZE_PRECONDITION_REQUIRED` | `409 E9_FREEZE_VERSION_CONFLICT`（即使服务端新版本已通过验收仍阻断，附 `conflictWorkflows`） |
+| `POST /api/e9-workbench/batches/:batchId/publish` | `expectedConcurrencyToken`（可选）及冻结时快照一致性校验 | — | `409 BATCH_STALE_CONFLICT` / `409 BATCH_CONCURRENCY_CONFLICT` |
+
+- `GET /api/e9-workbench/workflows/:workflowId/detail` 返回完整 `revision` 对象与 `testCaseSetFingerprint`，前端以 `skipCache: true` 绕过本地缓存与 ETag `304`。
+- 验收记录严格绑定 `configFingerprint`、`revisionToken`、`dependencyGraphHash`、`casesHash` 与 `workflowStructureHash`；任一配置、用例、流程结构或共享依赖资产变更均立即置 `validationStale: true` 并拦截冻结发布。
+- 冻结批次成功后为不可变快照，内含面向实施顾问的中文 `configSummary`；运行时（含 `dry-run` `targetMode: 'active'`）仅执行已发布锁定快照，不受后续草稿编辑影响。

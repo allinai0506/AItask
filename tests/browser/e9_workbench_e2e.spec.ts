@@ -275,12 +275,14 @@ test('Acceptance 09: Zero-ID UI-driven workbench workflow (discover -> Chinese d
     await wbPage.getByRole('button', { name: '一键生成规则边界用例' }).click();
     await expect(wbPage.getByText('阈值下方').first()).toBeVisible({ timeout: 10000 });
     await wbPage.getByRole('button', { name: '运行全部必测验收' }).click();
-    await expect(wbPage.getByTestId('e9-release-gate-card')).toContainText('通过 · 可冻结发布', { timeout: 10000 });
+    await expect(wbPage.getByTestId('e9-release-gate-card')).toContainText('已验收通过，可冻结', { timeout: 10000 });
 
     // Switch to 批次与灰度发布 tab, freeze & publish v1.0.0
     await wbPage.getByRole('button', { name: '批次与灰度发布' }).click();
     await wbPage.getByLabel(/差旅对公付款流程301/).check();
     await wbPage.getByRole('button', { name: '校验并冻结批次' }).click();
+    await expect(wbPage.getByTestId('e9-freeze-confirm-modal')).toBeVisible({ timeout: 10000 });
+    await wbPage.getByTestId('e9-freeze-confirm-submit').click();
     await expect(wbPage.getByText(/已冻结批次/).first()).toBeVisible({ timeout: 10000 });
     await wbPage.getByRole('button', { name: '发布并锁定' }).first().click();
     await expect(wbPage.getByText(/已整批原子发布并锁定生效/).first()).toBeVisible({ timeout: 10000 });
@@ -331,10 +333,12 @@ test('Acceptance 09: Zero-ID UI-driven workbench workflow (discover -> Chinese d
     await wbPage.getByRole('button', { name: '一键生成规则边界用例' }).click();
     await expect(wbPage.getByText(/80000/).first()).toBeVisible({ timeout: 10000 });
     await wbPage.getByRole('button', { name: '运行全部必测验收' }).click();
-    await expect(wbPage.getByTestId('e9-release-gate-card')).toContainText('通过 · 可冻结发布', { timeout: 10000 });
+    await expect(wbPage.getByTestId('e9-release-gate-card')).toContainText('已验收通过，可冻结', { timeout: 10000 });
 
     await wbPage.getByRole('button', { name: '批次与灰度发布' }).click();
     await wbPage.getByRole('button', { name: '校验并冻结批次' }).click();
+    await expect(wbPage.getByTestId('e9-freeze-confirm-modal')).toBeVisible({ timeout: 10000 });
+    await wbPage.getByTestId('e9-freeze-confirm-submit').click();
     await expect(wbPage.getByText(/已冻结批次/).first()).toBeVisible({ timeout: 10000 });
     await wbPage.getByRole('button', { name: '发布并锁定' }).first().click();
     await expect(wbPage.getByText(/已整批原子发布并锁定生效/).first()).toBeVisible({ timeout: 10000 });

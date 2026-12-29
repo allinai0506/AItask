@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { fetchExpectedConfigurations, fetchExpectedRevision } from './helpers/e9RevisionHelper.ts';
 import fs from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -106,6 +107,7 @@ async function seedAndPublishWorkflow301(baseUrl: string, headers: Record<string
     body: JSON.stringify({
       formKind: 'generic',
       remarkFieldId: 'remark',
+      expectedRevision: await fetchExpectedRevision(baseUrl, '301', headers, 'mapping'),
       entries: [
         { semanticKey: 'title', semanticLabel: '标题', physicalFieldId: 'field001', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
         { semanticKey: 'amount', semanticLabel: '本次金额', physicalFieldId: 'field002', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: true },
@@ -120,6 +122,7 @@ async function seedAndPublishWorkflow301(baseUrl: string, headers: Record<string
     headers,
     body: JSON.stringify({
       formKind: 'generic',
+      expectedRevision: await fetchExpectedRevision(baseUrl, '301', headers, 'rules'),
       rules: [
         { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '大额阈值', layer: 'global_fallback', enabled: true, action: 'warn', params: { threshold } },
       ],
@@ -130,7 +133,7 @@ async function seedAndPublishWorkflow301(baseUrl: string, headers: Record<string
   const freeze = (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
     method: 'POST',
     headers,
-    body: JSON.stringify({ batchName: `B301-${threshold}`, workflowIds: ['301'] }),
+    body: JSON.stringify({ batchName: `B301-${threshold}`, workflowIds: ['301'], expectedConfigurations: await fetchExpectedConfigurations(baseUrl, ['301'], headers) }),
   })).json()) as { batch: { id: string; concurrencyToken: string } };
   const pubRes = await fetch(`${baseUrl}/api/e9-workbench/batches/${freeze.batch.id}/publish`, {
     method: 'POST',
@@ -294,6 +297,7 @@ test('Round 6 P0-1: decision snapshot binding blocks stale backfill across amoun
       headers: adminHeaders,
       body: JSON.stringify({
         formKind: 'generic',
+        expectedRevision: await fetchExpectedRevision(baseUrl, '301', adminHeaders, 'rules'),
         rules: [
           { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '大额阈值', layer: 'global_fallback', enabled: true, action: 'warn', params: { threshold: 80000 } },
         ],
@@ -304,7 +308,7 @@ test('Round 6 P0-1: decision snapshot binding blocks stale backfill across amoun
     const freeze2 = (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
       method: 'POST',
       headers: adminHeaders,
-      body: JSON.stringify({ batchName: 'B301-80k', workflowIds: ['301'] }),
+      body: JSON.stringify({ batchName: 'B301-80k', workflowIds: ['301'], expectedConfigurations: await fetchExpectedConfigurations(baseUrl, ['301'], adminHeaders) }),
     })).json()) as { batch: { id: string; concurrencyToken: string } };
     assert.equal(
       (await fetch(`${baseUrl}/api/e9-workbench/batches/${freeze2.batch.id}/publish`, {

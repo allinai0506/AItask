@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { fetchExpectedConfigurations, fetchExpectedRevision } from './helpers/e9RevisionHelper.ts';
 import fs from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -129,6 +130,7 @@ test('Round 5 P0-1 & Boundary: unified final decision writes must_review + non-a
       body: JSON.stringify({
         formKind: 'generic',
         remarkFieldId: 'remark',
+        expectedRevision: await fetchExpectedRevision(baseUrl, '301', headers, 'mapping'),
         entries: [
           { semanticKey: 'title', semanticLabel: '报销标题', physicalFieldId: 'field001', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
           { semanticKey: 'amount', semanticLabel: '报销金额', physicalFieldId: 'field002', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: true },
@@ -141,6 +143,7 @@ test('Round 5 P0-1 & Boundary: unified final decision writes must_review + non-a
       headers,
       body: JSON.stringify({
         formKind: 'generic',
+        expectedRevision: await fetchExpectedRevision(baseUrl, '301', headers, 'rules'),
         rules: [
           { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '大额阈值', layer: 'global_fallback', enabled: true, action: 'warn', params: { threshold: 80000 } },
         ],
@@ -165,7 +168,7 @@ test('Round 5 P0-1 & Boundary: unified final decision writes must_review + non-a
     const freeze = (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ batchName: 'B301', workflowIds: ['301'] }),
+      body: JSON.stringify({ batchName: 'B301', workflowIds: ['301'], expectedConfigurations: await fetchExpectedConfigurations(baseUrl, ['301'], headers) }),
     })).json()) as { batch: { id: string; concurrencyToken: string } };
     assert.equal(
       (await fetch(`${baseUrl}/api/e9-workbench/batches/${freeze.batch.id}/publish`, {
@@ -427,6 +430,7 @@ test('Round 5 P0-3: dry-run & formal pre-review block workflow/request mismatch,
       body: JSON.stringify({
         formKind: 'generic',
         remarkFieldId: 'remark',
+        expectedRevision: await fetchExpectedRevision(baseUrl, '301', headers, 'mapping'),
         entries: [{ semanticKey: 'title', semanticLabel: '标题', physicalFieldId: 'field001', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true }],
       }),
     });
@@ -435,6 +439,7 @@ test('Round 5 P0-3: dry-run & formal pre-review block workflow/request mismatch,
       headers,
       body: JSON.stringify({
         formKind: 'generic',
+        expectedRevision: await fetchExpectedRevision(baseUrl, '301', headers, 'rules'),
         rules: [
           { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '大额阈值', layer: 'global_fallback', enabled: true, action: 'warn', params: { threshold: 80000 } },
         ],
@@ -452,7 +457,7 @@ test('Round 5 P0-3: dry-run & formal pre-review block workflow/request mismatch,
     const freezeRes = await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ batchName: 'B301-R5', workflowIds: ['301'] }),
+      body: JSON.stringify({ batchName: 'B301-R5', workflowIds: ['301'], expectedConfigurations: await fetchExpectedConfigurations(baseUrl, ['301'], headers) }),
     });
     assert.equal(freezeRes.status, 200);
     const freeze = (await freezeRes.json()) as { batch: { id: string; concurrencyToken: string } };
@@ -591,6 +596,7 @@ test('Round 5 P0-4: hidden attachment field produces 0 probe requests and 0 down
       body: JSON.stringify({
         formKind: 'expense_payment',
         remarkFieldId: 'remark',
+        expectedRevision: await fetchExpectedRevision(baseUrl, '401', headers, 'mapping'),
         entries: [
           { semanticKey: 'title', semanticLabel: '标题', physicalFieldId: 'field001', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
           { semanticKey: 'amount', semanticLabel: '金额', physicalFieldId: 'field002', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: true },
@@ -603,6 +609,7 @@ test('Round 5 P0-4: hidden attachment field produces 0 probe requests and 0 down
       headers,
       body: JSON.stringify({
         formKind: 'expense_payment',
+        expectedRevision: await fetchExpectedRevision(baseUrl, '401', headers, 'rules'),
         rules: [
           { ruleCode: 'PAY_TYPE_INVOICE', name: '发票核验', layer: 'hard_guardrail', enabled: true, immutable: true, action: 'block', params: {} },
         ],
@@ -620,7 +627,7 @@ test('Round 5 P0-4: hidden attachment field produces 0 probe requests and 0 down
     const freezeRes = await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ batchName: 'B401', workflowIds: ['401'] }),
+      body: JSON.stringify({ batchName: 'B401', workflowIds: ['401'], expectedConfigurations: await fetchExpectedConfigurations(baseUrl, ['401'], headers) }),
     });
     assert.equal(freezeRes.status, 200);
     const freeze = (await freezeRes.json()) as { batch: { id: string; concurrencyToken: string } };

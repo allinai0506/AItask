@@ -132,6 +132,7 @@ export class ConfigAssetService {
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),
       publishedAt: r.published_at ? String(r.published_at) : null,
+      revisionSeq: Number(r.revision_seq ?? 1),
     };
   }
 
@@ -359,7 +360,12 @@ export class ConfigAssetService {
    * Invalidates cached `validated` state on an asset and/or all transitive upstream dependents
    * whenever dependencies or referenced assets change.
    */
-  private invalidateUpstreamValidations(changedAssetId: string, ts: string, includeSelf = false): void {
+  private invalidateUpstreamValidations(
+    changedAssetId: string,
+    ts: string,
+    includeSelf = false,
+    excludeAssetIds?: ReadonlySet<string>
+  ): void {
     const queue: string[] = [changedAssetId];
     const seen = new Set<string>([changedAssetId]);
     const targets: string[] = includeSelf ? [changedAssetId] : [];
@@ -375,8 +381,9 @@ export class ConfigAssetService {
     }
 
     for (const targetId of targets) {
+      if (excludeAssetIds?.has(targetId)) continue;
       this.db.db
-        .prepare(`UPDATE config_assets SET status = CASE WHEN status = 'validated' THEN 'draft' ELSE status END, updated_at = ? WHERE asset_id = ?`)
+        .prepare(`UPDATE config_assets SET status = CASE WHEN status = 'validated' THEN 'draft' ELSE status END, revision_seq = revision_seq + 1, updated_at = ? WHERE asset_id = ?`)
         .run(ts, targetId);
       this.db.db
         .prepare(
@@ -501,44 +508,54 @@ export class ConfigAssetService {
         throw httpErr(`租户「${tenantKey}」下已存在同类型同标识资产：${input.assetType}/${assetKey}`, 409);
       }
 
-      this.db.db
-        .prepare(
-          `INSERT INTO config_assets (
-            asset_id, asset_type, asset_key, name, description, scope_tier, tenant_key, owner,
-            category, tags_json, compatibility_json, parameters_json, parameter_bindings_json,
-            source_table, source_ref_id, current_version, published_version, content_json, content_hash,
-            status, is_template, origin_package_id, origin_template_id, origin_template_version,
-            created_by, updated_by, created_at, updated_at, published_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
-        )
-        .run(
-          assetId,
-          input.assetType,
-          assetKey,
-          name,
-          String(input.description || '').trim(),
-          scopeTier,
-          tenantKey,
-          String(input.owner || actor.name || 'system').trim(),
-          String(input.category || '通用配置').trim(),
-          JSON.stringify(Array.isArray(input.tags) ? input.tags.map((t) => String(t).trim()).filter(Boolean) : []),
-          JSON.stringify(sanitizedCompat),
-          JSON.stringify(sanitizedParams),
-          JSON.stringify(sanitizedBindings),
-          input.sourceTable || null,
-          input.sourceRefId || null,
-          version,
-          JSON.stringify(sanitizedContent),
-          contentHash,
-          input.isTemplate ? 1 : 0,
-          input.originPackageId || null,
-          input.originTemplateId || null,
-          input.originTemplateVersion || null,
-          actor.name,
-          actor.name,
-          ts,
-          ts
-        );
+      try {
+        this.db.db
+          .prepare(
+            `INSERT INTO config_assets (
+              asset_id, asset_type, asset_key, name, description, scope_tier, tenant_key, owner,
+              category, tags_json, compatibility_json, parameters_json, parameter_bindings_json,
+              source_table, source_ref_id, current_version, published_version, content_json, content_hash,
+              status, is_template, origin_package_id, origin_template_id, origin_template_version,
+              created_by, updated_by, created_at, updated_at, published_at, revision_seq
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1)`
+          )
+          .run(
+            assetId,
+            input.assetType,
+            assetKey,
+            name,
+            String(input.description || '').trim(),
+            scopeTier,
+            tenantKey,
+            String(input.owner || actor.name || 'system').trim(),
+            String(input.category || '通用配置').trim(),
+            JSON.stringify(Array.isArray(input.tags) ? input.tags.map((t) => String(t).trim()).filter(Boolean) : []),
+            JSON.stringify(sanitizedCompat),
+            JSON.stringify(sanitizedParams),
+            JSON.stringify(sanitizedBindings),
+            input.sourceTable || null,
+            input.sourceRefId || null,
+            version,
+            JSON.stringify(sanitizedContent),
+            contentHash,
+            input.isTemplate ? 1 : 0,
+            input.originPackageId || null,
+            input.originTemplateId || null,
+            input.originTemplateVersion || null,
+            actor.name,
+            actor.name,
+            ts,
+            ts
+          );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/UNIQUE constraint/i.test(msg)) {
+          throw httpErr(`租户「${tenantKey}」下已存在同类型同标识资产：${input.assetType}/${assetKey}`, 409, {
+            code: 'ASSET_ALREADY_EXISTS',
+          });
+        }
+        throw err;
+      }
 
       this.insertVersionRow({
         assetId,
@@ -631,53 +648,80 @@ export class ConfigAssetService {
       parameterBindings?: Record<string, string | number | boolean>;
       content?: Record<string, unknown>;
       changeReason?: string;
+      expectedRevisionSeq?: number;
+      expectedContentHash?: string;
+      expectedVersion?: string;
     },
     actor: { id: string; name: string }
   ): ConfigAsset {
-    const asset = this.getAssetOrThrow(assetId);
-    const curVerRow = this.db.db
-      .prepare('SELECT * FROM config_asset_versions WHERE asset_id = ? AND version = ?')
-      .get(assetId, asset.currentVersion) as Record<string, unknown> | undefined;
-    const curVer = curVerRow ? this.mapVersionRow(curVerRow) : null;
-    if (curVer && (curVer.status === 'published' || curVer.status === 'frozen' || curVer.status === 'superseded')) {
-      throw httpErr(
-        `当前版本 ${asset.currentVersion} 已${curVer.status === 'frozen' ? '冻结' : '发布'}，严禁静默覆盖；请先创建新版本再修改`,
-        409,
-        { code: 'IMMUTABLE_VERSION' }
-      );
-    }
-
-    const nextContent = patch.content !== undefined
-      ? sanitizeJsonInput<Record<string, unknown>>(patch.content)
-      : asset.content;
-    const nextParams = patch.parameters !== undefined
-      ? sanitizeJsonInput<ConfigParameterSpec[]>(patch.parameters)
-      : asset.parameters;
-    const nextBindings = patch.parameterBindings !== undefined
-      ? sanitizeJsonInput<Record<string, string | number | boolean>>(patch.parameterBindings)
-      : asset.parameterBindings;
-    const nextCompat = patch.compatibility !== undefined
-      ? sanitizeJsonInput<ConfigCompatibilitySpec>(patch.compatibility)
-      : asset.compatibility;
-
-    const nextHash = this.computeHashPayload({
-      content: nextContent,
-      parameters: nextParams,
-      parameterBindings: nextBindings,
-    });
-    const hashChanged = nextHash !== asset.contentHash;
-    // Any content change invalidates previous validation!
-    const nextStatus: ConfigAssetStatus = hashChanged ? 'draft' : asset.status;
-    const ts = nowTimestamp();
-
     return this.db.runInTransaction(() => {
-      this.db.db
+      const asset = this.getAssetOrThrow(assetId);
+      const currentSeq = Number(asset.revisionSeq ?? 1);
+      if (typeof patch.expectedRevisionSeq === 'number' && patch.expectedRevisionSeq !== currentSeq) {
+        throw httpErr(
+          `配置资产已发生变化（预期序号 ${patch.expectedRevisionSeq}，当前序号 ${currentSeq}），已拒绝覆盖最新配置`,
+          409,
+          { code: 'CONFIG_VERSION_CONFLICT', currentVersion: asset.currentVersion, currentRevisionSeq: currentSeq, currentContentHash: asset.contentHash }
+        );
+      }
+      if (patch.expectedVersion && patch.expectedVersion !== asset.currentVersion) {
+        throw httpErr(
+          `配置资产版本已变化（预期 ${patch.expectedVersion}，当前 ${asset.currentVersion}），已拒绝覆盖`,
+          409,
+          { code: 'CONFIG_VERSION_CONFLICT', currentVersion: asset.currentVersion, currentRevisionSeq: currentSeq, currentContentHash: asset.contentHash }
+        );
+      }
+      if (patch.expectedContentHash && patch.expectedContentHash !== asset.contentHash) {
+        throw httpErr(
+          '配置资产内容已变化，已拒绝覆盖最新配置',
+          409,
+          { code: 'CONFIG_VERSION_CONFLICT', currentVersion: asset.currentVersion, currentRevisionSeq: currentSeq, currentContentHash: asset.contentHash }
+        );
+      }
+
+      const curVerRow = this.db.db
+        .prepare('SELECT * FROM config_asset_versions WHERE asset_id = ? AND version = ?')
+        .get(assetId, asset.currentVersion) as Record<string, unknown> | undefined;
+      const curVer = curVerRow ? this.mapVersionRow(curVerRow) : null;
+      if (curVer && (curVer.status === 'published' || curVer.status === 'frozen' || curVer.status === 'superseded')) {
+        throw httpErr(
+          `当前版本 ${asset.currentVersion} 已${curVer.status === 'frozen' ? '冻结' : '发布'}，严禁静默覆盖；请先创建新版本再修改`,
+          409,
+          { code: 'IMMUTABLE_VERSION' }
+        );
+      }
+
+      const nextContent = patch.content !== undefined
+        ? sanitizeJsonInput<Record<string, unknown>>(patch.content)
+        : asset.content;
+      const nextParams = patch.parameters !== undefined
+        ? sanitizeJsonInput<ConfigParameterSpec[]>(patch.parameters)
+        : asset.parameters;
+      const nextBindings = patch.parameterBindings !== undefined
+        ? sanitizeJsonInput<Record<string, string | number | boolean>>(patch.parameterBindings)
+        : asset.parameterBindings;
+      const nextCompat = patch.compatibility !== undefined
+        ? sanitizeJsonInput<ConfigCompatibilitySpec>(patch.compatibility)
+        : asset.compatibility;
+
+      const nextHash = this.computeHashPayload({
+        content: nextContent,
+        parameters: nextParams,
+        parameterBindings: nextBindings,
+      });
+      const hashChanged = nextHash !== asset.contentHash;
+      // Any content change invalidates previous validation!
+      const nextStatus: ConfigAssetStatus = hashChanged ? 'draft' : asset.status;
+      const ts = nowTimestamp();
+
+      const info = this.db.db
         .prepare(
           `UPDATE config_assets SET
             name = ?, description = ?, category = ?, tags_json = ?,
             compatibility_json = ?, parameters_json = ?, parameter_bindings_json = ?,
-            content_json = ?, content_hash = ?, status = ?, updated_by = ?, updated_at = ?
-           WHERE asset_id = ?`
+            content_json = ?, content_hash = ?, status = ?, updated_by = ?, updated_at = ?,
+            revision_seq = revision_seq + 1
+           WHERE asset_id = ? AND revision_seq = ?`
         )
         .run(
           patch.name !== undefined ? String(patch.name).trim() || asset.name : asset.name,
@@ -692,8 +736,14 @@ export class ConfigAssetService {
           nextStatus,
           actor.name,
           ts,
-          assetId
+          assetId,
+          currentSeq
         );
+      if (Number(info.changes || 0) === 0) {
+        throw httpErr('并发修改冲突：配置资产已被其他操作更新，请刷新后重试', 409, {
+          code: 'CONFIG_VERSION_CONFLICT',
+        });
+      }
 
       if (curVer && curVer.status !== 'published' && curVer.status !== 'frozen' && curVer.status !== 'superseded') {
         const nextVerStatus: ConfigAssetVersion['status'] = hashChanged ? 'draft' : curVer.status;
@@ -796,7 +846,8 @@ export class ConfigAssetService {
           `UPDATE config_assets SET
             current_version = ?, content_json = ?, content_hash = ?,
             parameters_json = ?, parameter_bindings_json = ?, compatibility_json = ?,
-            status = 'draft', updated_by = ?, updated_at = ?
+            status = 'draft', updated_by = ?, updated_at = ?,
+            revision_seq = revision_seq + 1
            WHERE asset_id = ?`
         )
         .run(
@@ -1233,7 +1284,7 @@ export class ConfigAssetService {
    */
   public publishAsset(
     assetId: string,
-    options: { validationRunId?: string },
+    options: { validationRunId?: string; preserveUpstreamAssetIds?: string[] },
     actor: { id: string; name: string }
   ): { asset: ConfigAsset; version: ConfigAssetVersion; snapshot: ConfigExecutionSnapshot } {
     return this.db.runInTransaction(() => {
@@ -1355,7 +1406,9 @@ export class ConfigAssetService {
         .run(asset.currentVersion, ts, actor.name, ts, assetId);
 
       // Downstream asset published version changed; force transitive upstream dependents to re-validate
-      this.invalidateUpstreamValidations(assetId, ts, false);
+      // (except when explicitly preserved for the owning process asset currently freezing this exact version).
+      const excludeSet = options.preserveUpstreamAssetIds?.length ? new Set(options.preserveUpstreamAssetIds) : undefined;
+      this.invalidateUpstreamValidations(assetId, ts, false, excludeSet);
 
       const updatedAsset = this.getAssetOrThrow(assetId);
       const updatedVersion = this.getVersionById(curVer.versionId)!;

@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { fetchExpectedRevision } from '../helpers/e9RevisionHelper.ts';
 import express from 'express';
 import { mkdtempSync, rmSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
@@ -117,6 +118,7 @@ test('Round 19 browser acceptance: save-in-flight edit race (P0-01), unsaved edi
       body: JSON.stringify({
         formKind: 'expense_payment',
         remarkFieldId: 'remark',
+        expectedRevision: await fetchExpectedRevision(origin, '301', headers, 'mapping'),
         entries: [
           { semanticKey: 'title', semanticLabel: '单据标题', physicalFieldId: 'requestname', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
           { semanticKey: 'amount', semanticLabel: '付款金额', physicalFieldId: 'field30101', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: true },
@@ -132,6 +134,7 @@ test('Round 19 browser acceptance: save-in-flight edit race (P0-01), unsaved edi
       headers,
       body: JSON.stringify({
         formKind: 'expense_payment',
+        expectedRevision: await fetchExpectedRevision(origin, '301', headers, 'rules'),
         rules: [
           { ruleCode: 'PAY_TYPE_INVOICE', name: '发票核验红线', layer: 'hard_guardrail', enabled: true, immutable: true, action: 'block' },
           { ruleCode: 'PAY_CONTRACT_CAP', name: '合同累计上限', layer: 'workflow_node', enabled: true, action: 'must_review' },
@@ -240,12 +243,12 @@ test('Round 19 browser acceptance: save-in-flight edit race (P0-01), unsaved edi
     await expect(page.getByText('全部已启用规则覆盖完整')).toBeVisible({ timeout: 10000 });
     await page.getByRole('button', { name: '运行全部必测验收' }).click();
     const gateCard = page.getByTestId('e9-release-gate-card');
-    await expect(gateCard).toContainText('通过 · 可冻结发布', { timeout: 10000 });
+    await expect(gateCard).toContainText('已验收通过，可冻结', { timeout: 10000 });
     await expect(gateCard).toContainText('18/18 通过');
 
     // ---- P1-01: change threshold 80000 -> 95000 WITHOUT saving ----
     await thresholdInput.fill('95000');
-    await expect(gateCard).not.toContainText('通过 · 可冻结发布');
+    await expect(gateCard).not.toContainText('已验收通过，可冻结');
     await expect(gateCard).toContainText('存在未保存修改');
     await expect(page.getByTestId('e9-gate-unsaved-warning')).toBeVisible();
     await expect(page.getByRole('button', { name: '运行全部必测验收' })).toBeDisabled();
@@ -262,7 +265,7 @@ test('Round 19 browser acceptance: save-in-flight edit race (P0-01), unsaved edi
     await page.getByRole('button', { name: '一键补齐缺失用例' }).click();
     await expect(page.getByText('全部已启用规则覆盖完整')).toBeVisible({ timeout: 10000 });
     await page.getByRole('button', { name: '运行全部必测验收' }).click();
-    await expect(gateCard).toContainText('通过 · 可冻结发布', { timeout: 10000 });
+    await expect(gateCard).toContainText('已验收通过，可冻结', { timeout: 10000 });
 
     // ---- P1-02: add unconfigured rule in expectedNotHitRuleCodes -> UI displays blocked ----
     const addBad = await fetch(`${origin}/api/e9-workbench/workflows/301/acceptance-cases`, {
@@ -278,7 +281,12 @@ test('Round 19 browser acceptance: save-in-flight edit race (P0-01), unsaved edi
     });
     expect(addBad.status).toBe(200);
     await page.getByRole('button', { name: '运行全部必测验收' }).click();
-    await expect(gateCard).toContainText('已阻断，禁止发布', { timeout: 10000 });
+    await expect(gateCard).toContainText('R19-未配置备用金规则不触发', { timeout: 10000 });
+    const confirmBtn = page.getByTestId('e9-confirm-latest-config-btn');
+    if (await confirmBtn.isVisible().catch(() => false)) {
+      await confirmBtn.click();
+    }
+    await expect(gateCard).toContainText('验收未通过', { timeout: 10000 });
     await expect(gateCard).toContainText('未配置或未启用该规则');
     await expect(gateCard).toContainText('未执行不得视为验收通过');
 

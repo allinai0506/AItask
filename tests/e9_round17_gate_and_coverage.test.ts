@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { buildExpectedFreezeConfigFromDetail, buildExpectedRevisionFromDetail } from './helpers/e9RevisionHelper.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -111,9 +112,11 @@ async function setupPaymentWorkflow(
       );
     }
   }
+  const mapDetail = await api('GET', `/api/e9-workbench/workflows/${wfId}/detail`);
   const mapRes = await api('POST', `/api/e9-workbench/workflows/${wfId}/field-mapping`, {
     formKind,
     remarkFieldId: 'remark',
+    expectedRevision: buildExpectedRevisionFromDetail(mapDetail.body, 'mapping'),
     entries,
   });
   assert.equal(mapRes.status, 200);
@@ -138,7 +141,12 @@ async function setupPaymentWorkflow(
   }
   if (opts.extraRules) rules.push(...opts.extraRules);
 
-  const ruleRes = await api('POST', `/api/e9-workbench/workflows/${wfId}/rules`, { formKind, rules });
+  const ruleDetail = await api('GET', `/api/e9-workbench/workflows/${wfId}/detail`);
+  const ruleRes = await api('POST', `/api/e9-workbench/workflows/${wfId}/rules`, {
+    formKind,
+    expectedRevision: buildExpectedRevisionFromDetail(ruleDetail.body, 'rules'),
+    rules,
+  });
   assert.equal(ruleRes.status, 200);
   return wfId;
 }
@@ -618,10 +626,14 @@ test('G01-G08: Atomic freeze blocking, multi-workflow dependency safety, legacy 
     const val602 = await api<{ run: { overallGateStatus: string } }>('POST', `/api/e9-workbench/workflows/${blockedWf}/validation/run`, {});
     assert.equal(val602.body.run.overallGateStatus, 'blocked');
 
+    const expCfgs = async (wfIds: string[]) => Promise.all(
+      wfIds.map(async (id) => buildExpectedFreezeConfigFromDetail((await api('GET', `/api/e9-workbench/workflows/${id}/detail`)).body))
+    );
+
     const g01 = await api<{ code?: string; batch?: unknown; blockingReport?: { blocked: number } }>(
       'POST',
       '/api/e9-workbench/batches/freeze',
-      { batchName: 'G01-阻断', workflowIds: [blockedWf] }
+      { batchName: 'G01-阻断', workflowIds: [blockedWf], expectedConfigurations: await expCfgs([blockedWf]) }
     );
     assert.equal(g01.status, 422);
     assert.equal(g01.body.code, 'BATCH_FREEZE_BLOCKED');
@@ -632,7 +644,7 @@ test('G01-G08: Atomic freeze blocking, multi-workflow dependency safety, legacy 
     const g02 = await api<{ code?: string; blockingReport?: { total: number; passed: number; blocked: number } }>(
       'POST',
       '/api/e9-workbench/batches/freeze',
-      { batchName: 'G02-混批原子阻断', workflowIds: [healthyWf, blockedWf] }
+      { batchName: 'G02-混批原子阻断', workflowIds: [healthyWf, blockedWf], expectedConfigurations: await expCfgs([healthyWf, blockedWf]) }
     );
     assert.equal(g02.status, 422);
     assert.equal(g02.body.code, 'BATCH_FREEZE_BLOCKED');
@@ -662,6 +674,7 @@ test('G01-G08: Atomic freeze blocking, multi-workflow dependency safety, legacy 
     const g03 = await api<{ code?: string }>('POST', '/api/e9-workbench/batches/freeze', {
       batchName: 'G03-空预期批次',
       workflowIds: [emptyCaseWf],
+      expectedConfigurations: await expCfgs([emptyCaseWf]),
     });
     assert.equal(g03.status, 422);
     assert.equal(g03.body.code, 'BATCH_FREEZE_BLOCKED');
@@ -674,6 +687,7 @@ test('G01-G08: Atomic freeze blocking, multi-workflow dependency safety, legacy 
     const g04 = await api<{ code?: string }>('POST', '/api/e9-workbench/batches/freeze', {
       batchName: 'G04-覆盖率不足',
       workflowIds: [healthyWf],
+      expectedConfigurations: await expCfgs([healthyWf]),
     });
     assert.equal(g04.status, 422);
     assert.equal(g04.body.code, 'BATCH_FREEZE_BLOCKED');
@@ -687,6 +701,7 @@ test('G01-G08: Atomic freeze blocking, multi-workflow dependency safety, legacy 
     const g05 = await api<{ code?: string }>('POST', '/api/e9-workbench/batches/freeze', {
       batchName: 'G05-过期验收',
       workflowIds: [healthyWf],
+      expectedConfigurations: await expCfgs([healthyWf]),
     });
     assert.equal(g05.status, 422);
     assert.equal(g05.body.code, 'BATCH_FREEZE_BLOCKED');
@@ -726,7 +741,7 @@ test('G01-G08: Atomic freeze blocking, multi-workflow dependency safety, legacy 
     const g07Freeze = await api<{ batch: { id: string; status: string; concurrencyToken: string; validationSummary: { blocked: number } } }>(
       'POST',
       '/api/e9-workbench/batches/freeze',
-      { batchName: 'G07-正常批次', workflowIds: [healthyWf] }
+      { batchName: 'G07-正常批次', workflowIds: [healthyWf], expectedConfigurations: await expCfgs([healthyWf]) }
     );
     assert.equal(g07Freeze.status, 200);
     assert.equal(g07Freeze.body.batch.status, 'frozen');

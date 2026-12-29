@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { fetchExpectedRevision } from '../helpers/e9RevisionHelper.ts';
 import express from 'express';
 import { mkdtempSync, rmSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
@@ -106,6 +107,7 @@ test('Round 21 browser acceptance: top-level navigation unsaved guard (P1-01) an
       body: JSON.stringify({
         formKind: 'expense_payment',
         remarkFieldId: 'remark',
+        expectedRevision: await fetchExpectedRevision(origin, '301', headers, 'mapping'),
         entries: [
           { semanticKey: 'title', semanticLabel: '单据标题', physicalFieldId: 'requestname', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
           { semanticKey: 'amount', semanticLabel: '付款金额', physicalFieldId: 'field30101', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: true },
@@ -122,6 +124,7 @@ test('Round 21 browser acceptance: top-level navigation unsaved guard (P1-01) an
       headers,
       body: JSON.stringify({
         formKind: 'expense_payment',
+        expectedRevision: await fetchExpectedRevision(origin, '301', headers, 'rules'),
         rules: [
           { ruleCode: 'PAY_TYPE_INVOICE', name: '发票核验红线', layer: 'hard_guardrail', enabled: true, immutable: true, action: 'block' },
           { ruleCode: 'PAY_CONTRACT_CAP', name: '合同累计上限', layer: 'workflow_node', enabled: true, action: 'must_review' },
@@ -159,12 +162,14 @@ test('Round 21 browser acceptance: top-level navigation unsaved guard (P1-01) an
     await page.getByRole('button', { name: '一键生成规则边界用例' }).click();
     await expect(page.getByText('全部已启用规则覆盖完整')).toBeVisible({ timeout: 10000 });
     await page.getByRole('button', { name: '运行全部必测验收' }).click();
-    await expect(page.getByTestId('e9-release-gate-card')).toContainText('通过 · 可冻结发布', { timeout: 10000 });
+    await expect(page.getByTestId('e9-release-gate-card')).toContainText('已验收通过，可冻结', { timeout: 10000 });
 
     // Freeze batch on 50000
     await page.getByRole('button', { name: '批次与灰度发布' }).click();
     await page.getByLabel(/对公付款审批流程301/).check();
     await page.getByRole('button', { name: '校验并冻结批次' }).click();
+    await expect(page.getByTestId('e9-freeze-confirm-modal')).toBeVisible({ timeout: 10000 });
+    await page.getByTestId('e9-freeze-confirm-submit').click();
     await expect(page.getByText(/已冻结批次/).first()).toBeVisible({ timeout: 10000 });
     const publishBtn = page.getByRole('button', { name: '发布并锁定' }).first();
     await expect(publishBtn).toBeEnabled();

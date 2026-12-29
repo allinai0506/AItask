@@ -1,4 +1,5 @@
 import { test, expect, type Page, type Frame } from '@playwright/test';
+import { fetchExpectedConfigurations, fetchExpectedRevision } from '../helpers/e9RevisionHelper.ts';
 import express from 'express';
 import crypto from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -235,6 +236,7 @@ async function createR16Harness(initialRemarks: Record<string, string> = {}): Pr
     body: JSON.stringify({
       formKind: 'generic',
       remarkFieldId: 'remark',
+      expectedRevision: await fetchExpectedRevision(haflowOrigin, '301', authHeaders, 'mapping'),
       entries: [
         { semanticKey: 'title', semanticLabel: '标题', physicalFieldId: 'requestname', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
         { semanticKey: 'amount', semanticLabel: '本次付款金额', physicalFieldId: 'field30004', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: true },
@@ -248,6 +250,7 @@ async function createR16Harness(initialRemarks: Record<string, string> = {}): Pr
     headers: authHeaders,
     body: JSON.stringify({
       formKind: 'generic',
+      expectedRevision: await fetchExpectedRevision(haflowOrigin, '301', authHeaders, 'rules'),
       rules: [
         { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '大额阈值', layer: 'global_fallback', enabled: true, action: 'warn', params: { threshold: 50000 } },
       ],
@@ -263,6 +266,7 @@ async function createR16Harness(initialRemarks: Record<string, string> = {}): Pr
     body: JSON.stringify({
       batchName: 'R16 E2E Batch',
       workflowIds: ['301'],
+      expectedConfigurations: await fetchExpectedConfigurations(haflowOrigin, ['301'], authHeaders),
       grayScope: { workflowIds: ['301'], userIds: [owner.id] },
       confirmationNotes: 'r16-e2e',
     }),

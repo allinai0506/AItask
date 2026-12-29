@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { fetchExpectedConfigurations, fetchExpectedRevision } from './helpers/e9RevisionHelper.ts';
 import fs from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -167,6 +168,7 @@ test('Acceptance 01–08: 300-workflow inventory, drift stop, RBAC/identity isol
         body: JSON.stringify({
           formKind: 'expense_payment',
           remarkFieldId: 'remark',
+          expectedRevision: await fetchExpectedRevision(baseUrl, wfId, adminH, 'mapping'),
           entries: [
             { semanticKey: 'title', semanticLabel: '单据标题', physicalFieldId: 'field10001', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
             { semanticKey: 'amount', semanticLabel: '本次金额', physicalFieldId: 'field10004', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: true },
@@ -181,6 +183,7 @@ test('Acceptance 01–08: 300-workflow inventory, drift stop, RBAC/identity isol
         headers: adminH,
         body: JSON.stringify({
           formKind: 'expense_payment',
+          expectedRevision: await fetchExpectedRevision(baseUrl, wfId, adminH, 'rules'),
           rules: [
             { ruleCode: 'PAY_TYPE_INVOICE', name: '发票核验红线', layer: 'hard_guardrail', enabled: false, action: 'block' },
             { ruleCode: 'PAY_CONTRACT_CAP', name: '合同上限', layer: 'workflow_node', enabled: true, action: 'must_review' },
@@ -239,6 +242,7 @@ test('Acceptance 01–08: 300-workflow inventory, drift stop, RBAC/identity isol
         body: JSON.stringify({
           formKind: 'expense_payment',
           remarkFieldId: 'remark',
+          expectedRevision: await fetchExpectedRevision(baseUrl, wfId, adminH, 'mapping'),
           entries: [
             { semanticKey: 'title', semanticLabel: '单据标题', physicalFieldId: 'field10001', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
             { semanticKey: 'amount', semanticLabel: '本次金额', physicalFieldId: 'field10004', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: true },
@@ -264,6 +268,7 @@ test('Acceptance 01–08: 300-workflow inventory, drift stop, RBAC/identity isol
         headers: adminH,
         body: JSON.stringify({
           formKind: 'expense_payment',
+          expectedRevision: await fetchExpectedRevision(baseUrl, wfId, adminH, 'rules'),
           rules: [
             { ruleCode: 'PAY_TYPE_INVOICE', name: '发票核验红线', layer: 'hard_guardrail', enabled: true, action: 'block' },
             { ruleCode: 'PAY_CONTRACT_CAP', name: '合同上限', layer: 'workflow_node', enabled: true, action: 'must_review' },
@@ -280,12 +285,14 @@ test('Acceptance 01–08: 300-workflow inventory, drift stop, RBAC/identity isol
     }
 
     // === 05. Batch freeze -> idempotent publish -> concurrency conflict -> runtime manifest locking -> gray exclusion -> kill-switch -> drift stop -> rollback ===
+    const freezeExpCfg = await fetchExpectedConfigurations(baseUrl, ['1000', '1001'], adminH);
     const freezeRes = await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
       method: 'POST',
       headers: adminH,
       body: JSON.stringify({
         batchName: '试点批次-1',
         workflowIds: ['1000', '1001'],
+        expectedConfigurations: freezeExpCfg,
         idempotencyKey: 'idem-wb-batch-001',
         grayScope: { userIds: [env.instance.db.getUsers().find((u) => u.email === 'shen.mz@xinghai.cn')!.id] },
       }),
@@ -298,7 +305,7 @@ test('Acceptance 01–08: 300-workflow inventory, drift stop, RBAC/identity isol
     const freezeRetry = await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
       method: 'POST',
       headers: adminH,
-      body: JSON.stringify({ batchName: 'dup', workflowIds: ['1000'], idempotencyKey: 'idem-wb-batch-001' }),
+      body: JSON.stringify({ batchName: 'dup', workflowIds: ['1000'], idempotencyKey: 'idem-wb-batch-001', expectedConfigurations: [freezeExpCfg[0]] }),
     });
     assert.equal(((await freezeRetry.json()) as { batch: { id: string } }).batch.id, frozen.batch.id);
 
@@ -602,6 +609,7 @@ test('Acceptance 10: Formal embed-pre-review executes exact immutable locked rul
       body: JSON.stringify({
         formKind: 'expense_payment',
         remarkFieldId: 'remark',
+        expectedRevision: await fetchExpectedRevision(baseUrl, '301', adminH, 'mapping'),
         entries: [
           { semanticKey: 'title', semanticLabel: '单据标题', physicalFieldId: 'requestname', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
           { semanticKey: 'amount', semanticLabel: '付款金额', physicalFieldId: 'field30004', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: true },
@@ -614,6 +622,7 @@ test('Acceptance 10: Formal embed-pre-review executes exact immutable locked rul
       headers: adminH,
       body: JSON.stringify({
         formKind: 'expense_payment',
+        expectedRevision: await fetchExpectedRevision(baseUrl, '301', adminH, 'rules'),
         rules: [
           { ruleCode: 'PAY_TYPE_INVOICE', name: '发票核验红线', layer: 'hard_guardrail', enabled: true, immutable: true, action: 'block', policyRef: '财务内控红线' },
           { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '大额付款升级复核阈值（元）', layer: 'global_fallback', enabled: true, action: 'warn', policyRef: '分级授权表V1', params: { threshold: 50000 } },
@@ -628,7 +637,7 @@ test('Acceptance 10: Formal embed-pre-review executes exact immutable locked rul
     const fr1 = (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
       method: 'POST',
       headers: adminH,
-      body: JSON.stringify({ batchName: 'WF301-v1', workflowIds: ['301'] }),
+      body: JSON.stringify({ batchName: 'WF301-v1', workflowIds: ['301'], expectedConfigurations: await fetchExpectedConfigurations(baseUrl, ['301'], adminH) }),
     })).json()) as { batch: { id: string; concurrencyToken: string } };
     const pub1 = await fetch(`${baseUrl}/api/e9-workbench/batches/${fr1.batch.id}/publish`, {
       method: 'POST',
@@ -681,6 +690,7 @@ test('Acceptance 10: Formal embed-pre-review executes exact immutable locked rul
       headers: adminH,
       body: JSON.stringify({
         formKind: 'expense_payment',
+        expectedRevision: await fetchExpectedRevision(baseUrl, '301', adminH, 'rules'),
         rules: [
           { ruleCode: 'PAY_TYPE_INVOICE', name: '发票核验红线', layer: 'hard_guardrail', enabled: true, immutable: true, action: 'block', policyRef: '财务内控红线' },
           { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '大额付款升级复核阈值（元）', layer: 'global_fallback', enabled: true, action: 'warn', policyRef: '分级授权表V2', params: { threshold: 80000 } },
@@ -716,7 +726,7 @@ test('Acceptance 10: Formal embed-pre-review executes exact immutable locked rul
     const fr2 = (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
       method: 'POST',
       headers: adminH,
-      body: JSON.stringify({ batchName: 'WF301-v1.0.1', workflowIds: ['301'] }),
+      body: JSON.stringify({ batchName: 'WF301-v1.0.1', workflowIds: ['301'], expectedConfigurations: await fetchExpectedConfigurations(baseUrl, ['301'], adminH) }),
     })).json()) as { batch: { id: string; concurrencyToken: string } };
     const pub2 = await fetch(`${baseUrl}/api/e9-workbench/batches/${fr2.batch.id}/publish`, {
       method: 'POST',
@@ -842,6 +852,7 @@ test('Acceptance 11 (Round 2 Audit Fixes): wan unit conversion (6 wan -> 60000 y
       body: JSON.stringify({
         formKind: 'expense_payment',
         remarkFieldId: 'remark',
+        expectedRevision: await fetchExpectedRevision(baseUrl, '301', adminH, 'mapping'),
         entries: [
           { semanticKey: 'title', semanticLabel: '单据标题', physicalFieldId: 'requestname', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
           { semanticKey: 'amount', semanticLabel: '付款金额', physicalFieldId: 'field30004', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'wan', required: true },
@@ -854,6 +865,7 @@ test('Acceptance 11 (Round 2 Audit Fixes): wan unit conversion (6 wan -> 60000 y
       headers: adminH,
       body: JSON.stringify({
         formKind: 'expense_payment',
+        expectedRevision: await fetchExpectedRevision(baseUrl, '301', adminH, 'rules'),
         rules: [
           { ruleCode: 'PAY_TYPE_INVOICE', name: '发票红线', layer: 'hard_guardrail', enabled: true, immutable: true, action: 'block' },
           { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '大额付款升级复核阈值（元）', layer: 'global_fallback', enabled: true, action: 'warn', params: { threshold: 50000 } },
@@ -868,7 +880,7 @@ test('Acceptance 11 (Round 2 Audit Fixes): wan unit conversion (6 wan -> 60000 y
     const fr1 = (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
       method: 'POST',
       headers: adminH,
-      body: JSON.stringify({ batchName: 'R2-v1', workflowIds: ['301'] }),
+      body: JSON.stringify({ batchName: 'R2-v1', workflowIds: ['301'], expectedConfigurations: await fetchExpectedConfigurations(baseUrl, ['301'], adminH) }),
     })).json()) as { batch: { id: string; concurrencyToken: string; validationSummary: { total: number; passed: number; blocked: number } } };
     assert.equal(fr1.batch.validationSummary.passed, 1);
     assert.equal(fr1.batch.validationSummary.blocked, 0);
@@ -916,6 +928,7 @@ test('Acceptance 11 (Round 2 Audit Fixes): wan unit conversion (6 wan -> 60000 y
       headers: adminH,
       body: JSON.stringify({
         formKind: 'expense_payment',
+        expectedRevision: await fetchExpectedRevision(baseUrl, '301', adminH, 'rules'),
         rules: [
           { ruleCode: 'PAY_TYPE_INVOICE', name: '发票红线', layer: 'hard_guardrail', enabled: true, immutable: true, action: 'block' },
           { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '大额付款升级复核阈值（元）', layer: 'global_fallback', enabled: true, action: 'warn', params: { threshold: 80000 } },
@@ -926,7 +939,7 @@ test('Acceptance 11 (Round 2 Audit Fixes): wan unit conversion (6 wan -> 60000 y
     const staleFr2 = await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
       method: 'POST',
       headers: adminH,
-      body: JSON.stringify({ batchName: 'R2-v1.0.1-stale', workflowIds: ['301'], grayScope: { userIds: [adminUser.id] } }),
+      body: JSON.stringify({ batchName: 'R2-v1.0.1-stale', workflowIds: ['301'], expectedConfigurations: await fetchExpectedConfigurations(baseUrl, ['301'], adminH), grayScope: { userIds: [adminUser.id] } }),
     });
     assert.equal(staleFr2.status, 422);
     assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/301/acceptance-cases/generate`, { method: 'POST', headers: adminH })).status, 200);
@@ -938,7 +951,7 @@ test('Acceptance 11 (Round 2 Audit Fixes): wan unit conversion (6 wan -> 60000 y
     const fr2Res = await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
       method: 'POST',
       headers: adminH,
-      body: JSON.stringify({ batchName: 'R2-v1.0.1-canary', workflowIds: ['301'], grayScope: { userIds: [adminUser.id] } }),
+      body: JSON.stringify({ batchName: 'R2-v1.0.1-canary', workflowIds: ['301'], expectedConfigurations: await fetchExpectedConfigurations(baseUrl, ['301'], adminH), grayScope: { userIds: [adminUser.id] } }),
     });
     assert.equal(fr2Res.status, 200);
     const fr2 = (await fr2Res.json()) as { batch: { id: string; concurrencyToken: string } };
@@ -999,6 +1012,7 @@ test('Acceptance 11 (Round 2 Audit Fixes): wan unit conversion (6 wan -> 60000 y
       body: JSON.stringify({
         formKind: 'expense_payment',
         remarkFieldId: 'remark',
+        expectedRevision: await fetchExpectedRevision(baseUrl, '302', adminH, 'mapping'),
         entries: [
           { semanticKey: 'title', semanticLabel: '单据标题', physicalFieldId: 'requestname', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
           { semanticKey: 'amount', semanticLabel: '付款金额', physicalFieldId: '', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: true },
@@ -1008,7 +1022,7 @@ test('Acceptance 11 (Round 2 Audit Fixes): wan unit conversion (6 wan -> 60000 y
     const fr302Res = await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
       method: 'POST',
       headers: adminH,
-      body: JSON.stringify({ batchName: 'Blocked-302', workflowIds: ['302'] }),
+      body: JSON.stringify({ batchName: 'Blocked-302', workflowIds: ['302'], expectedConfigurations: await fetchExpectedConfigurations(baseUrl, ['302'], adminH) }),
     });
     assert.equal(fr302Res.status, 422);
     const fr302 = (await fr302Res.json()) as { code?: string; blockingReport?: { total: number; passed: number; blocked: number } };
@@ -1029,6 +1043,7 @@ test('Acceptance 11 (Round 2 Audit Fixes): wan unit conversion (6 wan -> 60000 y
       body: JSON.stringify({
         formKind: 'expense_payment',
         remarkFieldId: 'remark',
+        expectedRevision: await fetchExpectedRevision(baseUrl, '303', adminH, 'mapping'),
         entries: [
           { semanticKey: 'title', semanticLabel: '单据标题', physicalFieldId: 'requestname', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
           { semanticKey: 'amount', semanticLabel: '付款金额', physicalFieldId: 'field303', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: true },
@@ -1038,7 +1053,7 @@ test('Acceptance 11 (Round 2 Audit Fixes): wan unit conversion (6 wan -> 60000 y
     const fr303Res = await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
       method: 'POST',
       headers: adminH,
-      body: JSON.stringify({ batchName: 'Blocked-303', workflowIds: ['303'] }),
+      body: JSON.stringify({ batchName: 'Blocked-303', workflowIds: ['303'], expectedConfigurations: await fetchExpectedConfigurations(baseUrl, ['303'], adminH) }),
     });
     assert.equal(fr303Res.status, 422);
     const fr303 = (await fr303Res.json()) as { code?: string; blockingReport?: { total: number; passed: number; blocked: number } };
@@ -1109,7 +1124,12 @@ test('Acceptance 11 (Round 2 Audit Fixes): wan unit conversion (6 wan -> 60000 y
         items: [{ workflowId: targetWf, workflowName: tpl.name, categoryName: tpl.category, e9Status: 'active' }],
         actor: { id: adminUser.id, name: adminUser.name },
       });
-      wbDirect.applyTemplateToWorkflows({ workflowIds: [targetWf], templateId: tpl.id, actor: { id: adminUser.id, name: adminUser.name } });
+      wbDirect.applyTemplateToWorkflows({
+        workflowIds: [targetWf],
+        templateId: tpl.id,
+        expectedRevisions: { [targetWf]: { expectAbsent: true } },
+        actor: { id: adminUser.id, name: adminUser.name },
+      });
       const ruleAsset = ca.getAssetByKey('default', 'rule_bundle', `e9.rules.${targetWf}`);
       const codes = (((ruleAsset?.content || {}) as { rules?: Array<{ ruleCode: string }> }).rules || []).map((r) => r.ruleCode).sort().join(',');
       sigs.add(codes);
@@ -1237,6 +1257,7 @@ test('Acceptance 12 (Round 3 Audit Regression): P0-1 contract-vs-invoice, P0-2 h
       body: JSON.stringify({
         formKind: 'expense_payment',
         remarkFieldId: 'remark',
+        expectedRevision: await fetchExpectedRevision(baseUrl, '502', adminH, 'mapping'),
         entries: [
           { semanticKey: 'title', semanticLabel: '单据标题', physicalFieldId: 'field001', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
           { semanticKey: 'amount', semanticLabel: '本次付款金额', physicalFieldId: 'field002', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: true },
@@ -1250,6 +1271,7 @@ test('Acceptance 12 (Round 3 Audit Regression): P0-1 contract-vs-invoice, P0-2 h
         headers: adminH,
         body: JSON.stringify({
           formKind: 'expense_payment',
+          expectedRevision: await fetchExpectedRevision(baseUrl, '502', adminH, 'rules'),
           rules: [
             { ruleCode: 'PAY_TYPE_INVOICE', name: '发票红线', layer: 'hard_guardrail', enabled: true, immutable: true, action: 'block' },
             { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '大额付款升级复核阈值（元）', layer: 'global_fallback', enabled: true, action: 'warn', params: { threshold } },
@@ -1263,7 +1285,7 @@ test('Acceptance 12 (Round 3 Audit Regression): P0-1 contract-vs-invoice, P0-2 h
       return (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
         method: 'POST',
         headers: adminH,
-        body: JSON.stringify({ batchName: name, workflowIds: ['502'] }),
+        body: JSON.stringify({ batchName: name, workflowIds: ['502'], expectedConfigurations: await fetchExpectedConfigurations(baseUrl, ['502'], adminH) }),
       })).json()) as { batch: { id: string; concurrencyToken: string } };
     };
 

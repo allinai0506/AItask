@@ -342,7 +342,7 @@ test('Workflow #301 zero-code consultant acceptance: 300 existing + #301 trial c
     await expect(wbPage.getByText('错误预期阻断验证').first()).toBeVisible();
     await wbPage.getByRole('button', { name: '运行全部必测验收' }).click();
     const gateCard = wbPage.getByTestId('e9-release-gate-card');
-    await expect(gateCard).toContainText('已阻断，禁止发布');
+    await expect(gateCard).toContainText('验收未通过');
     await expect(gateCard).toContainText('99999');
     await wbPage.screenshot({ path: join(SHOT_DIR, '04-gate-blocked.png'), fullPage: false });
 
@@ -350,7 +350,7 @@ test('Workflow #301 zero-code consultant acceptance: 300 existing + #301 trial c
     await wbPage.getByRole('button', { name: '删除用例错误预期阻断验证' }).click();
     await expect(wbPage.getByText('错误预期阻断验证')).toHaveCount(0);
     await wbPage.getByRole('button', { name: '运行全部必测验收' }).click();
-    await expect(gateCard).toContainText('通过 · 可冻结发布', { timeout: 10000 });
+    await expect(gateCard).toContainText('已验收通过，可冻结', { timeout: 10000 });
     await wbPage.screenshot({ path: join(SHOT_DIR, '05-gate-passed.png'), fullPage: false });
 
     // 6. Select gray user (admin only) -> freeze -> publish & lock v1.0.0
@@ -360,6 +360,8 @@ test('Workflow #301 zero-code consultant acceptance: 300 existing + #301 trial c
     await wf301Checkbox.check();
     await wbPage.getByLabel(new RegExp(adminUser.name)).first().check().catch(() => {});
     await wbPage.getByRole('button', { name: '校验并冻结批次' }).click();
+    await expect(wbPage.getByTestId('e9-freeze-confirm-modal')).toBeVisible({ timeout: 10000 });
+    await wbPage.getByTestId('e9-freeze-confirm-submit').click();
     await expect(wbPage.getByText(/已冻结批次/).first()).toBeVisible({ timeout: 10000 });
     await wbPage.getByRole('button', { name: '发布并锁定' }).first().click();
     await expect(wbPage.getByText(/已整批原子发布并锁定生效/).first()).toBeVisible({ timeout: 10000 });

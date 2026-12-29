@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { buildExpectedFreezeConfigFromDetail, buildExpectedRevisionFromDetail } from './helpers/e9RevisionHelper.ts';
 import test from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
@@ -65,11 +66,13 @@ test('R21 P2-01: listBatches/getBatchById flag stale frozen batches immediately 
     assert.equal(imp.status, 200);
 
     // Save mapping & 50k rules
+    const mapDetail = await api('/api/e9-workbench/workflows/301/detail');
     await api('/api/e9-workbench/workflows/301/field-mapping', {
       method: 'POST',
       body: JSON.stringify({
         formKind: 'expense_payment',
         remarkFieldId: 'remark',
+        expectedRevision: buildExpectedRevisionFromDetail(mapDetail.body, 'mapping'),
         entries: [
           { semanticKey: 'title', semanticLabel: '单据标题', physicalFieldId: 'requestname', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
           { semanticKey: 'amount', semanticLabel: '付款金额', physicalFieldId: 'field30101', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: true },
@@ -81,11 +84,13 @@ test('R21 P2-01: listBatches/getBatchById flag stale frozen batches immediately 
       }),
     });
 
-    const saveRules = async (threshold: number) =>
-      api('/api/e9-workbench/workflows/301/rules', {
+    const saveRules = async (threshold: number) => {
+      const ruleDetail = await api('/api/e9-workbench/workflows/301/detail');
+      return api('/api/e9-workbench/workflows/301/rules', {
         method: 'POST',
         body: JSON.stringify({
           formKind: 'expense_payment',
+          expectedRevision: buildExpectedRevisionFromDetail(ruleDetail.body, 'rules'),
           rules: [
             { ruleCode: 'PAY_TYPE_INVOICE', name: '发票核验红线', layer: 'hard_guardrail', enabled: true, immutable: true, action: 'block' },
             { ruleCode: 'PAY_CONTRACT_CAP', name: '合同累计上限', layer: 'workflow_node', enabled: true, action: 'must_review' },
@@ -93,6 +98,7 @@ test('R21 P2-01: listBatches/getBatchById flag stale frozen batches immediately 
           ],
         }),
       });
+    };
 
     await saveRules(50000);
     await api('/api/e9-workbench/workflows/301/acceptance-cases/generate', { method: 'POST', body: JSON.stringify({ mode: 'fill_missing' }) });
@@ -100,9 +106,10 @@ test('R21 P2-01: listBatches/getBatchById flag stale frozen batches immediately 
     assert.equal(val1.status, 200);
 
     // Freeze batch on 50k
+    const fr1Detail = await api('/api/e9-workbench/workflows/301/detail');
     const freeze1 = await api('/api/e9-workbench/batches/freeze', {
       method: 'POST',
-      body: JSON.stringify({ batchName: 'R21-50k批次', workflowIds: ['301'] }),
+      body: JSON.stringify({ batchName: 'R21-50k批次', workflowIds: ['301'], expectedConfigurations: [buildExpectedFreezeConfigFromDetail(fr1Detail.body)] }),
     });
     assert.equal(freeze1.status, 200);
     const batch1 = freeze1.body.batch as { id: string; concurrencyToken: string };
@@ -140,9 +147,10 @@ test('R21 P2-01: listBatches/getBatchById flag stale frozen batches immediately 
     // Re-validate and freeze new batch -> new batch isStale: false while old stays isStale: true
     await api('/api/e9-workbench/workflows/301/acceptance-cases/generate', { method: 'POST', body: JSON.stringify({ mode: 'fill_missing' }) });
     await api('/api/e9-workbench/workflows/301/validation/run', { method: 'POST', body: JSON.stringify({}) });
+    const fr2Detail = await api('/api/e9-workbench/workflows/301/detail');
     const freeze2 = await api('/api/e9-workbench/batches/freeze', {
       method: 'POST',
-      body: JSON.stringify({ batchName: 'R21-99k新批次', workflowIds: ['301'] }),
+      body: JSON.stringify({ batchName: 'R21-99k新批次', workflowIds: ['301'], expectedConfigurations: [buildExpectedFreezeConfigFromDetail(fr2Detail.body)] }),
     });
     assert.equal(freeze2.status, 200);
     const batch2 = freeze2.body.batch as { id: string };

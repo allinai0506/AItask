@@ -16,20 +16,34 @@ import {
   Upload,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { apiRequest } from '../../services/apiClient';
+import { apiRequest, ApiRequestError } from '../../services/apiClient';
+import {
+  analyzeMappingMerge,
+  analyzeRuleMerge,
+  buildExpectedRevision,
+  deriveE9ValidationState,
+  formatConflictValue,
+  type MergeChoice,
+  type MergeDiffRow,
+} from '../../utils/e9RevisionState';
 import { registerUnsavedGuard } from '../../utils/unsavedGuard';
 import type {
   E9AcceptanceCase,
   E9AmountUnit,
   E9CapabilityDiagnosticReport,
+  E9ChangedFieldDiff,
+  E9DraftExpectedRevision,
   E9DryRunResult,
+  E9ExpectedFreezeConfig,
   E9FieldMappingEntry,
+  E9FrozenConfigSummary,
   E9GlobalControlState,
   E9LegacyMigrationRecord,
   E9ProductionDataReadiness,
   E9RuleCoverageSummary,
   E9StructuredRuleItem,
   E9WorkflowBatch,
+  E9WorkflowConfigRevision,
   E9WorkflowGroupSuggestion,
   E9WorkflowInventoryItem,
   E9WorkflowValidationRun,
@@ -109,6 +123,53 @@ interface WorkflowDetailPayload {
     workflowId: string;
     candidates: E9FieldMappingEntry[];
   };
+  revision?: E9WorkflowConfigRevision;
+  acceptanceCases?: E9AcceptanceCase[];
+  latestValidation?: E9WorkflowValidationRun | null;
+  validationStale?: boolean;
+  currentFingerprint?: string;
+  productionDataReadiness?: E9ProductionDataReadiness;
+  ruleCoverage?: E9RuleCoverageSummary;
+}
+
+interface ConflictWorkflowItem {
+  workflowId: string;
+  workflowName: string;
+  reason: string;
+  changedFields: E9ChangedFieldDiff[];
+  currentRevision: E9WorkflowConfigRevision;
+  currentRules: E9StructuredRuleItem[];
+  currentMapping: E9FieldMappingEntry[];
+}
+
+interface ConflictModalState {
+  scope: 'mapping' | 'rules' | 'freeze' | 'template';
+  workflowId: string;
+  message: string;
+  changedFields: E9ChangedFieldDiff[];
+  currentRevision: E9WorkflowConfigRevision | null;
+  currentMapping?: E9FieldMappingEntry[];
+  currentRemarkFieldId?: string;
+  currentFormKind?: FormKind;
+  currentRules?: E9StructuredRuleItem[];
+  conflictWorkflows?: ConflictWorkflowItem[];
+  showLatestPreview: boolean;
+  showMergePanel: boolean;
+  mergeRows: MergeDiffRow[];
+  mergeChoices: Record<string, MergeChoice>;
+  hasSameFieldConflict: boolean;
+  hasStructuralConflict: boolean;
+  reapplying?: boolean;
+  error?: string | null;
+}
+
+interface FreezeConfirmItem {
+  workflowId: string;
+  workflowName: string;
+  revision: E9WorkflowConfigRevision;
+  validationRun: E9WorkflowValidationRun;
+  casesHash: string;
+  summary: E9FrozenConfigSummary;
 }
 
 interface DiscoverResponse {
@@ -346,6 +407,19 @@ export function E9ImplementationWorkbenchPanel({
   const [selectedGrayUserIds, setSelectedGrayUserIds] = useState<string[]>([]);
   const [selectedGrayDeptIds, setSelectedGrayDeptIds] = useState<string[]>([]);
 
+  // R22 revision baseline, conflict modal, confirmation gate & freeze confirmation modal
+  const [baseRevision, setBaseRevision] = useState<E9WorkflowConfigRevision | null>(null);
+  const [versionNeedsConfirmation, setVersionNeedsConfirmation] = useState(false);
+  const [lastReloadChanges, setLastReloadChanges] = useState<E9ChangedFieldDiff[]>([]);
+  const [detailLoadFailed, setDetailLoadFailed] = useState(false);
+  const [remoteChangedWhileDirty, setRemoteChangedWhileDirty] = useState(false);
+  const [conflictState, setConflictState] = useState<ConflictModalState | null>(null);
+  const [freezeConfirmItems, setFreezeConfirmItems] = useState<FreezeConfirmItem[] | null>(null);
+  const [freezeConfirmBusy, setFreezeConfirmBusy] = useState(false);
+  const [freezeConfirmError, setFreezeConfirmError] = useState<string | null>(null);
+  const [freezeExpectedConfigs, setFreezeExpectedConfigs] = useState<E9ExpectedFreezeConfig[]>([]);
+  const [freezePendingGrayScope, setFreezePendingGrayScope] = useState<{ userIds?: string[]; departmentIds?: string[] }>({});
+
   // Keep parent callbacks and active workflow/dirty flags in refs so background refreshes
   // or parent re-renders NEVER trigger redundant /detail fetches or overwrite unsaved edits.
   const onErrorRef = useRef(onError);
@@ -357,10 +431,33 @@ export function E9ImplementationWorkbenchPanel({
   const rulesDirtyRef = useRef(false);
   const mappingEditRevRef = useRef(0);
   const rulesEditRevRef = useRef(0);
+  const baseRevisionRef = useRef<E9WorkflowConfigRevision | null>(null);
+  const baseMappingRowsRef = useRef<E9FieldMappingEntry[]>([]);
+  const baseRemarkFieldIdRef = useRef('remark');
+  const baseFormKindRef = useRef<FormKind>('expense_payment');
+  const baseRulesRef = useRef<E9StructuredRuleItem[]>([]);
+  const latestValidationRef = useRef<E9WorkflowValidationRun | null>(null);
+  const batchIdsInFreezeRef = useRef<string[]>([]);
 
   useEffect(() => { onErrorRef.current = onError; }, [onError]);
   useEffect(() => { onSuccessRef.current = onSuccess; }, [onSuccess]);
   useEffect(() => { selectedWfIdRef.current = selectedWfId; }, [selectedWfId]);
+  useEffect(() => { latestValidationRef.current = latestValidation; }, [latestValidation]);
+
+  const setBaselineSnapshot = useCallback((params: {
+    revision: E9WorkflowConfigRevision | null;
+    mappingEntries: E9FieldMappingEntry[];
+    remarkFieldId: string;
+    formKind: FormKind;
+    rules: E9StructuredRuleItem[];
+  }) => {
+    baseRevisionRef.current = params.revision;
+    baseMappingRowsRef.current = JSON.parse(JSON.stringify(params.mappingEntries || []));
+    baseRemarkFieldIdRef.current = params.remarkFieldId || 'remark';
+    baseFormKindRef.current = params.formKind || 'expense_payment';
+    baseRulesRef.current = JSON.parse(JSON.stringify(params.rules || []));
+    setBaseRevision(params.revision);
+  }, []);
 
   const markMappingDirty = useCallback(() => {
     mappingEditRevRef.current += 1;
@@ -472,14 +569,15 @@ export function E9ImplementationWorkbenchPanel({
   const loadAll = useCallback(async () => {
     try {
       const [ov, inv, gr, tpl, bt, dr] = await Promise.all([
-        apiRequest<OverviewPayload>('/e9-workbench/overview'),
+        apiRequest<OverviewPayload>('/e9-workbench/overview', { skipCache: true }),
         apiRequest<{ items: E9WorkflowInventoryItem[] }>(
-          `/e9-workbench/inventory?driftOnly=${driftOnly ? 'true' : 'false'}${search ? `&search=${encodeURIComponent(search)}` : ''}`
+          `/e9-workbench/inventory?driftOnly=${driftOnly ? 'true' : 'false'}${search ? `&search=${encodeURIComponent(search)}` : ''}`,
+          { skipCache: true }
         ),
-        apiRequest<{ groups: E9WorkflowGroupSuggestion[] }>('/e9-workbench/groups/suggest'),
-        apiRequest<{ templates: TemplateLibraryItem[] }>('/e9-workbench/templates'),
-        apiRequest<{ items: E9WorkflowBatch[] }>('/e9-workbench/batches'),
-        apiRequest<{ items: E9DryRunResult[] }>('/e9-workbench/dry-runs'),
+        apiRequest<{ groups: E9WorkflowGroupSuggestion[] }>('/e9-workbench/groups/suggest', { skipCache: true }),
+        apiRequest<{ templates: TemplateLibraryItem[] }>('/e9-workbench/templates', { skipCache: true }),
+        apiRequest<{ items: E9WorkflowBatch[] }>('/e9-workbench/batches', { skipCache: true }),
+        apiRequest<{ items: E9DryRunResult[] }>('/e9-workbench/dry-runs', { skipCache: true }),
       ]);
       setOverview(ov);
       setInventory(inv.items || []);
@@ -492,8 +590,8 @@ export function E9ImplementationWorkbenchPanel({
       }
       if (canManage) {
         const [mig, org] = await Promise.all([
-          apiRequest<{ items: E9LegacyMigrationRecord[] }>('/e9-workbench/legacy-migrations'),
-          apiRequest<OrgDirectoryPayload>('/e9-workbench/org-directory'),
+          apiRequest<{ items: E9LegacyMigrationRecord[] }>('/e9-workbench/legacy-migrations', { skipCache: true }),
+          apiRequest<OrgDirectoryPayload>('/e9-workbench/org-directory', { skipCache: true }),
         ]);
         setMigrations(mig.items || []);
         setOrgDir(org);
@@ -503,68 +601,167 @@ export function E9ImplementationWorkbenchPanel({
     }
   }, [canManage, driftOnly, search]);
 
+  const computeQuickDiffs = useCallback((
+    oldRules: E9StructuredRuleItem[],
+    newRules: E9StructuredRuleItem[],
+    oldMap: E9FieldMappingEntry[],
+    oldRemark: string,
+    newMap: E9FieldMappingEntry[],
+    newRemark: string
+  ): E9ChangedFieldDiff[] => {
+    const out: E9ChangedFieldDiff[] = [];
+    const rMerge = analyzeRuleMerge(oldRules, oldRules, newRules);
+    for (const row of rMerge.rows) {
+      if (row.kind === 'remote_only') {
+        out.push({ key: row.fieldKey, label: row.label, oldValue: row.baseValue, currentValue: row.remoteValue, kind: 'modified' });
+      }
+    }
+    const mMerge = analyzeMappingMerge(oldMap, oldRemark, oldMap, oldRemark, newMap, newRemark);
+    for (const row of mMerge.rows) {
+      if (row.kind === 'remote_only') {
+        out.push({ key: row.fieldKey, label: row.label, oldValue: row.baseValue, currentValue: row.remoteValue, kind: 'modified' });
+      }
+    }
+    return out;
+  }, []);
+
   const loadWorkflowDetail = useCallback(async (
     wfId: string,
-    opts?: { forceHydrateMapping?: boolean; forceHydrateRules?: boolean; isWorkflowSwitch?: boolean }
+    opts?: {
+      forceHydrateMapping?: boolean;
+      forceHydrateRules?: boolean;
+      isWorkflowSwitch?: boolean;
+      skipConfirmOnRemoteChange?: boolean;
+      forceRequireConfirmationOnChange?: boolean;
+    }
   ) => {
     const seq = ++detailRequestSeqRef.current;
     if (!wfId) {
       setWfDetail(null);
       setDetailLoading(false);
+      setDetailLoadFailed(false);
+      setBaselineSnapshot({ revision: null, mappingEntries: [], remarkFieldId: 'remark', formKind: 'expense_payment', rules: [] });
       return;
     }
     if (opts?.isWorkflowSwitch) {
       clearMappingDirty();
       clearRulesDirty();
+      setVersionNeedsConfirmation(false);
+      setLastReloadChanges([]);
+      setRemoteChangedWhileDirty(false);
       setDetailLoading(true);
     }
     const mapRevAtReq = mappingEditRevRef.current;
     const ruleRevAtReq = rulesEditRevRef.current;
+    const prevBaseRev = !opts?.isWorkflowSwitch ? baseRevisionRef.current : null;
+    const prevRulesSnap = prevBaseRev ? baseRulesRef.current : [];
+    const prevMapSnap = prevBaseRev ? baseMappingRowsRef.current : [];
+    const prevRemarkSnap = prevBaseRev ? baseRemarkFieldIdRef.current : 'remark';
     try {
-      const d = await apiRequest<WorkflowDetailPayload>(`/e9-workbench/workflows/${encodeURIComponent(wfId)}/detail`);
+      // Single atomic /detail request (skipCache: true bypasses both responseCache and ETag 304)
+      const d = await apiRequest<WorkflowDetailPayload>(
+        `/e9-workbench/workflows/${encodeURIComponent(wfId)}/detail`,
+        { skipCache: true }
+      );
       if (seq !== detailRequestSeqRef.current || wfId !== selectedWfIdRef.current) return;
+      setDetailLoadFailed(false);
       setWfDetail(d);
-      if (
+
+      const resolvedMapEntries =
+        d.mappingEntries && d.mappingEntries.length > 0
+          ? d.mappingEntries
+          : d.fieldCandidates?.candidates?.length
+            ? d.fieldCandidates.candidates.filter((c) => c.required || Boolean(c.physicalFieldId))
+            : DEFAULT_MAPPING_ROWS;
+      const resolvedRules = d.rules && d.rules.length > 0 ? d.rules : DEFAULT_RULES;
+      const resolvedFormKind = d.formKind || 'expense_payment';
+      const resolvedRemark = d.remarkFieldId || 'remark';
+      const serverToken = d.revision?.revisionToken || '';
+      const prevToken = prevBaseRev?.revisionToken || '';
+      const tokenChanged = Boolean(
+        prevBaseRev &&
+          prevBaseRev.workflowId === wfId &&
+          serverToken &&
+          prevToken &&
+          serverToken !== prevToken
+      );
+
+      const anyDirty = mappingDirtyRef.current || rulesDirtyRef.current;
+      const canHydrateMapping =
         (opts?.forceHydrateMapping && mappingEditRevRef.current === mapRevAtReq) ||
-        (!mappingDirtyRef.current && mappingEditRevRef.current === mapRevAtReq)
-      ) {
-        setFormKind(d.formKind || 'expense_payment');
-        setRemarkFieldId(d.remarkFieldId || 'remark');
-        if (d.mappingEntries && d.mappingEntries.length > 0) {
-          setMappingRows(d.mappingEntries);
-        } else if (d.fieldCandidates?.candidates?.length) {
-          setMappingRows(d.fieldCandidates.candidates.filter((c) => c.required || Boolean(c.physicalFieldId)));
-        } else {
-          setMappingRows(DEFAULT_MAPPING_ROWS);
-        }
-      }
-      if (
+        (!mappingDirtyRef.current && mappingEditRevRef.current === mapRevAtReq);
+      const canHydrateRules =
         (opts?.forceHydrateRules && rulesEditRevRef.current === ruleRevAtReq) ||
-        (!rulesDirtyRef.current && rulesEditRevRef.current === ruleRevAtReq)
-      ) {
-        if (d.rules && d.rules.length > 0) {
-          setRules(d.rules);
-        } else {
-          setRules(DEFAULT_RULES);
-        }
+        (!rulesDirtyRef.current && rulesEditRevRef.current === ruleRevAtReq);
+
+      if (canHydrateMapping) {
+        setFormKind(resolvedFormKind);
+        setRemarkFieldId(resolvedRemark);
+        setMappingRows(resolvedMapEntries);
       }
-      const [caseRes, valRes] = await Promise.all([
-        apiRequest<{ cases: E9AcceptanceCase[] }>(`/e9-workbench/workflows/${encodeURIComponent(wfId)}/acceptance-cases`),
-        apiRequest<{
-          latestRun: E9WorkflowValidationRun | null;
-          isStale: boolean;
-          productionDataReadiness: E9ProductionDataReadiness;
-          ruleCoverage?: E9RuleCoverageSummary;
-        }>(`/e9-workbench/workflows/${encodeURIComponent(wfId)}/validation/latest`),
-      ]);
-      if (seq !== detailRequestSeqRef.current || wfId !== selectedWfIdRef.current) return;
-      setAcceptanceCases(caseRes.cases || []);
-      setLatestValidation(valRes.latestRun || null);
-      setValidationStale(Boolean(valRes.isStale));
-      setProdReadiness(valRes.productionDataReadiness || null);
-      setRuleCoverage(valRes.ruleCoverage || valRes.latestRun?.ruleCoverage || null);
+      if (canHydrateRules) {
+        setRules(resolvedRules);
+      }
+
+      // NEVER advance baseRevision silently while user holds unsaved edits!
+      if (!anyDirty && canHydrateMapping && canHydrateRules) {
+        setRemoteChangedWhileDirty(false);
+        setBaselineSnapshot({
+          revision: d.revision || null,
+          mappingEntries: resolvedMapEntries,
+          remarkFieldId: resolvedRemark,
+          formKind: resolvedFormKind,
+          rules: resolvedRules,
+        });
+        if (tokenChanged && !opts?.skipConfirmOnRemoteChange) {
+          const diffs = computeQuickDiffs(
+            prevRulesSnap,
+            resolvedRules,
+            prevMapSnap,
+            prevRemarkSnap,
+            resolvedMapEntries,
+            resolvedRemark
+          );
+          if (diffs.length > 0) {
+            setLastReloadChanges(diffs);
+          } else {
+            setLastReloadChanges([
+              {
+                key: 'revision',
+                label: '配置版本已更新',
+                oldValue: prevBaseRev?.ruleVersion || prevBaseRev?.mappingVersion || '旧版本',
+                currentValue: d.revision?.ruleVersion || d.revision?.mappingVersion || '新版本',
+                kind: 'modified',
+              },
+            ]);
+          }
+          setVersionNeedsConfirmation(true);
+        } else if (opts?.forceRequireConfirmationOnChange && tokenChanged) {
+          setVersionNeedsConfirmation(true);
+        }
+      } else if (tokenChanged) {
+        setRemoteChangedWhileDirty(true);
+      }
+
+      // Hydrate acceptance cases, latest validation, readiness & coverage atomically from the same /detail snapshot
+      if (Array.isArray(d.acceptanceCases)) {
+        setAcceptanceCases(d.acceptanceCases);
+      }
+      if ('latestValidation' in d) {
+        setLatestValidation(d.latestValidation || null);
+      }
+      if (typeof d.validationStale === 'boolean') {
+        setValidationStale(d.validationStale);
+      }
+      if (d.productionDataReadiness) {
+        setProdReadiness(d.productionDataReadiness);
+      }
+      if (d.ruleCoverage) {
+        setRuleCoverage(d.ruleCoverage);
+      }
     } catch (err) {
       if (seq === detailRequestSeqRef.current) {
+        setDetailLoadFailed(true);
         onErrorRef.current?.(err);
       }
     } finally {
@@ -572,7 +769,7 @@ export function E9ImplementationWorkbenchPanel({
         setDetailLoading(false);
       }
     }
-  }, [clearMappingDirty, clearRulesDirty]);
+  }, [clearMappingDirty, clearRulesDirty, computeQuickDiffs, setBaselineSnapshot]);
 
   useEffect(() => {
     void loadAll();
@@ -595,11 +792,17 @@ export function E9ImplementationWorkbenchPanel({
 
   const runAction = async (
     key: string,
-    fn: () => Promise<{ forceHydrateMapping?: boolean; forceHydrateRules?: boolean } | void>
+    fn: () => Promise<{
+      forceHydrateMapping?: boolean;
+      forceHydrateRules?: boolean;
+      skipReload?: boolean;
+      skipConfirmOnRemoteChange?: boolean;
+    } | void>
   ) => {
     setBusy(key);
     try {
       const reloadOpts = await fn();
+      if (reloadOpts?.skipReload) return;
       await loadAll();
       const targetWf = selectedWfIdRef.current;
       if (targetWf) {
@@ -612,6 +815,83 @@ export function E9ImplementationWorkbenchPanel({
       setBusy(null);
     }
   };
+
+  const openConflictFromError = useCallback((
+    err: unknown,
+    fallbackScope: 'mapping' | 'rules' | 'freeze' | 'template',
+    fallbackWfId: string
+  ): boolean => {
+    if (!(err instanceof ApiRequestError)) return false;
+    const code = String(err.payload?.code || '');
+    if (
+      err.status !== 409 &&
+      err.status !== 428 &&
+      code !== 'E9_DRAFT_VERSION_CONFLICT' &&
+      code !== 'E9_FREEZE_VERSION_CONFLICT' &&
+      code !== 'E9_REVISION_PRECONDITION_REQUIRED' &&
+      code !== 'E9_FREEZE_PRECONDITION_REQUIRED'
+    ) {
+      return false;
+    }
+    const payload = err.payload || {};
+    const scope = (payload.conflictScope as ConflictModalState['scope']) || fallbackScope;
+    const wfId = String(payload.workflowId || fallbackWfId || selectedWfIdRef.current);
+    const currentRevision = (payload.currentRevision as E9WorkflowConfigRevision | undefined) || null;
+    const currentRules = Array.isArray(payload.currentRules) ? (payload.currentRules as E9StructuredRuleItem[]) : undefined;
+    const currentMapping = Array.isArray(payload.currentMapping) ? (payload.currentMapping as E9FieldMappingEntry[]) : undefined;
+    const currentRemarkFieldId = typeof payload.currentRemarkFieldId === 'string' ? payload.currentRemarkFieldId : undefined;
+    const currentFormKind = typeof payload.currentFormKind === 'string' ? (payload.currentFormKind as FormKind) : undefined;
+    const changedFields = Array.isArray(payload.changedFields) ? (payload.changedFields as E9ChangedFieldDiff[]) : [];
+    const conflictWorkflows = Array.isArray(payload.conflictWorkflows) ? (payload.conflictWorkflows as ConflictWorkflowItem[]) : undefined;
+
+    let mergeRows: MergeDiffRow[] = [];
+    let hasSameFieldConflict = false;
+    let hasStructuralConflict = false;
+    if (scope === 'rules' && currentRules) {
+      const m = analyzeRuleMerge(baseRulesRef.current, rules, currentRules);
+      mergeRows = m.rows;
+      hasSameFieldConflict = m.hasSameFieldConflict;
+      hasStructuralConflict = m.hasStructuralConflict;
+    } else if (scope === 'mapping' && currentMapping) {
+      const m = analyzeMappingMerge(
+        baseMappingRowsRef.current,
+        baseRemarkFieldIdRef.current,
+        mappingRows,
+        remarkFieldId,
+        currentMapping,
+        currentRemarkFieldId || 'remark'
+      );
+      mergeRows = m.rows;
+      hasSameFieldConflict = m.hasSameFieldConflict;
+      hasStructuralConflict = m.hasStructuralConflict;
+    }
+    const mergeChoices: Record<string, MergeChoice> = {};
+    for (const r of mergeRows) {
+      mergeChoices[r.id] = r.defaultChoice;
+    }
+
+    setRemoteChangedWhileDirty(true);
+    setConflictState({
+      scope,
+      workflowId: wfId,
+      message: err.message,
+      changedFields,
+      currentRevision,
+      currentMapping,
+      currentRemarkFieldId,
+      currentFormKind,
+      currentRules,
+      conflictWorkflows,
+      showLatestPreview: false,
+      showMergePanel: false,
+      mergeRows,
+      mergeChoices,
+      hasSameFieldConflict,
+      hasStructuralConflict,
+      error: null,
+    });
+    return true;
+  }, [mappingRows, remarkFieldId, rules]);
 
   const selectedWorkflow = useMemo(
     () => inventory.find((i) => i.workflowId === selectedWfId) || null,
@@ -777,26 +1057,50 @@ export function E9ImplementationWorkbenchPanel({
     const wfIdAtApply = selectedWfIdRef.current;
     const mapRevAtApply = mappingEditRevRef.current;
     const ruleRevAtApply = rulesEditRevRef.current;
-    const res = await apiRequest<{ template: TemplateLibraryItem; updatedCount: number }>(
-      '/e9-workbench/templates/apply',
-      {
-        method: 'POST',
-        body: { workflowIds: targetIds, templateId: selectedTemplateId },
+    // Fetch fresh revision baseline for every target workflow except currently loaded one (which uses our baseRevision)
+    const expectedRevisions: Record<string, E9DraftExpectedRevision> = {};
+    for (const id of targetIds) {
+      if (id === wfIdAtApply && baseRevisionRef.current) {
+        expectedRevisions[id] = buildExpectedRevision('mapping', baseRevisionRef.current);
+      } else {
+        const d = await apiRequest<WorkflowDetailPayload>(
+          `/e9-workbench/workflows/${encodeURIComponent(id)}/detail`,
+          { skipCache: true }
+        );
+        expectedRevisions[id] = buildExpectedRevision('mapping', d.revision || null);
       }
-    );
-    const affectsCurrent = targetIds.includes(wfIdAtApply);
-    let keptLocalEdit = false;
-    if (affectsCurrent) {
-      const clearedMap = clearMappingDirtyIfUnchanged(wfIdAtApply, mapRevAtApply);
-      const clearedRules = clearRulesDirtyIfUnchanged(wfIdAtApply, ruleRevAtApply);
-      if (!clearedMap || !clearedRules) keptLocalEdit = true;
     }
-    showNotice(
-      keptLocalEdit ? 'warning' : 'success',
-      keptLocalEdit
-        ? `已将「${res.template.name}」模板应用至 ${res.updatedCount} 条流程，但执行期间您又有新的未保存修改，当前界面已保留您的最新编辑，请确认后再次保存。`
-        : `已将「${res.template.name}」模板批量应用至 ${res.updatedCount} 条流程并推荐字段与默认规则（仅更新草稿）`
-    );
+    try {
+      const res = await apiRequest<{ template: TemplateLibraryItem; updatedCount: number }>(
+        '/e9-workbench/templates/apply',
+        {
+          method: 'POST',
+          body: { workflowIds: targetIds, templateId: selectedTemplateId, expectedRevisions },
+        }
+      );
+      const affectsCurrent = targetIds.includes(wfIdAtApply);
+      let keptLocalEdit = false;
+      if (affectsCurrent) {
+        const clearedMap = clearMappingDirtyIfUnchanged(wfIdAtApply, mapRevAtApply);
+        const clearedRules = clearRulesDirtyIfUnchanged(wfIdAtApply, ruleRevAtApply);
+        if (!clearedMap || !clearedRules) keptLocalEdit = true;
+      }
+      setVersionNeedsConfirmation(false);
+      setLastReloadChanges([]);
+      showNotice(
+        keptLocalEdit ? 'warning' : 'success',
+        keptLocalEdit
+          ? `已将「${res.template.name}」模板应用至 ${res.updatedCount} 条流程，但执行期间您又有新的未保存修改，当前界面已保留您的最新编辑，请确认后再次保存。`
+          : `已将「${res.template.name}」模板批量应用至 ${res.updatedCount} 条流程并推荐字段与默认规则（仅更新草稿）`
+      );
+      return { skipConfirmOnRemoteChange: true, forceHydrateMapping: !keptLocalEdit, forceHydrateRules: !keptLocalEdit };
+    } catch (err) {
+      if (openConflictFromError(err, 'template', wfIdAtApply)) {
+        showNotice('warning', '套用模板已暂停：目标流程配置已被其他窗口修改，请查看最新配置后决定是否重新应用。');
+        return { skipReload: true };
+      }
+      throw err;
+    }
   });
 
   const handleSaveMapping = () => runAction('save-map', async () => {
@@ -804,39 +1108,65 @@ export function E9ImplementationWorkbenchPanel({
     if (isDetailSwitching) throw new Error('流程配置正在加载，请稍候再保存');
     const wfIdAtSave = selectedWfId;
     const revAtSave = mappingEditRevRef.current;
-    const res = await apiRequest<{
-      blockingIssues: string[];
-      createdNewVersion?: boolean;
-      version?: string;
-      publishedVersion?: string | null;
-    }>(`/e9-workbench/workflows/${encodeURIComponent(wfIdAtSave)}/field-mapping`, {
-      method: 'POST',
-      body: {
-        workflowName: selectedWorkflow?.workflowName || wfIdAtSave,
-        formId: selectedWorkflow?.formId || '',
-        isBill: selectedWorkflow?.isBill || '',
-        formKind,
-        entries: mappingRows,
-        remarkFieldId,
-      },
-    });
-    const savedMatchesLatest = clearMappingDirtyIfUnchanged(wfIdAtSave, revAtSave);
-    const verNote = res.createdNewVersion && res.publishedVersion
-      ? `（已基于线上 ${res.publishedVersion} 自动创建新草稿版本 ${res.version}，发布前不影响线上版本）`
-      : res.version ? `（草稿版本 ${res.version}）` : '';
-    if (!savedMatchesLatest) {
+    try {
+      const res = await apiRequest<{
+        blockingIssues: string[];
+        createdNewVersion?: boolean;
+        version?: string;
+        publishedVersion?: string | null;
+        revision?: E9WorkflowConfigRevision;
+      }>(`/e9-workbench/workflows/${encodeURIComponent(wfIdAtSave)}/field-mapping`, {
+        method: 'POST',
+        body: {
+          workflowName: selectedWorkflow?.workflowName || wfIdAtSave,
+          formId: selectedWorkflow?.formId || '',
+          isBill: selectedWorkflow?.isBill || '',
+          formKind,
+          entries: mappingRows,
+          remarkFieldId,
+          expectedRevision: buildExpectedRevision('mapping', baseRevisionRef.current),
+          baseEntries: baseMappingRowsRef.current,
+          baseRemarkFieldId: baseRemarkFieldIdRef.current,
+          baseFormKind: baseFormKindRef.current,
+        },
+      });
+      const savedMatchesLatest = clearMappingDirtyIfUnchanged(wfIdAtSave, revAtSave);
+      if (res.revision) {
+        setBaselineSnapshot({
+          revision: res.revision,
+          mappingEntries: mappingRows,
+          remarkFieldId,
+          formKind,
+          rules: baseRulesRef.current,
+        });
+      }
+      setRemoteChangedWhileDirty(false);
+      setVersionNeedsConfirmation(false);
+      setLastReloadChanges([]);
+      const verNote = res.createdNewVersion && res.publishedVersion
+        ? `（已基于线上 ${res.publishedVersion} 自动创建新草稿版本 ${res.version}，发布前不影响线上版本）`
+        : res.version ? `（草稿版本 ${res.version}）` : '';
+      if (!savedMatchesLatest) {
+        showNotice(
+          'warning',
+          `已保存请求发出前的字段映射草稿${verNote}，但保存期间您又有新的未保存修改，当前界面已保留最新编辑，请再次点击「保存字段映射草稿」`
+        );
+        return { skipReload: true };
+      }
       showNotice(
-        'warning',
-        `已保存请求发出前的字段映射草稿${verNote}，但保存期间您又有新的未保存修改，当前界面已保留最新编辑，请再次点击「保存字段映射草稿」`
+        res.blockingIssues.length > 0 ? 'warning' : 'success',
+        res.blockingIssues.length > 0
+          ? `已保存草稿${verNote}，但存在 ${res.blockingIssues.length} 项阻断提醒：${res.blockingIssues[0]}`
+          : `已保存字段映射与流程配置草稿${verNote}`
       );
-      return;
+      return { skipConfirmOnRemoteChange: true };
+    } catch (err) {
+      if (openConflictFromError(err, 'mapping', wfIdAtSave)) {
+        showNotice('warning', '该流程字段映射已被其他窗口修改，为避免覆盖最新配置，您的修改仍已保留。');
+        return { skipReload: true };
+      }
+      throw err;
     }
-    showNotice(
-      res.blockingIssues.length > 0 ? 'warning' : 'success',
-      res.blockingIssues.length > 0
-        ? `已保存草稿${verNote}，但存在 ${res.blockingIssues.length} 项阻断提醒：${res.blockingIssues[0]}`
-        : `已保存字段映射与流程配置草稿${verNote}`
-    );
   });
 
   const handleRunLegacyMigration = () => runAction('mig', async () => {
@@ -887,26 +1217,54 @@ export function E9ImplementationWorkbenchPanel({
     if (isDetailSwitching) throw new Error('流程配置正在加载，请稍候再保存');
     const wfIdAtSave = selectedWfId;
     const revAtSave = rulesEditRevRef.current;
-    const res = await apiRequest<{
-      createdNewVersion?: boolean;
-      version?: string;
-      publishedVersion?: string | null;
-    }>(`/e9-workbench/workflows/${encodeURIComponent(wfIdAtSave)}/rules`, {
-      method: 'POST',
-      body: { formKind, rules },
-    });
-    const savedMatchesLatest = clearRulesDirtyIfUnchanged(wfIdAtSave, revAtSave);
-    const verNote = res.createdNewVersion && res.publishedVersion
-      ? `（已基于线上 ${res.publishedVersion} 自动创建新草稿版本 ${res.version}，发布前不影响线上版本）`
-      : res.version ? `（草稿版本 ${res.version}）` : '';
-    if (!savedMatchesLatest) {
-      showNotice(
-        'warning',
-        `已保存请求发出前的规则包草稿${verNote}，但保存期间您又有新的未保存修改，当前界面已保留最新编辑，请再次点击「保存规则包草稿」`
-      );
-      return;
+    try {
+      const res = await apiRequest<{
+        createdNewVersion?: boolean;
+        version?: string;
+        publishedVersion?: string | null;
+        revision?: E9WorkflowConfigRevision;
+      }>(`/e9-workbench/workflows/${encodeURIComponent(wfIdAtSave)}/rules`, {
+        method: 'POST',
+        body: {
+          formKind,
+          rules,
+          expectedRevision: buildExpectedRevision('rules', baseRevisionRef.current),
+          baseRules: baseRulesRef.current,
+          baseFormKind: baseFormKindRef.current,
+        },
+      });
+      const savedMatchesLatest = clearRulesDirtyIfUnchanged(wfIdAtSave, revAtSave);
+      if (res.revision) {
+        setBaselineSnapshot({
+          revision: res.revision,
+          mappingEntries: baseMappingRowsRef.current,
+          remarkFieldId: baseRemarkFieldIdRef.current,
+          formKind,
+          rules,
+        });
+      }
+      setRemoteChangedWhileDirty(false);
+      setVersionNeedsConfirmation(false);
+      setLastReloadChanges([]);
+      const verNote = res.createdNewVersion && res.publishedVersion
+        ? `（已基于线上 ${res.publishedVersion} 自动创建新草稿版本 ${res.version}，发布前不影响线上版本）`
+        : res.version ? `（草稿版本 ${res.version}）` : '';
+      if (!savedMatchesLatest) {
+        showNotice(
+          'warning',
+          `已保存请求发出前的规则包草稿${verNote}，但保存期间您又有新的未保存修改，当前界面已保留最新编辑，请再次点击「保存规则包草稿」`
+        );
+        return { skipReload: true };
+      }
+      showNotice('success', `已保存 3 层结构化业务规则包${verNote}`);
+      return { skipConfirmOnRemoteChange: true };
+    } catch (err) {
+      if (openConflictFromError(err, 'rules', wfIdAtSave)) {
+        showNotice('warning', '该流程业务规则已被其他窗口修改，为避免覆盖最新配置，您的修改仍已保留。');
+        return { skipReload: true };
+      }
+      throw err;
     }
-    showNotice('success', `已保存 3 层结构化业务规则包${verNote}`);
   });
 
   const parseDryInputField = (raw: string): string | number | undefined => {
@@ -992,19 +1350,33 @@ export function E9ImplementationWorkbenchPanel({
       ].filter(Boolean).join('、');
       throw new Error(`当前存在未保存的${parts}修改，请先保存草稿后再运行验收，以免误验旧版本。`);
     }
+    const wfIdAtRun = selectedWfId;
+    const expectedToken = baseRevisionRef.current?.revisionToken || '';
     const res = await apiRequest<{ run: E9WorkflowValidationRun }>(
-      `/e9-workbench/workflows/${encodeURIComponent(selectedWfId)}/validation/run`,
+      `/e9-workbench/workflows/${encodeURIComponent(wfIdAtRun)}/validation/run`,
       { method: 'POST', body: {} }
     );
+    const runChangedMidway = Boolean(expectedToken && res.run.revisionToken && res.run.revisionToken !== expectedToken);
     setLatestValidation(res.run);
-    setValidationStale(false);
+    setValidationStale(Boolean(res.run.isStale) || runChangedMidway);
     if (res.run.ruleCoverage) setRuleCoverage(res.run.ruleCoverage);
+    if (runChangedMidway || res.run.isStale) {
+      setVersionNeedsConfirmation(true);
+      showNotice(
+        'warning',
+        '验收执行期间检测到其他窗口更新了配置，本轮结果仅对应旧版本并已立即标为过期，请刷新核对最新配置后重新验收。'
+      );
+      return;
+    }
+    setVersionNeedsConfirmation(false);
+    setLastReloadChanges([]);
     showNotice(
       res.run.overallGateStatus === 'passed' ? 'success' : 'warning',
       res.run.overallGateStatus === 'passed'
         ? `发布前验收通过：${res.run.passedCases}/${res.run.totalCases} 条通过，规则语义覆盖完整，可进入冻结与发布`
         : `发布前验收已阻断：${res.run.blockingReasons.join('；')}`
     );
+    return { skipConfirmOnRemoteChange: true };
   });
 
   const handleSaveSampleAsCase = () => runAction('save-case', async () => {
@@ -1120,18 +1492,180 @@ export function E9ImplementationWorkbenchPanel({
         `流程 #${selectedWfIdRef.current} 存在未保存的${parts}修改，已阻止直接冻结旧版本；请先保存草稿并重新运行验收。`
       );
     }
+    if (versionNeedsConfirmation && ids.includes(selectedWfIdRef.current)) {
+      throw new Error('当前流程检测到新版本变更，请先核对业务规则并点击「确认当前最新配置」后再冻结。');
+    }
+
     const grayScope: { userIds?: string[]; departmentIds?: string[] } = {};
     if (selectedGrayUserIds.length > 0) grayScope.userIds = selectedGrayUserIds;
     if (selectedGrayDeptIds.length > 0) grayScope.departmentIds = selectedGrayDeptIds;
-    const res = await apiRequest<{ batch: E9WorkflowBatch }>('/e9-workbench/batches/freeze', {
-      method: 'POST',
-      body: { batchName, workflowIds: ids, grayScope },
-    });
-    showNotice(
-      res.batch.validationSummary.blocked > 0 ? 'warning' : 'success',
-      `已冻结批次 ${res.batch.id}（通过 ${res.batch.validationSummary.passed} / 阻断 ${res.batch.validationSummary.blocked}）`
-    );
+    const grayUsers = grayScope.userIds?.length || 0;
+    const grayDepts = grayScope.departmentIds?.length || 0;
+    const grayScopeLabel =
+      grayUsers > 0 || grayDepts > 0
+        ? `指定灰度（${grayUsers > 0 ? `${grayUsers} 人` : ''}${grayUsers > 0 && grayDepts > 0 ? ' / ' : ''}${grayDepts > 0 ? `${grayDepts} 部门` : ''}）`
+        : '全员发布';
+
+    // Pull authoritative fresh detail for every target workflow before opening freeze confirmation
+    const confirmItems: FreezeConfirmItem[] = [];
+    const expectedConfigs: E9ExpectedFreezeConfig[] = [];
+    for (const wfId of ids) {
+      const d = await apiRequest<WorkflowDetailPayload>(
+        `/e9-workbench/workflows/${encodeURIComponent(wfId)}/detail`,
+        { skipCache: true }
+      );
+      if (!d.revision) {
+        throw new Error(`无法获取流程 #${wfId} 的最新配置版本，请刷新页面后重试。`);
+      }
+      // For currently selected workflow, verify it matches what advisor actually viewed/confirmed!
+      if (wfId === selectedWfIdRef.current && baseRevisionRef.current) {
+        const viewedToken = baseRevisionRef.current.revisionToken;
+        const viewedValId = latestValidationRef.current?.id || '';
+        const serverValId = d.latestValidation?.id || '';
+        if (viewedToken && d.revision.revisionToken !== viewedToken) {
+          const diffs = computeQuickDiffs(
+            baseRulesRef.current,
+            d.rules || [],
+            baseMappingRowsRef.current,
+            baseRemarkFieldIdRef.current,
+            d.mappingEntries || [],
+            d.remarkFieldId || 'remark'
+          );
+          setLastReloadChanges(diffs);
+          setVersionNeedsConfirmation(true);
+          setWfDetail(d);
+          setFormKind(d.formKind || 'expense_payment');
+          setRemarkFieldId(d.remarkFieldId || 'remark');
+          if (d.mappingEntries?.length) setMappingRows(d.mappingEntries);
+          if (d.rules?.length) setRules(d.rules);
+          setAcceptanceCases(d.acceptanceCases || []);
+          setLatestValidation(d.latestValidation || null);
+          setValidationStale(Boolean(d.validationStale));
+          setBaselineSnapshot({
+            revision: d.revision,
+            mappingEntries: d.mappingEntries || [],
+            remarkFieldId: d.remarkFieldId || 'remark',
+            formKind: d.formKind || 'expense_payment',
+            rules: d.rules || [],
+          });
+          setConflictState({
+            scope: 'freeze',
+            workflowId: wfId,
+            message: `冻结已阻止：流程 #${wfId}（${d.inventory?.workflowName || wfId}）在您页面停留期间已被其他窗口修改，请核对最新配置并重新确认后再冻结。`,
+            changedFields: diffs,
+            currentRevision: d.revision,
+            currentRules: d.rules,
+            currentMapping: d.mappingEntries,
+            showLatestPreview: true,
+            showMergePanel: false,
+            mergeRows: [],
+            mergeChoices: {},
+            hasSameFieldConflict: false,
+            hasStructuralConflict: false,
+          });
+          showNotice('warning', `检测到流程 #${wfId} 配置已更新，已阻止按旧页面信息直接冻结。`);
+          return { skipReload: true };
+        }
+        if (viewedValId && serverValId && viewedValId !== serverValId) {
+          setVersionNeedsConfirmation(true);
+          setLatestValidation(d.latestValidation || null);
+          setValidationStale(Boolean(d.validationStale));
+          showNotice('warning', `流程 #${wfId} 的验收记录已更新，请重新确认当前结果后再冻结。`);
+          return { skipReload: true };
+        }
+      }
+
+      if (!d.latestValidation || d.validationStale || d.latestValidation.overallGateStatus !== 'passed') {
+        throw new Error(
+          `流程 #${wfId}（${d.inventory?.workflowName || wfId}）${!d.latestValidation ? '尚未运行业务验收' : d.validationStale ? '配置已变更、验收结果已失效' : '验收未通过'}，禁止冻结。`
+        );
+      }
+
+      const mapSpecs: Record<string, Record<string, unknown>> = {};
+      for (const e of d.mappingEntries || []) {
+        mapSpecs[e.semanticKey] = { unit: e.unit || 'unknown' };
+      }
+      const thrRule = (d.rules || []).find((r) => r.ruleCode === 'PARAM_APPROVAL_THRESHOLD' && r.enabled !== false);
+      const rawThr = thrRule?.params?.threshold;
+      const thresholdYuan = typeof rawThr === 'number' && Number.isFinite(rawThr) ? rawThr : null;
+      const summary: E9FrozenConfigSummary = {
+        workflowName: d.inventory?.workflowName || wfId,
+        formKind: d.formKind || 'expense_payment',
+        approvalThresholdYuan: thresholdYuan,
+        thresholdOperator: thrRule?.operator || 'gt',
+        amountUnit: (mapSpecs.amount?.unit as E9AmountUnit | 'unknown') || 'yuan',
+        contractCapEnabled: (d.rules || []).some((r) => r.ruleCode === 'PAY_CONTRACT_CAP' && r.enabled !== false),
+        invoiceCheckEnabled: (d.rules || []).some((r) => (r.ruleCode === 'PAY_TYPE_INVOICE' || r.ruleCode === 'PAY_INVOICE_MATCH') && r.enabled !== false),
+        enabledRulesCount: (d.rules || []).filter((r) => r.enabled !== false).length,
+        totalRulesCount: (d.rules || []).length,
+        validationSummaryText: `${d.latestValidation.passedCases}/${d.latestValidation.totalCases} 通过`,
+        grayScopeLabel,
+        highlights: [],
+      };
+      confirmItems.push({
+        workflowId: wfId,
+        workflowName: d.inventory?.workflowName || wfId,
+        revision: d.revision,
+        validationRun: d.latestValidation,
+        casesHash: (d as { testCaseSetFingerprint?: string }).testCaseSetFingerprint || d.latestValidation.casesHash || '',
+        summary,
+      });
+      expectedConfigs.push({
+        workflowId: wfId,
+        revisionToken: d.revision.revisionToken,
+        configFingerprint: d.revision.configFingerprint,
+        validationRunId: d.latestValidation.id,
+        testCaseSetFingerprint: (d as { testCaseSetFingerprint?: string }).testCaseSetFingerprint || d.latestValidation.casesHash || '',
+      });
+    }
+
+    batchIdsInFreezeRef.current = ids;
+    setFreezePendingGrayScope(grayScope);
+    setFreezeExpectedConfigs(expectedConfigs);
+    setFreezeConfirmError(null);
+    setFreezeConfirmItems(confirmItems);
+    return { skipReload: true };
   });
+
+  const handleConfirmFreezeSubmit = async () => {
+    if (!freezeConfirmItems || freezeConfirmItems.length === 0) return;
+    setFreezeConfirmBusy(true);
+    setFreezeConfirmError(null);
+    try {
+      const res = await apiRequest<{ batch: E9WorkflowBatch }>('/e9-workbench/batches/freeze', {
+        method: 'POST',
+        body: {
+          batchName,
+          workflowIds: batchIdsInFreezeRef.current,
+          grayScope: freezePendingGrayScope,
+          expectedConfigurations: freezeExpectedConfigs,
+        },
+      });
+      setFreezeConfirmItems(null);
+      setVersionNeedsConfirmation(false);
+      setLastReloadChanges([]);
+      await loadAll();
+      if (selectedWfIdRef.current) {
+        await loadWorkflowDetail(selectedWfIdRef.current, { skipConfirmOnRemoteChange: true });
+      }
+      showNotice(
+        res.batch.validationSummary.blocked > 0 ? 'warning' : 'success',
+        `已冻结批次 ${res.batch.id}（通过 ${res.batch.validationSummary.passed} / 阻断 ${res.batch.validationSummary.blocked}）`
+      );
+    } catch (err) {
+      setFreezeConfirmItems(null);
+      if (openConflictFromError(err, 'freeze', batchIdsInFreezeRef.current[0] || selectedWfIdRef.current)) {
+        setVersionNeedsConfirmation(true);
+        showNotice('warning', '确认期间检测到流程配置或验收结果再次变更，已阻止冻结，请查看最新变更。');
+        return;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      setFreezeConfirmError(msg);
+      showNotice('error', msg);
+    } finally {
+      setFreezeConfirmBusy(false);
+    }
+  };
 
   const handleSaveAndContinueSwitch = async () => {
     if (!pendingSwitchAction || !selectedWfId) return;
@@ -1145,17 +1679,33 @@ export function E9ImplementationWorkbenchPanel({
     try {
       if (mappingDirtyRef.current) {
         const revAtSave = mappingEditRevRef.current;
-        await apiRequest(`/e9-workbench/workflows/${encodeURIComponent(wfIdAtSave)}/field-mapping`, {
-          method: 'POST',
-          body: {
-            workflowName: selectedWorkflow?.workflowName || wfIdAtSave,
-            formId: selectedWorkflow?.formId || '',
-            isBill: selectedWorkflow?.isBill || '',
-            formKind,
-            entries: mappingRows,
+        const mapRes = await apiRequest<{ revision?: E9WorkflowConfigRevision }>(
+          `/e9-workbench/workflows/${encodeURIComponent(wfIdAtSave)}/field-mapping`,
+          {
+            method: 'POST',
+            body: {
+              workflowName: selectedWorkflow?.workflowName || wfIdAtSave,
+              formId: selectedWorkflow?.formId || '',
+              isBill: selectedWorkflow?.isBill || '',
+              formKind,
+              entries: mappingRows,
+              remarkFieldId,
+              expectedRevision: buildExpectedRevision('mapping', baseRevisionRef.current),
+              baseEntries: baseMappingRowsRef.current,
+              baseRemarkFieldId: baseRemarkFieldIdRef.current,
+              baseFormKind: baseFormKindRef.current,
+            },
+          }
+        );
+        if (mapRes.revision) {
+          setBaselineSnapshot({
+            revision: mapRes.revision,
+            mappingEntries: mappingRows,
             remarkFieldId,
-          },
-        });
+            formKind,
+            rules: baseRulesRef.current,
+          });
+        }
         const ok = clearMappingDirtyIfUnchanged(wfIdAtSave, revAtSave);
         if (!ok) {
           setSwitchModalError('保存字段映射期间产生了新的修改，已中止切换以保留最新编辑，请再次点击「保存并继续」。');
@@ -1164,10 +1714,28 @@ export function E9ImplementationWorkbenchPanel({
       }
       if (rulesDirtyRef.current) {
         const revAtSave = rulesEditRevRef.current;
-        await apiRequest(`/e9-workbench/workflows/${encodeURIComponent(wfIdAtSave)}/rules`, {
-          method: 'POST',
-          body: { formKind, rules },
-        });
+        const ruleRes = await apiRequest<{ revision?: E9WorkflowConfigRevision }>(
+          `/e9-workbench/workflows/${encodeURIComponent(wfIdAtSave)}/rules`,
+          {
+            method: 'POST',
+            body: {
+              formKind,
+              rules,
+              expectedRevision: buildExpectedRevision('rules', baseRevisionRef.current),
+              baseRules: baseRulesRef.current,
+              baseFormKind: baseFormKindRef.current,
+            },
+          }
+        );
+        if (ruleRes.revision) {
+          setBaselineSnapshot({
+            revision: ruleRes.revision,
+            mappingEntries: baseMappingRowsRef.current,
+            remarkFieldId: baseRemarkFieldIdRef.current,
+            formKind,
+            rules,
+          });
+        }
         const ok = clearRulesDirtyIfUnchanged(wfIdAtSave, revAtSave);
         if (!ok) {
           setSwitchModalError('保存业务规则期间产生了新的修改，已中止切换以保留最新编辑，请再次点击「保存并继续」。');
@@ -1180,11 +1748,166 @@ export function E9ImplementationWorkbenchPanel({
       executePendingSwitch(actionToRun);
       showNotice('success', '已保存当前流程草稿并完成切换');
     } catch (err) {
+      // On 409/428 conflict, HALT pending navigation and keep local edits intact!
+      if (openConflictFromError(err, mappingDirtyRef.current ? 'mapping' : 'rules', wfIdAtSave)) {
+        setSwitchModalError('当前流程已被其他窗口修改，已暂停切换并保留您的编辑，请先在冲突窗口中处理。');
+        return;
+      }
       setSwitchModalError(err instanceof Error ? err.message : '保存草稿失败，请重试或取消切换');
     } finally {
       setSwitchModalSaving(false);
     }
   };
+
+  const handleDiscardConflictAndReload = async () => {
+    if (!conflictState) return;
+    const wfId = conflictState.workflowId;
+    setConflictState(null);
+    setPendingSwitchAction(null);
+    setSwitchModalError(null);
+    clearMappingDirty();
+    clearRulesDirty();
+    setRemoteChangedWhileDirty(false);
+    await loadWorkflowDetail(wfId, {
+      forceHydrateMapping: true,
+      forceHydrateRules: true,
+      skipConfirmOnRemoteChange: true,
+    });
+    setVersionNeedsConfirmation(false);
+    setLastReloadChanges([]);
+    showNotice('success', '已放弃本地未保存修改并加载最新服务端配置');
+  };
+
+  const handleConfirmReapplyMerge = async () => {
+    if (!conflictState || !conflictState.currentRevision) return;
+    setConflictState((prev) => (prev ? { ...prev, reapplying: true, error: null } : null));
+    const wfId = conflictState.workflowId;
+    try {
+      if (conflictState.scope === 'rules' && conflictState.currentRules) {
+        const analysis = analyzeRuleMerge(baseRulesRef.current, rules, conflictState.currentRules);
+        const mergedRules = analysis.buildMergedRules(conflictState.mergeChoices);
+        const res = await apiRequest<{ revision?: E9WorkflowConfigRevision; version?: string }>(
+          `/e9-workbench/workflows/${encodeURIComponent(wfId)}/rules`,
+          {
+            method: 'POST',
+            body: {
+              formKind: conflictState.currentFormKind || formKind,
+              rules: mergedRules,
+              expectedRevision: buildExpectedRevision('rules', conflictState.currentRevision),
+              baseRules: conflictState.currentRules,
+              baseFormKind: conflictState.currentFormKind || formKind,
+            },
+          }
+        );
+        setRules(mergedRules);
+        clearRulesDirty();
+        setRemoteChangedWhileDirty(false);
+        setBaselineSnapshot({
+          revision: res.revision || conflictState.currentRevision,
+          mappingEntries: baseMappingRowsRef.current,
+          remarkFieldId: baseRemarkFieldIdRef.current,
+          formKind: conflictState.currentFormKind || formKind,
+          rules: mergedRules,
+        });
+        setConflictState(null);
+        setPendingSwitchAction(null);
+        setVersionNeedsConfirmation(false);
+        setLastReloadChanges([]);
+        await loadAll();
+        await loadWorkflowDetail(wfId, { skipConfirmOnRemoteChange: true });
+        showNotice('success', `已按您的合并选择保存规则草稿${res.version ? `（${res.version}）` : ''}，请重新运行验收`);
+        return;
+      }
+
+      if (conflictState.scope === 'mapping' && conflictState.currentMapping) {
+        const analysis = analyzeMappingMerge(
+          baseMappingRowsRef.current,
+          baseRemarkFieldIdRef.current,
+          mappingRows,
+          remarkFieldId,
+          conflictState.currentMapping,
+          conflictState.currentRemarkFieldId || 'remark'
+        );
+        const merged = analysis.buildMergedMapping(conflictState.mergeChoices);
+        const res = await apiRequest<{ revision?: E9WorkflowConfigRevision; version?: string }>(
+          `/e9-workbench/workflows/${encodeURIComponent(wfId)}/field-mapping`,
+          {
+            method: 'POST',
+            body: {
+              workflowName: selectedWorkflow?.workflowName || wfId,
+              formId: selectedWorkflow?.formId || '',
+              isBill: selectedWorkflow?.isBill || '',
+              formKind: conflictState.currentFormKind || formKind,
+              entries: merged.entries,
+              remarkFieldId: merged.remarkFieldId,
+              expectedRevision: buildExpectedRevision('mapping', conflictState.currentRevision),
+              baseEntries: conflictState.currentMapping,
+              baseRemarkFieldId: conflictState.currentRemarkFieldId || 'remark',
+              baseFormKind: conflictState.currentFormKind || formKind,
+            },
+          }
+        );
+        setMappingRows(merged.entries);
+        setRemarkFieldId(merged.remarkFieldId);
+        clearMappingDirty();
+        setRemoteChangedWhileDirty(false);
+        setBaselineSnapshot({
+          revision: res.revision || conflictState.currentRevision,
+          mappingEntries: merged.entries,
+          remarkFieldId: merged.remarkFieldId,
+          formKind: conflictState.currentFormKind || formKind,
+          rules: baseRulesRef.current,
+        });
+        setConflictState(null);
+        setPendingSwitchAction(null);
+        setVersionNeedsConfirmation(false);
+        setLastReloadChanges([]);
+        await loadAll();
+        await loadWorkflowDetail(wfId, { skipConfirmOnRemoteChange: true });
+        showNotice('success', `已按您的合并选择保存字段映射草稿${res.version ? `（${res.version}）` : ''}，请重新运行验收`);
+        return;
+      }
+
+      // Freeze conflict or template conflict: reload latest for explicit review
+      await handleDiscardConflictAndReload();
+    } catch (err) {
+      if (openConflictFromError(err, conflictState.scope, wfId)) {
+        showNotice('warning', '合并保存期间又检测到新的版本更新，已为您刷新最新差异，请再次确认。');
+        return;
+      }
+      setConflictState((prev) =>
+        prev ? { ...prev, reapplying: false, error: err instanceof Error ? err.message : String(err) } : null
+      );
+    }
+  };
+
+  const handleRecheckStaleWorkflow = useCallback(async (recheckWfId: string) => {
+    const targetName = inventory.find((w) => w.workflowId === recheckWfId)?.workflowName || recheckWfId;
+    if (mappingDirtyRef.current || rulesDirtyRef.current) {
+      requestSwitch({
+        targetWfId: recheckWfId,
+        targetTab: 'rules',
+        label: `切换到流程「${targetName}」并重新验收`,
+      });
+      return;
+    }
+    setTab('rules');
+    // Immediately revoke ready-to-freeze status on the UI while fetching authoritative state
+    setVersionNeedsConfirmation(true);
+    setValidationStale(true);
+    if (recheckWfId !== selectedWfIdRef.current) {
+      setSelectedWfId(recheckWfId);
+      // After switching, still pull latest detail in effect; show guidance banner
+      return;
+    }
+    // Same-workflow recheck: ALWAYS force fresh /detail reload (fixes P1-02 root cause!)
+    await loadWorkflowDetail(recheckWfId, {
+      forceHydrateMapping: true,
+      forceHydrateRules: true,
+      forceRequireConfirmationOnChange: true,
+    });
+    showNotice('warning', `已重新加载流程「${targetName}」最新配置，请核对变更后点击「确认当前最新配置」并重新验收。`);
+  }, [inventory, loadWorkflowDetail, requestSwitch]);
 
   const handlePublishBatch = (batch: E9WorkflowBatch) => runAction(`pub-${batch.id}`, async () => {
     if (batch.isStale || staleBatchErrors[batch.id]) {
@@ -1262,6 +1985,47 @@ export function E9ImplementationWorkbenchPanel({
   const dirtyLabels = [mappingDirty ? '字段映射' : '', rulesDirty ? '业务规则' : ''].filter(Boolean).join('、');
   const effectiveBatchIds = selectedBatchWfIds.length > 0 ? selectedBatchWfIds : selectedWfId ? [selectedWfId] : [];
   const freezeBlockedByUnsaved = hasUnsavedChanges && effectiveBatchIds.includes(selectedWfId);
+  const selectedInStaleBatch = useMemo(
+    () =>
+      Boolean(
+        selectedWfId &&
+          batches.some(
+            (b) =>
+              b.status === 'frozen' &&
+              (b.isStale || Boolean(staleBatchErrors[b.id])) &&
+              b.targetWorkflowIds.includes(selectedWfId)
+          )
+      ),
+    [batches, selectedWfId, staleBatchErrors]
+  );
+  const validationMeta = useMemo(
+    () =>
+      deriveE9ValidationState({
+        hasWorkflow: Boolean(selectedWfId),
+        dirty: hasUnsavedChanges,
+        validating: busy === 'run-validation',
+        latestValidation,
+        validationStale,
+        versionNeedsConfirmation,
+        inStaleBatch: selectedInStaleBatch,
+        currentRevisionToken: baseRevision?.revisionToken || wfDetail?.revision?.revisionToken || null,
+        loadFailed: detailLoadFailed,
+      }),
+    [
+      baseRevision?.revisionToken,
+      busy,
+      detailLoadFailed,
+      hasUnsavedChanges,
+      latestValidation,
+      selectedInStaleBatch,
+      selectedWfId,
+      validationStale,
+      versionNeedsConfirmation,
+      wfDetail?.revision?.revisionToken,
+    ]
+  );
+  const freezeBlockedByConfirmation =
+    (versionNeedsConfirmation || detailLoadFailed) && effectiveBatchIds.includes(selectedWfId);
 
   return (
     <div className="space-y-4">
@@ -1318,6 +2082,73 @@ export function E9ImplementationWorkbenchPanel({
             )}
           </div>
         </div>
+
+        {remoteChangedWhileDirty && hasUnsavedChanges && (
+          <div
+            data-testid="e9-remote-changed-dirty-banner"
+            className="px-3 py-2 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] text-[#92400E] text-xs flex flex-wrap items-center justify-between gap-2"
+          >
+            <span>检测到其他窗口已保存新版本配置。您的本地未保存修改已完整保留；保存时系统将展示差异供您核对合并。</span>
+            <button
+              type="button"
+              onClick={() => void loadWorkflowDetail(selectedWfId)}
+              className="underline font-semibold shrink-0 cursor-pointer"
+            >
+              重新检查最新版本
+            </button>
+          </div>
+        )}
+
+        {versionNeedsConfirmation && !hasUnsavedChanges && (
+          <div
+            data-testid="e9-version-changed-banner"
+            className="px-3 py-2.5 rounded-lg border border-[#F59E0B] bg-[#FFFBEB] text-[#92400E] text-xs space-y-1.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <strong className="inline-flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5" />
+                检测到最新配置版本，已暂停冻结；请核对以下变更后确认
+              </strong>
+              <button
+                type="button"
+                data-testid="e9-confirm-latest-config-btn"
+                onClick={() => {
+                  setVersionNeedsConfirmation(false);
+                  setLastReloadChanges([]);
+                  showNotice('success', '已确认当前最新配置。如验收状态已失效，请重新运行验收后再冻结。');
+                }}
+                className="px-2.5 py-1 rounded bg-[#B45309] text-white font-medium hover:bg-[#92400E] cursor-pointer"
+              >
+                确认当前最新配置
+              </button>
+            </div>
+            {lastReloadChanges.length > 0 && (
+              <ul className="list-disc list-inside space-y-0.5 text-[11px]">
+                {lastReloadChanges.slice(0, 6).map((ch) => (
+                  <li key={ch.key}>
+                    <strong>{ch.label}</strong>：{formatConflictValue(ch.key, ch.oldValue)} → {formatConflictValue(ch.key, ch.currentValue)}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
+        {detailLoadFailed && (
+          <div
+            data-testid="e9-detail-load-failed-banner"
+            className="px-3 py-2 rounded-lg border border-[#FECACA] bg-[#FEF2F2] text-[#991B1B] text-xs flex items-center justify-between gap-2"
+          >
+            <span>未能拉取最新配置或验收状态，已暂停冻结操作。</span>
+            <button
+              type="button"
+              onClick={() => void loadWorkflowDetail(selectedWfId)}
+              className="underline font-semibold shrink-0 cursor-pointer"
+            >
+              重试加载
+            </button>
+          </div>
+        )}
 
         {notice && (
           <div
@@ -2408,27 +3239,22 @@ export function E9ImplementationWorkbenchPanel({
               <div className="space-y-0.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-semibold text-[#0D306F]">发布前业务验收门禁（服务端强校验 · 刷新不丢失）</span>
-                  {hasUnsavedChanges ? (
-                    <span className="px-2 py-0.5 rounded border text-[11px] font-semibold bg-[#FFFBEB] text-[#92400E] border-[#FDE68A]">
-                      存在未保存修改（{dirtyLabels}），待保存重验
-                    </span>
-                  ) : latestValidation && !validationStale && latestValidation.overallGateStatus === 'passed' ? (
-                    <span className="px-2 py-0.5 rounded border text-[11px] font-semibold bg-[#ECFDF5] text-[#065F46] border-[#A7F3D0]">
-                      通过 · 可冻结发布
-                    </span>
-                  ) : validationStale && latestValidation ? (
-                    <span className="px-2 py-0.5 rounded border text-[11px] font-semibold bg-[#FFFBEB] text-[#92400E] border-[#FDE68A]">
-                      配置已变更，需重跑
-                    </span>
-                  ) : latestValidation ? (
-                    <span className="px-2 py-0.5 rounded border text-[11px] font-semibold bg-[#FEF2F2] text-[#991B1B] border-[#FECACA]">
-                      已阻断，禁止发布
-                    </span>
-                  ) : (
-                    <span className="px-2 py-0.5 rounded border text-[11px] font-semibold bg-[#F8FAFC] text-[#475569] border-[#CBD5E1]">
-                      尚未运行验收
-                    </span>
-                  )}
+                  <span
+                    data-testid="e9-version-status-badge"
+                    className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${
+                      validationMeta.tone === 'emerald'
+                        ? 'bg-[#ECFDF5] text-[#065F46] border-[#A7F3D0]'
+                        : validationMeta.tone === 'amber'
+                          ? 'bg-[#FFFBEB] text-[#92400E] border-[#FDE68A]'
+                          : validationMeta.tone === 'blue'
+                            ? 'bg-[#EFF6FF] text-[#1D4ED8] border-[#BFDBFE]'
+                            : validationMeta.tone === 'rose'
+                              ? 'bg-[#FEF2F2] text-[#991B1B] border-[#FECACA]'
+                              : 'bg-[#F8FAFC] text-[#475569] border-[#CBD5E1]'
+                    }`}
+                  >
+                    {validationMeta.label}
+                  </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-4 text-[11px] text-[#465B78]">
                   <span>必测用例：{acceptanceCases.filter((c) => c.required && c.enabled).length} 条</span>
@@ -2773,7 +3599,28 @@ export function E9ImplementationWorkbenchPanel({
                 </div>
               )}
 
-              <button type="button" onClick={() => void handleFreezeBatch()} disabled={busy !== null || freezeBlockedByUnsaved} className={btnPrimary}>
+              {freezeBlockedByConfirmation && !freezeBlockedByUnsaved && (
+                <div className="rounded border border-[#F59E0B] bg-[#FFFBEB] px-3 py-2 text-xs text-[#92400E] flex items-center justify-between gap-2">
+                  <span>{detailLoadFailed ? '最新配置加载失败，已暂停冻结。' : '当前流程有新的配置变更尚未确认，已暂停冻结。'}</span>
+                  <button type="button" onClick={() => setTab('rules')} className="underline font-semibold cursor-pointer">
+                    前往查看并确认
+                  </button>
+                </div>
+              )}
+
+              {freezeConfirmError && (
+                <div className="rounded border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs text-[#991B1B]">
+                  {freezeConfirmError}
+                </div>
+              )}
+
+              <button
+                type="button"
+                data-testid="e9-freeze-batch-btn"
+                onClick={() => void handleFreezeBatch()}
+                disabled={busy !== null || freezeBlockedByUnsaved || freezeBlockedByConfirmation}
+                className={btnPrimary}
+              >
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 校验并冻结批次
               </button>
@@ -2864,14 +3711,7 @@ export function E9ImplementationWorkbenchPanel({
                               <button
                                 type="button"
                                 data-testid="e9-batch-recheck-btn"
-                                onClick={() => {
-                                  const targetName = inventory.find((w) => w.workflowId === recheckWfId)?.workflowName || recheckWfId;
-                                  requestSwitch({
-                                    targetWfId: recheckWfId,
-                                    targetTab: 'rules',
-                                    label: `切换到流程「${targetName}」`,
-                                  });
-                                }}
+                                onClick={() => void handleRecheckStaleWorkflow(recheckWfId)}
                                 className={btnSecondary}
                               >
                                 重新验收并重新冻结
@@ -2916,6 +3756,35 @@ export function E9ImplementationWorkbenchPanel({
                               </button>
                             )}
                           </div>
+                        </div>
+                      )}
+                      {bt.frozenManifest.some((item) => item.configSummary) && (
+                        <div
+                          data-testid="e9-batch-snapshot-summary"
+                          className="rounded bg-[#F8FAFC] border border-[#E2E8F0] px-2.5 py-2 space-y-1 text-[11px] text-[#334155]"
+                        >
+                          <div className="font-semibold text-[#0D306F]">不可变冻结配置摘要（按冻结时刻记录，不受后续草稿影响）</div>
+                          {bt.frozenManifest.map((item) => (
+                            <div key={item.workflowId} className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                              <span className="font-medium text-[#0F2544]">{item.workflowName}（{item.processVersion}）</span>
+                              {item.configSummary ? (
+                                <>
+                                  <span>
+                                    审批阈值：{item.configSummary.approvalThresholdYuan !== null
+                                      ? `${item.configSummary.approvalThresholdYuan.toLocaleString('zh-CN')} 元`
+                                      : '未启用'}
+                                  </span>
+                                  <span>单位：{item.configSummary.amountUnit === 'wan' ? '万元' : item.configSummary.amountUnit === 'yuan' ? '元' : '未明确'}</span>
+                                  <span>合同上限：{item.configSummary.contractCapEnabled ? '启用' : '未启用'}</span>
+                                  <span>发票红线：{item.configSummary.invoiceCheckEnabled ? '启用' : '未启用'}</span>
+                                  <span>验收：{item.configSummary.validationSummaryText}</span>
+                                  <span>范围：{item.configSummary.grayScopeLabel}</span>
+                                </>
+                              ) : (
+                                <span className="text-[#64748B]">历史批次（无结构化摘要）</span>
+                              )}
+                            </div>
+                          ))}
                         </div>
                       )}
                     </div>
@@ -2985,6 +3854,299 @@ export function E9ImplementationWorkbenchPanel({
                 className={btnPrimary}
               >
                 {switchModalSaving ? '正在保存...' : '保存并继续'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {conflictState && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-[#0F2544]/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          data-testid="e9-version-conflict-modal"
+        >
+          <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-xl border border-[#DCE5F2] bg-white p-5 shadow-xl space-y-4">
+            <div className="space-y-1.5">
+              <h5 className="text-[15px] font-semibold text-[#92400E] flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-[#B45309]" />
+                {conflictState.scope === 'freeze'
+                  ? '冻结已阻止：流程配置或验收结果已变更'
+                  : '保存已暂停：该流程配置已被其他窗口修改'}
+              </h5>
+              <p className="text-xs leading-5 text-[#465B78]">{conflictState.message}</p>
+            </div>
+
+            {conflictState.changedFields.length > 0 && (
+              <div className="rounded-lg border border-[#FDE68A] bg-[#FFFBEB] p-3 space-y-1.5 text-xs text-[#92400E]">
+                <div className="font-semibold">检测到的变更摘要</div>
+                <ul className="list-disc list-inside space-y-0.5 text-[11px]">
+                  {conflictState.changedFields.map((ch) => (
+                    <li key={ch.key}>
+                      <strong>{ch.label}</strong>：{formatConflictValue(ch.key, ch.oldValue)} → {formatConflictValue(ch.key, ch.currentValue)}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {conflictState.conflictWorkflows && conflictState.conflictWorkflows.length > 0 && (
+              <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-2 text-xs">
+                <div className="font-semibold text-[#0D306F]">受影响的流程</div>
+                {conflictState.conflictWorkflows.map((cw) => (
+                  <div key={cw.workflowId} className="space-y-0.5 border-b last:border-b-0 border-[#E2E8F0] pb-1.5 last:pb-0">
+                    <div className="font-medium text-[#0F2544]">{cw.workflowName}（#{cw.workflowId}）</div>
+                    <div className="text-[11px] text-[#465B78]">{cw.reason}</div>
+                    {cw.changedFields.map((f) => (
+                      <div key={f.key} className="text-[11px] text-[#92400E]">
+                        • {f.label}：{formatConflictValue(f.key, f.oldValue)} → {formatConflictValue(f.key, f.currentValue)}
+                      </div>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {conflictState.showLatestPreview && (
+              <div
+                data-testid="e9-conflict-latest-preview"
+                className="rounded-lg border border-[#C6D8EE] bg-[#F4F7FB] p-3 space-y-1.5 text-xs text-[#1E3A5F]"
+              >
+                <div className="font-semibold">当前服务端最新配置预览（不影响您保留的本地编辑）</div>
+                {conflictState.currentRevision && (
+                  <div className="text-[11px] text-[#465B78]">
+                    当前规则版本：{conflictState.currentRevision.ruleVersion || '未创建'} · 当前映射版本：{conflictState.currentRevision.mappingVersion || '未创建'}
+                  </div>
+                )}
+                {conflictState.currentRules && (
+                  <div className="space-y-1 text-[11px]">
+                    {conflictState.currentRules.map((r) => (
+                      <div key={r.ruleCode} className="flex flex-wrap gap-2">
+                        <span className="font-medium">{r.name}</span>
+                        <span>{r.enabled ? '启用' : '停用'}</span>
+                        {r.params?.threshold !== undefined && (
+                          <span>阈值：{Number(r.params.threshold).toLocaleString('zh-CN')} 元</span>
+                        )}
+                        {r.policyRef && <span>依据：{r.policyRef}</span>}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {conflictState.currentMapping && (
+                  <div className="space-y-1 text-[11px]">
+                    <div>审批意见字段：{conflictState.currentRemarkFieldId || 'remark'}</div>
+                    {conflictState.currentMapping.map((e) => (
+                      <div key={e.semanticKey}>
+                        {e.semanticLabel}：{e.physicalFieldId || '未绑定'}（{e.unit === 'wan' ? '万元' : e.unit === 'yuan' ? '元' : '默认'}）
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {conflictState.showMergePanel && conflictState.mergeRows.length > 0 && (
+              <div
+                data-testid="e9-conflict-merge-panel"
+                className="rounded-lg border border-[#DCE5F2] bg-white p-3 space-y-2 text-xs"
+              >
+                <div className="font-semibold text-[#0D306F]">
+                  请逐项确认最终要保存的值
+                  {conflictState.hasSameFieldConflict || conflictState.hasStructuralConflict
+                    ? '（含同字段或结构冲突，请明确选择）'
+                    : '（无同字段冲突，默认保留两边各自修改）'}
+                </div>
+                <div className="space-y-2">
+                  {conflictState.mergeRows.map((row) => (
+                    <div
+                      key={row.id}
+                      className={`rounded border p-2 space-y-1 ${
+                        row.kind === 'same_field_conflict' || row.kind === 'structural_conflict'
+                          ? 'border-[#F59E0B] bg-[#FFFBEB]'
+                          : 'border-[#E2E8F0] bg-[#F8FAFC]'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-medium text-[#0F2544]">{row.label}</span>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-white border border-[#DCE5F2] text-[#465B78]">
+                          {row.kind === 'remote_only'
+                            ? '仅另一窗口修改'
+                            : row.kind === 'local_only'
+                              ? '仅您修改'
+                              : row.kind === 'structural_conflict'
+                                ? '结构冲突'
+                                : '同字段冲突'}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-4 text-[11px]">
+                        <label className="inline-flex items-center gap-1 cursor-pointer">
+                          <input
+                            type="radio"
+                            name={`merge-${row.id}`}
+                            checked={(conflictState.mergeChoices[row.id] || row.defaultChoice) === 'local'}
+                            onChange={() =>
+                              setConflictState((prev) =>
+                                prev ? { ...prev, mergeChoices: { ...prev.mergeChoices, [row.id]: 'local' } } : null
+                              )
+                            }
+                          />
+                          <span>保留我的：{formatConflictValue(row.fieldKey, row.localValue)}</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1 cursor-pointer">
+                          <input
+                            type="radio"
+                            name={`merge-${row.id}`}
+                            checked={(conflictState.mergeChoices[row.id] || row.defaultChoice) === 'remote'}
+                            onChange={() =>
+                              setConflictState((prev) =>
+                                prev ? { ...prev, mergeChoices: { ...prev.mergeChoices, [row.id]: 'remote' } } : null
+                              )
+                            }
+                          />
+                          <span>采用最新：{formatConflictValue(row.fieldKey, row.remoteValue)}</span>
+                        </label>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {conflictState.error && (
+              <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs text-[#991B1B]">
+                {conflictState.error}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#E2E8F0]">
+              <button
+                type="button"
+                data-testid="e9-conflict-view-latest"
+                disabled={Boolean(conflictState.reapplying)}
+                onClick={() =>
+                  setConflictState((prev) => (prev ? { ...prev, showLatestPreview: !prev.showLatestPreview } : null))
+                }
+                className={btnSecondary}
+              >
+                {conflictState.showLatestPreview ? '收起最新配置' : '查看最新配置'}
+              </button>
+              <button
+                type="button"
+                data-testid="e9-conflict-return-edit"
+                disabled={Boolean(conflictState.reapplying)}
+                onClick={() => setConflictState(null)}
+                className={btnSecondary}
+              >
+                返回当前编辑
+              </button>
+              <button
+                type="button"
+                data-testid="e9-conflict-discard-reload"
+                disabled={Boolean(conflictState.reapplying)}
+                onClick={() => void handleDiscardConflictAndReload()}
+                className={btnDanger}
+              >
+                放弃我的修改并加载最新配置
+              </button>
+              {(conflictState.scope === 'rules' || conflictState.scope === 'mapping') && conflictState.currentRevision && (
+                conflictState.showMergePanel ? (
+                  <button
+                    type="button"
+                    data-testid="e9-conflict-confirm-merge-save"
+                    disabled={Boolean(conflictState.reapplying)}
+                    onClick={() => void handleConfirmReapplyMerge()}
+                    className={btnPrimary}
+                  >
+                    {conflictState.reapplying ? '正在保存合并结果...' : '确认合并并保存'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="e9-conflict-reapply-merge"
+                    disabled={Boolean(conflictState.reapplying)}
+                    onClick={() =>
+                      setConflictState((prev) => (prev ? { ...prev, showMergePanel: true } : null))
+                    }
+                    className={btnPrimary}
+                  >
+                    确认差异后重新应用我的修改
+                  </button>
+                )
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {freezeConfirmItems && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-[#0F2544]/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          data-testid="e9-freeze-confirm-modal"
+        >
+          <div className="w-full max-w-2xl rounded-xl border border-[#DCE5F2] bg-white p-5 shadow-xl space-y-4">
+            <div className="space-y-1">
+              <h5 className="text-[15px] font-semibold text-[#0D306F]">请确认即将冻结的业务配置摘要</h5>
+              <p className="text-xs text-[#465B78]">
+                冻结将锁定以下经您确认的配置与验收结果。如确认期间其他窗口修改了任一流程，系统将自动阻止冻结。
+              </p>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left border-collapse">
+                <thead>
+                  <tr className="bg-[#F4F7FB] text-[#465B78] border-b border-[#DCE5F2]">
+                    <th className="p-2">流程名称</th>
+                    <th className="p-2">审批阈值</th>
+                    <th className="p-2">金额单位</th>
+                    <th className="p-2">合同上限</th>
+                    <th className="p-2">发票红线</th>
+                    <th className="p-2">验收结果</th>
+                    <th className="p-2">发布范围</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {freezeConfirmItems.map((it) => (
+                    <tr key={it.workflowId} className="border-b border-[#EEF2F6]">
+                      <td className="p-2 font-medium text-[#0F2544]">{it.summary.workflowName}</td>
+                      <td className="p-2 font-semibold text-[#0D306F]">
+                        {it.summary.approvalThresholdYuan !== null
+                          ? `${it.summary.approvalThresholdYuan.toLocaleString('zh-CN')} 元`
+                          : '未启用'}
+                      </td>
+                      <td className="p-2">{it.summary.amountUnit === 'wan' ? '万元' : it.summary.amountUnit === 'yuan' ? '元' : '未明确'}</td>
+                      <td className="p-2">{it.summary.contractCapEnabled ? '启用' : '未启用'}</td>
+                      <td className="p-2">{it.summary.invoiceCheckEnabled ? '启用' : '未启用'}</td>
+                      <td className="p-2 text-[#065F46]">{it.summary.validationSummaryText}</td>
+                      <td className="p-2">{it.summary.grayScopeLabel}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {freezeConfirmError && (
+              <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs text-[#991B1B]">
+                {freezeConfirmError}
+              </div>
+            )}
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={freezeConfirmBusy}
+                onClick={() => setFreezeConfirmItems(null)}
+                className={btnSecondary}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                data-testid="e9-freeze-confirm-submit"
+                disabled={freezeConfirmBusy}
+                onClick={() => void handleConfirmFreezeSubmit()}
+                className={btnPrimary}
+              >
+                {freezeConfirmBusy ? '正在冻结...' : '确认并冻结批次'}
               </button>
             </div>
           </div>

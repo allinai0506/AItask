@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { buildExpectedFreezeConfigFromDetail, buildExpectedRevisionFromDetail } from './helpers/e9RevisionHelper.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -92,9 +93,11 @@ async function setupPaymentWorkflow(
   });
   assert.equal(imp.status, 200);
 
+  const mapDetail = await api('GET', `/api/e9-workbench/workflows/${wfId}/detail`);
   const mapRes = await api('POST', `/api/e9-workbench/workflows/${wfId}/field-mapping`, {
     formKind: 'expense_payment',
     remarkFieldId: 'remark',
+    expectedRevision: buildExpectedRevisionFromDetail(mapDetail.body, 'mapping'),
     entries: [
       { semanticKey: 'title', semanticLabel: '单据标题', physicalFieldId: 'requestname', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
       { semanticKey: 'amount', semanticLabel: '付款金额', physicalFieldId: 'field10004', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'wan', required: true },
@@ -106,8 +109,10 @@ async function setupPaymentWorkflow(
   });
   assert.equal(mapRes.status, 200);
 
+  const ruleDetail = await api('GET', `/api/e9-workbench/workflows/${wfId}/detail`);
   const ruleRes = await api('POST', `/api/e9-workbench/workflows/${wfId}/rules`, {
     formKind: 'expense_payment',
+    expectedRevision: buildExpectedRevisionFromDetail(ruleDetail.body, 'rules'),
     rules: [
       { ruleCode: 'PAY_TYPE_INVOICE', name: '发票核验红线', layer: 'hard_guardrail', enabled: true, immutable: true, action: 'block' },
       { ruleCode: 'PAY_CONTRACT_CAP', name: '合同累计上限', layer: 'workflow_node', enabled: true, action: 'must_review' },
@@ -223,9 +228,11 @@ test('R18 P0-02: unverified status must NEVER count as confirmed rule hit or con
     assert.equal(byId.get(goodNotHit.body.acceptanceCase.id)!.passed, true);
 
     // Confirm freeze is hard-blocked with 422
+    const freezeDetail = await api('GET', `/api/e9-workbench/workflows/${wfId}/detail`);
     const freezeRes = await api<{ code?: string }>('POST', '/api/e9-workbench/batches/freeze', {
       batchName: 'R18-阻断测试批次',
       workflowIds: [wfId],
+      expectedConfigurations: [buildExpectedFreezeConfigFromDetail(freezeDetail.body)],
     });
     assert.equal(freezeRes.status, 422);
     assert.equal(freezeRes.body.code, 'BATCH_FREEZE_BLOCKED');
@@ -261,9 +268,11 @@ test('R18 P1-01: INTEGRATION_ADMIN (connector:manage) has full workbench access 
     assert.equal(val.body.run.overallGateStatus, 'passed');
     assert.equal(val.body.run.passedCases, 18);
 
+    const freezeDetail = await integrationApi('GET', `/api/e9-workbench/workflows/${wfId}/detail`);
     const freeze = await integrationApi<{ batch: { id: string } }>('POST', '/api/e9-workbench/batches/freeze', {
       batchName: '集成管理员冻结批次',
       workflowIds: [wfId],
+      expectedConfigurations: [buildExpectedFreezeConfigFromDetail(freezeDetail.body)],
     });
     assert.equal(freeze.status, 200);
 
@@ -330,8 +339,10 @@ test('R18 P1-02: fill_missing refreshes stale auto_template rows after threshold
     }
 
     // Now change threshold 50000 -> 80000 and operator gt -> gte
+    const updDetail = await api('GET', `/api/e9-workbench/workflows/${wfId}/detail`);
     const updRules = await api('POST', `/api/e9-workbench/workflows/${wfId}/rules`, {
       formKind: 'expense_payment',
+      expectedRevision: buildExpectedRevisionFromDetail(updDetail.body, 'rules'),
       rules: [
         { ruleCode: 'PAY_TYPE_INVOICE', name: '发票核验红线', layer: 'hard_guardrail', enabled: true, immutable: true, action: 'block' },
         { ruleCode: 'PAY_CONTRACT_CAP', name: '合同累计上限', layer: 'workflow_node', enabled: true, action: 'must_review' },

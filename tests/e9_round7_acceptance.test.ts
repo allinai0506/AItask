@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { fetchExpectedConfigurations, fetchExpectedRevision } from './helpers/e9RevisionHelper.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -507,6 +508,7 @@ async function setupLiveE9Server(options?: {
     body: JSON.stringify({
       formKind: 'generic',
       remarkFieldId: 'remark',
+      expectedRevision: await fetchExpectedRevision(baseUrl, '301', authHeaders, 'mapping'),
       entries: [
         { semanticKey: 'title', semanticLabel: '标题', physicalFieldId: 'field9102', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
         { semanticKey: 'amount', semanticLabel: '本次付款金额', physicalFieldId: 'field9101', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: true },
@@ -521,6 +523,7 @@ async function setupLiveE9Server(options?: {
     headers: authHeaders,
     body: JSON.stringify({
       formKind: 'generic',
+      expectedRevision: await fetchExpectedRevision(baseUrl, '301', authHeaders, 'rules'),
       rules: [
         {
           ruleCode: 'PARAM_APPROVAL_THRESHOLD',
@@ -553,6 +556,7 @@ async function setupLiveE9Server(options?: {
     body: JSON.stringify({
       batchName: 'R7 验收批次',
       workflowIds: ['301'],
+      expectedConfigurations: await fetchExpectedConfigurations(baseUrl, ['301'], authHeaders),
       grayScope: { workflowIds: ['301'], userIds: [loginBody.user.id] },
       confirmationNotes: 'round7',
     }),

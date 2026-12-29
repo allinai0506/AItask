@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { fetchExpectedConfigurations, fetchExpectedRevision } from './helpers/e9RevisionHelper.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -188,6 +189,7 @@ async function setupRound8Server(attachmentsRef: { items: DynamicAttachment[] },
     body: JSON.stringify({
       formKind: 'generic',
       remarkFieldId: 'remark',
+      expectedRevision: await fetchExpectedRevision(baseUrl, '801', authHeaders, 'mapping'),
       entries: [
         { semanticKey: 'title', semanticLabel: '标题', physicalFieldId: 'field8102', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
         { semanticKey: 'amount', semanticLabel: '本次付款金额', physicalFieldId: 'field8101', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: true },
@@ -201,6 +203,7 @@ async function setupRound8Server(attachmentsRef: { items: DynamicAttachment[] },
     headers: authHeaders,
     body: JSON.stringify({
       formKind: 'generic',
+      expectedRevision: await fetchExpectedRevision(baseUrl, '801', authHeaders, 'rules'),
       rules: [
         {
           ruleCode: 'PARAM_APPROVAL_THRESHOLD',
@@ -232,6 +235,7 @@ async function setupRound8Server(attachmentsRef: { items: DynamicAttachment[] },
     body: JSON.stringify({
       batchName: 'R8 验收批次',
       workflowIds: ['801'],
+      expectedConfigurations: await fetchExpectedConfigurations(baseUrl, ['801'], authHeaders),
       grayScope: { workflowIds: ['801'], userIds: [loginBody.user.id] },
       confirmationNotes: 'round8',
     }),

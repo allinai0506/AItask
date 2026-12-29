@@ -127,7 +127,7 @@ export async function apiRequest<T>(
   const readOnlyPreReview = isReadOnlyPreReviewPost(path, method, options?.body);
   const isMutating = method !== 'GET' && !readOnlyPreReview;
   const canCache = !options?.skipCache && !options?.headers?.Authorization && ((method === 'GET' && isCacheableGetPath(path)) || readOnlyPreReview);
-  const canUseEtag = method === 'GET' && !options?.headers?.Authorization && isEtagEligibleGetPath(path);
+  const canUseEtag = !options?.skipCache && method === 'GET' && !options?.headers?.Authorization && isEtagEligibleGetPath(path);
   const cacheTtlMs = readOnlyPreReview ? READONLY_PREREVIEW_TTL_MS : DEFAULT_GET_CACHE_TTL_MS;
   const cacheKey = canCache ? `${requestToken || ''}::${method}::${path}` : null;
   const etagKey = canUseEtag ? `${requestToken || ''}::GET::${path}` : null;

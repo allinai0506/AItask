@@ -1,4 +1,5 @@
 import { test, expect, type Page, type Frame, type Route } from '@playwright/test';
+import { fetchExpectedConfigurations, fetchExpectedRevision } from '../helpers/e9RevisionHelper.ts';
 import express from 'express';
 import crypto from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -276,6 +277,7 @@ async function createHarness(): Promise<TestHarness> {
     body: JSON.stringify({
       formKind: 'generic',
       remarkFieldId: 'remark',
+      expectedRevision: await fetchExpectedRevision(haflowOrigin, '301', authHeaders, 'mapping'),
       entries: [
         { semanticKey: 'title', semanticLabel: '标题', physicalFieldId: 'requestname', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
         { semanticKey: 'amount', semanticLabel: '本次付款金额', physicalFieldId: 'field30004', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: true },
@@ -291,6 +293,7 @@ async function createHarness(): Promise<TestHarness> {
     headers: authHeaders,
     body: JSON.stringify({
       formKind: 'generic',
+      expectedRevision: await fetchExpectedRevision(haflowOrigin, '301', authHeaders, 'rules'),
       rules: [
         { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '大额阈值', layer: 'global_fallback', enabled: true, action: 'warn', params: { threshold: 50000 } },
       ],
@@ -308,6 +311,7 @@ async function createHarness(): Promise<TestHarness> {
     body: JSON.stringify({
       batchName: 'Rel E2E Batch',
       workflowIds: ['301'],
+      expectedConfigurations: await fetchExpectedConfigurations(haflowOrigin, ['301'], authHeaders),
       grayScope: { workflowIds: ['301'], userIds: [adminUser.id, otherUser.id] },
       confirmationNotes: 'reliability-e2e',
     }),
