@@ -53,4 +53,9 @@
 | R19 P1-01 | P1 | 存在未保存修改时（如界面阈值改 `95000` 未保存），门禁卡片仍显示 `通过 · 可冻结发布` 且批次页可直接冻结发布旧的 `50000` 版本。已在工作台顶部、门禁卡片、批次流程勾选列表与冻结卡片全链路同步未保存警示，存在未保存修改时撤销「可冻结发布」徽章并禁用「运行全部必测验收」与「校验并冻结批次」（含跳转保存快捷按钮与服务端前防拦截）。 | `tests/browser/e9_round19_acceptance.spec.ts` |
 | R19 P1-02 | P1 | `runWorkflowAcceptanceValidation` 的 `expectedNotHitRuleCodes` 此前仅拦截命中与 `unverified`，未拦截规则未配置/未启用/未执行（`statusByCode.get(...) === undefined`）。已统一为仅当对应规则**实际执行且返回 `pass`** 时才允许判定预期不触发通过；未配置、未启用、未执行、`unverified` 或命中风险一律阻断验收与冻结（HTTP `422 BATCH_FREEZE_BLOCKED`）。 | `tests/e9_round19_fixes.test.ts`、`tests/browser/e9_round19_acceptance.spec.ts` |
 
+## 六、第二十轮复验整改项（2 项 P1 问题）
 
+| 编号 | 级别 | 根因与修复 | 验证测试 |
+| :--- | :--- | :--- | :--- |
+| R20 P1-01 | P1 | `E9ImplementationWorkbenchPanel.tsx` 切换流程时 `loadWorkflowDetail` 直接清空未保存标记，导致未保存的阈值/映射修改在切出再切回后静默丢失并解除冻结拦截。已收口全部流程切换入口（清单「配置」、映射/规则目标流程下拉、异常批次重验跳转、离线快录不自动切换）、通过 `onLeaveGuardReady` 接入 `ConnectorDetailWorkspace.tsx` 返回与页签切换，并注册 `beforeunload` 提示；存在未保存修改时统一弹出 3 选 1 对话框（`保存并继续` / `放弃修改` / `取消切换`），仅在明确确认或保存成功（且无并发新编辑）后才切换。 | `tests/browser/e9_round20_acceptance.spec.ts` |
+| R20 P1-02 | P1 | 冻结批次后再次修改规则/映射草稿（不保存），回到批次页签仍可直接点击「发布并锁定」上线旧冻结版本。已在发布批次台账对包含当前未保存流程的冻结批次禁用「发布并锁定」并显示阻断警示（附快捷跳转保存入口），同时在 `handlePublishBatch` 中增加前置阻断校验，防止误发布旧版本。 | `tests/browser/e9_round20_acceptance.spec.ts` |

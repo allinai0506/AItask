@@ -226,5 +226,6 @@ PR #1 审核发现的 2 处失实表述，逐条对照代码验证后修正：
 
 在 `src/components/modules/E9ImplementationWorkbenchPanel.tsx` 新增单调编辑版本号 `mappingEditRevRef`/`rulesEditRevRef` 与 `clearMappingDirtyIfUnchanged`/`clearRulesDirtyIfUnchanged`（P0-01），覆盖 `handleSaveMapping`、`handleSaveRules`、`handleApplyTemplate` 及 `loadWorkflowDetail`，确保保存/应用模板在途期间顾问的新编辑不会被旧响应清除脏标记或覆盖回旧值（并明确提示需再次保存）；在工作台头部、发布门禁卡片、批次流程标签与冻结卡片全链路同步未保存状态（P1-01），存在未保存修改时撤销「通过 · 可冻结发布」状态并阻断直接运行验收与冻结批次（附跳转保存入口）；在 `server/connectors/e9WorkbenchService.ts#runWorkflowAcceptanceValidation` 对 `expectedNotHitRuleCodes` 严格要求对应规则实际执行且状态为 `pass`（P1-02），未配置、未启用或未产生执行结果一律阻断验收与冻结（返回 `422 BATCH_FREEZE_BLOCKED`）。新增 `tests/e9_round19_fixes.test.ts` 与 `tests/browser/e9_round19_acceptance.spec.ts`，同步更新 `docs/E9_WORKBENCH_REGRESSION_MATRIX.md` 与 `wiki/connectors-integrations.md`。
 
+## [2026-12-29] fix | 修复泛微 E9 第二十轮复验 2 项 P1 问题（切换流程丢失未保存修改、冻结后未保存仍能发布旧版本）
 
-
+在 `src/components/modules/E9ImplementationWorkbenchPanel.tsx` 拦截全部流程切换入口（清单「配置」、映射/规则目标流程下拉、异常批次重验跳转、离线快录不自动切换），新增 `onLeaveGuardReady` 并接入 `src/components/modules/ConnectorDetailWorkspace.tsx`（返回与页签切换）及 `beforeunload` 页面关闭提示（P1-01）；存在未保存修改时统一弹出三选项确认框（`保存并继续` / `放弃修改` / `取消切换`），仅在明确放弃或保存成功且无并发新编辑后才切换。在发布批次台账中对包含当前未保存流程的冻结批次禁用「发布并锁定」并显示阻断警示（附快捷跳转保存入口），同时在 `handlePublishBatch` 中增加前置拦截（P1-02）。新增 `tests/browser/e9_round20_acceptance.spec.ts`，同步更新 `docs/E9_WORKBENCH_REGRESSION_MATRIX.md` 与 `wiki/connectors-integrations.md`。

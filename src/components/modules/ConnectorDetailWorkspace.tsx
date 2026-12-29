@@ -1,5 +1,5 @@
 import { ArrowLeft, RefreshCw, Save, Send, Trash2 } from 'lucide-react';
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import { ConnectorActionTemplate, ConnectorProtocol, FieldMapping, Source } from '../../types/domain';
 import { btnDanger, btnPrimary, btnSecondary, Card, EmptyBox, Field, inputCls, selectCls } from '../shared/ui';
@@ -77,6 +77,17 @@ export function ConnectorDetailWorkspace({
   const scopedTemplates = actionTemplates.filter((t) => t.connectorId === source.id);
 
   const [section, setSection] = useState<DetailSection>('auth');
+  const workbenchLeaveGuardRef = useRef<((proceed: () => void, label?: string) => void) | null>(null);
+  const handleLeaveGuardReady = useCallback((guard: ((proceed: () => void, label?: string) => void) | null) => {
+    workbenchLeaveGuardRef.current = guard;
+  }, []);
+  const guardLeaveWorkbench = useCallback((proceed: () => void, label: string) => {
+    if (section === 'workbench' && workbenchLeaveGuardRef.current) {
+      workbenchLeaveGuardRef.current(proceed, label);
+      return;
+    }
+    proceed();
+  }, [section]);
   const [endpoint, setEndpoint] = useState(source.endpoint);
   const [protocol, setProtocol] = useState<ConnectorProtocol>(source.protocol || 'REST API');
   const [syncIntervalMinutes, setSyncIntervalMinutes] = useState(source.syncIntervalMinutes || 15);
@@ -130,7 +141,7 @@ export function ConnectorDetailWorkspace({
             <div className="flex flex-wrap items-center gap-2 text-[13px]">
               <button
                 type="button"
-                onClick={onBack}
+                onClick={() => guardLeaveWorkbench(onBack, '返回外部系统列表')}
                 className="inline-flex items-center gap-1 font-medium text-[#21569E] hover:text-[#0D306F] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
@@ -191,7 +202,10 @@ export function ConnectorDetailWorkspace({
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setSection(item.id)}
+                onClick={() => {
+                  if (item.id === section) return;
+                  guardLeaveWorkbench(() => setSection(item.id), `切换到「${item.label}」`);
+                }}
                 className={`px-3 py-1.5 rounded-md text-[13px] transition-colors whitespace-nowrap shrink-0 tabular-nums cursor-pointer ${
                   active
                     ? 'bg-white text-[#0D306F] font-semibold border border-[#C6D8EE] shadow-2xs'
@@ -220,6 +234,7 @@ export function ConnectorDetailWorkspace({
           canManage={canConfigureConnector}
           onSuccess={notifySuccess}
           onError={notifyError}
+          onLeaveGuardReady={handleLeaveGuardReady}
         />
       )}
 

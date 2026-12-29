@@ -234,6 +234,7 @@ export interface E9ImplementationWorkbenchPanelProps {
   onSuccess?: (msg: string) => void;
   onError?: (err: unknown) => void;
   onNavigateConfigAssets?: () => void;
+  onLeaveGuardReady?: (guard: ((proceed: () => void, label?: string) => void) | null) => void;
 }
 
 export function E9ImplementationWorkbenchPanel({
@@ -241,6 +242,7 @@ export function E9ImplementationWorkbenchPanel({
   onSuccess,
   onError,
   onNavigateConfigAssets,
+  onLeaveGuardReady,
 }: E9ImplementationWorkbenchPanelProps) {
   const [tab, setTab] = useState<WorkbenchTab>('inventory');
   const [overview, setOverview] = useState<OverviewPayload | null>(null);
@@ -281,6 +283,14 @@ export function E9ImplementationWorkbenchPanel({
   const [detailLoading, setDetailLoading] = useState(false);
   const [mappingDirty, setMappingDirty] = useState(false);
   const [rulesDirty, setRulesDirty] = useState(false);
+  const [pendingSwitchAction, setPendingSwitchAction] = useState<{
+    targetWfId?: string;
+    targetTab?: WorkbenchTab;
+    onConfirm?: () => void;
+    label: string;
+  } | null>(null);
+  const [switchModalSaving, setSwitchModalSaving] = useState(false);
+  const [switchModalError, setSwitchModalError] = useState<string | null>(null);
   const [selectedTemplateId, setSelectedTemplateId] = useState('expense_payment');
   const [selectedTemplateWfIds, setSelectedTemplateWfIds] = useState<string[]>([]);
   const [formKind, setFormKind] = useState<FormKind>('expense_payment');
@@ -386,6 +396,67 @@ export function E9ImplementationWorkbenchPanel({
     }
     return false;
   }, []);
+
+  const executePendingSwitch = useCallback((action: {
+    targetWfId?: string;
+    targetTab?: WorkbenchTab;
+    onConfirm?: () => void;
+  }) => {
+    if (action.targetWfId && action.targetWfId !== selectedWfIdRef.current) {
+      clearMappingDirty();
+      clearRulesDirty();
+      setSelectedWfId(action.targetWfId);
+    } else if (action.onConfirm) {
+      clearMappingDirty();
+      clearRulesDirty();
+    }
+    if (action.targetTab) {
+      setTab(action.targetTab);
+    }
+    if (action.onConfirm) {
+      action.onConfirm();
+    }
+  }, [clearMappingDirty, clearRulesDirty]);
+
+  const requestSwitch = useCallback((action: {
+    targetWfId?: string;
+    targetTab?: WorkbenchTab;
+    onConfirm?: () => void;
+    label: string;
+  }) => {
+    const isWfChange = Boolean(action.targetWfId && action.targetWfId !== selectedWfIdRef.current);
+    const isLeave = Boolean(action.onConfirm);
+    if (!isWfChange && !isLeave) {
+      if (action.targetTab) setTab(action.targetTab);
+      return;
+    }
+    if (mappingDirtyRef.current || rulesDirtyRef.current) {
+      setSwitchModalError(null);
+      setPendingSwitchAction(action);
+      return;
+    }
+    executePendingSwitch(action);
+  }, [executePendingSwitch]);
+
+  useEffect(() => {
+    if (!onLeaveGuardReady) return;
+    onLeaveGuardReady((proceed: () => void, label?: string) => {
+      requestSwitch({ onConfirm: proceed, label: label || '离开当前实施工作台' });
+    });
+    return () => {
+      onLeaveGuardReady(null);
+    };
+  }, [onLeaveGuardReady, requestSwitch]);
+
+  useEffect(() => {
+    if (!mappingDirty && !rulesDirty) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [mappingDirty, rulesDirty]);
 
   const showNotice = useCallback((tone: 'success' | 'warning' | 'error', text: string) => {
     setNotice({ tone, text });
@@ -611,9 +682,16 @@ export function E9ImplementationWorkbenchPanel({
         reportedTotal: null,
       },
     });
-    setSelectedWfId(wfId);
     setQuickWfName('');
     setQuickWfId('');
+    if (mappingDirtyRef.current || rulesDirtyRef.current) {
+      showNotice(
+        'warning',
+        `已录入流程「${name}」（新增 ${res.importedCount} / 更新 ${res.updatedCount}）；当前流程存在未保存修改，未自动切换，请先保存或主动切换。`
+      );
+      return;
+    }
+    setSelectedWfId(wfId);
     showNotice(
       'success',
       `已录入流程「${name}」（新增 ${res.importedCount} / 更新 ${res.updatedCount}；离线录入不作为权威基线）`
@@ -1050,7 +1128,69 @@ export function E9ImplementationWorkbenchPanel({
     );
   });
 
+  const handleSaveAndContinueSwitch = async () => {
+    if (!pendingSwitchAction || !selectedWfId) return;
+    if (isDetailSwitching) {
+      setSwitchModalError('流程配置正在加载，请稍候再保存。');
+      return;
+    }
+    setSwitchModalSaving(true);
+    setSwitchModalError(null);
+    const wfIdAtSave = selectedWfId;
+    try {
+      if (mappingDirtyRef.current) {
+        const revAtSave = mappingEditRevRef.current;
+        await apiRequest(`/e9-workbench/workflows/${encodeURIComponent(wfIdAtSave)}/field-mapping`, {
+          method: 'POST',
+          body: {
+            workflowName: selectedWorkflow?.workflowName || wfIdAtSave,
+            formId: selectedWorkflow?.formId || '',
+            isBill: selectedWorkflow?.isBill || '',
+            formKind,
+            entries: mappingRows,
+            remarkFieldId,
+          },
+        });
+        const ok = clearMappingDirtyIfUnchanged(wfIdAtSave, revAtSave);
+        if (!ok) {
+          setSwitchModalError('保存字段映射期间产生了新的修改，已中止切换以保留最新编辑，请再次点击「保存并继续」。');
+          return;
+        }
+      }
+      if (rulesDirtyRef.current) {
+        const revAtSave = rulesEditRevRef.current;
+        await apiRequest(`/e9-workbench/workflows/${encodeURIComponent(wfIdAtSave)}/rules`, {
+          method: 'POST',
+          body: { formKind, rules },
+        });
+        const ok = clearRulesDirtyIfUnchanged(wfIdAtSave, revAtSave);
+        if (!ok) {
+          setSwitchModalError('保存业务规则期间产生了新的修改，已中止切换以保留最新编辑，请再次点击「保存并继续」。');
+          return;
+        }
+      }
+      await loadAll();
+      const actionToRun = pendingSwitchAction;
+      setPendingSwitchAction(null);
+      executePendingSwitch(actionToRun);
+      showNotice('success', '已保存当前流程草稿并完成切换');
+    } catch (err) {
+      setSwitchModalError(err instanceof Error ? err.message : '保存草稿失败，请重试或取消切换');
+    } finally {
+      setSwitchModalSaving(false);
+    }
+  };
+
   const handlePublishBatch = (batch: E9WorkflowBatch) => runAction(`pub-${batch.id}`, async () => {
+    if ((mappingDirtyRef.current || rulesDirtyRef.current) && batch.targetWorkflowIds.includes(selectedWfIdRef.current)) {
+      const parts = [
+        mappingDirtyRef.current ? '字段映射' : '',
+        rulesDirtyRef.current ? '业务规则' : '',
+      ].filter(Boolean).join('、');
+      throw new Error(
+        `流程 #${selectedWfIdRef.current} 存在未保存的${parts}修改，已阻止直接发布旧冻结版本；请先保存草稿、重新验收并重新冻结。`
+      );
+    }
     await apiRequest(`/e9-workbench/batches/${encodeURIComponent(batch.id)}/publish`, {
       method: 'POST',
       body: { expectedConcurrencyToken: batch.concurrencyToken },
@@ -1452,7 +1592,7 @@ export function E9ImplementationWorkbenchPanel({
                         <td className="p-2 whitespace-nowrap space-x-2">
                           <button
                             type="button"
-                            onClick={() => { setSelectedWfId(wf.workflowId); setTab('mapping'); }}
+                            onClick={() => requestSwitch({ targetWfId: wf.workflowId, targetTab: 'mapping', label: `切换到流程「${wf.workflowName}」` })}
                             className="text-[#21569E] hover:underline cursor-pointer"
                           >
                             配置
@@ -1532,7 +1672,15 @@ export function E9ImplementationWorkbenchPanel({
                 <input value={wfSearch} onChange={(e) => setWfSearch(e.target.value)} placeholder="按名称/分类检索" className={`${inputCls} w-full`} />
               </Field>
               <Field label="选择目标流程">
-                <select value={selectedWfId} onChange={(e) => setSelectedWfId(e.target.value)} className={`${selectCls} w-full`}>
+                <select
+                  value={selectedWfId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    const nextName = inventory.find((w) => w.workflowId === nextId)?.workflowName || nextId;
+                    requestSwitch({ targetWfId: nextId, label: `切换到流程「${nextName}」` });
+                  }}
+                  className={`${selectCls} w-full`}
+                >
                   <option value="">请选择流程</option>
                   {filteredWorkflowOptions.map((it) => (
                     <option key={it.workflowId} value={it.workflowId}>
@@ -1811,7 +1959,16 @@ export function E9ImplementationWorkbenchPanel({
                 </p>
               </div>
               <div className="flex items-center gap-2">
-                <select aria-label="规则目标流程" value={selectedWfId} onChange={(e) => setSelectedWfId(e.target.value)} className={selectCls}>
+                <select
+                  aria-label="规则目标流程"
+                  value={selectedWfId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    const nextName = inventory.find((w) => w.workflowId === nextId)?.workflowName || nextId;
+                    requestSwitch({ targetWfId: nextId, label: `切换到流程「${nextName}」` });
+                  }}
+                  className={selectCls}
+                >
                   <option value="">选择流程</option>
                   {inventory.map((it) => (
                     <option key={it.workflowId} value={it.workflowId}>{it.workflowName}</option>
@@ -2602,56 +2759,105 @@ export function E9ImplementationWorkbenchPanel({
               <div className="space-y-2">
                 {batches.map((bt) => {
                   const isLegacyBlockedFrozen = bt.status === 'frozen' && bt.validationSummary.blocked > 0;
+                  const publishBlockedByUnsaved =
+                    bt.status === 'frozen' &&
+                    bt.validationSummary.blocked === 0 &&
+                    hasUnsavedChanges &&
+                    Boolean(selectedWfId) &&
+                    bt.targetWorkflowIds.includes(selectedWfId);
                   return (
                     <div
                       key={bt.id}
-                      className={`rounded-lg border p-3 flex flex-wrap items-center justify-between gap-2 text-xs ${
-                        isLegacyBlockedFrozen ? 'border-[#FECACA] bg-[#FEF2F2]/60' : 'border-[#DCE5F2] bg-white'
+                      className={`rounded-lg border p-3 space-y-2 text-xs ${
+                        isLegacyBlockedFrozen
+                          ? 'border-[#FECACA] bg-[#FEF2F2]/60'
+                          : publishBlockedByUnsaved
+                            ? 'border-[#FDE68A] bg-[#FFFBEB]/60'
+                            : 'border-[#DCE5F2] bg-white'
                       }`}
                     >
-                      <div className="space-y-0.5">
-                        <div className="flex flex-wrap items-center gap-2 font-semibold text-[#0F2544]">
-                          <span>{bt.batchName}（{bt.id}）</span>
-                          {isLegacyBlockedFrozen && (
-                            <span className="px-2 py-0.5 rounded border border-[#FECACA] bg-[#FEF2F2] text-[#991B1B] text-[10px]">
-                              历史异常冻结（已阻断，禁止发布）
-                            </span>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2 font-semibold text-[#0F2544]">
+                            <span>{bt.batchName}（{bt.id}）</span>
+                            {isLegacyBlockedFrozen && (
+                              <span className="px-2 py-0.5 rounded border border-[#FECACA] bg-[#FEF2F2] text-[#991B1B] text-[10px]">
+                                历史异常冻结（已阻断，禁止发布）
+                              </span>
+                            )}
+                            {publishBlockedByUnsaved && (
+                              <span className="px-2 py-0.5 rounded border border-[#FDE68A] bg-[#FFFBEB] text-[#92400E] text-[10px]">
+                                包含未保存修改 · 禁止发布旧版本
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[#465B78]">
+                            状态：{isLegacyBlockedFrozen ? '异常冻结（已失效/不可发布）' : (STATUS_LABEL[bt.status] || bt.status)} · 流程数：{bt.targetWorkflowIds.length} · 通过：{bt.validationSummary.passed} · 阻断：{bt.validationSummary.blocked}
+                          </div>
+                          {bt.failureReason && (
+                            <div className="text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded px-2 py-1 mt-1">
+                              阻断原因：{bt.failureReason}
+                            </div>
                           )}
                         </div>
-                        <div className="text-[#465B78]">
-                          状态：{isLegacyBlockedFrozen ? '异常冻结（已失效/不可发布）' : (STATUS_LABEL[bt.status] || bt.status)} · 流程数：{bt.targetWorkflowIds.length} · 通过：{bt.validationSummary.passed} · 阻断：{bt.validationSummary.blocked}
-                        </div>
-                        {bt.failureReason && (
-                          <div className="text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded px-2 py-1 mt-1">
-                            阻断原因：{bt.failureReason}
+                        {canManage && (
+                          <div className="flex items-center gap-2">
+                            {isLegacyBlockedFrozen && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const targetId = bt.targetWorkflowIds[0] || selectedWfId;
+                                  const targetName = inventory.find((w) => w.workflowId === targetId)?.workflowName || targetId;
+                                  requestSwitch({
+                                    targetWfId: targetId,
+                                    targetTab: 'rules',
+                                    label: `切换到流程「${targetName}」`,
+                                  });
+                                }}
+                                className={btnSecondary}
+                              >
+                                重新验收并重新冻结
+                              </button>
+                            )}
+                            {bt.status === 'frozen' && bt.validationSummary.blocked === 0 && (
+                              <button
+                                type="button"
+                                onClick={() => void handlePublishBatch(bt)}
+                                disabled={busy !== null || publishBlockedByUnsaved}
+                                className={btnPrimary}
+                              >
+                                发布并锁定
+                              </button>
+                            )}
+                            {bt.status === 'published' && (
+                              <button type="button" onClick={() => void handleRollbackBatch(bt.id)} disabled={busy !== null} className={btnDanger}>
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                整批回滚
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
-                      {canManage && (
-                        <div className="flex items-center gap-2">
-                          {isLegacyBlockedFrozen && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (bt.targetWorkflowIds[0]) setSelectedWfId(bt.targetWorkflowIds[0]);
-                                setTab('rules');
-                              }}
-                              className={btnSecondary}
-                            >
-                              重新验收并重新冻结
-                            </button>
-                          )}
-                          {bt.status === 'frozen' && bt.validationSummary.blocked === 0 && (
-                            <button type="button" onClick={() => void handlePublishBatch(bt)} disabled={busy !== null} className={btnPrimary}>
-                              发布并锁定
-                            </button>
-                          )}
-                          {bt.status === 'published' && (
-                            <button type="button" onClick={() => void handleRollbackBatch(bt.id)} disabled={busy !== null} className={btnDanger}>
-                              <RotateCcw className="w-3.5 h-3.5" />
-                              整批回滚
-                            </button>
-                          )}
+                      {publishBlockedByUnsaved && (
+                        <div
+                          data-testid="e9-publish-unsaved-warning"
+                          className="rounded border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2 text-xs text-[#92400E] flex flex-wrap items-center justify-between gap-2"
+                        >
+                          <span>
+                            已阻止发布旧版本：流程 <strong>{selectedWorkflow?.workflowName || selectedWfId}</strong> 在冻结后存在未保存的 <strong>{dirtyLabels}</strong> 修改。直接发布将锁定冻结时的旧配置，请先保存草稿、重新验收并重新冻结。
+                          </span>
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            {mappingDirty && (
+                              <button type="button" onClick={() => setTab('mapping')} className="underline font-semibold cursor-pointer">
+                                前往保存字段映射
+                              </button>
+                            )}
+                            {rulesDirty && (
+                              <button type="button" onClick={() => setTab('rules')} className="underline font-semibold cursor-pointer">
+                                前往保存规则
+                              </button>
+                            )}
+                          </div>
                         </div>
                       )}
                     </div>
@@ -2660,6 +2866,70 @@ export function E9ImplementationWorkbenchPanel({
               </div>
             )}
           </Card>
+        </div>
+      )}
+
+      {pendingSwitchAction && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F2544]/40 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="e9-unsaved-switch-title"
+          data-testid="e9-unsaved-switch-modal"
+        >
+          <div className="w-full max-w-md rounded-xl border border-[#DCE5F2] bg-white p-5 shadow-xl space-y-4">
+            <div className="space-y-1.5">
+              <h5 id="e9-unsaved-switch-title" className="text-[15px] font-semibold text-[#0D306F]">
+                当前流程存在未保存的修改，是否保存后继续？
+              </h5>
+              <p className="text-xs leading-5 text-[#465B78]">
+                流程 <strong>{selectedWorkflow?.workflowName || selectedWfId}</strong> 尚有未保存的 <strong>{dirtyLabels}</strong> 修改。
+                继续执行「{pendingSwitchAction.label}」前，请选择处理方式：
+              </p>
+            </div>
+            {switchModalError && (
+              <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs text-[#991B1B]">
+                {switchModalError}
+              </div>
+            )}
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                data-testid="e9-switch-cancel"
+                disabled={switchModalSaving}
+                onClick={() => {
+                  setPendingSwitchAction(null);
+                  setSwitchModalError(null);
+                }}
+                className={btnSecondary}
+              >
+                取消切换
+              </button>
+              <button
+                type="button"
+                data-testid="e9-switch-discard"
+                disabled={switchModalSaving}
+                onClick={() => {
+                  const actionToRun = pendingSwitchAction;
+                  setPendingSwitchAction(null);
+                  setSwitchModalError(null);
+                  executePendingSwitch(actionToRun);
+                }}
+                className={btnDanger}
+              >
+                放弃修改
+              </button>
+              <button
+                type="button"
+                data-testid="e9-switch-save-continue"
+                disabled={switchModalSaving}
+                onClick={() => void handleSaveAndContinueSwitch()}
+                className={btnPrimary}
+              >
+                {switchModalSaving ? '正在保存...' : '保存并继续'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
