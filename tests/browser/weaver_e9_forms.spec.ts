@@ -90,11 +90,21 @@ test('Real Weaver E9 dual forms (/e9-forms): payment read-only card + live edits
     await expect(page.getByText('注意：按财务需求单个出差、用车、外部培训、用餐流程只能被报销流程关联一次')).toBeVisible();
     await expect(page.getByTestId('expense-total-included')).toHaveText('1,605.00');
 
-    // Standard HAFlow approval card loads for expense form and backfills real 签字意见
+    // Standard HAFlow approval card loads via v2.1.0 protocol (NO legacy v1 downgrade notice) and backfills real 签字意见
     await expect(frame.locator('#embed-opinion')).toBeVisible({ timeout: 10000 });
+    await expect(frame.getByTestId('e9-loader-upgrade-notice')).toHaveCount(0);
     await frame.locator('#embed-opinion').fill('已核对出差申请与两张电子发票（合计 1,605.00 元），同意报销。');
     await frame.getByRole('button', { name: '一键回填到泛微 OA' }).click();
     await expect(page.locator('#e9-sign-opinion')).toHaveValue('已核对出差申请与两张电子发票（合计 1,605.00 元），同意报销。', {
+      timeout: 5000,
+    });
+
+    // Editing opinion and filling again triggers v2.1.0 single-use overwrite confirmation challenge
+    await frame.locator('#embed-opinion').fill('已复核两张电子发票，同意报销并请财务安排付款。');
+    await frame.getByRole('button', { name: '一键回填到泛微 OA' }).click();
+    await expect(frame.getByRole('button', { name: '确认覆盖' })).toBeVisible({ timeout: 5000 });
+    await frame.getByRole('button', { name: '确认覆盖' }).click();
+    await expect(page.locator('#e9-sign-opinion')).toHaveValue('已复核两张电子发票，同意报销并请财务安排付款。', {
       timeout: 5000,
     });
 

@@ -56,7 +56,7 @@
 
 
 ### 2.2 字体与排版纪律
-- **双字体栈**：`"Plus Jakarta Sans", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`（定义于 `src/index.css` 与 `index.html` `preconnect`）。
+- **本地系统字体栈（离线/内网友好）**：`-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Segoe UI", sans-serif`（定义于 `src/index.css`，零外部 CDN 字体依赖）。
 - **禁止额外等宽字体（`font-mono`）**：任务编号、金额、百分比、日期、倒计时统一在正文字体上使用 `.tabular-nums`（`font-variant-numeric: tabular-nums`），保持字体家族不超过 2 套且数字列严格对齐。
 - **字号底线与层级**：
   - 全站正文与辅助标签**最小 `13px`（`text-[13px]`）**，禁止出现 `< 13px`（如 `10px`、`11px`、`12px`）的微缩文字。

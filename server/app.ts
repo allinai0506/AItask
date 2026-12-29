@@ -82,6 +82,11 @@ import { createMailboxRouter } from './routes/mailboxRoutes';
 import { createPersonalApprovalRouter } from './routes/personalApprovalRoutes';
 import { ConfigAssetService } from './configAssets/configAssetService';
 import { createConfigAssetRouter } from './routes/configAssetRoutes';
+import {
+  E9_LOADER_VERSION,
+  E9_PROTOCOL_REVISION,
+  E9_REQUIRED_BACKFILL_CAPABILITIES,
+} from './connectors/e9LoaderContract';
 import { E9WorkbenchService } from './connectors/e9WorkbenchService';
 import { createE9WorkbenchRouter } from './routes/e9WorkbenchRoutes';
 import { createPlatformAdminRouter } from './routes/platformAdminRoutes';
@@ -440,7 +445,7 @@ export function createHAFlowApp(options?: {
     ) {
       return next();
     }
-    if (p.startsWith('/approval-agent')) {
+    if (p.startsWith('/approval-agent') || p.startsWith('/demo/e9-forms')) {
       if (!hasPack('pack-approval')) { denyDisabledPack(res, 'pack-approval'); return; }
       return next();
     }
@@ -3109,6 +3114,111 @@ export function createHAFlowApp(options?: {
   api.use(createConfigAssetRouter({ security, configAssets }));
   api.use(createE9WorkbenchRouter({ security, e9Workbench }));
   if (hasPack('pack-approval')) {
+    const E9_DEMO_WORKFLOW_IDS = new Set(['wf_employee_expense_e9', 'wf_expense_pay_e9']);
+    const E9_DEMO_CONFIG_VERSION = 'e9-forms-demo-v2';
+    const E9_DEMO_NODE_ID = 'n_demo_approve';
+
+    api.post('/demo/e9-forms/resolve-manifest', security.requireAuth, (req, res) => {
+      if (isProductionEnv()) {
+        res.status(403).json({
+          allowed: false,
+          code: 'DEMO_DISABLED_IN_PRODUCTION',
+          reason: '生产环境已禁用 /e9-forms 本地演示协议接口。',
+        });
+        return;
+      }
+      const b = (req.body || {}) as Record<string, unknown>;
+      const workflowId = String(b.workflowId || '').trim();
+      const nodeId = String(b.nodeId || E9_DEMO_NODE_ID).trim() || E9_DEMO_NODE_ID;
+      if (!E9_DEMO_WORKFLOW_IDS.has(workflowId)) {
+        res.status(400).json({
+          allowed: false,
+          code: 'DEMO_WORKFLOW_NOT_ALLOWED',
+          reason: '该接口仅支持本地演示表单（wf_employee_expense_e9 / wf_expense_pay_e9）。',
+          allowedFieldReadPlan: [],
+        });
+        return;
+      }
+      const isExpense = workflowId === 'wf_employee_expense_e9';
+      res.json({
+        allowed: true,
+        demoShowcase: true,
+        protocolVersion: '2.0',
+        protocolRevision: E9_PROTOCOL_REVISION,
+        loaderVersion: E9_LOADER_VERSION,
+        requiredBackfillCapabilities: Array.from(E9_REQUIRED_BACKFILL_CAPABILITIES),
+        configVersion: E9_DEMO_CONFIG_VERSION,
+        workflowId,
+        nodeId,
+        remarkFieldId: 'remark',
+        commentWritable: isExpense,
+        allowedFieldReadPlan: [
+          { semanticKey: 'title', physicalFieldId: 'requestname', source: 'wfform_main' },
+          { semanticKey: 'amount', physicalFieldId: 'amount_yuan', source: 'wfform_main' },
+        ],
+      });
+    });
+
+    api.post('/demo/e9-forms/check-backfill', security.requireAuth, (req, res) => {
+      if (isProductionEnv()) {
+        res.status(403).json({
+          allowed: false,
+          code: 'DEMO_DISABLED_IN_PRODUCTION',
+          reason: '生产环境已禁用 /e9-forms 本地演示回填校验接口。',
+          commentWritable: false,
+        });
+        return;
+      }
+      const b = (req.body || {}) as Record<string, unknown>;
+      const requestId = String(b.requestId || '').trim();
+      const workflowId = String(b.workflowId || '').trim();
+      const nodeId = String(b.nodeId || '').trim();
+      const configVersion = String(b.configVersion || '').trim();
+      const ledgerId = String(b.ledgerId || '').trim();
+      if (workflowId !== 'wf_employee_expense_e9') {
+        res.json({
+          allowed: false,
+          code: 'DEMO_READ_ONLY_WORKFLOW',
+          reason: '当前演示表单为只读核验模式，不支持意见回填。',
+          workflowId,
+          commentWritable: false,
+        });
+        return;
+      }
+      if (nodeId !== E9_DEMO_NODE_ID || configVersion !== E9_DEMO_CONFIG_VERSION) {
+        res.json({
+          allowed: false,
+          code: 'DEMO_CONTEXT_MISMATCH',
+          reason: '演示表单节点或配置版本已变化，请刷新页面后重试。',
+          workflowId,
+          commentWritable: false,
+          shouldReReview: true,
+        });
+        return;
+      }
+      if (ledgerId) {
+        const row = db.getEmbedPreReviewLedgerById(ledgerId);
+        if (!row || row.userId !== req.auth!.user.id || (requestId && row.externalId && row.externalId !== requestId)) {
+          res.status(403).json({
+            allowed: false,
+            code: 'LEDGER_SCOPE_MISMATCH',
+            reason: '预审记录归属或单号校验未通过，已阻止回填。',
+            workflowId,
+            commentWritable: false,
+          });
+          return;
+        }
+      }
+      res.json({
+        allowed: true,
+        demoShowcase: true,
+        workflowId,
+        currentNodeId: E9_DEMO_NODE_ID,
+        commentWritable: true,
+        reason: '本地演示表单校验通过（未连接真实泛微 E9 流程引擎）。',
+      });
+    });
+
     api.use(
       createPersonalApprovalRouter({
         security,

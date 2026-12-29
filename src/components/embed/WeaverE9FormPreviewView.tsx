@@ -1,5 +1,10 @@
 import { ArrowLeft, Link2, PanelRightClose, PanelRightOpen, PenLine } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  E9_REQUIRED_BACKFILL_CAPABILITIES,
+  computeSha256Hex,
+  normalizeOpinionText,
+} from '../../utils/e9Protocol';
 import { WeaverE9ExpenseForm } from './WeaverE9ExpenseForm';
 import { WeaverE9PaymentForm } from './WeaverE9PaymentForm';
 import {
@@ -9,6 +14,11 @@ import {
   type E9FormKind,
   type E9PaymentFormState,
 } from './weaverE9FormTypes';
+
+const DEMO_LOADER_VERSION = '2.1.0';
+const DEMO_PROTOCOL_REVISION = '2026-12-e9-r7';
+const DEMO_NODE_ID = 'n_demo_approve';
+const DEMO_USER_ID = 'demo-approver';
 
 function readInitialFormKind(): E9FormKind {
   if (typeof window === 'undefined') return 'payment';
@@ -25,8 +35,19 @@ export function WeaverE9FormPreviewView() {
   const [signOpinion, setSignOpinion] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(true);
   const [frameReady, setFrameReady] = useState(false);
+  const [planReady, setPlanReady] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const corrIdRef = useRef<string>('');
+  const signOpinionRef = useRef<string>('');
+  signOpinionRef.current = signOpinion;
+  const overwriteChallengesRef = useRef<Map<string, { baselineHash: string; requestId: string; workflowId: string }>>(
+    new Map()
+  );
+  const planReadyRef = useRef(false);
+  planReadyRef.current = planReady;
+  const lastPushedPayloadKeyRef = useRef('');
 
   const showNotice = useCallback((msg: string) => {
     setNotice(msg);
@@ -43,9 +64,10 @@ export function WeaverE9FormPreviewView() {
       );
       const totalWan = Number((totalYuan / 10000).toFixed(4));
       return {
-        sourceSystem: '泛微OA',
+        sourceSystem: '泛微OA（本地演示）',
         externalId: expenseForm.requestId,
         processId: 'wf_employee_expense_e9',
+        formId: '-9001',
         processName: '员工通用费用报销',
         formName: '员工通用费用报销',
         title: `${expenseForm.reason || '员工通用费用报销'}（${totalYuan.toLocaleString('zh-CN')} 元）`,
@@ -53,6 +75,11 @@ export function WeaverE9FormPreviewView() {
         amountYuan: totalYuan,
         amountWan: totalWan,
         evidenceCount: expenseForm.invoices.length,
+        evidenceStatus: 'available' as const,
+        evidenceItems: [] as Array<Record<string, unknown>>,
+        contactOwner: '',
+        returnUrl: `${origin}/e9-forms?form=expense`,
+        oaStatus: '待审批（本地演示未提交）',
         paymentReviewMode: false,
         content: [
           `流程类型：员工通用费用报销`,
@@ -69,6 +96,7 @@ export function WeaverE9FormPreviewView() {
           .filter(Boolean)
           .join('\n'),
         formFields: {
+          amount_yuan: totalYuan,
           amount_wan: totalWan,
           expense_owner: expenseForm.expenseOwner,
           expense_nature: expenseForm.expenseNature,
@@ -135,9 +163,10 @@ export function WeaverE9FormPreviewView() {
             : [];
 
     return {
-      sourceSystem: '泛微OA',
+      sourceSystem: '泛微OA（本地演示）',
       externalId: paymentForm.requestId,
       processId: paymentForm.processIdEnabled ? 'wf_expense_pay_e9' : '',
+      formId: '-9002',
       processName: '费用款项支付',
       formName: '费用款项支付',
       title: `${paymentForm.reason || '费用款项支付'}（${totalYuan.toLocaleString('zh-CN')} 元）`,
@@ -163,6 +192,7 @@ export function WeaverE9FormPreviewView() {
         `付款金额（原币）：${totalYuan} 元`,
       ].join('\n'),
       formFields: {
+        amount_yuan: totalYuan,
         amount_wan: totalWan,
         payment_type: paymentForm.paymentType,
         expense_nature: paymentForm.expenseNature,
@@ -177,48 +207,406 @@ export function WeaverE9FormPreviewView() {
     };
   }, [expenseForm, formKind, paymentForm]);
 
-  const pushContextToFrame = useCallback(() => {
+  const currentPayloadRef = useRef(currentPayload);
+  currentPayloadRef.current = currentPayload;
+
+  const buildV2Locator = useCallback(() => {
+    const p = currentPayloadRef.current;
+    return {
+      requestId: p.externalId,
+      workflowId: p.processId || 'wf_expense_pay_e9',
+      formId: p.formId,
+      nodeId: DEMO_NODE_ID,
+      userId: DEMO_USER_ID,
+      loaderVersion: DEMO_LOADER_VERSION,
+      protocolRevision: DEMO_PROTOCOL_REVISION,
+      capabilities: Array.from(E9_REQUIRED_BACKFILL_CAPABILITIES),
+    };
+  }, []);
+
+  const buildV2FieldSnapshot = useCallback(() => {
+    const p = currentPayloadRef.current;
+    const locator = buildV2Locator();
+    const commentNormalized = normalizeOpinionText(signOpinionRef.current);
+    const amountRaw = String(p.amountYuan ?? '').trim();
+    const mainEntries = [
+      {
+        semanticKey: 'amount',
+        physicalFieldId: 'amount_yuan',
+        status: amountRaw ? 'value' : 'empty',
+        value: amountRaw,
+        unit: 'yuan',
+      },
+      {
+        semanticKey: 'title',
+        physicalFieldId: 'requestname',
+        status: p.title ? 'value' : 'empty',
+        value: String(p.title || ''),
+      },
+    ];
+    const normalizeVal = (raw: string, unit?: string): string => {
+      const s = String(raw || '').replace(/\r\n?/g, '\n').trim();
+      if (!s) return '';
+      if (unit === 'yuan' || unit === 'wan') {
+        const cleaned = s.replace(/[,\s￥¥]/g, '');
+        if (/^[+-]?\d+(?:\.\d+)?$/.test(cleaned)) {
+          const sign = cleaned.startsWith('-') ? '-' : '';
+          const unsigned = cleaned.replace(/^[+-]/, '');
+          const parts = unsigned.split('.');
+          const intPart = parts[0] || '0';
+          const fracPart = parts[1] || '';
+          const shift = unit === 'wan' ? 6 : 2;
+          const paddedFrac = (fracPart + '0000000').slice(0, shift);
+          const extraFrac = fracPart.slice(shift);
+          if (/^0*$/.test(extraFrac)) {
+            const combined = (intPart + paddedFrac).replace(/^0+(?=\d)/, '') || '0';
+            return `fen:${sign && combined !== '0' ? sign : ''}${combined}`;
+          }
+          return `dec:${sign}${intPart}.${fracPart.replace(/0+$/, '') || '0'}`;
+        }
+      }
+      return `str:${s}`;
+    };
+    const canonicalMain = mainEntries
+      .map((m) => ({
+        s: m.semanticKey,
+        p: m.physicalFieldId,
+        st: m.status,
+        v: m.status === 'value' ? normalizeVal(m.value, m.unit) : '',
+      }))
+      .sort((a, b) => `${a.s}:${a.p}`.localeCompare(`${b.s}:${b.p}`));
+    const pageBaseline = {
+      main: mainEntries,
+      details: [] as Array<Record<string, unknown>>,
+      attachments: [] as Array<Record<string, unknown>>,
+      truncated: false,
+      readErrorCount: 0,
+    };
+    const pageBaselineHash = computeSha256Hex(
+      JSON.stringify({
+        main: canonicalMain,
+        details: [],
+        attachments: [],
+        truncated: false,
+        readErrorCount: 0,
+      })
+    ).slice(0, 32);
+    return {
+      locator,
+      formFields: {
+        ...p.formFields,
+        title: p.title,
+        content: p.content,
+        processName: p.processName,
+        formName: p.formName,
+        applicant: p.applicant,
+        paymentReviewMode: p.paymentReviewMode,
+        evidenceItems: p.evidenceItems,
+        evidenceStatus: p.evidenceStatus,
+        evidenceCount: p.evidenceCount,
+        contactOwner: p.contactOwner,
+        returnUrl: p.returnUrl,
+        oaStatus: p.oaStatus,
+      },
+      evidenceItems: p.evidenceItems,
+      evidenceStatus: p.evidenceStatus,
+      evidenceCount: p.evidenceCount,
+      contactOwner: p.contactOwner,
+      returnUrl: p.returnUrl,
+      oaStatus: p.oaStatus,
+      paymentReviewMode: p.paymentReviewMode,
+      pageBaseline,
+      pageBaselineHash,
+      readErrorCount: 0,
+      commentState: {
+        status: 'ok' as const,
+        hash: computeSha256Hex(commentNormalized),
+        length: commentNormalized.length,
+      },
+    };
+  }, [buildV2Locator]);
+
+  // Expose a local WfForm shim backed by live React refs so the demo page speaks the real v2.1.0 contract
+  useEffect(() => {
+    const w = window as unknown as {
+      WfForm?: {
+        getBaseInfo: () => Record<string, string>;
+        getFieldCurViewAttr: (fieldId: string) => string;
+        getFieldValue: (fieldId: string) => string;
+        changeFieldValue: (fieldId: string, payload: { value?: string }) => boolean;
+      };
+    };
+    w.WfForm = {
+      getBaseInfo: () => {
+        const loc = buildV2Locator();
+        return {
+          requestid: loc.requestId,
+          workflowid: loc.workflowId,
+          formid: loc.formId,
+          nodeid: loc.nodeId,
+          isbill: '1',
+          currentuserid: loc.userId,
+          nodetype: '1',
+        };
+      },
+      getFieldCurViewAttr: (fieldId: string) => (fieldId === 'remark' ? '2' : '1'),
+      getFieldValue: (fieldId: string) => {
+        const p = currentPayloadRef.current;
+        if (fieldId === 'remark') return signOpinionRef.current;
+        if (fieldId === 'requestname') return p.title;
+        if (fieldId === 'amount_yuan') return String(p.amountYuan);
+        return '';
+      },
+      changeFieldValue: (fieldId: string, payload: { value?: string }) => {
+        if (fieldId !== 'remark') return false;
+        const nextVal = String(payload?.value ?? '');
+        signOpinionRef.current = nextVal;
+        setSignOpinion(nextVal);
+        return true;
+      },
+    };
+  }, [buildV2Locator]);
+
+  const sendLocateRequest = useCallback(() => {
     const win = iframeRef.current?.contentWindow;
-    if (!win || !frameReady) return;
+    if (!win) return;
+    const corrId = `e9-demo-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    corrIdRef.current = corrId;
+    setPlanReady(false);
+    planReadyRef.current = false;
+    lastPushedPayloadKeyRef.current = '';
     win.postMessage(
       {
-        type: 'haflow:approval-context',
-        payload: currentPayload,
+        type: 'haflow:locate-request',
+        protocolVersion: '2.0',
+        correlationId: corrId,
+        payload: buildV2Locator(),
       },
       window.location.origin
     );
-  }, [currentPayload, frameReady]);
+  }, [buildV2Locator]);
 
-  // Listen for iframe readiness & opinion backfill messages (strict same-origin + source checks)
+  const pushFieldValuesToFrame = useCallback(() => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win || !frameReady || !planReadyRef.current || !corrIdRef.current) return;
+    const snap = buildV2FieldSnapshot();
+    const key = `${corrIdRef.current}|${snap.pageBaselineHash}|${snap.evidenceStatus}|${snap.evidenceCount}|${snap.paymentReviewMode}|${snap.formFields.content}`;
+    if (lastPushedPayloadKeyRef.current === key) return;
+    lastPushedPayloadKeyRef.current = key;
+    win.postMessage(
+      {
+        type: 'haflow:field-values',
+        protocolVersion: '2.0',
+        correlationId: corrIdRef.current,
+        payload: snap,
+      },
+      window.location.origin
+    );
+  }, [buildV2FieldSnapshot, frameReady]);
+
+  // Listen for iframe readiness & v2.1.0 thin-loader protocol messages (strict same-origin + source checks)
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return;
       if (iframeRef.current?.contentWindow && event.source !== iframeRef.current.contentWindow) return;
-      const data = event.data as { type?: string; payload?: { opinion?: string } } | null;
+      const data = event.data as {
+        type?: string;
+        protocolVersion?: string;
+        correlationId?: string;
+        payload?: Record<string, unknown>;
+      } | null;
       if (!data || typeof data !== 'object') return;
+      const win = iframeRef.current?.contentWindow;
+      if (!win) return;
+
       if (data.type === 'haflow:embed-ready') {
         setFrameReady(true);
-      } else if (data.type === 'haflow:fill-opinion' && data.payload?.opinion) {
-        setSignOpinion(String(data.payload.opinion));
-        showNotice('已将 HAFlow 预审建议意见回填至「签字意见」，请核对（未自动提交）');
+        sendLocateRequest();
+        return;
+      }
+
+      if (data.type === 'haflow:field-read-plan' && data.protocolVersion === '2.0') {
+        if (data.correlationId !== corrIdRef.current) return;
+        const allowed = Boolean(data.payload?.allowed);
+        if (!allowed) return;
+        setPlanReady(true);
+        planReadyRef.current = true;
+        const snap = buildV2FieldSnapshot();
+        lastPushedPayloadKeyRef.current = `${corrIdRef.current}|${snap.pageBaselineHash}|${snap.evidenceStatus}|${snap.evidenceCount}|${snap.paymentReviewMode}|${snap.formFields.content}`;
+        win.postMessage(
+          {
+            type: 'haflow:field-values',
+            protocolVersion: '2.0',
+            correlationId: corrIdRef.current,
+            payload: snap,
+          },
+          window.location.origin
+        );
+        return;
+      }
+
+      if (data.type === 'haflow:reread-page-request' && data.protocolVersion === '2.0') {
+        if (data.correlationId !== corrIdRef.current) return;
+        const rereadId = String(data.payload?.rereadId || '');
+        win.postMessage(
+          {
+            type: 'haflow:reread-page-result',
+            protocolVersion: '2.0',
+            correlationId: corrIdRef.current,
+            payload: {
+              rereadId,
+              ...buildV2FieldSnapshot(),
+            },
+          },
+          window.location.origin
+        );
+        return;
+      }
+
+      if (data.type === 'haflow:overwrite-cancel' && data.protocolVersion === '2.0') {
+        const challengeId = String(data.payload?.overwriteChallengeId || '');
+        if (challengeId) overwriteChallengesRef.current.delete(challengeId);
+        return;
+      }
+
+      if (data.type === 'haflow:fill-opinion-request' && data.protocolVersion === '2.0' && data.payload) {
+        if (data.correlationId !== corrIdRef.current) return;
+        const p = data.payload;
+        const attemptId = String(p.attemptId || '');
+        const requestId = String(p.requestId || '');
+        const workflowId = String(p.workflowId || '');
+        const formId = String(p.formId || '');
+        const nodeId = String(p.nodeId || '');
+        const remarkFieldId = String(p.remarkFieldId || 'remark');
+        const opinion = String(p.opinion ?? '');
+        const normalizedTarget = normalizeOpinionText(opinion);
+        const opinionHash = String(p.opinionHash || computeSha256Hex(normalizedTarget));
+        const overwriteConfirmed = Boolean(p.overwriteConfirmed);
+        const overwriteChallengeId = String(p.overwriteChallengeId || '');
+        const overwriteBaselineHash = String(p.overwriteBaselineHash || '');
+
+        const replyResult = (payload: Record<string, unknown>) => {
+          win.postMessage(
+            {
+              type: 'haflow:fill-opinion-result',
+              protocolVersion: '2.0',
+              correlationId: corrIdRef.current,
+              payload: {
+                attemptId,
+                requestId,
+                workflowId,
+                formId,
+                nodeId,
+                remarkFieldId,
+                opinionHash,
+                ...payload,
+              },
+            },
+            window.location.origin
+          );
+        };
+
+        const wf = (window as unknown as {
+          WfForm?: {
+            getBaseInfo: () => Record<string, string>;
+            getFieldValue: (fid: string) => string;
+            changeFieldValue: (fid: string, obj: { value?: string }) => boolean;
+          };
+        }).WfForm;
+        if (!wf) {
+          replyResult({ ok: false, verifiedReadBack: false, reason: '未检测到宿主 WfForm 对象' });
+          return;
+        }
+        const base = wf.getBaseInfo();
+        if (
+          base.requestid !== requestId ||
+          base.workflowid !== workflowId ||
+          base.formid !== formId ||
+          base.nodeid !== nodeId
+        ) {
+          replyResult({
+            ok: false,
+            verifiedReadBack: false,
+            code: 'READBACK_CONTEXT_CHANGED',
+            reason: '单据身份已变化，已阻止写入',
+          });
+          return;
+        }
+
+        const existingNorm = normalizeOpinionText(wf.getFieldValue(remarkFieldId));
+        const existingHash = computeSha256Hex(existingNorm);
+        if (existingNorm && existingNorm !== normalizedTarget) {
+          if (!overwriteConfirmed) {
+            const challengeId = `ow-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+            overwriteChallengesRef.current.set(challengeId, {
+              baselineHash: existingHash,
+              requestId,
+              workflowId,
+            });
+            replyResult({
+              ok: false,
+              verifiedReadBack: false,
+              code: 'OVERWRITE_CONFIRM_REQUIRED',
+              overwriteChallengeId: challengeId,
+              overwriteBaselineHash: existingHash,
+              existingLength: existingNorm.length,
+            });
+            return;
+          }
+          const challenge = overwriteChallengesRef.current.get(overwriteChallengeId);
+          overwriteChallengesRef.current.delete(overwriteChallengeId);
+          if (
+            !challenge ||
+            challenge.requestId !== requestId ||
+            challenge.workflowId !== workflowId ||
+            challenge.baselineHash !== overwriteBaselineHash ||
+            challenge.baselineHash !== existingHash
+          ) {
+            replyResult({
+              ok: false,
+              verifiedReadBack: false,
+              reason: '签批栏原文已变化或覆盖确认已失效，请重新确认',
+            });
+            return;
+          }
+        }
+
+        const wrote = wf.changeFieldValue(remarkFieldId, { value: opinion });
+        const readBackNorm = normalizeOpinionText(wf.getFieldValue(remarkFieldId));
+        if (!wrote || readBackNorm !== normalizedTarget) {
+          replyResult({
+            ok: false,
+            verifiedReadBack: false,
+            reason: 'WfForm 回读内容与待写入意见不一致，未计为成功',
+          });
+          return;
+        }
+
+        replyResult({
+          ok: true,
+          verifiedReadBack: true,
+          method: 'WfForm.changeFieldValue',
+        });
+        showNotice('已通过 v2.1.0 协议与 WfForm 回读校验将意见回填至「签字意见」（本地演示，未自动提交）');
       }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [showNotice]);
+  }, [buildV2FieldSnapshot, sendLocateRequest, showNotice]);
 
-  // Push live form edits to HAFlow card (light debounce so typing feels responsive)
+  // Push live form edits to HAFlow card via v2 field-values (light debounce so typing feels responsive)
   useEffect(() => {
-    if (!frameReady || !drawerOpen) return;
+    if (!frameReady || !planReady || !drawerOpen) return;
     const timer = window.setTimeout(() => {
-      pushContextToFrame();
+      pushFieldValuesToFrame();
     }, 220);
     return () => window.clearTimeout(timer);
-  }, [drawerOpen, frameReady, pushContextToFrame]);
+  }, [currentPayload, drawerOpen, frameReady, planReady, pushFieldValuesToFrame]);
 
   const switchForm = (next: E9FormKind) => {
     setFormKind(next);
     setActiveSubTab('form');
+    overwriteChallengesRef.current.clear();
     try {
       const url = new URL(window.location.href);
       url.searchParams.set('form', next);
@@ -226,10 +614,13 @@ export function WeaverE9FormPreviewView() {
     } catch {
       // ignore restricted history environments
     }
+    window.setTimeout(() => {
+      if (frameReady) sendLocateRequest();
+    }, 0);
   };
 
   const titleName = formKind === 'expense' ? '员工通用费用报销' : '费用款项支付';
-  const embedSrc = `/embed/approval-card?parentOrigin=${encodeURIComponent(window.location.origin)}`;
+  const embedSrc = `/embed/approval-card?parentOrigin=${encodeURIComponent(window.location.origin)}&demoHost=e9-forms`;
 
   return (
     <div className="min-h-dvh bg-[#e9edf2] flex flex-col">
@@ -263,7 +654,7 @@ export function WeaverE9FormPreviewView() {
             </button>
           </div>
           <span className="text-[11px] text-[#cfe0ff]">
-            真实泛微 E9 表单结构还原 · 表单内数据为演示填写（未连接客户真实租户 / ERP）
+            真实泛微 E9 表单结构还原 · v2.1.0 薄加载器演示协议（未连接客户真实租户 / ERP）
           </span>
         </div>
 
@@ -364,8 +755,11 @@ export function WeaverE9FormPreviewView() {
                     id="e9-sign-opinion"
                     rows={2}
                     value={signOpinion}
-                    onChange={(e) => setSignOpinion(e.target.value)}
-                    placeholder="签字意见（在「员工通用费用报销」模式下，HAFlow 审批副驾可一键回填意见至此框，不自动提交）"
+                    onChange={(e) => {
+                      signOpinionRef.current = e.target.value;
+                      setSignOpinion(e.target.value);
+                    }}
+                    placeholder="签字意见（在「员工通用费用报销」模式下，HAFlow 审批副驾可通过 v2.1.0 协议一键回填并回读校验至此框，不自动提交）"
                     className="w-full px-2 py-1.5 text-[12.5px] text-[#222222] border border-[#e5e5e5] rounded-[2px] focus:outline-none focus:border-[#2896e6]"
                   />
                 </div>

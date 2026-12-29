@@ -183,6 +183,7 @@ function readContextFromSearch(): {
   parentOrigin: string | null;
   hasSeed: boolean;
   ticket: string | null;
+  demoHost: string | null;
 } {
   const params = new URLSearchParams(window.location.search);
   const title = (params.get('title') || '').trim();
@@ -208,6 +209,8 @@ function readContextFromSearch(): {
   const parentOrigin = normalizeOrigin(params.get('parentOrigin'));
   const rawTicket = (params.get('ticket') || '').trim();
   const ticket = rawTicket.length >= 20 ? rawTicket : null;
+  const rawDemoHost = (params.get('demoHost') || '').trim();
+  const demoHost = rawDemoHost === 'e9-forms' ? 'e9-forms' : null;
 
   return {
     ctx: {
@@ -233,6 +236,7 @@ function readContextFromSearch(): {
     parentOrigin,
     hasSeed: Boolean(title),
     ticket,
+    demoHost,
   };
 }
 
@@ -945,6 +949,7 @@ export function EmbedApprovalCardView() {
   } | null>(null);
   const v2MetaRef = useRef<{
     active: boolean;
+    demoShowcase: boolean;
     requestId: string;
     workflowId: string;
     formId: string;
@@ -955,6 +960,7 @@ export function EmbedApprovalCardView() {
     commentWritable: boolean;
   }>({
     active: false,
+    demoShowcase: false,
     requestId: '',
     workflowId: '',
     formId: '',
@@ -1071,25 +1077,38 @@ export function EmbedApprovalCardView() {
     const loc = (p.locator || {}) as Record<string, unknown>;
     const ff = (p.formFields && typeof p.formFields === 'object' ? p.formFields : {}) as Record<string, unknown>;
     const reqId = String(loc.requestId ?? prev?.externalId ?? '').trim();
+    const isDemo = v2MetaRef.current.demoShowcase;
+    const rawEvidenceItems = Array.isArray(p.evidenceItems)
+      ? (p.evidenceItems as PaymentEvidenceInputItem[])
+      : Array.isArray(ff.evidenceItems)
+        ? (ff.evidenceItems as PaymentEvidenceInputItem[])
+        : undefined;
+    const rawEvidenceStatus = isDemo ? parseEvidenceStatus(String(p.evidenceStatus ?? ff.evidenceStatus ?? '')) : undefined;
     return {
       externalId: reqId,
       title: String(ff.title ?? prev?.title ?? `泛微流程单 #${reqId}`).trim(),
       content: String(ff.content ?? '').trim(),
-      sourceSystem: 'weaver_oa_e9',
+      sourceSystem: isDemo ? '泛微OA（本地演示）' : 'weaver_oa_e9',
       processId: String(loc.workflowId ?? prev?.processId ?? '').trim(),
       processName: String(ff.processName ?? '').trim(),
       formId: String(loc.formId ?? prev?.formId ?? '').trim(),
       formName: String(ff.formName ?? '').trim(),
       applicant: String(ff.applicant ?? '').trim(),
-      amountWan: '',
-      // Keep amountYuan empty for v2 field-values so the server converts strictly via the locked mapping unit (yuan/wan/unknown).
-      amountYuan: '',
+      amountWan: isDemo && ff.amount_wan !== undefined && ff.amount_wan !== null ? String(ff.amount_wan) : '',
+      // Keep amountYuan empty for real v2 field-values so the server converts strictly via the locked mapping unit (yuan/wan/unknown).
+      amountYuan: isDemo && ff.amount_yuan !== undefined && ff.amount_yuan !== null ? String(ff.amount_yuan) : '',
       priority: '',
-      evidenceCount: Array.isArray(p.attachmentRefs) ? p.attachmentRefs.length : 0,
-      contactOwner: '',
-      returnUrl: '',
-      oaStatus: '',
-      paymentReviewMode: false,
+      evidenceCount: isDemo
+        ? Number(p.evidenceCount ?? ff.evidenceCount ?? (rawEvidenceItems ? rawEvidenceItems.length : 0)) || 0
+        : Array.isArray(p.attachmentRefs)
+          ? p.attachmentRefs.length
+          : 0,
+      evidenceStatus: rawEvidenceStatus,
+      evidenceItems: isDemo ? rawEvidenceItems : undefined,
+      contactOwner: isDemo ? String(ff.contactOwner ?? p.contactOwner ?? '').trim() : '',
+      returnUrl: isDemo ? String(ff.returnUrl ?? p.returnUrl ?? '').trim() : '',
+      oaStatus: isDemo ? String(ff.oaStatus ?? p.oaStatus ?? '').trim() : '',
+      paymentReviewMode: isDemo ? Boolean(ff.paymentReviewMode ?? p.paymentReviewMode) : false,
       isOverdue: false,
       formFields: ff,
       detailFields:
@@ -1127,8 +1146,16 @@ export function EmbedApprovalCardView() {
       }
       headers.Authorization = `Bearer ${token}`;
 
+      const isDemoShowcase =
+        initialQuery.demoHost === 'e9-forms' &&
+        loc.origin === window.location.origin &&
+        (loc.workflowId === 'wf_employee_expense_e9' || loc.workflowId === 'wf_expense_pay_e9');
+      const manifestUrl = isDemoShowcase
+        ? '/api/demo/e9-forms/resolve-manifest'
+        : '/api/e9-workbench/runtime/resolve-manifest';
+
       try {
-        const resp = await fetch('/api/e9-workbench/runtime/resolve-manifest', {
+        const resp = await fetch(manifestUrl, {
           method: 'POST',
           headers,
           credentials: 'same-origin',
@@ -1144,6 +1171,7 @@ export function EmbedApprovalCardView() {
         pendingV2LocateRef.current = null;
         const manifest = (await resp.json()) as {
           allowed: boolean;
+          demoShowcase?: boolean;
           reason?: string;
           configVersion?: string;
           remarkFieldId?: string;
@@ -1152,6 +1180,7 @@ export function EmbedApprovalCardView() {
         };
         v2MetaRef.current = {
           active: true,
+          demoShowcase: Boolean(isDemoShowcase && manifest.demoShowcase),
           requestId: loc.requestId,
           workflowId: loc.workflowId,
           formId: loc.formId,
@@ -1178,7 +1207,7 @@ export function EmbedApprovalCardView() {
         showNotice('无法拉取当前流程锁定配置（Fail-Closed）', 'warning');
       }
     },
-    [showNotice]
+    [initialQuery.demoHost, showNotice]
   );
 
   // Replay pending v2 locate-request automatically once iframe finishes login
@@ -1240,6 +1269,7 @@ export function EmbedApprovalCardView() {
         v2CorrelationRef.current = '';
         v2MetaRef.current = {
           active: false,
+          demoShowcase: false,
           requestId: '',
           workflowId: '',
           formId: '',
@@ -1955,14 +1985,17 @@ export function EmbedApprovalCardView() {
     }
 
     const currentOpinionHash = computeSha256Hex(text);
-    const curLedgerId = frozenFill.ledgerId;
+    const curLedgerId = meta.demoShowcase ? '' : frozenFill.ledgerId;
 
     // P0-1 & P0-2: Re-verify live server request/workflow/node/version/pageBaseline/attachment content & readability BEFORE posting backfill!
     const token = getMemoryAuthToken();
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (token) headers.Authorization = `Bearer ${token}`;
-      const resp = await fetch('/api/e9-workbench/runtime/check-backfill', {
+      const checkUrl = meta.demoShowcase
+        ? '/api/demo/e9-forms/check-backfill'
+        : '/api/e9-workbench/runtime/check-backfill';
+      const resp = await fetch(checkUrl, {
         method: 'POST',
         headers,
         credentials: 'same-origin',

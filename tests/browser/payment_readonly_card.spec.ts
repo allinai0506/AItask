@@ -164,7 +164,14 @@ test('Read-only payment pre-review card: 3 acceptance scenarios, 2 controls, rea
   const page = await context.newPage();
   const consoleErrors: string[] = [];
   const badResponses: string[] = [];
+  const externalFontRequests: string[] = [];
 
+  page.on('request', (req) => {
+    const u = req.url();
+    if (u.includes('fonts.googleapis.com') || u.includes('fonts.gstatic.com')) {
+      externalFontRequests.push(u);
+    }
+  });
   page.on('console', (msg) => {
     if (msg.type() === 'error') consoleErrors.push(msg.text());
   });
@@ -377,6 +384,7 @@ test('Read-only payment pre-review card: 3 acceptance scenarios, 2 controls, rea
     const snippetCode = readFileSync(resolve('deploy/e9-lite/e9-ecode-snippet.js'), 'utf8');
     expect(snippetCode).not.toContain('rawNum >= 1000 ?');
 
+    expect(externalFontRequests).toEqual([]);
     expect(consoleErrors).toEqual([]);
     expect(badResponses).toEqual([]);
   } finally {

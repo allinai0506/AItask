@@ -521,7 +521,7 @@ test('R16 P1-A: 同意 (delayed) -> 暂缓付款 (synced) -> 同意 dispatches f
     expect(ledgerId).toBeTruthy();
 
     const draftInput = frame.locator('textarea').first();
-    const fillBtn = frame.getByRole('button', { name: '回填到泛微签批栏' });
+    const fillBtn = frame.getByRole('button', { name: '一键回填到泛微 OA' });
 
     // v1: fill "同意" with receipt held inside iframe
     await env.setHoldReceipts(frame, true);
@@ -593,7 +593,7 @@ test('R16 P1-B: identity disappearing (userId/isBill -> empty) during delayed re
 
     await env.setDelayedReadBackIdentityDrop(page, { userId: true, isBill: true });
     await frame.locator('textarea').first().fill(OPINION_AGREE);
-    await frame.getByRole('button', { name: '回填到泛微签批栏' }).click();
+    await frame.getByRole('button', { name: '一键回填到泛微 OA' }).click();
 
     await expect.poll(async () => (await env.getHeldReceipts(frame)).length, { timeout: 8000 }).toBe(1);
     const receipt = (await env.getHeldReceipts(frame))[0];
@@ -619,7 +619,7 @@ test('R16 P2: retrying same opinion near 30s TTL unlocks the fill button when GC
     await env.installNoticeObserver(frame);
 
     const draftInput = frame.locator('textarea').first();
-    const fillBtn = frame.getByRole('button', { name: '回填到泛微签批栏' });
+    const fillBtn = frame.getByRole('button', { name: '一键回填到泛微 OA' });
 
     await env.setHoldReceipts(frame, true);
     await draftInput.fill(OPINION_AGREE);
