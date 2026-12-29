@@ -25,10 +25,16 @@ export interface E9WorkbenchRouterDeps {
 }
 
 function handleErr(err: unknown, res: Response) {
-  const status = err && typeof err === 'object' && 'statusCode' in err ? Number((err as { statusCode?: number }).statusCode) : 500;
-  const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: string }).code || '') : undefined;
+  const errObj = err && typeof err === 'object' ? (err as Record<string, unknown>) : {};
+  const status = typeof errObj.statusCode === 'number' ? errObj.statusCode : 500;
+  const code = errObj.code ? String(errObj.code) : undefined;
   const msg = err instanceof Error ? err.message : String(err);
-  res.status(status >= 400 && status < 600 ? status : 500).json({ error: msg, ...(code ? { code } : {}) });
+  res.status(status >= 400 && status < 600 ? status : 500).json({
+    error: msg,
+    ...(code ? { code } : {}),
+    ...(Array.isArray(errObj.blockingReasons) ? { blockingReasons: errObj.blockingReasons } : {}),
+    ...(errObj.blockingReport ? { blockingReport: errObj.blockingReport } : {}),
+  });
 }
 
 export function createE9WorkbenchRouter(deps: E9WorkbenchRouterDeps): Router {
@@ -336,11 +342,14 @@ export function createE9WorkbenchRouter(deps: E9WorkbenchRouterDeps): Router {
   router.post('/e9-workbench/workflows/:workflowId/acceptance-cases/generate', security.requireAuth, (req, res) => {
     try {
       if (!requireConfigAdmin(req, res, '生成规则边界验收用例')) return;
+      const mode = req.body?.mode === 'fill_missing' ? 'fill_missing' : 'sync';
       const cases = e9Workbench.generateAcceptanceCasesFromRules(
         req.params.workflowId,
-        { id: req.auth!.user.id, name: req.auth!.user.name }
+        { id: req.auth!.user.id, name: req.auth!.user.name },
+        { mode }
       );
-      res.json({ cases });
+      const { ruleCoverage } = e9Workbench.getLatestValidationRun(req.params.workflowId);
+      res.json({ cases, ruleCoverage });
     } catch (err) { handleErr(err, res); }
   });
 
@@ -358,34 +367,13 @@ export function createE9WorkbenchRouter(deps: E9WorkbenchRouterDeps): Router {
             : 'standard_yuan',
         inputFields: b.inputFields && typeof b.inputFields === 'object' ? b.inputFields : {},
         attachments: Array.isArray(b.attachments) ? b.attachments : undefined,
-        expectedStatus:
-          b.expectedStatus === 'pass' || b.expectedStatus === 'needs_action' || b.expectedStatus === 'unverified'
-            ? b.expectedStatus
-            : null,
-        expectedAmountYuan:
-          b.expectedAmountYuan === '' || b.expectedAmountYuan === undefined || b.expectedAmountYuan === null
-            ? null
-            : Number.isFinite(Number(b.expectedAmountYuan))
-              ? Number(b.expectedAmountYuan)
-              : null,
-        expectedHitRuleCodes: Array.isArray(b.expectedHitRuleCodes) ? b.expectedHitRuleCodes.map(String) : undefined,
-        expectedNotHitRuleCodes: Array.isArray(b.expectedNotHitRuleCodes) ? b.expectedNotHitRuleCodes.map(String) : undefined,
-        expectedRuleStatuses:
-          b.expectedRuleStatuses && typeof b.expectedRuleStatuses === 'object' ? b.expectedRuleStatuses : undefined,
-        expectedContractStatus:
-          b.expectedContractStatus === 'pass' ||
-          b.expectedContractStatus === 'warning' ||
-          b.expectedContractStatus === 'unverified'
-            ? b.expectedContractStatus
-            : null,
-        expectedContractExceededYuan:
-          b.expectedContractExceededYuan === '' ||
-          b.expectedContractExceededYuan === undefined ||
-          b.expectedContractExceededYuan === null
-            ? null
-            : Number.isFinite(Number(b.expectedContractExceededYuan))
-              ? Number(b.expectedContractExceededYuan)
-              : null,
+        expectedStatus: b.expectedStatus as 'pass' | 'needs_action' | 'unverified' | null | undefined,
+        expectedAmountYuan: b.expectedAmountYuan as number | null | undefined,
+        expectedHitRuleCodes: b.expectedHitRuleCodes as string[] | undefined,
+        expectedNotHitRuleCodes: b.expectedNotHitRuleCodes as string[] | undefined,
+        expectedRuleStatuses: b.expectedRuleStatuses as Record<string, 'pass' | 'warning' | 'missing' | 'unverified'> | undefined,
+        expectedContractStatus: b.expectedContractStatus as 'pass' | 'warning' | 'unverified' | null | undefined,
+        expectedContractExceededYuan: b.expectedContractExceededYuan as number | null | undefined,
         required: b.required !== false,
         enabled: b.enabled !== false,
         origin: 'consultant',
@@ -406,41 +394,14 @@ export function createE9WorkbenchRouter(deps: E9WorkbenchRouterDeps): Router {
         patch.sourceBasis = b.sourceBasis;
       }
       if (b.inputFields && typeof b.inputFields === 'object') patch.inputFields = b.inputFields;
-      if (b.expectedStatus !== undefined) {
-        patch.expectedStatus =
-          b.expectedStatus === 'pass' || b.expectedStatus === 'needs_action' || b.expectedStatus === 'unverified'
-            ? b.expectedStatus
-            : null;
-      }
-      if (b.expectedAmountYuan !== undefined) {
-        patch.expectedAmountYuan =
-          b.expectedAmountYuan === '' || b.expectedAmountYuan === null
-            ? null
-            : Number.isFinite(Number(b.expectedAmountYuan))
-              ? Number(b.expectedAmountYuan)
-              : null;
-      }
-      if (Array.isArray(b.expectedHitRuleCodes)) patch.expectedHitRuleCodes = b.expectedHitRuleCodes.map(String);
-      if (Array.isArray(b.expectedNotHitRuleCodes)) patch.expectedNotHitRuleCodes = b.expectedNotHitRuleCodes.map(String);
-      if (b.expectedRuleStatuses && typeof b.expectedRuleStatuses === 'object') {
-        patch.expectedRuleStatuses = b.expectedRuleStatuses;
-      }
-      if (b.expectedContractStatus !== undefined) {
-        patch.expectedContractStatus =
-          b.expectedContractStatus === 'pass' ||
-          b.expectedContractStatus === 'warning' ||
-          b.expectedContractStatus === 'unverified'
-            ? b.expectedContractStatus
-            : null;
-      }
-      if (b.expectedContractExceededYuan !== undefined) {
-        patch.expectedContractExceededYuan =
-          b.expectedContractExceededYuan === '' || b.expectedContractExceededYuan === null
-            ? null
-            : Number.isFinite(Number(b.expectedContractExceededYuan))
-              ? Number(b.expectedContractExceededYuan)
-              : null;
-      }
+      if (Array.isArray(b.attachments)) patch.attachments = b.attachments;
+      if (b.expectedStatus !== undefined) patch.expectedStatus = b.expectedStatus as 'pass' | 'needs_action' | 'unverified' | null;
+      if (b.expectedAmountYuan !== undefined) patch.expectedAmountYuan = b.expectedAmountYuan as number | null;
+      if (b.expectedHitRuleCodes !== undefined) patch.expectedHitRuleCodes = b.expectedHitRuleCodes as string[];
+      if (b.expectedNotHitRuleCodes !== undefined) patch.expectedNotHitRuleCodes = b.expectedNotHitRuleCodes as string[];
+      if (b.expectedRuleStatuses !== undefined) patch.expectedRuleStatuses = b.expectedRuleStatuses as Record<string, 'pass' | 'warning' | 'missing' | 'unverified'>;
+      if (b.expectedContractStatus !== undefined) patch.expectedContractStatus = b.expectedContractStatus as 'pass' | 'warning' | 'unverified' | null;
+      if (b.expectedContractExceededYuan !== undefined) patch.expectedContractExceededYuan = b.expectedContractExceededYuan as number | null;
       if (typeof b.required === 'boolean') patch.required = b.required;
       if (typeof b.enabled === 'boolean') patch.enabled = b.enabled;
       const acceptanceCase = e9Workbench.updateAcceptanceCase(req.params.workflowId, req.params.caseId, patch);

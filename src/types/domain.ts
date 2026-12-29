@@ -4090,6 +4090,28 @@ export interface E9AcceptanceCaseResult {
   fixTarget?: 'mapping' | 'rules' | 'cases';
 }
 
+export interface E9MissingCoverageScenario {
+  scenarioKey: string;
+  ruleCode: string;
+  label: string;
+  reason: string;
+}
+
+export interface E9RuleCoverageItem {
+  ruleCode: string;
+  ruleName: string;
+  status: 'covered' | 'incomplete' | 'not_derivable';
+  coveredScenarios: string[];
+  missingScenarios: E9MissingCoverageScenario[];
+  note?: string;
+}
+
+export interface E9RuleCoverageSummary {
+  complete: boolean;
+  rules: E9RuleCoverageItem[];
+  missingScenarios: E9MissingCoverageScenario[];
+}
+
 export interface E9WorkflowValidationRun {
   id: string;
   workflowId: string;
@@ -4109,6 +4131,7 @@ export interface E9WorkflowValidationRun {
   blockingReasons: string[];
   missingProdSources: E9MissingProdSourceItem[];
   runtimeDisclosures?: string[];
+  ruleCoverage?: E9RuleCoverageSummary;
   results: E9AcceptanceCaseResult[];
   executedBy: string;
   executedAt: string;

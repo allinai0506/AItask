@@ -26,6 +26,7 @@ import type {
   E9GlobalControlState,
   E9LegacyMigrationRecord,
   E9ProductionDataReadiness,
+  E9RuleCoverageSummary,
   E9StructuredRuleItem,
   E9WorkflowBatch,
   E9WorkflowGroupSuggestion,
@@ -311,6 +312,7 @@ export function E9ImplementationWorkbenchPanel({
   const [latestValidation, setLatestValidation] = useState<E9WorkflowValidationRun | null>(null);
   const [validationStale, setValidationStale] = useState(true);
   const [prodReadiness, setProdReadiness] = useState<E9ProductionDataReadiness | null>(null);
+  const [ruleCoverage, setRuleCoverage] = useState<E9RuleCoverageSummary | null>(null);
   const [caseName, setCaseName] = useState('');
   const [caseExpectedAmt, setCaseExpectedAmt] = useState('');
   const [caseExpectedStatus, setCaseExpectedStatus] = useState<'' | 'pass' | 'needs_action' | 'unverified'>('');
@@ -397,12 +399,14 @@ export function E9ImplementationWorkbenchPanel({
           latestRun: E9WorkflowValidationRun | null;
           isStale: boolean;
           productionDataReadiness: E9ProductionDataReadiness;
+          ruleCoverage?: E9RuleCoverageSummary;
         }>(`/e9-workbench/workflows/${encodeURIComponent(wfId)}/validation/latest`),
       ]);
       setAcceptanceCases(caseRes.cases || []);
       setLatestValidation(valRes.latestRun || null);
       setValidationStale(Boolean(valRes.isStale));
       setProdReadiness(valRes.productionDataReadiness || null);
+      setRuleCoverage(valRes.ruleCoverage || valRes.latestRun?.ruleCoverage || null);
     } catch (err) {
       onError?.(err);
     }
@@ -734,12 +738,29 @@ export function E9ImplementationWorkbenchPanel({
 
   const handleGenerateCases = () => runAction('gen-cases', async () => {
     if (!selectedWfId) throw new Error('请先选择一条流程');
-    const res = await apiRequest<{ cases: E9AcceptanceCase[] }>(
+    const res = await apiRequest<{ cases: E9AcceptanceCase[]; ruleCoverage?: E9RuleCoverageSummary }>(
       `/e9-workbench/workflows/${encodeURIComponent(selectedWfId)}/acceptance-cases/generate`,
-      { method: 'POST', body: {} }
+      { method: 'POST', body: { mode: 'sync' } }
     );
     setAcceptanceCases(res.cases || []);
-    showNotice('success', `已按当前启用规则定义自动生成 ${res.cases.length} 条验收用例（含边界与未核验用例）`);
+    if (res.ruleCoverage) setRuleCoverage(res.ruleCoverage);
+    showNotice('success', `已按当前启用规则定义幂等同步 ${res.cases.length} 条验收用例（含边界与未核验用例）`);
+  });
+
+  const handleFillMissingCases = () => runAction('fill-missing-cases', async () => {
+    if (!selectedWfId) throw new Error('请先选择一条流程');
+    const res = await apiRequest<{ cases: E9AcceptanceCase[]; ruleCoverage?: E9RuleCoverageSummary }>(
+      `/e9-workbench/workflows/${encodeURIComponent(selectedWfId)}/acceptance-cases/generate`,
+      { method: 'POST', body: { mode: 'fill_missing' } }
+    );
+    setAcceptanceCases(res.cases || []);
+    if (res.ruleCoverage) setRuleCoverage(res.ruleCoverage);
+    showNotice(
+      res.ruleCoverage?.complete ? 'success' : 'warning',
+      res.ruleCoverage?.complete
+        ? '已补齐全部可自动推导的缺失场景，请重新运行发布前验收校验'
+        : `已补齐可推导场景，仍有 ${res.ruleCoverage?.missingScenarios.length || 0} 项自定义或不可推导场景需人工确认`
+    );
   });
 
   const handleRunValidation = () => runAction('run-validation', async () => {
@@ -750,16 +771,37 @@ export function E9ImplementationWorkbenchPanel({
     );
     setLatestValidation(res.run);
     setValidationStale(false);
+    if (res.run.ruleCoverage) setRuleCoverage(res.run.ruleCoverage);
     showNotice(
       res.run.overallGateStatus === 'passed' ? 'success' : 'warning',
       res.run.overallGateStatus === 'passed'
-        ? `发布前验收通过：${res.run.passedCases}/${res.run.totalCases} 条通过，可进入冻结与发布`
+        ? `发布前验收通过：${res.run.passedCases}/${res.run.totalCases} 条通过，规则语义覆盖完整，可进入冻结与发布`
         : `发布前验收已阻断：${res.run.blockingReasons.join('；')}`
     );
   });
 
   const handleSaveSampleAsCase = () => runAction('save-case', async () => {
     if (!selectedWfId) throw new Error('请先选择一条流程');
+    const rawAmt = caseExpectedAmt.trim();
+    const rawExc = caseExpectedExceeded.trim();
+    const parsedAmt = rawAmt !== '' ? Number(rawAmt) : null;
+    const parsedExc = rawExc !== '' ? Number(rawExc) : null;
+    if (parsedAmt !== null && (!Number.isFinite(parsedAmt) || parsedAmt < 0)) {
+      throw new Error('预期金额必须为大于等于 0 的有效数字');
+    }
+    if (parsedExc !== null && (!Number.isFinite(parsedExc) || parsedExc < 0)) {
+      throw new Error('预期合同超付金额必须为大于等于 0 的有效数字');
+    }
+    const hitCodes = caseExpectedHitRule.trim() ? [caseExpectedHitRule.trim()] : [];
+    const hasAnyExpectation =
+      parsedAmt !== null ||
+      Boolean(caseExpectedStatus) ||
+      Boolean(caseExpectedContractStatus) ||
+      parsedExc !== null ||
+      hitCodes.length > 0;
+    if (!hasAnyExpectation) {
+      throw new Error('请至少填写一项有效预期（预期金额、整体结论、合同结论、超付金额或预期触发规则），空预期用例禁止保存为必测用例。');
+    }
     const name = caseName.trim() || `业务样本（金额 ${dryAmount || '空'} 元）`;
     await apiRequest(`/e9-workbench/workflows/${encodeURIComponent(selectedWfId)}/acceptance-cases`, {
       method: 'POST',
@@ -767,11 +809,11 @@ export function E9ImplementationWorkbenchPanel({
         name,
         sourceBasis: 'standard_yuan',
         inputFields: buildCurrentDryRawFields(),
-        expectedAmountYuan: caseExpectedAmt.trim() !== '' ? Number(caseExpectedAmt) : null,
+        expectedAmountYuan: parsedAmt,
         expectedStatus: caseExpectedStatus || null,
         expectedContractStatus: caseExpectedContractStatus || null,
-        expectedContractExceededYuan: caseExpectedExceeded.trim() !== '' ? Number(caseExpectedExceeded) : null,
-        expectedHitRuleCodes: caseExpectedHitRule.trim() ? [caseExpectedHitRule.trim()] : [],
+        expectedContractExceededYuan: parsedExc,
+        expectedHitRuleCodes: hitCodes,
         required: true,
       },
     });
@@ -794,13 +836,37 @@ export function E9ImplementationWorkbenchPanel({
 
   const handleUpdateCase = (caseId: string) => runAction(`edit-case-${caseId}`, async () => {
     if (!selectedWfId) throw new Error('请先选择一条流程');
+    const curCase = acceptanceCases.find((c) => c.id === caseId);
+    const rawAmt = editCaseExpectedAmt.trim();
+    const rawExc = editCaseExpectedExceeded.trim();
+    const parsedAmt = rawAmt !== '' ? Number(rawAmt) : null;
+    const parsedExc = rawExc !== '' ? Number(rawExc) : null;
+    if (parsedAmt !== null && (!Number.isFinite(parsedAmt) || parsedAmt < 0)) {
+      throw new Error('预期金额必须为大于等于 0 的有效数字');
+    }
+    if (parsedExc !== null && (!Number.isFinite(parsedExc) || parsedExc < 0)) {
+      throw new Error('预期合同超付金额必须为大于等于 0 的有效数字');
+    }
+    const keepsRuleAssertions =
+      Boolean(curCase?.expectedHitRuleCodes?.length) ||
+      Boolean(curCase?.expectedNotHitRuleCodes?.length) ||
+      Boolean(curCase?.expectedRuleStatuses && Object.keys(curCase.expectedRuleStatuses).length > 0);
+    const hasAnyExpectation =
+      parsedAmt !== null ||
+      Boolean(editCaseExpectedStatus) ||
+      Boolean(editCaseExpectedContractStatus) ||
+      parsedExc !== null ||
+      keepsRuleAssertions;
+    if (!hasAnyExpectation) {
+      throw new Error('至少须保留一项有效预期，禁止将必测用例清空为空预期。');
+    }
     await apiRequest(`/e9-workbench/workflows/${encodeURIComponent(selectedWfId)}/acceptance-cases/${encodeURIComponent(caseId)}`, {
       method: 'PUT',
       body: {
-        expectedAmountYuan: editCaseExpectedAmt.trim() !== '' ? Number(editCaseExpectedAmt) : null,
+        expectedAmountYuan: parsedAmt,
         expectedStatus: editCaseExpectedStatus || null,
         expectedContractStatus: editCaseExpectedContractStatus || null,
-        expectedContractExceededYuan: editCaseExpectedExceeded.trim() !== '' ? Number(editCaseExpectedExceeded) : null,
+        expectedContractExceededYuan: parsedExc,
       },
     });
     setEditingCaseId(null);
@@ -1251,7 +1317,6 @@ export function E9ImplementationWorkbenchPanel({
               </div>
             )}
           </Card>
-          </div>
         </div>
       )}
 
@@ -1988,6 +2053,12 @@ export function E9ImplementationWorkbenchPanel({
               </div>
               {canManage && (
                 <div className="flex flex-wrap items-center gap-2">
+                  {ruleCoverage && !ruleCoverage.complete && (
+                    <button type="button" onClick={() => void handleFillMissingCases()} disabled={busy !== null} className={btnSecondary}>
+                      <Plus className="w-3.5 h-3.5" />
+                      一键补齐缺失用例
+                    </button>
+                  )}
                   <button type="button" onClick={() => void handleGenerateCases()} disabled={busy !== null} className={btnSecondary}>
                     <Sparkles className="w-3.5 h-3.5" />
                     一键生成规则边界用例
@@ -1999,6 +2070,52 @@ export function E9ImplementationWorkbenchPanel({
                 </div>
               )}
             </div>
+
+            {ruleCoverage && (
+              <div
+                data-testid="e9-rule-coverage-panel"
+                className={`rounded border px-3 py-2 text-xs space-y-1.5 ${
+                  ruleCoverage.complete
+                    ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#065F46]'
+                    : 'border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+                  <span>
+                    规则语义覆盖状态：
+                    {ruleCoverage.complete ? '全部已启用规则覆盖完整' : `尚缺 ${ruleCoverage.missingScenarios.length} 项必测场景`}
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {ruleCoverage.rules.map((rc) => (
+                      <span
+                        key={rc.ruleCode}
+                        className={`px-1.5 py-0.5 rounded border text-[10px] font-medium ${
+                          rc.status === 'covered'
+                            ? 'bg-[#ECFDF5] text-[#065F46] border-[#A7F3D0]'
+                            : rc.status === 'not_derivable'
+                              ? 'bg-[#FEF2F2] text-[#991B1B] border-[#FECACA]'
+                              : 'bg-white text-[#92400E] border-[#FDE68A]'
+                        }`}
+                      >
+                        {rc.ruleName}：{rc.status === 'covered' ? '已覆盖' : rc.status === 'not_derivable' ? '不可自动推导' : `缺 ${rc.missingScenarios.length} 项`}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+                {!ruleCoverage.complete && (
+                  <ul className="list-disc list-inside space-y-0.5 text-[11px]">
+                    {ruleCoverage.missingScenarios.slice(0, 8).map((ms) => (
+                      <li key={`${ms.ruleCode}-${ms.scenarioKey}`}>
+                        <span className="font-medium">{ms.label}</span>：{ms.reason}
+                      </li>
+                    ))}
+                    {ruleCoverage.missingScenarios.length > 8 && (
+                      <li>其余 {ruleCoverage.missingScenarios.length - 8} 项场景请点击「一键补齐缺失用例」查看。</li>
+                    )}
+                  </ul>
+                )}
+              </div>
+            )}
 
             {prodReadiness && !prodReadiness.ready && (
               <div className="rounded border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs text-[#991B1B] space-y-1">
@@ -2120,6 +2237,7 @@ export function E9ImplementationWorkbenchPanel({
               </div>
             )}
           </Card>
+          </div>
         </div>
       )}
 
@@ -2150,7 +2268,13 @@ export function E9ImplementationWorkbenchPanel({
                               : selectedBatchWfIds.filter((x) => x !== wf.workflowId));
                           }}
                         />
-                        {wf.workflowName}（{wf.activeVersion ? `线上 ${wf.activeVersion}` : '未发布'}）
+                        {wf.workflowName}（{wf.activeBindingStatus === 'active' && wf.activeVersion
+                          ? `线上 ${wf.activeVersion}`
+                          : wf.activeBindingStatus === 'stopped' || wf.activeBindingStatus === 'disabled'
+                            ? '已停用/回滚'
+                            : wf.activeVersion
+                              ? `历史 ${wf.activeVersion}`
+                              : '未发布'}）
                       </label>
                     );
                   })}
@@ -2219,48 +2343,63 @@ export function E9ImplementationWorkbenchPanel({
               <EmptyBox title="暂无发布批次" desc="在上方勾选已验证通过的流程，冻结后可一键原子发布与整批回滚。" />
             ) : (
               <div className="space-y-2">
-                {batches.map((bt) => (
-                  <div key={bt.id} className="rounded-lg border border-[#DCE5F2] p-3 flex flex-wrap items-center justify-between gap-2 bg-white text-xs">
-                    <div className="space-y-0.5">
-                      <div className="font-semibold text-[#0F2544]">{bt.batchName}（{bt.id}）</div>
-                      <div className="text-[#465B78]">
-                        状态：{STATUS_LABEL[bt.status] || bt.status} · 流程数：{bt.targetWorkflowIds.length} · 通过：{bt.validationSummary.passed} · 阻断：{bt.validationSummary.blocked}
+                {batches.map((bt) => {
+                  const isLegacyBlockedFrozen = bt.status === 'frozen' && bt.validationSummary.blocked > 0;
+                  return (
+                    <div
+                      key={bt.id}
+                      className={`rounded-lg border p-3 flex flex-wrap items-center justify-between gap-2 text-xs ${
+                        isLegacyBlockedFrozen ? 'border-[#FECACA] bg-[#FEF2F2]/60' : 'border-[#DCE5F2] bg-white'
+                      }`}
+                    >
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2 font-semibold text-[#0F2544]">
+                          <span>{bt.batchName}（{bt.id}）</span>
+                          {isLegacyBlockedFrozen && (
+                            <span className="px-2 py-0.5 rounded border border-[#FECACA] bg-[#FEF2F2] text-[#991B1B] text-[10px]">
+                              历史异常冻结（已阻断，禁止发布）
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[#465B78]">
+                          状态：{isLegacyBlockedFrozen ? '异常冻结（已失效/不可发布）' : (STATUS_LABEL[bt.status] || bt.status)} · 流程数：{bt.targetWorkflowIds.length} · 通过：{bt.validationSummary.passed} · 阻断：{bt.validationSummary.blocked}
+                        </div>
+                        {bt.failureReason && (
+                          <div className="text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded px-2 py-1 mt-1">
+                            阻断原因：{bt.failureReason}
+                          </div>
+                        )}
                       </div>
-                      {bt.failureReason && (
-                        <div className="text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded px-2 py-1 mt-1">
-                          阻断原因：{bt.failureReason}
+                      {canManage && (
+                        <div className="flex items-center gap-2">
+                          {isLegacyBlockedFrozen && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (bt.targetWorkflowIds[0]) setSelectedWfId(bt.targetWorkflowIds[0]);
+                                setTab('rules');
+                              }}
+                              className={btnSecondary}
+                            >
+                              重新验收并重新冻结
+                            </button>
+                          )}
+                          {bt.status === 'frozen' && bt.validationSummary.blocked === 0 && (
+                            <button type="button" onClick={() => void handlePublishBatch(bt)} disabled={busy !== null} className={btnPrimary}>
+                              发布并锁定
+                            </button>
+                          )}
+                          {bt.status === 'published' && (
+                            <button type="button" onClick={() => void handleRollbackBatch(bt.id)} disabled={busy !== null} className={btnDanger}>
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              整批回滚
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>
-                    {canManage && (
-                      <div className="flex items-center gap-2">
-                        {bt.status === 'frozen' && bt.validationSummary.blocked > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (bt.targetWorkflowIds[0]) setSelectedWfId(bt.targetWorkflowIds[0]);
-                              setTab('rules');
-                            }}
-                            className={btnSecondary}
-                          >
-                            前往验收门禁排查
-                          </button>
-                        )}
-                        {bt.status === 'frozen' && bt.validationSummary.blocked === 0 && (
-                          <button type="button" onClick={() => void handlePublishBatch(bt)} disabled={busy !== null} className={btnPrimary}>
-                            发布并锁定
-                          </button>
-                        )}
-                        {bt.status === 'published' && (
-                          <button type="button" onClick={() => void handleRollbackBatch(bt.id)} disabled={busy !== null} className={btnDanger}>
-                            <RotateCcw className="w-3.5 h-3.5" />
-                            整批回滚
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </Card>

@@ -440,11 +440,22 @@ test('Round 5 P0-3: dry-run & formal pre-review block workflow/request mismatch,
         ],
       }),
     });
-    const freeze = (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
+    assert.equal(
+      (await fetch(`${baseUrl}/api/e9-workbench/workflows/301/acceptance-cases/generate`, { method: 'POST', headers })).status,
+      200
+    );
+    const val301 = (await (await fetch(`${baseUrl}/api/e9-workbench/workflows/301/validation/run`, {
+      method: 'POST',
+      headers,
+    })).json()) as { run: { overallGateStatus: string } };
+    assert.equal(val301.run.overallGateStatus, 'passed');
+    const freezeRes = await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
       method: 'POST',
       headers,
       body: JSON.stringify({ batchName: 'B301-R5', workflowIds: ['301'] }),
-    })).json()) as { batch: { id: string; concurrencyToken: string } };
+    });
+    assert.equal(freezeRes.status, 200);
+    const freeze = (await freezeRes.json()) as { batch: { id: string; concurrencyToken: string } };
     assert.equal(
       (await fetch(`${baseUrl}/api/e9-workbench/batches/${freeze.batch.id}/publish`, {
         method: 'POST',
@@ -565,6 +576,7 @@ test('Round 5 P0-4: hidden attachment field produces 0 probe requests and 0 down
           fields: [
             { fieldId: 'field001', fieldName: 'field001', fieldLabel: '标题', fieldType: 'text' },
             { fieldId: 'field002', fieldName: 'field002', fieldLabel: '金额', fieldType: 'currency' },
+            { fieldId: 'field003', fieldName: 'field003', fieldLabel: '付款类型', fieldType: 'select' },
             { fieldId: 'field30007', fieldName: 'field30007', fieldLabel: '发票附件', fieldType: 'attachment' },
           ],
           nodes: [
@@ -582,6 +594,7 @@ test('Round 5 P0-4: hidden attachment field produces 0 probe requests and 0 down
         entries: [
           { semanticKey: 'title', semanticLabel: '标题', physicalFieldId: 'field001', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
           { semanticKey: 'amount', semanticLabel: '金额', physicalFieldId: 'field002', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: true },
+          { semanticKey: 'paymentType', semanticLabel: '付款类型', physicalFieldId: 'field003', fieldType: 'select', source: 'wfform_main', visibility: 'visible', required: true },
         ],
       }),
     });
@@ -591,20 +604,34 @@ test('Round 5 P0-4: hidden attachment field produces 0 probe requests and 0 down
       body: JSON.stringify({
         formKind: 'expense_payment',
         rules: [
-          { ruleCode: 'PAY_INVOICE_REQUIRED', name: '发票核验', layer: 'business_default', enabled: true, action: 'block', params: {} },
+          { ruleCode: 'PAY_TYPE_INVOICE', name: '发票核验', layer: 'hard_guardrail', enabled: true, immutable: true, action: 'block', params: {} },
         ],
       }),
     });
-    const freeze = (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
+    assert.equal(
+      (await fetch(`${baseUrl}/api/e9-workbench/workflows/401/acceptance-cases/generate`, { method: 'POST', headers })).status,
+      200
+    );
+    const val401 = (await (await fetch(`${baseUrl}/api/e9-workbench/workflows/401/validation/run`, {
+      method: 'POST',
+      headers,
+    })).json()) as { run: { overallGateStatus: string } };
+    assert.equal(val401.run.overallGateStatus, 'passed');
+    const freezeRes = await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
       method: 'POST',
       headers,
       body: JSON.stringify({ batchName: 'B401', workflowIds: ['401'] }),
-    })).json()) as { batch: { id: string; concurrencyToken: string } };
-    await fetch(`${baseUrl}/api/e9-workbench/batches/${freeze.batch.id}/publish`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ expectedConcurrencyToken: freeze.batch.concurrencyToken }),
     });
+    assert.equal(freezeRes.status, 200);
+    const freeze = (await freezeRes.json()) as { batch: { id: string; concurrencyToken: string } };
+    assert.equal(
+      (await fetch(`${baseUrl}/api/e9-workbench/batches/${freeze.batch.id}/publish`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ expectedConcurrencyToken: freeze.batch.concurrencyToken }),
+      })).status,
+      200
+    );
 
     let probeCalls = 0;
     let downloadCalls = 0;

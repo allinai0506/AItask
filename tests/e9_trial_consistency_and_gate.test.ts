@@ -583,18 +583,22 @@ test('B01-B12: Contract reconciliation with unmapped synthetic fields, exact fen
 // ===========================================================================
 
 test('C01-C10: Acceptance cases, release gate blocking, hash invalidation, bypass prevention, and rollback safety', async () => {
-  const { api, cleanup } = await startTempServer();
+  const { api, instance, cleanup } = await startTempServer();
   try {
     const wfId = await setupWorkflow301(api, { workflowId: '320', amountUnit: 'wan', threshold: 50000 });
+    const countFrozen = () =>
+      (instance.db.db.prepare("SELECT COUNT(*) AS c FROM e9_workflow_batches WHERE status = 'frozen'").get() as { c: number }).c;
 
-    // C01: No acceptance cases / no validation run -> freeze MUST block!
-    const c01 = await api<{ batch: { validationSummary: { blocked: number } } }>(
+    // C01: No acceptance cases / no validation run -> freeze MUST fail with 422 and create 0 frozen batches!
+    const c01 = await api<{ code?: string; blockingReport?: { blocked: number } }>(
       'POST',
       '/api/e9-workbench/batches/freeze',
       { batchName: 'C01-未验证批次', workflowIds: [wfId] }
     );
-    assert.equal(c01.status, 200);
-    assert.equal(c01.body.batch.validationSummary.blocked, 1, 'C01: unvalidated workflow must be blocked at freeze');
+    assert.equal(c01.status, 422);
+    assert.equal(c01.body.code, 'BATCH_FREEZE_BLOCKED');
+    assert.equal(c01.body.blockingReport?.blocked, 1, 'C01: unvalidated workflow must be blocked at freeze');
+    assert.equal(countFrozen(), 0, 'C01: failed freeze must NOT create a frozen batch');
 
     // C02: Auto-generate required template cases & save a failing required case -> validation & freeze blocked!
     const gen = await api<{ cases: Array<{ id: string }> }>(
@@ -628,12 +632,15 @@ test('C01-C10: Acceptance cases, release gate blocking, hash invalidation, bypas
     assert.equal(runBad.body.run.overallGateStatus, 'blocked', 'C02: wrong expected amount must block gate');
     assert.ok(runBad.body.run.failedCases >= 1);
 
-    const c02Freeze = await api<{ batch: { id: string; validationSummary: { blocked: number } } }>(
+    const c02Freeze = await api<{ code?: string; blockingReport?: { blocked: number } }>(
       'POST',
       '/api/e9-workbench/batches/freeze',
       { batchName: 'C02-失败用例批次', workflowIds: [wfId] }
     );
-    assert.equal(c02Freeze.body.batch.validationSummary.blocked, 1, 'C02: failed required case must block freeze');
+    assert.equal(c02Freeze.status, 422);
+    assert.equal(c02Freeze.body.code, 'BATCH_FREEZE_BLOCKED');
+    assert.equal(c02Freeze.body.blockingReport?.blocked, 1, 'C02: failed required case must block freeze');
+    assert.equal(countFrozen(), 0, 'C02: failed freeze must NOT create a frozen batch');
 
     // C03: Fix the case -> validation passes -> freeze & publish succeed!
     const fixCase = await api(
@@ -643,13 +650,16 @@ test('C01-C10: Acceptance cases, release gate blocking, hash invalidation, bypas
     );
     assert.equal(fixCase.status, 200);
 
-    // C04: Before re-running validation, old run is stale -> freeze MUST block!
-    const c04Freeze = await api<{ batch: { validationSummary: { blocked: number } } }>(
+    // C04: Before re-running validation, old run is stale -> freeze MUST block with 422!
+    const c04Freeze = await api<{ code?: string; blockingReport?: { blocked: number } }>(
       'POST',
       '/api/e9-workbench/batches/freeze',
       { batchName: 'C04-改用例未重跑', workflowIds: [wfId] }
     );
-    assert.equal(c04Freeze.body.batch.validationSummary.blocked, 1, 'C04: editing acceptance case must invalidate previous validation');
+    assert.equal(c04Freeze.status, 422);
+    assert.equal(c04Freeze.body.code, 'BATCH_FREEZE_BLOCKED');
+    assert.equal(c04Freeze.body.blockingReport?.blocked, 1, 'C04: editing acceptance case must invalidate previous validation');
+    assert.equal(countFrozen(), 0, 'C04: stale validation must NOT create a frozen batch');
 
     // Now re-run validation -> passes!
     const runOk = await api<{ run: { overallGateStatus: string; failedCases: number } }>(
@@ -666,15 +676,37 @@ test('C01-C10: Acceptance cases, release gate blocking, hash invalidation, bypas
       '/api/e9-workbench/batches/freeze',
       { batchName: 'C03-通过批次', workflowIds: [wfId] }
     );
+    assert.equal(okFreeze.status, 200);
     assert.equal(okFreeze.body.batch.validationSummary.blocked, 0);
 
-    // C09: Bypass attempt with client forcePublish/passed on a blocked batch MUST fail!
-    const bypassAttempt = await api(
+    // C09: Legacy anomalous frozen batch (status='frozen', blocked=1) + bypass flags MUST fail publish with 422!
+    const legacyBatchId = 'E9BAT-LEGACY-BLOCKED-C09';
+    const ts = new Date().toISOString();
+    instance.db.db.prepare(`
+      INSERT INTO e9_workflow_batches (
+        id, batch_name, description, status, idempotency_key,
+        target_workflow_ids_json, frozen_manifest_json, gray_scope_json,
+        prior_bindings_snapshot_json, confirmation_notes, validation_summary_json,
+        config_epoch_at_freeze, concurrency_token, failure_reason,
+        created_by, created_at, frozen_at, updated_at
+      ) VALUES (?, ?, '', 'frozen', NULL, ?, ?, '{}', '{}', '', ?, 1, 'legacy-tok', '', 'test', ?, ?, ?)
+    `).run(
+      legacyBatchId,
+      'C09-历史异常冻结批次',
+      JSON.stringify([wfId]),
+      JSON.stringify([{ workflowId: wfId, workflowName: 'legacy', compatibilityCheck: 'blocked' }]),
+      JSON.stringify({ total: 1, passed: 0, blocked: 1, warnings: 0 }),
+      ts,
+      ts,
+      ts
+    );
+    const bypassAttempt = await api<{ code?: string }>(
       'POST',
-      `/api/e9-workbench/batches/${c02Freeze.body.batch.id}/publish`,
+      `/api/e9-workbench/batches/${legacyBatchId}/publish`,
       { passed: true, validationStatus: 'passed', forcePublish: true }
     );
     assert.equal(bypassAttempt.status, 422, 'C09: client forcePublish/passed must NOT bypass gate');
+    assert.equal(bypassAttempt.body.code, 'BATCH_HAS_BLOCKERS');
 
     // Publish valid batch
     const okPub = await api<{ batch: { id: string; status: string } }>(
@@ -695,14 +727,16 @@ test('C01-C10: Acceptance cases, release gate blocking, hash invalidation, bypas
     const directPub = await api('POST', `/api/config-assets/${e9Proc!.assetId}/publish`, {});
     assert.equal(directPub.status, 422, 'C09b: direct config-assets publish must NOT bypass E9 release gate');
 
-    // C05: Modify threshold rule -> previous validation invalidated -> freeze blocked!
+    // C05: Modify threshold rule -> previous validation invalidated -> freeze blocked with 422!
     await setupWorkflow301(api, { workflowId: wfId, amountUnit: 'wan', threshold: 20000 });
-    const c05Freeze = await api<{ batch: { validationSummary: { blocked: number } } }>(
+    const c05Freeze = await api<{ code?: string; blockingReport?: { blocked: number } }>(
       'POST',
       '/api/e9-workbench/batches/freeze',
       { batchName: 'C05-改阈值未重跑', workflowIds: [wfId] }
     );
-    assert.equal(c05Freeze.body.batch.validationSummary.blocked, 1, 'C05: changing threshold must invalidate previous validation');
+    assert.equal(c05Freeze.status, 422);
+    assert.equal(c05Freeze.body.code, 'BATCH_FREEZE_BLOCKED');
+    assert.equal(c05Freeze.body.blockingReport?.blocked, 1, 'C05: changing threshold must invalidate previous validation');
 
     // C06: Modify mapping unit -> previous validation invalidated -> freeze blocked!
     const runAfterTh = await api<{ run: { overallGateStatus: string } }>('POST', `/api/e9-workbench/workflows/${wfId}/validation/run`, {});
@@ -710,12 +744,14 @@ test('C01-C10: Acceptance cases, release gate blocking, hash invalidation, bypas
 
     // C07: Modify rule operator from gt -> gte -> hash changes & invalidates!
     await setupWorkflow301(api, { workflowId: wfId, amountUnit: 'yuan', threshold: 50000, thresholdOp: 'gte' });
-    const c07Freeze = await api<{ batch: { validationSummary: { blocked: number } } }>(
+    const c07Freeze = await api<{ code?: string; blockingReport?: { blocked: number } }>(
       'POST',
       '/api/e9-workbench/batches/freeze',
       { batchName: 'C07-改运算符未重跑', workflowIds: [wfId] }
     );
-    assert.equal(c07Freeze.body.batch.validationSummary.blocked, 1, 'C07: changing unit/operator must invalidate previous validation');
+    assert.equal(c07Freeze.status, 422);
+    assert.equal(c07Freeze.body.code, 'BATCH_FREEZE_BLOCKED');
+    assert.equal(c07Freeze.body.blockingReport?.blocked, 1, 'C07: changing unit/operator must invalidate previous validation');
 
     // C08: Required case expecting warning/hit when rule actually passes -> fails!
     const c08Case = await api<{ acceptanceCase: { id: string } }>(

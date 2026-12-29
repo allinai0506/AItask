@@ -251,7 +251,32 @@ test('Acceptance 01–08: 300-workflow inventory, drift stop, RBAC/identity isol
       });
       assert.equal(mRes.status, 200);
       assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/${wfId}/acceptance-cases/generate`, { method: 'POST', headers: adminH })).status, 200);
-      assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/${wfId}/validation/run`, { method: 'POST', headers: adminH })).status, 200);
+      // UNKNOWN_CUSTOM_RULE_99 must honestly report not_derivable and block validation/freeze
+      const blockedRun = (await (await fetch(`${baseUrl}/api/e9-workbench/workflows/${wfId}/validation/run`, { method: 'POST', headers: adminH })).json()) as {
+        run: { overallGateStatus: string; ruleCoverage?: { complete: boolean; rules: Array<{ ruleCode: string; status: string }> } };
+      };
+      assert.equal(blockedRun.run.overallGateStatus, 'blocked', 'unknown rule must honestly block release gate');
+      assert.equal(blockedRun.run.ruleCoverage?.rules.find((r) => r.ruleCode === 'UNKNOWN_CUSTOM_RULE_99')?.status, 'not_derivable');
+
+      // Remove unconfigurable unknown rule before publishing the healthy pilot batch
+      const cleanRuleRes = await fetch(`${baseUrl}/api/e9-workbench/workflows/${wfId}/rules`, {
+        method: 'POST',
+        headers: adminH,
+        body: JSON.stringify({
+          formKind: 'expense_payment',
+          rules: [
+            { ruleCode: 'PAY_TYPE_INVOICE', name: '发票核验红线', layer: 'hard_guardrail', enabled: true, action: 'block' },
+            { ruleCode: 'PAY_CONTRACT_CAP', name: '合同上限', layer: 'workflow_node', enabled: true, action: 'must_review' },
+            { ruleCode: 'PARAM_APPROVAL_THRESHOLD', name: '大额阈值', layer: 'global_fallback', enabled: true, action: 'warn', params: { threshold: 50000 } },
+          ],
+        }),
+      });
+      assert.equal(cleanRuleRes.status, 200);
+      assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/${wfId}/acceptance-cases/generate`, { method: 'POST', headers: adminH })).status, 200);
+      const okRun = (await (await fetch(`${baseUrl}/api/e9-workbench/workflows/${wfId}/validation/run`, { method: 'POST', headers: adminH })).json()) as {
+        run: { overallGateStatus: string };
+      };
+      assert.equal(okRun.run.overallGateStatus, 'passed');
     }
 
     // === 05. Batch freeze -> idempotent publish -> concurrency conflict -> runtime manifest locking -> gray exclusion -> kill-switch -> drift stop -> rollback ===
@@ -786,6 +811,7 @@ test('Acceptance 11 (Round 2 Audit Fixes): wan unit conversion (6 wan -> 60000 y
               { fieldId: 'field30005', fieldName: 'paymentType', fieldLabel: '付款类型', fieldType: 'select', required: true },
             ],
             nodes: [
+              { nodeId: 'n_cfo', nodeName: '财务总监审批', nodeType: 'approve', canFillComment: true, hiddenFieldIds: [] },
               { nodeId: 'n_fin', nodeName: '财务审核', nodeType: 'approve', canFillComment: true, hiddenFieldIds: ['field30005'] },
             ],
           },
@@ -896,11 +922,26 @@ test('Acceptance 11 (Round 2 Audit Fixes): wan unit conversion (6 wan -> 60000 y
         ],
       }),
     });
-    const fr2 = (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
+    // Changing threshold to 80000 invalidates previous validation -> stale freeze blocked (422)
+    const staleFr2 = await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
+      method: 'POST',
+      headers: adminH,
+      body: JSON.stringify({ batchName: 'R2-v1.0.1-stale', workflowIds: ['301'], grayScope: { userIds: [adminUser.id] } }),
+    });
+    assert.equal(staleFr2.status, 422);
+    assert.equal((await fetch(`${baseUrl}/api/e9-workbench/workflows/301/acceptance-cases/generate`, { method: 'POST', headers: adminH })).status, 200);
+    const valFr2 = (await (await fetch(`${baseUrl}/api/e9-workbench/workflows/301/validation/run`, { method: 'POST', headers: adminH })).json()) as {
+      run: { overallGateStatus: string };
+    };
+    assert.equal(valFr2.run.overallGateStatus, 'passed');
+
+    const fr2Res = await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
       method: 'POST',
       headers: adminH,
       body: JSON.stringify({ batchName: 'R2-v1.0.1-canary', workflowIds: ['301'], grayScope: { userIds: [adminUser.id] } }),
-    })).json()) as { batch: { id: string; concurrencyToken: string } };
+    });
+    assert.equal(fr2Res.status, 200);
+    const fr2 = (await fr2Res.json()) as { batch: { id: string; concurrencyToken: string } };
     assert.equal((await fetch(`${baseUrl}/api/e9-workbench/batches/${fr2.batch.id}/publish`, {
       method: 'POST',
       headers: adminH,
@@ -964,21 +1005,24 @@ test('Acceptance 11 (Round 2 Audit Fixes): wan unit conversion (6 wan -> 60000 y
         ],
       }),
     });
-    const fr302 = (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
+    const fr302Res = await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
       method: 'POST',
       headers: adminH,
       body: JSON.stringify({ batchName: 'Blocked-302', workflowIds: ['302'] }),
-    })).json()) as { batch: { id: string; concurrencyToken: string; validationSummary: { total: number; passed: number; blocked: number } } };
-    assert.equal(fr302.batch.validationSummary.total, 1);
-    assert.equal(fr302.batch.validationSummary.passed, 0, 'missing required amount must NOT count as passed');
-    assert.equal(fr302.batch.validationSummary.blocked, 1);
-    assert.equal((await fetch(`${baseUrl}/api/e9-workbench/batches/${fr302.batch.id}/publish`, {
-      method: 'POST',
-      headers: adminH,
-      body: JSON.stringify({ expectedConcurrencyToken: fr302.batch.concurrencyToken }),
-    })).status, 422);
+    });
+    assert.equal(fr302Res.status, 422);
+    const fr302 = (await fr302Res.json()) as { code?: string; blockingReport?: { total: number; passed: number; blocked: number } };
+    assert.equal(fr302.code, 'BATCH_FREEZE_BLOCKED');
+    assert.equal(fr302.blockingReport?.total, 1);
+    assert.equal(fr302.blockingReport?.passed, 0, 'missing required amount must NOT count as passed');
+    assert.equal(fr302.blockingReport?.blocked, 1);
+    assert.equal(
+      (env.instance.db.db.prepare("SELECT COUNT(*) AS c FROM e9_workflow_batches WHERE batch_name = 'Blocked-302'").get() as { c: number }).c,
+      0,
+      'blocked freeze must NOT persist a frozen batch'
+    );
 
-    // P0-3b: Disabled E9 workflow (#303) MUST block freeze AND reject publish with 422!
+    // P0-3b: Disabled E9 workflow (#303) MUST block freeze with 422 and create 0 frozen batches!
     await fetch(`${baseUrl}/api/e9-workbench/workflows/303/field-mapping`, {
       method: 'POST',
       headers: adminH,
@@ -991,18 +1035,21 @@ test('Acceptance 11 (Round 2 Audit Fixes): wan unit conversion (6 wan -> 60000 y
         ],
       }),
     });
-    const fr303 = (await (await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
+    const fr303Res = await fetch(`${baseUrl}/api/e9-workbench/batches/freeze`, {
       method: 'POST',
       headers: adminH,
       body: JSON.stringify({ batchName: 'Blocked-303', workflowIds: ['303'] }),
-    })).json()) as { batch: { id: string; concurrencyToken: string; validationSummary: { total: number; passed: number; blocked: number } } };
-    assert.equal(fr303.batch.validationSummary.passed, 0, 'disabled workflow must NOT count as passed');
-    assert.equal(fr303.batch.validationSummary.blocked, 1);
-    assert.equal((await fetch(`${baseUrl}/api/e9-workbench/batches/${fr303.batch.id}/publish`, {
-      method: 'POST',
-      headers: adminH,
-      body: JSON.stringify({ expectedConcurrencyToken: fr303.batch.concurrencyToken }),
-    })).status, 422);
+    });
+    assert.equal(fr303Res.status, 422);
+    const fr303 = (await fr303Res.json()) as { code?: string; blockingReport?: { total: number; passed: number; blocked: number } };
+    assert.equal(fr303.code, 'BATCH_FREEZE_BLOCKED');
+    assert.equal(fr303.blockingReport?.passed, 0, 'disabled workflow must NOT count as passed');
+    assert.equal(fr303.blockingReport?.blocked, 1);
+    assert.equal(
+      (env.instance.db.db.prepare("SELECT COUNT(*) AS c FROM e9_workflow_batches WHERE batch_name = 'Blocked-303'").get() as { c: number }).c,
+      0,
+      'disabled workflow freeze must NOT persist a frozen batch'
+    );
 
     // P0-4 & Discovery Pagination: Direct E9WorkbenchService check with stubbed WeaverOaService
     const ca = new ConfigAssetService(env.instance.db, env.instance.security, { isLlmConfigured: () => false });

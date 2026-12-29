@@ -22,6 +22,7 @@ import type {
   E9LegacyMigrationRecord,
   E9MissingProdSourceItem,
   E9ProductionDataReadiness,
+  E9RuleCoverageSummary,
   E9RuntimeManifestResponse,
   E9StructuredRuleItem,
   E9WorkflowBatch,
@@ -60,6 +61,12 @@ import {
   computeE9PageBaselineHash,
   type E9PageBaselinePayload,
 } from './e9LoaderContract';
+import {
+  buildRuleScenarioSpecs,
+  computeRuleBasisHash,
+  evaluateRuleCoverage,
+  validateAcceptanceCaseExpectation,
+} from './e9AcceptanceGate';
 import type { WeaverOaService } from './weaverOaService';
 
 const httpErr = (msg: string, statusCode: number, extra?: Record<string, unknown>) =>
@@ -4124,174 +4131,235 @@ export class E9WorkbenchService {
     const wfIds = Array.from(new Set((input.workflowIds || []).map((s) => String(s || '').trim()).filter(Boolean)));
     if (wfIds.length === 0) throw httpErr('请至少选择一条待发布流程', 400);
 
-    const frozenManifest: E9FrozenBatchItem[] = [];
-    const priorBindingsSnapshot: Record<string, E9ActiveWorkflowBinding | null> = {};
+    // STRICT PRE-VALIDATION PASS (P1-01):
+    // Validate ALL workflows BEFORE publishing ANY dependency asset or creating a frozen batch.
+    interface PreValidatedItem {
+      wfId: string;
+      workflowName: string;
+      processAsset: NonNullable<ReturnType<ConfigAssetService['getAssetByKey']>>;
+      mappingAsset: NonNullable<ReturnType<ConfigAssetService['getAssetByKey']>>;
+      ruleAsset: ReturnType<ConfigAssetService['getAssetByKey']> | null;
+      inv: ReturnType<E9WorkbenchService['getInventoryItem']>;
+      warnings: number;
+    }
+
+    const preValidated: PreValidatedItem[] = [];
     const batchBlockingReasons: string[] = [];
+    const workflowReports: Array<{
+      workflowId: string;
+      workflowName: string;
+      status: 'passed' | 'blocked';
+      reasons: string[];
+    }> = [];
     let warnings = 0;
-    const ctrl = this.getGlobalControl();
-    const ts = nowTimestamp();
-    const batchId = makeId('E9BAT');
-    const concurrencyToken = crypto.randomBytes(8).toString('hex');
 
     for (const wfId of wfIds) {
       const inv = this.getInventoryItem(wfId);
+      const wfName = inv?.workflowName || wfId;
       const processAsset = this.configAssets.getAssetByKey('default', 'process_config', `e9.process.${wfId}`);
       const mappingAsset = this.configAssets.getAssetByKey('default', 'field_mapping', `e9.mapping.${wfId}`);
       const ruleAsset = this.configAssets.getAssetByKey('default', 'rule_bundle', `e9.rules.${wfId}`);
+      const reasons: string[] = [];
 
       if (!processAsset || !mappingAsset) {
-        batchBlockingReasons.push(`流程 #${wfId} 缺少字段映射或流程配置草稿`);
-        frozenManifest.push({
-          workflowId: wfId,
-          workflowName: inv?.workflowName || wfId,
-          processAssetId: processAsset?.assetId || '',
-          processVersion: processAsset?.currentVersion || '',
-          processContentHash: processAsset?.contentHash || '',
-          mappingAssetId: mappingAsset?.assetId || '',
-          mappingVersion: mappingAsset?.currentVersion || '',
-          mappingContentHash: mappingAsset?.contentHash || '',
-          ruleAssetId: null,
-          ruleVersion: null,
-          ruleContentHash: null,
-          executionPolicyAssetId: null,
-          executionPolicyVersion: null,
-          knowledgePolicyAssetId: null,
-          knowledgePolicyVersion: null,
-          snapshotId: '',
-          dependencyGraphHash: '',
-          validationHash: '',
-          schemaFingerprint: inv?.schemaFingerprint || '',
-          allowedFields: [],
-          priorVersion: null,
-          priorStatus: null,
-          compatibilityCheck: 'blocked',
-        });
+        reasons.push(`流程 #${wfId} 缺少字段映射或流程配置草稿`);
+        workflowReports.push({ workflowId: wfId, workflowName: wfName, status: 'blocked', reasons });
+        batchBlockingReasons.push(...reasons);
         continue;
       }
 
       const isDisabled = inv?.e9Status === 'disabled';
       const isDriftBlocked = inv?.driftStatus === 'blocking';
+      if (isDisabled) reasons.push(`流程 #${wfId} 在泛微 E9 中已停用`);
+      if (isDriftBlocked) reasons.push(`流程 #${wfId} 存在阻断性字段漂移`);
 
-      // Evaluate release quality gate BEFORE auto-publishing dependency assets or allowing freeze!
       const gateCheck = this.evaluateWorkflowReleaseGate(wfId);
-
-      // Validate dependency assets (publish ONLY if gateCheck, mapping, rule, and inventory checks all pass)
-      const mapVal = this.configAssets.validateAsset(mappingAsset.assetId, { actor: input.actor, targetEnv: 'production' });
-      if (mapVal.warnings.length > 0) warnings += mapVal.warnings.length;
-      let publishedMap = mappingAsset;
-      if (gateCheck.allowed && mapVal.passed && !isDisabled && !isDriftBlocked && mappingAsset.publishedVersion !== mappingAsset.currentVersion) {
-        publishedMap = this.configAssets.publishAsset(mappingAsset.assetId, { validationRunId: mapVal.runId }, input.actor).asset;
-      }
-
-      let publishedRule = ruleAsset;
-      let ruleValPassed = true;
-      if (ruleAsset) {
-        const ruleVal = this.configAssets.validateAsset(ruleAsset.assetId, { actor: input.actor, targetEnv: 'production' });
-        if (ruleVal.warnings.length > 0) warnings += ruleVal.warnings.length;
-        ruleValPassed = ruleVal.passed;
-        if (gateCheck.allowed && ruleVal.passed && !isDisabled && !isDriftBlocked && ruleAsset.publishedVersion !== ruleAsset.currentVersion) {
-          publishedRule = this.configAssets.publishAsset(ruleAsset.assetId, { validationRunId: ruleVal.runId }, input.actor).asset;
+      if (!gateCheck.allowed) {
+        if (gateCheck.blockingReasons.length > 0) {
+          reasons.push(...gateCheck.blockingReasons.map((r) => `流程 #${wfId}：${r}`));
+        } else {
+          reasons.push(`流程 #${wfId} 未通过发布前验收门禁`);
         }
       }
 
-      // Ensure pinned deps point to published versions only when dependencies passed
-      if (mapVal.passed) {
-        this.db.db.prepare('UPDATE config_asset_dependencies SET min_version = ? WHERE from_asset_id = ? AND to_asset_id = ?').run(publishedMap.currentVersion, processAsset.assetId, publishedMap.assetId);
+      let wfWarnings = 0;
+      const mapVal = this.configAssets.validateAsset(mappingAsset.assetId, { actor: input.actor, targetEnv: 'production' });
+      wfWarnings += mapVal.warnings.length;
+      if (!mapVal.passed) {
+        reasons.push(`流程 #${wfId} 字段映射资产校验未通过：${mapVal.errors?.map((e) => e.message).join('；') || '存在阻断项'}`);
       }
-      if (publishedRule && ruleValPassed) {
-        this.db.db.prepare('UPDATE config_asset_dependencies SET min_version = ? WHERE from_asset_id = ? AND to_asset_id = ?').run(publishedRule.currentVersion, processAsset.assetId, publishedRule.assetId);
+
+      if (ruleAsset) {
+        const ruleVal = this.configAssets.validateAsset(ruleAsset.assetId, { actor: input.actor, targetEnv: 'production' });
+        wfWarnings += ruleVal.warnings.length;
+        if (!ruleVal.passed) {
+          reasons.push(`流程 #${wfId} 规则包资产校验未通过：${ruleVal.errors?.map((e) => e.message).join('；') || '存在阻断项'}`);
+        }
       }
 
       const procVal = this.configAssets.validateAsset(processAsset.assetId, { actor: input.actor, targetEnv: 'production' });
-      if (procVal.warnings.length > 0) warnings += procVal.warnings.length;
-
-      const itemBlocked = isDisabled || isDriftBlocked || !mapVal.passed || !ruleValPassed || !procVal.passed || !gateCheck.allowed;
-      if (isDisabled) batchBlockingReasons.push(`流程 #${wfId} 在泛微 E9 中已停用`);
-      if (isDriftBlocked) batchBlockingReasons.push(`流程 #${wfId} 存在阻断性字段漂移`);
-      if (!gateCheck.allowed && gateCheck.blockingReasons.length > 0) {
-        batchBlockingReasons.push(`流程 #${wfId}：${gateCheck.blockingReasons.join('；')}`);
-        warnings += gateCheck.blockingReasons.length;
+      wfWarnings += procVal.warnings.length;
+      if (!procVal.passed) {
+        reasons.push(`流程 #${wfId} 流程配置资产校验未通过：${procVal.errors?.map((e) => e.message).join('；') || '存在阻断项'}`);
       }
 
-      const mapContent = (publishedMap.content || {}) as Record<string, unknown>;
-      const mapSpecs = (mapContent.fieldSpecs || {}) as Record<string, Record<string, unknown>>;
-      const mapObj = (mapContent.fieldMap || {}) as Record<string, string>;
-      const allowedFields = Object.entries(mapObj).map(([semKey, physId]) => ({
-        semanticKey: semKey,
-        physicalFieldId: String(physId),
-        source: String(mapSpecs[semKey]?.source || 'wfform_main'),
-        tableMark: mapSpecs[semKey]?.tableMark ? String(mapSpecs[semKey].tableMark) : undefined,
-        unit: (mapSpecs[semKey]?.unit as E9AmountUnit | 'unknown') || 'yuan',
-      }));
-
-      const prior = this.getActiveBinding(wfId);
-      priorBindingsSnapshot[wfId] = prior;
-
-      frozenManifest.push({
-        workflowId: wfId,
-        workflowName: inv?.workflowName || wfId,
-        processAssetId: processAsset.assetId,
-        processVersion: processAsset.currentVersion,
-        processContentHash: processAsset.contentHash,
-        mappingAssetId: publishedMap.assetId,
-        mappingVersion: publishedMap.currentVersion,
-        mappingContentHash: publishedMap.contentHash,
-        ruleAssetId: publishedRule?.assetId || null,
-        ruleVersion: publishedRule?.currentVersion || null,
-        ruleContentHash: publishedRule?.contentHash || null,
-        executionPolicyAssetId: null,
-        executionPolicyVersion: null,
-        knowledgePolicyAssetId: null,
-        knowledgePolicyVersion: null,
-        snapshotId: procVal.runId, // replaced with real execution snapshotId at publish time
-        dependencyGraphHash: procVal.contentHash,
-        validationHash: procVal.runId,
-        schemaFingerprint: inv?.schemaFingerprint || '',
-        allowedFields,
-        priorVersion: prior?.processVersion || null,
-        priorStatus: prior?.status || null,
-        compatibilityCheck: itemBlocked
-          ? 'blocked'
-          : (procVal.warnings.length > 0 || mapVal.warnings.length > 0)
-            ? 'warning'
-            : 'ok',
-      });
+      if (reasons.length > 0) {
+        workflowReports.push({ workflowId: wfId, workflowName: wfName, status: 'blocked', reasons });
+        batchBlockingReasons.push(...reasons);
+      } else {
+        workflowReports.push({ workflowId: wfId, workflowName: wfName, status: 'passed', reasons: [] });
+        warnings += wfWarnings;
+        preValidated.push({
+          wfId,
+          workflowName: wfName,
+          processAsset,
+          mappingAsset,
+          ruleAsset: ruleAsset || null,
+          inv,
+          warnings: wfWarnings,
+        });
+      }
     }
 
-    const summary = {
-      total: wfIds.length,
-      passed: frozenManifest.filter((f) => f.compatibilityCheck !== 'blocked').length,
-      blocked: frozenManifest.filter((f) => f.compatibilityCheck === 'blocked').length,
-      warnings,
-    };
+    const blockedWorkflows = workflowReports.filter((r) => r.status === 'blocked');
+    if (blockedWorkflows.length > 0) {
+      this.security.recordAudit({
+        actorType: 'human',
+        actorId: input.actor.id,
+        actorName: input.actor.name,
+        category: '系统集成',
+        entityType: 'Source',
+        entityId: 'src-weaver-oa',
+        action: '拦截未通过质量门禁的泛微 E9 批次冻结',
+        result: '失败',
+        detail: `目标流程=${wfIds.join(',')}，阻断 ${blockedWorkflows.length}/${wfIds.length} 条；未发布任何依赖资产，未生成 frozen 批次。原因：${batchBlockingReasons.join(' | ')}`,
+      });
+      throw httpErr(
+        `批次冻结已阻断：${blockedWorkflows.length}/${wfIds.length} 条流程未通过验收或存在阻断项（${batchBlockingReasons[0] || '请先完成业务验收校验'}）。未发布任何依赖资产，未创建冻结批次。`,
+        422,
+        {
+          code: 'BATCH_FREEZE_BLOCKED',
+          blockingReasons: batchBlockingReasons,
+          blockingReport: {
+            total: wfIds.length,
+            passed: workflowReports.length - blockedWorkflows.length,
+            blocked: blockedWorkflows.length,
+            workflows: workflowReports,
+          },
+        }
+      );
+    }
 
-    this.db.db.prepare(`
-      INSERT INTO e9_workflow_batches (
-        id, batch_name, description, status, idempotency_key,
-        target_workflow_ids_json, frozen_manifest_json, gray_scope_json,
-        prior_bindings_snapshot_json, confirmation_notes, validation_summary_json,
-        config_epoch_at_freeze, concurrency_token, failure_reason,
-        created_by, created_at, frozen_at, updated_at
-      ) VALUES (?, ?, ?, 'frozen', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      batchId,
-      input.batchName.trim() || `发布批次 ${batchId}`,
-      String(input.description || '').trim(),
-      input.idempotencyKey || null,
-      JSON.stringify(wfIds),
-      JSON.stringify(frozenManifest),
-      JSON.stringify(input.grayScope || {}),
-      JSON.stringify(priorBindingsSnapshot),
-      String(input.confirmationNotes || '').trim(),
-      JSON.stringify(summary),
-      ctrl.configEpoch,
-      concurrencyToken,
-      batchBlockingReasons.join(' | '),
-      input.actor.name,
-      ts,
-      ts,
-      ts
-    );
+    // ALL workflows passed — atomically publish unpublished dependency assets and insert frozen batch
+    const frozenManifest: E9FrozenBatchItem[] = [];
+    const priorBindingsSnapshot: Record<string, E9ActiveWorkflowBinding | null> = {};
+    const ctrl = this.getGlobalControl();
+    const ts = nowTimestamp();
+    const batchId = makeId('E9BAT');
+    const concurrencyToken = crypto.randomBytes(8).toString('hex');
+
+    this.db.runInTransaction(() => {
+      for (const item of preValidated) {
+        const mapVal = this.configAssets.validateAsset(item.mappingAsset.assetId, { actor: input.actor, targetEnv: 'production' });
+        let publishedMap = item.mappingAsset;
+        if (item.mappingAsset.publishedVersion !== item.mappingAsset.currentVersion) {
+          publishedMap = this.configAssets.publishAsset(item.mappingAsset.assetId, { validationRunId: mapVal.runId }, input.actor).asset;
+        }
+
+        let publishedRule = item.ruleAsset;
+        if (item.ruleAsset) {
+          const ruleVal = this.configAssets.validateAsset(item.ruleAsset.assetId, { actor: input.actor, targetEnv: 'production' });
+          if (item.ruleAsset.publishedVersion !== item.ruleAsset.currentVersion) {
+            publishedRule = this.configAssets.publishAsset(item.ruleAsset.assetId, { validationRunId: ruleVal.runId }, input.actor).asset;
+          }
+        }
+
+        this.db.db.prepare('UPDATE config_asset_dependencies SET min_version = ? WHERE from_asset_id = ? AND to_asset_id = ?').run(publishedMap.currentVersion, item.processAsset.assetId, publishedMap.assetId);
+        if (publishedRule) {
+          this.db.db.prepare('UPDATE config_asset_dependencies SET min_version = ? WHERE from_asset_id = ? AND to_asset_id = ?').run(publishedRule.currentVersion, item.processAsset.assetId, publishedRule.assetId);
+        }
+
+        const procVal = this.configAssets.validateAsset(item.processAsset.assetId, { actor: input.actor, targetEnv: 'production' });
+        if (!procVal.passed) {
+          throw httpErr(`流程 #${item.wfId} 依赖资产锁定后复核失败，批次冻结已回滚`, 422, { code: 'BATCH_FREEZE_BLOCKED' });
+        }
+
+        const mapContent = (publishedMap.content || {}) as Record<string, unknown>;
+        const mapSpecs = (mapContent.fieldSpecs || {}) as Record<string, Record<string, unknown>>;
+        const mapObj = (mapContent.fieldMap || {}) as Record<string, string>;
+        const allowedFields = Object.entries(mapObj).map(([semKey, physId]) => ({
+          semanticKey: semKey,
+          physicalFieldId: String(physId),
+          source: String(mapSpecs[semKey]?.source || 'wfform_main'),
+          tableMark: mapSpecs[semKey]?.tableMark ? String(mapSpecs[semKey].tableMark) : undefined,
+          unit: (mapSpecs[semKey]?.unit as E9AmountUnit | 'unknown') || 'yuan',
+        }));
+
+        const prior = this.getActiveBinding(item.wfId);
+        priorBindingsSnapshot[item.wfId] = prior;
+
+        frozenManifest.push({
+          workflowId: item.wfId,
+          workflowName: item.workflowName,
+          processAssetId: item.processAsset.assetId,
+          processVersion: item.processAsset.currentVersion,
+          processContentHash: item.processAsset.contentHash,
+          mappingAssetId: publishedMap.assetId,
+          mappingVersion: publishedMap.currentVersion,
+          mappingContentHash: publishedMap.contentHash,
+          ruleAssetId: publishedRule?.assetId || null,
+          ruleVersion: publishedRule?.currentVersion || null,
+          ruleContentHash: publishedRule?.contentHash || null,
+          executionPolicyAssetId: null,
+          executionPolicyVersion: null,
+          knowledgePolicyAssetId: null,
+          knowledgePolicyVersion: null,
+          snapshotId: procVal.runId, // replaced with real execution snapshotId at publish time
+          dependencyGraphHash: procVal.contentHash,
+          validationHash: procVal.runId,
+          schemaFingerprint: item.inv?.schemaFingerprint || '',
+          allowedFields,
+          priorVersion: prior?.processVersion || null,
+          priorStatus: prior?.status || null,
+          compatibilityCheck: item.warnings > 0 ? 'warning' : 'ok',
+        });
+      }
+
+      const summary = {
+        total: wfIds.length,
+        passed: frozenManifest.length,
+        blocked: 0,
+        warnings,
+      };
+
+      this.db.db.prepare(`
+        INSERT INTO e9_workflow_batches (
+          id, batch_name, description, status, idempotency_key,
+          target_workflow_ids_json, frozen_manifest_json, gray_scope_json,
+          prior_bindings_snapshot_json, confirmation_notes, validation_summary_json,
+          config_epoch_at_freeze, concurrency_token, failure_reason,
+          created_by, created_at, frozen_at, updated_at
+        ) VALUES (?, ?, ?, 'frozen', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        batchId,
+        input.batchName.trim() || `发布批次 ${batchId}`,
+        String(input.description || '').trim(),
+        input.idempotencyKey || null,
+        JSON.stringify(wfIds),
+        JSON.stringify(frozenManifest),
+        JSON.stringify(input.grayScope || {}),
+        JSON.stringify(priorBindingsSnapshot),
+        String(input.confirmationNotes || '').trim(),
+        JSON.stringify(summary),
+        ctrl.configEpoch,
+        concurrencyToken,
+        '',
+        input.actor.name,
+        ts,
+        ts,
+        ts
+      );
+    });
 
     return this.getBatchById(batchId)!;
   }
@@ -5128,6 +5196,13 @@ export class E9WorkbenchService {
     return rows.map((r) => this.mapAcceptanceCaseRow(r));
   }
 
+  private getConfiguredRuleCodes(workflowId: string): string[] {
+    const ruleAsset = this.configAssets.getAssetByKey('default', 'rule_bundle', `e9.rules.${workflowId}`);
+    const ruleContent = (ruleAsset?.content || {}) as Record<string, unknown>;
+    const rules = Array.isArray(ruleContent.rules) ? (ruleContent.rules as StructuredBundleRule[]) : [];
+    return rules.map((r) => String(r.ruleCode || '').trim()).filter(Boolean);
+  }
+
   public createAcceptanceCase(input: {
     workflowId: string;
     name: string;
@@ -5152,6 +5227,14 @@ export class E9WorkbenchService {
     if (!wfId) throw httpErr('缺少 workflowId', 400);
     const name = String(input.name || '').trim();
     if (!name) throw httpErr('请填写验收用例名称', 400);
+
+    const configuredCodes = this.getConfiguredRuleCodes(wfId);
+    const expCheck = validateAcceptanceCaseExpectation(input, configuredCodes);
+    if (!expCheck.ok || !expCheck.normalized) {
+      throw httpErr(expCheck.message || '验收用例预期无效', 400, { code: expCheck.code || 'INVALID_EXPECTATION' });
+    }
+    const norm = expCheck.normalized;
+
     const id = makeId('E9CASE');
     const ts = nowTimestamp();
     this.db.db.prepare(`
@@ -5171,15 +5254,13 @@ export class E9WorkbenchService {
       input.sourceBasis === 'mapped_raw' || input.sourceBasis === 'live_readonly_sample' ? input.sourceBasis : 'standard_yuan',
       JSON.stringify(input.inputFields || {}),
       JSON.stringify(input.attachments || []),
-      input.expectedStatus ?? null,
-      typeof input.expectedAmountYuan === 'number' && Number.isFinite(input.expectedAmountYuan) ? input.expectedAmountYuan : null,
-      JSON.stringify(input.expectedHitRuleCodes || []),
-      JSON.stringify(input.expectedNotHitRuleCodes || []),
-      JSON.stringify(input.expectedRuleStatuses || {}),
-      input.expectedContractStatus ?? null,
-      typeof input.expectedContractExceededYuan === 'number' && Number.isFinite(input.expectedContractExceededYuan)
-        ? input.expectedContractExceededYuan
-        : null,
+      norm.expectedStatus,
+      norm.expectedAmountYuan,
+      JSON.stringify(norm.expectedHitRuleCodes),
+      JSON.stringify(norm.expectedNotHitRuleCodes),
+      JSON.stringify(norm.expectedRuleStatuses),
+      norm.expectedContractStatus,
+      norm.expectedContractExceededYuan,
       input.required === false ? 0 : 1,
       input.enabled === false ? 0 : 1,
       input.origin === 'auto_template' ? 'auto_template' : 'consultant',
@@ -5200,6 +5281,7 @@ export class E9WorkbenchService {
       description: string;
       sourceBasis: 'standard_yuan' | 'mapped_raw' | 'live_readonly_sample';
       inputFields: Record<string, unknown>;
+      attachments: E9AttachmentVerificationItem[];
       expectedStatus: 'pass' | 'needs_action' | 'unverified' | null;
       expectedAmountYuan: number | null;
       expectedHitRuleCodes: string[];
@@ -5216,11 +5298,52 @@ export class E9WorkbenchService {
       .get(caseId, workflowId) as Record<string, unknown> | undefined;
     if (!existingRow) throw httpErr('验收用例不存在', 404);
     const cur = this.mapAcceptanceCaseRow(existingRow);
+
+    const nextEnabled = patch.enabled !== undefined ? Boolean(patch.enabled) : cur.enabled;
+    const isExpectationChange =
+      patch.expectedStatus !== undefined ||
+      patch.expectedAmountYuan !== undefined ||
+      patch.expectedHitRuleCodes !== undefined ||
+      patch.expectedNotHitRuleCodes !== undefined ||
+      patch.expectedRuleStatuses !== undefined ||
+      patch.expectedContractStatus !== undefined ||
+      patch.expectedContractExceededYuan !== undefined;
+    const isReEnabling = !cur.enabled && nextEnabled;
+
+    const mergedExp = {
+      expectedStatus: patch.expectedStatus !== undefined ? patch.expectedStatus : cur.expectedStatus,
+      expectedAmountYuan: patch.expectedAmountYuan !== undefined ? patch.expectedAmountYuan : cur.expectedAmountYuan,
+      expectedHitRuleCodes: patch.expectedHitRuleCodes !== undefined ? patch.expectedHitRuleCodes : cur.expectedHitRuleCodes,
+      expectedNotHitRuleCodes: patch.expectedNotHitRuleCodes !== undefined ? patch.expectedNotHitRuleCodes : cur.expectedNotHitRuleCodes,
+      expectedRuleStatuses: patch.expectedRuleStatuses !== undefined ? patch.expectedRuleStatuses : cur.expectedRuleStatuses,
+      expectedContractStatus: patch.expectedContractStatus !== undefined ? patch.expectedContractStatus : cur.expectedContractStatus,
+      expectedContractExceededYuan: patch.expectedContractExceededYuan !== undefined ? patch.expectedContractExceededYuan : cur.expectedContractExceededYuan,
+    };
+
+    let normExp = {
+      expectedStatus: cur.expectedStatus,
+      expectedAmountYuan: cur.expectedAmountYuan,
+      expectedHitRuleCodes: cur.expectedHitRuleCodes,
+      expectedNotHitRuleCodes: cur.expectedNotHitRuleCodes,
+      expectedRuleStatuses: cur.expectedRuleStatuses,
+      expectedContractStatus: cur.expectedContractStatus,
+      expectedContractExceededYuan: cur.expectedContractExceededYuan,
+    };
+
+    if (isExpectationChange || isReEnabling || nextEnabled) {
+      const configuredCodes = this.getConfiguredRuleCodes(workflowId);
+      const expCheck = validateAcceptanceCaseExpectation(mergedExp, configuredCodes);
+      if (!expCheck.ok || !expCheck.normalized) {
+        throw httpErr(expCheck.message || '验收用例预期无效', 400, { code: expCheck.code || 'INVALID_EXPECTATION' });
+      }
+      normExp = expCheck.normalized;
+    }
+
     const nextVersion = cur.caseVersion + 1;
     const ts = nowTimestamp();
     this.db.db.prepare(`
       UPDATE e9_acceptance_cases SET
-        name = ?, description = ?, source_basis = ?, input_fields_json = ?,
+        name = ?, description = ?, source_basis = ?, input_fields_json = ?, attachments_json = ?,
         expected_status = ?, expected_amount_yuan = ?,
         expected_hit_rule_codes_json = ?, expected_not_hit_rule_codes_json = ?,
         expected_rule_statuses_json = ?, expected_contract_status = ?,
@@ -5232,17 +5355,16 @@ export class E9WorkbenchService {
       patch.description !== undefined ? String(patch.description).trim() : cur.description,
       patch.sourceBasis !== undefined ? patch.sourceBasis : cur.sourceBasis,
       JSON.stringify(patch.inputFields !== undefined ? patch.inputFields : cur.inputFields),
-      patch.expectedStatus !== undefined ? patch.expectedStatus : cur.expectedStatus,
-      patch.expectedAmountYuan !== undefined ? patch.expectedAmountYuan : cur.expectedAmountYuan,
-      JSON.stringify(patch.expectedHitRuleCodes !== undefined ? patch.expectedHitRuleCodes : cur.expectedHitRuleCodes),
-      JSON.stringify(patch.expectedNotHitRuleCodes !== undefined ? patch.expectedNotHitRuleCodes : cur.expectedNotHitRuleCodes),
-      JSON.stringify(patch.expectedRuleStatuses !== undefined ? patch.expectedRuleStatuses : cur.expectedRuleStatuses),
-      patch.expectedContractStatus !== undefined ? patch.expectedContractStatus : cur.expectedContractStatus,
-      patch.expectedContractExceededYuan !== undefined
-        ? patch.expectedContractExceededYuan
-        : cur.expectedContractExceededYuan,
+      JSON.stringify(patch.attachments !== undefined ? patch.attachments : cur.attachments),
+      normExp.expectedStatus,
+      normExp.expectedAmountYuan,
+      JSON.stringify(normExp.expectedHitRuleCodes),
+      JSON.stringify(normExp.expectedNotHitRuleCodes),
+      JSON.stringify(normExp.expectedRuleStatuses),
+      normExp.expectedContractStatus,
+      normExp.expectedContractExceededYuan,
       patch.required !== undefined ? (patch.required ? 1 : 0) : cur.required ? 1 : 0,
-      patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : cur.enabled ? 1 : 0,
+      nextEnabled ? 1 : 0,
       nextVersion,
       ts,
       caseId,
@@ -5258,10 +5380,15 @@ export class E9WorkbenchService {
   }
 
   /**
-   * Generates required boundary acceptance cases strictly from enabled RULE DEFINITIONS
-   * (NEVER copies runtime outputs as expected values!).
+   * Idempotently generates/syncs required boundary acceptance cases strictly from enabled RULE DEFINITIONS
+   * (NEVER copies runtime outputs as expected values, NEVER duplicates equivalent cases,
+   *  NEVER overwrites consultant-authored cases!).
    */
-  public generateAcceptanceCasesFromRules(workflowId: string, actor: { id: string; name: string }): E9AcceptanceCase[] {
+  public generateAcceptanceCasesFromRules(
+    workflowId: string,
+    actor: { id: string; name: string },
+    options?: { mode?: 'sync' | 'fill_missing' }
+  ): E9AcceptanceCase[] {
     const wfId = String(workflowId || '').trim();
     if (!wfId) throw httpErr('缺少 workflowId', 400);
     const mappingAsset = this.configAssets.getAssetByKey('default', 'field_mapping', `e9.mapping.${wfId}`);
@@ -5277,188 +5404,126 @@ export class E9WorkbenchService {
     const rules: StructuredBundleRule[] = Array.isArray(ruleContent.rules)
       ? (ruleContent.rules as StructuredBundleRule[])
       : [];
-    const ruleBasisHash = crypto
-      .createHash('sha256')
-      .update(JSON.stringify({ formKind, rules }))
-      .digest('hex')
-      .slice(0, 16);
+    const ruleBasisHash = computeRuleBasisHash(formKind, rules);
+    const mode = options?.mode === 'fill_missing' ? 'fill_missing' : 'sync';
+    const specs = buildRuleScenarioSpecs(formKind, rules);
+    const existingAll = this.listAcceptanceCases(wfId);
+    const existingAuto = existingAll.filter((c) => c.origin === 'auto_template');
 
-    // Replace stale auto_template cases while preserving consultant-authored cases untouched!
-    this.db.db.prepare(`DELETE FROM e9_acceptance_cases WHERE workflow_id = ? AND origin = 'auto_template'`).run(wfId);
-
-    const enabled = (code: string) =>
-      rules.find(
-        (r) =>
-          String(r.ruleCode || '').trim() === code &&
-          (r.layer === 'hard_guardrail' || r.immutable || r.enabled !== false)
-      );
-
-    const thRule = enabled('PARAM_APPROVAL_THRESHOLD');
-    if (thRule) {
-      const thParsed = parseAmountToFen(thRule.params?.threshold);
-      if (thParsed.ok && thParsed.fen > 0) {
-        const op = thRule.operator || 'gt';
-        const belowFen = Math.max(0, thParsed.fen - 1);
-        const aboveFen = thParsed.fen + 1;
-        const thYuan = thParsed.yuan;
-        const belowYuan = belowFen / 100;
-        const aboveYuan = aboveFen / 100;
-
+    if (mode === 'fill_missing') {
+      const cov = evaluateRuleCoverage({
+        formKind,
+        rules,
+        enabledRequiredCases: existingAll.filter((c) => c.enabled && c.required),
+        inspectInvoice: analyzeInvoiceAuthenticity,
+      });
+      const missingKeys = new Set(cov.missingScenarios.map((m) => m.scenarioKey));
+      for (const spec of specs) {
+        if (!missingKeys.has(spec.scenarioKey)) continue;
         this.createAcceptanceCase({
           workflowId: wfId,
-          name: `阈值下方（${formatFenToYuan(belowFen)} 元）`,
-          description: `依据审批阈值规则定义（${thParsed.normalizedText} 元）：低于阈值应识别为 ${formatFenToYuan(belowFen)} 元且不触发预警。`,
-          sourceBasis: 'standard_yuan',
-          inputFields:
-            formKind === 'expense_payment'
-              ? { amount: belowYuan, paymentType: '预付款', hasContract: false }
-              : { amount: belowYuan, withinStandard: true },
-          expectedAmountYuan: belowYuan,
-          expectedHitRuleCodes: op === 'lt' || op === 'lte' ? ['PARAM_APPROVAL_THRESHOLD'] : [],
-          expectedNotHitRuleCodes: op === 'lt' || op === 'lte' ? [] : ['PARAM_APPROVAL_THRESHOLD'],
+          name: spec.name,
+          description: spec.description,
+          sourceBasis: spec.sourceBasis,
+          inputFields: spec.inputFields,
+          attachments: spec.attachments,
+          expectedStatus: spec.expectedStatus,
+          expectedAmountYuan: spec.expectedAmountYuan,
+          expectedHitRuleCodes: spec.expectedHitRuleCodes,
+          expectedNotHitRuleCodes: spec.expectedNotHitRuleCodes,
+          expectedRuleStatuses: spec.expectedRuleStatuses,
+          expectedContractStatus: spec.expectedContractStatus,
+          expectedContractExceededYuan: spec.expectedContractExceededYuan,
           required: true,
           origin: 'auto_template',
-          ruleBasisHash,
-          actor,
-        });
-
-        this.createAcceptanceCase({
-          workflowId: wfId,
-          name: `阈值边界（${thParsed.normalizedText} 元）`,
-          description: `依据审批阈值规则定义（运算符 ${op}）：恰好等于阈值 ${thParsed.normalizedText} 元时的精确边界核验。`,
-          sourceBasis: 'standard_yuan',
-          inputFields:
-            formKind === 'expense_payment'
-              ? { amount: thYuan, paymentType: '预付款', hasContract: false }
-              : { amount: thYuan, withinStandard: true },
-          expectedAmountYuan: thYuan,
-          expectedHitRuleCodes: op === 'gte' || op === 'lte' ? ['PARAM_APPROVAL_THRESHOLD'] : [],
-          expectedNotHitRuleCodes: op === 'gte' || op === 'lte' ? [] : ['PARAM_APPROVAL_THRESHOLD'],
-          required: true,
-          origin: 'auto_template',
-          ruleBasisHash,
-          actor,
-        });
-
-        this.createAcceptanceCase({
-          workflowId: wfId,
-          name: `阈值上方（${formatFenToYuan(aboveFen)} 元）`,
-          description: `依据审批阈值规则定义（${thParsed.normalizedText} 元）：高于阈值应识别为 ${formatFenToYuan(aboveFen)} 元。`,
-          sourceBasis: 'standard_yuan',
-          inputFields:
-            formKind === 'expense_payment'
-              ? { amount: aboveYuan, paymentType: '预付款', hasContract: false }
-              : { amount: aboveYuan, withinStandard: true },
-          expectedAmountYuan: aboveYuan,
-          expectedHitRuleCodes: op === 'lt' || op === 'lte' ? [] : ['PARAM_APPROVAL_THRESHOLD'],
-          expectedNotHitRuleCodes: op === 'lt' || op === 'lte' ? ['PARAM_APPROVAL_THRESHOLD'] : [],
-          required: true,
-          origin: 'auto_template',
-          ruleBasisHash,
+          ruleBasisHash: `${ruleBasisHash}:${spec.scenarioKey}`,
           actor,
         });
       }
+      return this.listAcceptanceCases(wfId);
     }
 
-    if (formKind === 'expense_payment' && enabled('PAY_CONTRACT_CAP')) {
-      this.createAcceptanceCase({
-        workflowId: wfId,
-        name: '合同累计超付风险（已付 9万 + 本次 3万 > 10万）',
-        description: '依据合同总额勾稽规则定义：累计付款超过合同总额 20000 元应触发预警。',
-        sourceBasis: 'standard_yuan',
-        inputFields: {
-          amount: 30000,
-          paymentType: '预付款',
-          hasContract: true,
-          contractAmountYuan: 100000,
-          historicalPaidYuan: 90000,
-        },
-        expectedAmountYuan: 30000,
-        expectedContractStatus: 'warning',
-        expectedContractExceededYuan: 20000,
-        expectedHitRuleCodes: ['PAY_CONTRACT_CAP'],
-        required: true,
-        origin: 'auto_template',
-        ruleBasisHash,
-        actor,
-      });
+    // Idempotent sync: preserve identical auto_template rows (same ID & version), update changed ones,
+    // remove obsolete auto_template rows for disabled rules, and NEVER touch consultant rows.
+    const keptAutoIds = new Set<string>();
+    const extractScenarioKey = (c: E9AcceptanceCase): string => {
+      const idx = c.ruleBasisHash.indexOf(':');
+      return idx >= 0 ? c.ruleBasisHash.slice(idx + 1) : '';
+    };
+    const isExactEquivalent = (c: E9AcceptanceCase, spec: (typeof specs)[number], tag: string): boolean => {
+      return (
+        c.ruleBasisHash === tag &&
+        c.name === spec.name &&
+        JSON.stringify(c.inputFields) === JSON.stringify(spec.inputFields) &&
+        JSON.stringify(c.attachments.map((a) => ({ f: a.fileId, s: a.snippet }))) ===
+          JSON.stringify(spec.attachments.map((a) => ({ f: a.fileId, s: a.snippet }))) &&
+        c.expectedStatus === spec.expectedStatus &&
+        c.expectedAmountYuan === spec.expectedAmountYuan &&
+        JSON.stringify(c.expectedHitRuleCodes) === JSON.stringify(spec.expectedHitRuleCodes) &&
+        JSON.stringify(c.expectedNotHitRuleCodes) === JSON.stringify(spec.expectedNotHitRuleCodes) &&
+        JSON.stringify(c.expectedRuleStatuses) === JSON.stringify(spec.expectedRuleStatuses) &&
+        c.expectedContractStatus === spec.expectedContractStatus &&
+        c.expectedContractExceededYuan === spec.expectedContractExceededYuan &&
+        c.required &&
+        c.enabled
+      );
+    };
 
-      this.createAcceptanceCase({
-        workflowId: wfId,
-        name: '合同首付未超付（历史已付明确为 0 元）',
-        description: '历史已付为合法数值 0（非缺失），累计 30000 <= 100000 应通过合同勾稽。',
-        sourceBasis: 'standard_yuan',
-        inputFields: {
-          amount: 30000,
-          paymentType: '预付款',
-          hasContract: true,
-          contractAmountYuan: 100000,
-          historicalPaidYuan: 0,
-        },
-        expectedAmountYuan: 30000,
-        expectedContractStatus: 'pass',
-        expectedContractExceededYuan: 0,
-        expectedNotHitRuleCodes: ['PAY_CONTRACT_CAP'],
-        required: true,
-        origin: 'auto_template',
-        ruleBasisHash,
-        actor,
-      });
+    for (const spec of specs) {
+      const tag = `${ruleBasisHash}:${spec.scenarioKey}`;
+      const match =
+        existingAuto.find((c) => !keptAutoIds.has(c.id) && extractScenarioKey(c) === spec.scenarioKey) ||
+        existingAuto.find((c) => !keptAutoIds.has(c.id) && c.name === spec.name);
 
-      this.createAcceptanceCase({
-        workflowId: wfId,
-        name: '合同缺失历史已付（标未核验）',
-        description: '有合同但历史已付缺失时，禁止默认按 0 计算，必须标为未核验。',
-        sourceBasis: 'standard_yuan',
-        inputFields: {
-          amount: 30000,
-          paymentType: '预付款',
-          hasContract: true,
-          contractAmountYuan: 100000,
-        },
-        expectedAmountYuan: 30000,
-        expectedContractStatus: 'unverified',
-        expectedRuleStatuses: { PAY_CONTRACT_CAP: 'unverified' },
-        required: true,
-        origin: 'auto_template',
-        ruleBasisHash,
-        actor,
-      });
+      if (match) {
+        keptAutoIds.add(match.id);
+        if (!isExactEquivalent(match, spec, tag)) {
+          this.updateAcceptanceCase(wfId, match.id, {
+            name: spec.name,
+            description: spec.description,
+            sourceBasis: spec.sourceBasis,
+            inputFields: spec.inputFields,
+            attachments: spec.attachments,
+            expectedStatus: spec.expectedStatus,
+            expectedAmountYuan: spec.expectedAmountYuan,
+            expectedHitRuleCodes: spec.expectedHitRuleCodes,
+            expectedNotHitRuleCodes: spec.expectedNotHitRuleCodes,
+            expectedRuleStatuses: spec.expectedRuleStatuses,
+            expectedContractStatus: spec.expectedContractStatus,
+            expectedContractExceededYuan: spec.expectedContractExceededYuan,
+            required: true,
+            enabled: true,
+          });
+          this.db.db.prepare('UPDATE e9_acceptance_cases SET rule_basis_hash = ? WHERE id = ?').run(tag, match.id);
+        }
+      } else {
+        const created = this.createAcceptanceCase({
+          workflowId: wfId,
+          name: spec.name,
+          description: spec.description,
+          sourceBasis: spec.sourceBasis,
+          inputFields: spec.inputFields,
+          attachments: spec.attachments,
+          expectedStatus: spec.expectedStatus,
+          expectedAmountYuan: spec.expectedAmountYuan,
+          expectedHitRuleCodes: spec.expectedHitRuleCodes,
+          expectedNotHitRuleCodes: spec.expectedNotHitRuleCodes,
+          expectedRuleStatuses: spec.expectedRuleStatuses,
+          expectedContractStatus: spec.expectedContractStatus,
+          expectedContractExceededYuan: spec.expectedContractExceededYuan,
+          required: true,
+          origin: 'auto_template',
+          ruleBasisHash: tag,
+          actor,
+        });
+        keptAutoIds.add(created.id);
+      }
     }
 
-    if (formKind === 'expense_payment' && enabled('PAY_TYPE_INVOICE')) {
-      this.createAcceptanceCase({
-        workflowId: wfId,
-        name: '含票付款缺失可信发票（标未核验）',
-        description: '硬性护栏：含票付款未提供可信已核验发票时，禁止静默放行。',
-        sourceBasis: 'standard_yuan',
-        inputFields: {
-          amount: 1000,
-          paymentType: '含票付款',
-          hasContract: false,
-        },
-        expectedAmountYuan: 1000,
-        expectedRuleStatuses: { PAY_TYPE_INVOICE: 'unverified' },
-        required: true,
-        origin: 'auto_template',
-        ruleBasisHash,
-        actor,
-      });
-    }
-
-    if (formKind === 'employee_expense' && enabled('EXP_OVER_STANDARD_REASON')) {
-      this.createAcceptanceCase({
-        workflowId: wfId,
-        name: '报销超标未填原因（标待补项）',
-        description: '依据超标原因规则定义：withinStandard=false 且无原因应提示 missing。',
-        sourceBasis: 'standard_yuan',
-        inputFields: { amount: 1000, withinStandard: false, overStandardReason: '' },
-        expectedRuleStatuses: { EXP_OVER_STANDARD_REASON: 'missing' },
-        required: true,
-        origin: 'auto_template',
-        ruleBasisHash,
-        actor,
-      });
+    for (const staleAuto of existingAuto) {
+      if (!keptAutoIds.has(staleAuto.id)) {
+        this.db.db.prepare('DELETE FROM e9_acceptance_cases WHERE id = ?').run(staleAuto.id);
+      }
     }
 
     return this.listAcceptanceCases(wfId);
@@ -5582,9 +5647,22 @@ export class E9WorkbenchService {
     const results: E9AcceptanceCaseResult[] = [];
     const blockingReasons: string[] = [];
 
+    const configuredRuleCodes = snap.rules.map((r) => String(r.ruleCode || '').trim()).filter(Boolean);
     const requiredCases = snap.enabledCases.filter((c) => c.required);
     if (requiredCases.length === 0) {
       blockingReasons.push('缺少必测业务验收用例，请先一键生成规则边界用例或新增验收用例。');
+    }
+
+    const ruleCoverage = evaluateRuleCoverage({
+      formKind: snap.formKind,
+      rules: snap.rules,
+      enabledRequiredCases: requiredCases,
+      inspectInvoice: analyzeInvoiceAuthenticity,
+    });
+    if (!ruleCoverage.complete) {
+      blockingReasons.push(
+        `规则语义覆盖不完整（缺少 ${ruleCoverage.missingScenarios.length} 项必测场景）：${ruleCoverage.missingScenarios.slice(0, 4).map((m) => m.label).join('、')}${ruleCoverage.missingScenarios.length > 4 ? ' 等' : ''}`
+      );
     }
 
     const invItem = this.getInventoryItem(wfId);
@@ -5708,6 +5786,12 @@ export class E9WorkbenchService {
         }
       }
 
+      const expCheck = validateAcceptanceCaseExpectation(c, configuredRuleCodes);
+      if (!expCheck.ok) {
+        mismatches.push(expCheck.message || '验收用例缺少有效可执行预期，禁止判定通过');
+        fixTarget = 'cases';
+      }
+
       const expParts: string[] = [];
       if (c.expectedAmountYuan !== null) expParts.push(`金额 ${c.expectedAmountYuan} 元`);
       if (c.expectedStatus) expParts.push(`状态 ${c.expectedStatus}`);
@@ -5728,13 +5812,13 @@ export class E9WorkbenchService {
         caseId: c.id,
         name: c.name,
         required: c.required,
-        passed: mismatches.length === 0,
+        passed: expCheck.ok && mismatches.length === 0,
         actualStatus,
         actualAmountYuan: actualAmt,
         actualHitRuleCodes,
         actualContractStatus,
         actualContractExceededYuan,
-        expectedSummary: expParts.join('，') || '无显式预期',
+        expectedSummary: expCheck.ok ? expParts.join('，') : '无效/空预期（已拦截，禁止通过）',
         actualSummary: actParts.join('，'),
         mismatches,
         ...(mismatches.length > 0 ? { fixTarget: fixTarget || 'cases' } : {}),
@@ -5821,6 +5905,7 @@ export class E9WorkbenchService {
       blockingReasons,
       missingProdSources: readiness.missingSources,
       runtimeDisclosures: readiness.runtimeDisclosures,
+      ruleCoverage,
       results,
       executedBy: actor.name,
       executedAt: ts,
@@ -5832,6 +5917,7 @@ export class E9WorkbenchService {
     currentFingerprint: string;
     isStale: boolean;
     productionDataReadiness: E9ProductionDataReadiness;
+    ruleCoverage: E9RuleCoverageSummary;
   } {
     const wfId = String(workflowId || '').trim();
     const snap = this.computeWorkflowConfigFingerprint(wfId);
@@ -5842,6 +5928,12 @@ export class E9WorkbenchService {
       fieldSpecs: snap.fieldSpecs,
       rules: snap.rules,
     });
+    const ruleCoverage = evaluateRuleCoverage({
+      formKind: snap.formKind,
+      rules: snap.rules,
+      enabledRequiredCases: snap.enabledCases.filter((c) => c.required),
+      inspectInvoice: analyzeInvoiceAuthenticity,
+    });
     const row = this.db.db
       .prepare('SELECT * FROM e9_validation_runs WHERE workflow_id = ? ORDER BY executed_at DESC, rowid DESC LIMIT 1')
       .get(wfId) as Record<string, unknown> | undefined;
@@ -5851,14 +5943,16 @@ export class E9WorkbenchService {
         currentFingerprint: snap.fingerprint,
         isStale: true,
         productionDataReadiness: readiness,
+        ruleCoverage,
       };
     }
     const mapped = this.mapValidationRunRow(row, snap.fingerprint);
     return {
-      latestRun: { ...mapped, runtimeDisclosures: readiness.runtimeDisclosures },
+      latestRun: { ...mapped, runtimeDisclosures: readiness.runtimeDisclosures, ruleCoverage },
       currentFingerprint: snap.fingerprint,
       isStale: Boolean(mapped.isStale),
       productionDataReadiness: readiness,
+      ruleCoverage,
     };
   }
 
@@ -5867,10 +5961,24 @@ export class E9WorkbenchService {
     blockingReasons: string[];
     latestRun: E9WorkflowValidationRun | null;
     productionDataReadiness: E9ProductionDataReadiness;
+    ruleCoverage: E9RuleCoverageSummary;
   } {
     const wfId = String(workflowId || '').trim();
-    const { latestRun, isStale, productionDataReadiness } = this.getLatestValidationRun(wfId);
+    const snap = this.computeWorkflowConfigFingerprint(wfId);
+    const { latestRun, isStale, productionDataReadiness, ruleCoverage } = this.getLatestValidationRun(wfId);
     const blockingReasons: string[] = [];
+
+    const configuredRuleCodes = snap.rules.map((r) => String(r.ruleCode || '').trim()).filter(Boolean);
+    const requiredCases = snap.enabledCases.filter((c) => c.required);
+    const invalidCases = requiredCases.filter((c) => !validateAcceptanceCaseExpectation(c, configuredRuleCodes).ok);
+    if (invalidCases.length > 0) {
+      blockingReasons.push(`存在 ${invalidCases.length} 条缺少有效预期或存在冲突的必测验收用例（${invalidCases.map((c) => c.name).join('、')}）`);
+    }
+    if (!ruleCoverage.complete) {
+      blockingReasons.push(
+        `规则语义覆盖不完整（缺少 ${ruleCoverage.missingScenarios.length} 项场景：${ruleCoverage.missingScenarios.slice(0, 4).map((m) => m.label).join('、')}${ruleCoverage.missingScenarios.length > 4 ? ' 等' : ''}）`
+      );
+    }
 
     if (!latestRun) {
       blockingReasons.push('尚未执行发布前业务验收校验（请先生成/配置验收用例并运行校验）');
@@ -5881,7 +5989,9 @@ export class E9WorkbenchService {
         blockingReasons.push('缺少必测业务验收用例');
       }
       if (latestRun.overallGateStatus !== 'passed') {
-        blockingReasons.push(...(latestRun.blockingReasons.length > 0 ? latestRun.blockingReasons : ['必测验收用例未全部通过']));
+        for (const r of latestRun.blockingReasons.length > 0 ? latestRun.blockingReasons : ['必测验收用例未全部通过']) {
+          if (!blockingReasons.includes(r)) blockingReasons.push(r);
+        }
       }
     }
 
@@ -5899,6 +6009,7 @@ export class E9WorkbenchService {
       blockingReasons,
       latestRun,
       productionDataReadiness,
+      ruleCoverage,
     };
   }
 }
