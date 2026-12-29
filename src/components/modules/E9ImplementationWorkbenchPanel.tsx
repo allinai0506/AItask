@@ -15,7 +15,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiRequest } from '../../services/apiClient';
 import type {
   E9AcceptanceCase,
@@ -278,6 +278,9 @@ export function E9ImplementationWorkbenchPanel({
   const [selectedWfId, setSelectedWfId] = useState('');
   const [wfSearch, setWfSearch] = useState('');
   const [wfDetail, setWfDetail] = useState<WorkflowDetailPayload | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [mappingDirty, setMappingDirty] = useState(false);
+  const [rulesDirty, setRulesDirty] = useState(false);
   const [selectedTemplateId, setSelectedTemplateId] = useState('expense_payment');
   const [selectedTemplateWfIds, setSelectedTemplateWfIds] = useState<string[]>([]);
   const [formKind, setFormKind] = useState<FormKind>('expense_payment');
@@ -331,11 +334,42 @@ export function E9ImplementationWorkbenchPanel({
   const [selectedGrayUserIds, setSelectedGrayUserIds] = useState<string[]>([]);
   const [selectedGrayDeptIds, setSelectedGrayDeptIds] = useState<string[]>([]);
 
+  // Keep parent callbacks and active workflow/dirty flags in refs so background refreshes
+  // or parent re-renders NEVER trigger redundant /detail fetches or overwrite unsaved edits.
+  const onErrorRef = useRef(onError);
+  const onSuccessRef = useRef(onSuccess);
+  const selectedWfIdRef = useRef(selectedWfId);
+  const prevWfIdRef = useRef('');
+  const detailRequestSeqRef = useRef(0);
+  const mappingDirtyRef = useRef(false);
+  const rulesDirtyRef = useRef(false);
+
+  useEffect(() => { onErrorRef.current = onError; }, [onError]);
+  useEffect(() => { onSuccessRef.current = onSuccess; }, [onSuccess]);
+  useEffect(() => { selectedWfIdRef.current = selectedWfId; }, [selectedWfId]);
+
+  const markMappingDirty = useCallback(() => {
+    mappingDirtyRef.current = true;
+    setMappingDirty(true);
+  }, []);
+  const clearMappingDirty = useCallback(() => {
+    mappingDirtyRef.current = false;
+    setMappingDirty(false);
+  }, []);
+  const markRulesDirty = useCallback(() => {
+    rulesDirtyRef.current = true;
+    setRulesDirty(true);
+  }, []);
+  const clearRulesDirty = useCallback(() => {
+    rulesDirtyRef.current = false;
+    setRulesDirty(false);
+  }, []);
+
   const showNotice = useCallback((tone: 'success' | 'warning' | 'error', text: string) => {
     setNotice({ tone, text });
-    if (tone === 'success') onSuccess?.(text);
-    if (tone === 'error') onError?.(new Error(text));
-  }, [onError, onSuccess]);
+    if (tone === 'success') onSuccessRef.current?.(text);
+    if (tone === 'error') onErrorRef.current?.(new Error(text));
+  }, []);
 
   const loadAll = useCallback(async () => {
     try {
@@ -355,7 +389,7 @@ export function E9ImplementationWorkbenchPanel({
       setTemplates(tpl.templates || []);
       setBatches(bt.items || []);
       setDryRuns(dr.items || []);
-      if (!selectedWfId && inv.items && inv.items.length > 0) {
+      if (!selectedWfIdRef.current && inv.items && inv.items.length > 0) {
         setSelectedWfId(inv.items[0].workflowId);
       }
       if (canManage) {
@@ -367,31 +401,46 @@ export function E9ImplementationWorkbenchPanel({
         setOrgDir(org);
       }
     } catch (err) {
-      onError?.(err);
+      onErrorRef.current?.(err);
     }
-  }, [canManage, driftOnly, onError, search, selectedWfId]);
+  }, [canManage, driftOnly, search]);
 
-  const loadWorkflowDetail = useCallback(async (wfId: string) => {
+  const loadWorkflowDetail = useCallback(async (
+    wfId: string,
+    opts?: { forceHydrateMapping?: boolean; forceHydrateRules?: boolean; isWorkflowSwitch?: boolean }
+  ) => {
+    const seq = ++detailRequestSeqRef.current;
     if (!wfId) {
       setWfDetail(null);
+      setDetailLoading(false);
       return;
+    }
+    if (opts?.isWorkflowSwitch) {
+      clearMappingDirty();
+      clearRulesDirty();
+      setDetailLoading(true);
     }
     try {
       const d = await apiRequest<WorkflowDetailPayload>(`/e9-workbench/workflows/${encodeURIComponent(wfId)}/detail`);
+      if (seq !== detailRequestSeqRef.current || wfId !== selectedWfIdRef.current) return;
       setWfDetail(d);
-      setFormKind(d.formKind || 'expense_payment');
-      setRemarkFieldId(d.remarkFieldId || 'remark');
-      if (d.mappingEntries && d.mappingEntries.length > 0) {
-        setMappingRows(d.mappingEntries);
-      } else if (d.fieldCandidates?.candidates?.length) {
-        setMappingRows(d.fieldCandidates.candidates.filter((c) => c.required || Boolean(c.physicalFieldId)));
-      } else {
-        setMappingRows(DEFAULT_MAPPING_ROWS);
+      if (opts?.forceHydrateMapping || !mappingDirtyRef.current) {
+        setFormKind(d.formKind || 'expense_payment');
+        setRemarkFieldId(d.remarkFieldId || 'remark');
+        if (d.mappingEntries && d.mappingEntries.length > 0) {
+          setMappingRows(d.mappingEntries);
+        } else if (d.fieldCandidates?.candidates?.length) {
+          setMappingRows(d.fieldCandidates.candidates.filter((c) => c.required || Boolean(c.physicalFieldId)));
+        } else {
+          setMappingRows(DEFAULT_MAPPING_ROWS);
+        }
       }
-      if (d.rules && d.rules.length > 0) {
-        setRules(d.rules);
-      } else {
-        setRules(DEFAULT_RULES);
+      if (opts?.forceHydrateRules || !rulesDirtyRef.current) {
+        if (d.rules && d.rules.length > 0) {
+          setRules(d.rules);
+        } else {
+          setRules(DEFAULT_RULES);
+        }
       }
       const [caseRes, valRes] = await Promise.all([
         apiRequest<{ cases: E9AcceptanceCase[] }>(`/e9-workbench/workflows/${encodeURIComponent(wfId)}/acceptance-cases`),
@@ -402,33 +451,53 @@ export function E9ImplementationWorkbenchPanel({
           ruleCoverage?: E9RuleCoverageSummary;
         }>(`/e9-workbench/workflows/${encodeURIComponent(wfId)}/validation/latest`),
       ]);
+      if (seq !== detailRequestSeqRef.current || wfId !== selectedWfIdRef.current) return;
       setAcceptanceCases(caseRes.cases || []);
       setLatestValidation(valRes.latestRun || null);
       setValidationStale(Boolean(valRes.isStale));
       setProdReadiness(valRes.productionDataReadiness || null);
       setRuleCoverage(valRes.ruleCoverage || valRes.latestRun?.ruleCoverage || null);
     } catch (err) {
-      onError?.(err);
+      if (seq === detailRequestSeqRef.current) {
+        onErrorRef.current?.(err);
+      }
+    } finally {
+      if (seq === detailRequestSeqRef.current) {
+        setDetailLoading(false);
+      }
     }
-  }, [onError]);
+  }, [clearMappingDirty, clearRulesDirty]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
 
   useEffect(() => {
-    if (selectedWfId) {
-      void loadWorkflowDetail(selectedWfId);
+    if (!selectedWfId) {
+      prevWfIdRef.current = '';
+      setWfDetail(null);
+      setDetailLoading(false);
+      return;
     }
+    const isSwitch = prevWfIdRef.current !== selectedWfId;
+    prevWfIdRef.current = selectedWfId;
+    void loadWorkflowDetail(selectedWfId, isSwitch ? { isWorkflowSwitch: true, forceHydrateMapping: true, forceHydrateRules: true } : undefined);
   }, [selectedWfId, loadWorkflowDetail]);
 
-  const runAction = async (key: string, fn: () => Promise<void>) => {
+  const loadedDetailWfId = wfDetail?.inventory?.workflowId || wfDetail?.fieldCandidates?.workflowId || '';
+  const isDetailSwitching = Boolean(selectedWfId) && (detailLoading || (loadedDetailWfId !== '' && loadedDetailWfId !== selectedWfId));
+
+  const runAction = async (
+    key: string,
+    fn: () => Promise<{ forceHydrateMapping?: boolean; forceHydrateRules?: boolean } | void>
+  ) => {
     setBusy(key);
     try {
-      await fn();
+      const reloadOpts = await fn();
       await loadAll();
-      if (selectedWfId) {
-        await loadWorkflowDetail(selectedWfId);
+      const targetWf = selectedWfIdRef.current;
+      if (targetWf) {
+        await loadWorkflowDetail(targetWf, reloadOpts || undefined);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -599,11 +668,17 @@ export function E9ImplementationWorkbenchPanel({
         body: { workflowIds: targetIds, templateId: selectedTemplateId },
       }
     );
+    const affectsCurrent = targetIds.includes(selectedWfIdRef.current);
+    if (affectsCurrent) {
+      clearMappingDirty();
+      clearRulesDirty();
+    }
     showNotice('success', `已将「${res.template.name}」模板批量应用至 ${res.updatedCount} 条流程并推荐字段与默认规则（仅更新草稿）`);
   });
 
   const handleSaveMapping = () => runAction('save-map', async () => {
     if (!selectedWfId) throw new Error('请先选择一条流程');
+    if (isDetailSwitching) throw new Error('流程配置正在加载，请稍候再保存');
     const res = await apiRequest<{
       blockingIssues: string[];
       createdNewVersion?: boolean;
@@ -620,6 +695,7 @@ export function E9ImplementationWorkbenchPanel({
         remarkFieldId,
       },
     });
+    clearMappingDirty();
     const verNote = res.createdNewVersion && res.publishedVersion
       ? `（已基于线上 ${res.publishedVersion} 自动创建新草稿版本 ${res.version}，发布前不影响线上版本）`
       : res.version ? `（草稿版本 ${res.version}）` : '';
@@ -668,6 +744,7 @@ export function E9ImplementationWorkbenchPanel({
       sourceOrigin: 'consultant',
     };
     setRules((prev) => [...prev, nextRule]);
+    markRulesDirty();
     setNewRuleName('');
     setNewRulePolicyRef('');
     showNotice('warning', `已添加规则「${label}」到编辑区，请点击「保存规则包草稿」生效`);
@@ -675,6 +752,7 @@ export function E9ImplementationWorkbenchPanel({
 
   const handleSaveRules = () => runAction('save-rules', async () => {
     if (!selectedWfId) throw new Error('请先选择一条流程');
+    if (isDetailSwitching) throw new Error('流程配置正在加载，请稍候再保存');
     const res = await apiRequest<{
       createdNewVersion?: boolean;
       version?: string;
@@ -683,6 +761,7 @@ export function E9ImplementationWorkbenchPanel({
       method: 'POST',
       body: { formKind, rules },
     });
+    clearRulesDirty();
     const verNote = res.createdNewVersion && res.publishedVersion
       ? `（已基于线上 ${res.publishedVersion} 自动创建新草稿版本 ${res.version}，发布前不影响线上版本）`
       : res.version ? `（草稿版本 ${res.version}）` : '';
@@ -1453,18 +1532,18 @@ export function E9ImplementationWorkbenchPanel({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
               <Field label="签批意见栏（优先从节点字段选择）">
                 {schemaFields.length > 0 && !showAdvancedFieldInput ? (
-                  <select value={remarkFieldId} onChange={(e) => setRemarkFieldId(e.target.value)} className={`${selectCls} w-full`}>
+                  <select value={remarkFieldId} disabled={isDetailSwitching} onChange={(e) => { setRemarkFieldId(e.target.value); markMappingDirty(); }} className={`${selectCls} w-full`}>
                     <option value="remark">默认签批意见栏（remark）</option>
                     {schemaFields.map((f) => (
                       <option key={f.fieldId} value={f.fieldId}>{f.fieldLabel || f.fieldName}（{f.fieldType}）</option>
                     ))}
                   </select>
                 ) : (
-                  <input value={remarkFieldId} onChange={(e) => setRemarkFieldId(e.target.value)} placeholder="默认为 remark" className={`${inputCls} w-full`} />
+                  <input value={remarkFieldId} disabled={isDetailSwitching} onChange={(e) => { setRemarkFieldId(e.target.value); markMappingDirty(); }} placeholder="默认为 remark" className={`${inputCls} w-full`} />
                 )}
               </Field>
               <Field label="当前单据规则模板类型">
-                <select value={formKind} onChange={(e) => setFormKind(e.target.value as FormKind)} className={`${selectCls} w-full`}>
+                <select value={formKind} disabled={isDetailSwitching} onChange={(e) => { setFormKind(e.target.value as FormKind); markMappingDirty(); }} className={`${selectCls} w-full`}>
                   <option value="expense_payment">费用款项支付</option>
                   <option value="employee_expense">员工通用费用报销</option>
                   <option value="generic">通用审批 / 其他流程</option>
@@ -1493,6 +1572,7 @@ export function E9ImplementationWorkbenchPanel({
                           <select
                             aria-label={`${row.semanticLabel}对应字段`}
                             value={row.physicalFieldId}
+                            disabled={isDetailSwitching}
                             onChange={(e) => {
                               const fid = e.target.value;
                               const meta = schemaFields.find((f) => f.fieldId === fid);
@@ -1504,6 +1584,7 @@ export function E9ImplementationWorkbenchPanel({
                                 tableMark: meta?.tableMark || row.tableMark,
                               };
                               setMappingRows(next);
+                              markMappingDirty();
                             }}
                             className={`${selectCls} min-w-[180px]`}
                           >
@@ -1522,10 +1603,12 @@ export function E9ImplementationWorkbenchPanel({
                           <input
                             aria-label={`${row.semanticLabel}对应字段`}
                             value={row.physicalFieldId}
+                            disabled={isDetailSwitching}
                             onChange={(e) => {
                               const next = [...mappingRows];
                               next[idx] = { ...row, physicalFieldId: e.target.value };
                               setMappingRows(next);
+                              markMappingDirty();
                             }}
                             placeholder={schemaFields.length === 0 ? '未同步字段结构，点选或填写' : '字段编号'}
                             className={`${inputCls} w-44 font-mono text-xs`}
@@ -1535,10 +1618,12 @@ export function E9ImplementationWorkbenchPanel({
                       <td className="p-2">
                         <select
                           value={row.source}
+                          disabled={isDetailSwitching}
                           onChange={(e) => {
                             const next = [...mappingRows];
                             next[idx] = { ...row, source: e.target.value as E9FieldMappingEntry['source'] };
                             setMappingRows(next);
+                            markMappingDirty();
                           }}
                           className={selectCls}
                         >
@@ -1552,10 +1637,12 @@ export function E9ImplementationWorkbenchPanel({
                           <select
                             aria-label={`${row.semanticLabel}单位`}
                             value={row.unit || 'unknown'}
+                            disabled={isDetailSwitching}
                             onChange={(e) => {
                               const next = [...mappingRows];
                               next[idx] = { ...row, unit: e.target.value as E9AmountUnit | 'unknown' };
                               setMappingRows(next);
+                              markMappingDirty();
                             }}
                             className={selectCls}
                           >
@@ -1570,10 +1657,12 @@ export function E9ImplementationWorkbenchPanel({
                       <td className="p-2">
                         <select
                           value={row.visibility}
+                          disabled={isDetailSwitching}
                           onChange={(e) => {
                             const next = [...mappingRows];
                             next[idx] = { ...row, visibility: e.target.value as E9FieldMappingEntry['visibility'] };
                             setMappingRows(next);
+                            markMappingDirty();
                           }}
                           className={selectCls}
                         >
@@ -1590,12 +1679,22 @@ export function E9ImplementationWorkbenchPanel({
             </div>
 
             {canManage && (
-              <div className="flex justify-end gap-2">
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {mappingDirty && (
+                  <span className="mr-auto px-2 py-0.5 rounded bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E] text-[11px] font-medium">
+                    有未保存修改（后台刷新不会覆盖当前编辑）
+                  </span>
+                )}
+                {isDetailSwitching && (
+                  <span className="mr-auto text-[11px] text-[#465B78]">正在加载所选流程配置...</span>
+                )}
                 <button
                   type="button"
+                  disabled={busy !== null || isDetailSwitching}
                   onClick={() => {
                     if (wfDetail?.fieldCandidates?.candidates?.length) {
                       setMappingRows(wfDetail.fieldCandidates.candidates.filter((c) => c.required || Boolean(c.physicalFieldId)));
+                      markMappingDirty();
                       showNotice('success', '已按字段中文语义自动推荐映射，请核对后保存');
                     }
                   }}
@@ -1604,7 +1703,7 @@ export function E9ImplementationWorkbenchPanel({
                   <Sparkles className="w-3.5 h-3.5" />
                   智能推荐映射
                 </button>
-                <button type="button" onClick={() => void handleSaveMapping()} disabled={busy !== null} className={btnPrimary}>
+                <button type="button" onClick={() => void handleSaveMapping()} disabled={busy !== null || isDetailSwitching} className={btnPrimary}>
                   保存字段映射草稿
                 </button>
               </div>
@@ -1632,9 +1731,16 @@ export function E9ImplementationWorkbenchPanel({
                   ))}
                 </select>
                 {canManage && (
-                  <button type="button" onClick={() => void handleSaveRules()} disabled={busy !== null} className={btnPrimary}>
-                    保存规则包草稿
-                  </button>
+                  <>
+                    {rulesDirty && (
+                      <span className="px-2 py-0.5 rounded bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E] text-[11px] font-medium">
+                        有未保存修改
+                      </span>
+                    )}
+                    <button type="button" onClick={() => void handleSaveRules()} disabled={busy !== null || isDetailSwitching} className={btnPrimary}>
+                      保存规则包草稿
+                    </button>
+                  </>
                 )}
               </div>
             </div>
@@ -1680,10 +1786,12 @@ export function E9ImplementationWorkbenchPanel({
                         <select
                           aria-label="阈值比较方式"
                           value={r.operator || 'gt'}
+                          disabled={isDetailSwitching}
                           onChange={(e) => {
                             const next = [...rules];
                             next[idx] = { ...r, operator: e.target.value as E9StructuredRuleItem['operator'] };
                             setRules(next);
+                            markRulesDirty();
                           }}
                           className={selectCls}
                         >
@@ -1695,11 +1803,13 @@ export function E9ImplementationWorkbenchPanel({
                           <input
                             aria-label="审批阈值(元)"
                             type="number"
+                            disabled={isDetailSwitching}
                             value={Number(r.params?.threshold ?? 50000)}
                             onChange={(e) => {
                               const next = [...rules];
                               next[idx] = { ...r, params: { ...(r.params || {}), threshold: Number(e.target.value) || 0 } };
                               setRules(next);
+                              markRulesDirty();
                             }}
                             className={`${inputCls} w-28`}
                           />
@@ -1707,10 +1817,12 @@ export function E9ImplementationWorkbenchPanel({
                         <input
                           aria-label="阈值制度依据"
                           value={r.policyRef || ''}
+                          disabled={isDetailSwitching}
                           onChange={(e) => {
                             const next = [...rules];
                             next[idx] = { ...r, policyRef: e.target.value };
                             setRules(next);
+                            markRulesDirty();
                           }}
                           placeholder="制度依据"
                           className={`${inputCls} w-32`}
@@ -1721,11 +1833,12 @@ export function E9ImplementationWorkbenchPanel({
                       <input
                         type="checkbox"
                         checked={r.immutable ? true : r.enabled}
-                        disabled={r.immutable}
+                        disabled={r.immutable || isDetailSwitching}
                         onChange={(e) => {
                           const next = [...rules];
                           next[idx] = { ...r, enabled: e.target.checked };
                           setRules(next);
+                          markRulesDirty();
                         }}
                       />
                       启用
@@ -1734,7 +1847,11 @@ export function E9ImplementationWorkbenchPanel({
                       <button
                         type="button"
                         aria-label={`删除规则${r.name}`}
-                        onClick={() => setRules((prev) => prev.filter((item) => item.ruleCode !== r.ruleCode))}
+                        disabled={isDetailSwitching}
+                        onClick={() => {
+                          setRules((prev) => prev.filter((item) => item.ruleCode !== r.ruleCode));
+                          markRulesDirty();
+                        }}
                         className="p-1 text-[#991B1B] hover:bg-red-50 rounded cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />

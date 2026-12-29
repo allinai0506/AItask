@@ -34,4 +34,14 @@
 - 客户生产泛微 E9 真实 300+ 流程结构与 `paService` 权限范围：外部环境待验证
 - 真实泛微 E9 `WfForm` 宿主事件、EM7 移动壳与内网代理/SSO 桥接：外部环境待验证
 - 真实税务发票真伪核验接口接入：外部环境待验证
-- 最小权限实施顾问账号专项核验：当前工作台写接口仍要求 `requireConfigAdmin`（`org:manage` 或 `connector:manage`），细粒度实施角色拆分待评估。
+- 最小权限实施顾问账号专项核验：系统集成管理员（`INTEGRATION_ADMIN` / `connector:manage`）已通过前后端全链路对齐，更细粒度只读/实施角色拆分待按客户需求评估。
+
+## 四、第十八轮复验整改项（针对 `bbb90ba6` 复验报告 4 项问题）
+
+| 编号 | 级别 | 根因与修复 | 验证测试 |
+| :--- | :--- | :--- | :--- |
+| R18 P0-01 | P0 | `E9ImplementationWorkbenchPanel.tsx` 缺少详情请求序列保护、回调引用稳定化与脏状态标记，导致迟到 `/detail` 回包覆盖 `wan`/规则草稿。已引入 `detailRequestSeqRef`、`selectedWfIdRef`、`mappingDirtyRef`/`rulesDirtyRef`、`onErrorRef`/`onSuccessRef` 与切流程禁用保护，并展示「有未保存修改」提示。 | `tests/browser/e9_round18_acceptance.spec.ts` |
+| R18 P0-02 | P0 | `runWorkflowAcceptanceValidation` 曾把 `status !== 'pass'`（含 `unverified`）一律计入 `actualHitRuleCodes`。已拆分为确认风险命中（`warning`/`missing`）与 `unverified`（无法核验），预期命中或预期不命中遇 `unverified` 均判定失败并给出明确中文提示。 | `tests/e9_round18_fixes.test.ts`、`tests/browser/e9_round18_acceptance.spec.ts` |
+| R18 P1-01 | P1 | `IntegrationsView.tsx` 与 `ConnectorDetailWorkspace.tsx` 仅检查 `org:manage`，导致 `INTEGRATION_ADMIN`（`connector:manage`）看不到工作台操作按钮。已对齐后端 `connector:manage \|\| org:manage` 权限矩阵，普通成员仍保持只读且后端返回 `403`。 | `tests/e9_round18_fixes.test.ts`、`tests/browser/e9_round18_acceptance.spec.ts` |
+| R18 P1-02 | P1 | `generateAcceptanceCasesFromRules` 的 `fill_missing` 模式仅补增缺失项，未更新旧 `ruleBasisHash` 的过期 `auto_template` 用例（如阈值 50k → 80k 后残留 `50000.01`）。已调整为先按 `ruleBasisHash` 原地刷新过期自动模板用例并移除已禁用规则的废弃自动用例（保留当前哈希用例 ID/版本与全部 `consultant` 手工用例），再补齐缺失槽位。 | `tests/e9_round18_fixes.test.ts`、`tests/browser/e9_round18_acceptance.spec.ts` |
+

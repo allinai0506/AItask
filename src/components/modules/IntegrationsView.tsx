@@ -222,6 +222,7 @@ export function IntegrationsView({
           allSources={sources}
           actionTemplates={templates}
           canManageAdmin={canManageAdmin}
+          canManageConnector={canManageConnector}
           onBack={() => setDetailId(null)}
           onRefreshTemplates={loadLocalTemplates}
           onSuccess={handleSuccess}

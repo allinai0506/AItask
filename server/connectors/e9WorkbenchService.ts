@@ -5410,11 +5410,78 @@ export class E9WorkbenchService {
     const existingAll = this.listAcceptanceCases(wfId);
     const existingAuto = existingAll.filter((c) => c.origin === 'auto_template');
 
+    const extractScenarioKey = (c: E9AcceptanceCase): string => {
+      const idx = c.ruleBasisHash.indexOf(':');
+      return idx >= 0 ? c.ruleBasisHash.slice(idx + 1) : '';
+    };
+    const isExactEquivalent = (c: E9AcceptanceCase, spec: (typeof specs)[number], tag: string): boolean => {
+      return (
+        c.ruleBasisHash === tag &&
+        c.name === spec.name &&
+        JSON.stringify(c.inputFields) === JSON.stringify(spec.inputFields) &&
+        JSON.stringify(c.attachments.map((a) => ({ f: a.fileId, s: a.snippet }))) ===
+          JSON.stringify(spec.attachments.map((a) => ({ f: a.fileId, s: a.snippet }))) &&
+        c.expectedStatus === spec.expectedStatus &&
+        c.expectedAmountYuan === spec.expectedAmountYuan &&
+        JSON.stringify(c.expectedHitRuleCodes) === JSON.stringify(spec.expectedHitRuleCodes) &&
+        JSON.stringify(c.expectedNotHitRuleCodes) === JSON.stringify(spec.expectedNotHitRuleCodes) &&
+        JSON.stringify(c.expectedRuleStatuses) === JSON.stringify(spec.expectedRuleStatuses) &&
+        c.expectedContractStatus === spec.expectedContractStatus &&
+        c.expectedContractExceededYuan === spec.expectedContractExceededYuan &&
+        c.required &&
+        c.enabled
+      );
+    };
+
     if (mode === 'fill_missing') {
+      // First refresh stale auto_template rows from outdated ruleBasisHash (e.g., threshold 50k -> 80k)
+      // and drop obsolete auto_template rows for disabled/removed rules, while keeping current-hash
+      // auto_template rows untouched (preserving ID/version) and NEVER touching consultant rows.
+      const matchedAutoIds = new Set<string>();
+      const specKeySet = new Set(specs.map((s) => s.scenarioKey));
+      for (const spec of specs) {
+        const tag = `${ruleBasisHash}:${spec.scenarioKey}`;
+        const match = existingAuto.find(
+          (c) => !matchedAutoIds.has(c.id) && extractScenarioKey(c) === spec.scenarioKey
+        );
+        if (!match) continue;
+        matchedAutoIds.add(match.id);
+        const isCurrentRuleHash = match.ruleBasisHash.startsWith(`${ruleBasisHash}:`);
+        if (!isCurrentRuleHash) {
+          this.updateAcceptanceCase(wfId, match.id, {
+            name: spec.name,
+            description: spec.description,
+            sourceBasis: spec.sourceBasis,
+            inputFields: spec.inputFields,
+            attachments: spec.attachments,
+            expectedStatus: spec.expectedStatus,
+            expectedAmountYuan: spec.expectedAmountYuan,
+            expectedHitRuleCodes: spec.expectedHitRuleCodes,
+            expectedNotHitRuleCodes: spec.expectedNotHitRuleCodes,
+            expectedRuleStatuses: spec.expectedRuleStatuses,
+            expectedContractStatus: spec.expectedContractStatus,
+            expectedContractExceededYuan: spec.expectedContractExceededYuan,
+            required: true,
+            enabled: true,
+          });
+          this.db.db.prepare('UPDATE e9_acceptance_cases SET rule_basis_hash = ? WHERE id = ?').run(tag, match.id);
+        }
+      }
+      for (const autoRow of existingAuto) {
+        if (matchedAutoIds.has(autoRow.id)) continue;
+        const rowKey = extractScenarioKey(autoRow);
+        const isStaleRuleHash = !autoRow.ruleBasisHash.startsWith(`${ruleBasisHash}:`);
+        const isObsoleteScenario = !rowKey || !specKeySet.has(rowKey);
+        if (isStaleRuleHash || isObsoleteScenario) {
+          this.db.db.prepare('DELETE FROM e9_acceptance_cases WHERE id = ?').run(autoRow.id);
+        }
+      }
+
+      const refreshedAll = this.listAcceptanceCases(wfId);
       const cov = evaluateRuleCoverage({
         formKind,
         rules,
-        enabledRequiredCases: existingAll.filter((c) => c.enabled && c.required),
+        enabledRequiredCases: refreshedAll.filter((c) => c.enabled && c.required),
         inspectInvoice: analyzeInvoiceAuthenticity,
       });
       const missingKeys = new Set(cov.missingScenarios.map((m) => m.scenarioKey));
@@ -5446,28 +5513,6 @@ export class E9WorkbenchService {
     // Idempotent sync: preserve identical auto_template rows (same ID & version), update changed ones,
     // remove obsolete auto_template rows for disabled rules, and NEVER touch consultant rows.
     const keptAutoIds = new Set<string>();
-    const extractScenarioKey = (c: E9AcceptanceCase): string => {
-      const idx = c.ruleBasisHash.indexOf(':');
-      return idx >= 0 ? c.ruleBasisHash.slice(idx + 1) : '';
-    };
-    const isExactEquivalent = (c: E9AcceptanceCase, spec: (typeof specs)[number], tag: string): boolean => {
-      return (
-        c.ruleBasisHash === tag &&
-        c.name === spec.name &&
-        JSON.stringify(c.inputFields) === JSON.stringify(spec.inputFields) &&
-        JSON.stringify(c.attachments.map((a) => ({ f: a.fileId, s: a.snippet }))) ===
-          JSON.stringify(spec.attachments.map((a) => ({ f: a.fileId, s: a.snippet }))) &&
-        c.expectedStatus === spec.expectedStatus &&
-        c.expectedAmountYuan === spec.expectedAmountYuan &&
-        JSON.stringify(c.expectedHitRuleCodes) === JSON.stringify(spec.expectedHitRuleCodes) &&
-        JSON.stringify(c.expectedNotHitRuleCodes) === JSON.stringify(spec.expectedNotHitRuleCodes) &&
-        JSON.stringify(c.expectedRuleStatuses) === JSON.stringify(spec.expectedRuleStatuses) &&
-        c.expectedContractStatus === spec.expectedContractStatus &&
-        c.expectedContractExceededYuan === spec.expectedContractExceededYuan &&
-        c.required &&
-        c.enabled
-      );
-    };
 
     for (const spec of specs) {
       const tag = `${ruleBasisHash}:${spec.scenarioKey}`;
@@ -5727,9 +5772,13 @@ export class E9WorkbenchService {
           : typeof evalRes.normalizedFields.currentPaymentYuan === 'number'
             ? evalRes.normalizedFields.currentPaymentYuan
             : null;
-      // Triggered (hit) = rule emitted warning/missing/unverified
+      // Confirmed risk hits ONLY: warning / missing. `unverified` (missing data / cannot verify)
+      // MUST NEVER be conflated with a confirmed rule hit or a confirmed non-hit.
       const actualHitRuleCodes = Array.from(
-        new Set(findings.filter((f) => f.status !== 'pass').map((f) => f.code))
+        new Set(findings.filter((f) => f.status === 'warning' || f.status === 'missing').map((f) => f.code))
+      );
+      const actualUnverifiedRuleCodes = Array.from(
+        new Set(findings.filter((f) => f.status === 'unverified').map((f) => f.code))
       );
       const statusByCode = new Map(findings.map((f) => [f.code, f.status]));
       const actualContractStatus = evalRes.contractReconciliation?.status ?? null;
@@ -5754,14 +5803,25 @@ export class E9WorkbenchService {
       }
       for (const hitCode of c.expectedHitRuleCodes || []) {
         if (!actualHitRuleCodes.includes(hitCode)) {
-          mismatches.push(`期望触发规则「${hitCode}」，实际未触发（状态：${statusByCode.get(hitCode) || '未产生'}）`);
+          const actSt = statusByCode.get(hitCode);
+          mismatches.push(
+            actSt === 'unverified'
+              ? `期望明确触发规则风险「${hitCode}」，但实际为「unverified（无法核验/缺少必要数据）」，未核验不得视为命中`
+              : `期望触发规则「${hitCode}」，实际未触发（状态：${actSt || '未产生'}）`
+          );
           fixTarget = fixTarget || 'rules';
         }
       }
       for (const notHitCode of c.expectedNotHitRuleCodes || []) {
+        const actSt = statusByCode.get(notHitCode);
         if (actualHitRuleCodes.includes(notHitCode)) {
-          mismatches.push(`期望不触发规则「${notHitCode}」，实际触发（状态：${statusByCode.get(notHitCode)}）`);
+          mismatches.push(`期望不触发规则「${notHitCode}」，实际触发（状态：${actSt}）`);
           fixTarget = fixTarget || 'rules';
+        } else if (actSt === 'unverified') {
+          mismatches.push(
+            `期望确认未触发规则「${notHitCode}」，但实际为「unverified（无法核验/缺少必要数据）」，未核验不得视为未触发，请补齐数据或改用预期规则状态=unverified`
+          );
+          fixTarget = fixTarget || 'cases';
         }
       }
       for (const [rc, expSt] of Object.entries(c.expectedRuleStatuses || {})) {
@@ -5806,7 +5866,8 @@ export class E9WorkbenchService {
       actParts.push(`状态 ${actualStatus}`);
       if (actualContractStatus) actParts.push(`合同 ${actualContractStatus}`);
       if (actualContractExceededYuan !== null) actParts.push(`超付 ${actualContractExceededYuan} 元`);
-      if (actualHitRuleCodes.length > 0) actParts.push(`触发 ${actualHitRuleCodes.join('/')}`);
+      if (actualHitRuleCodes.length > 0) actParts.push(`风险命中 ${actualHitRuleCodes.join('/')}`);
+      if (actualUnverifiedRuleCodes.length > 0) actParts.push(`无法核验 ${actualUnverifiedRuleCodes.join('/')}`);
 
       results.push({
         caseId: c.id,

@@ -42,6 +42,7 @@ export interface ConnectorDetailWorkspaceProps {
   allSources: Source[];
   actionTemplates: ConnectorActionTemplate[];
   canManageAdmin: boolean;
+  canManageConnector?: boolean;
   onBack: () => void;
   onRefreshTemplates: () => Promise<void>;
   onSuccess?: (message: string) => void;
@@ -53,6 +54,7 @@ export function ConnectorDetailWorkspace({
   allSources,
   actionTemplates,
   canManageAdmin,
+  canManageConnector: canManageConnectorProp,
   onBack,
   onRefreshTemplates,
   onSuccess,
@@ -69,7 +71,8 @@ export function ConnectorDetailWorkspace({
     showToast,
   } = useAppStore();
 
-  const canManageConnector = permissions.includes('connector:manage');
+  const canManageConnector = canManageConnectorProp ?? permissions.includes('connector:manage');
+  const canConfigureConnector = canManageAdmin || canManageConnector;
   const nativeAdapter = resolveNativeAdapter(source);
   const scopedTemplates = actionTemplates.filter((t) => t.connectorId === source.id);
 
@@ -205,7 +208,7 @@ export function ConnectorDetailWorkspace({
 
       {section === 'auth' && nativeAdapter === 'weaver_oa' && (
         <WeaverOaConfigPanel
-          canManage={canManageAdmin}
+          canManage={canConfigureConnector}
           onSuccess={notifySuccess}
           onError={notifyError}
           onNavigateActionTemplates={() => setSection('actions')}
@@ -214,7 +217,7 @@ export function ConnectorDetailWorkspace({
 
       {section === 'workbench' && nativeAdapter === 'weaver_oa' && (
         <E9ImplementationWorkbenchPanel
-          canManage={canManageAdmin}
+          canManage={canConfigureConnector}
           onSuccess={notifySuccess}
           onError={notifyError}
         />
@@ -222,7 +225,7 @@ export function ConnectorDetailWorkspace({
 
       {section === 'auth' && nativeAdapter === 'tencent_meeting' && (
         <TencentMeetingConfigPanel
-          canManage={canManageAdmin}
+          canManage={canConfigureConnector}
           onSuccess={notifySuccess}
           onError={notifyError}
         />
