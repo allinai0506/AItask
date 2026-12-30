@@ -178,9 +178,19 @@ export function buildExpectedRevision(
 }
 
 /**
- * Updates ONLY the saved scope's baseline revision fields while keeping the
+ * Updates the saved scope's baseline revision fields while keeping the
  * untouched scope's version/hash/seq intact. Prevents cross-asset saves from
  * silently absorbing concurrent edits made to the other asset.
+ *
+ * When other scope has changed:
+ * - nextScopeRevision: only current scope fields updated, other scope fields preserved from prev
+ * - nextCombinedRevision: same as nextScopeRevision (stale token to trigger detection)
+ * - otherScopeChangedRemotely: true (to notify caller)
+ *
+ * When other scope unchanged:
+ * - nextScopeRevision: all fields from next
+ * - nextCombinedRevision: all fields from next
+ * - otherScopeChangedRemotely: false
  */
 export function mergeRevisionBaselineForScope(
   prev: E9WorkflowConfigRevision | null,
