@@ -177,6 +177,81 @@ export function buildExpectedRevision(
   };
 }
 
+/**
+ * Updates ONLY the saved scope's baseline revision fields while keeping the
+ * untouched scope's version/hash/seq intact. Prevents cross-asset saves from
+ * silently absorbing concurrent edits made to the other asset.
+ */
+export function mergeRevisionBaselineForScope(
+  prev: E9WorkflowConfigRevision | null,
+  next: E9WorkflowConfigRevision,
+  scope: 'mapping' | 'rules'
+): {
+  nextScopeRevision: E9WorkflowConfigRevision;
+  nextCombinedRevision: E9WorkflowConfigRevision;
+  otherScopeChangedRemotely: boolean;
+} {
+  if (!prev || prev.workflowId !== next.workflowId) {
+    return {
+      nextScopeRevision: next,
+      nextCombinedRevision: next,
+      otherScopeChangedRemotely: false,
+    };
+  }
+  if (scope === 'mapping') {
+    const otherChanged =
+      prev.ruleAssetId !== next.ruleAssetId ||
+      prev.ruleVersion !== next.ruleVersion ||
+      prev.ruleContentHash !== next.ruleContentHash ||
+      prev.ruleRevisionSeq !== next.ruleRevisionSeq;
+    const nextScopeRevision: E9WorkflowConfigRevision = {
+      ...prev,
+      mappingAssetId: next.mappingAssetId,
+      mappingVersion: next.mappingVersion,
+      mappingContentHash: next.mappingContentHash,
+      mappingRevisionSeq: next.mappingRevisionSeq,
+      processAssetId: next.processAssetId,
+      processVersion: next.processVersion,
+      processContentHash: next.processContentHash,
+      processRevisionSeq: next.processRevisionSeq,
+      dependencyGraphHash: next.dependencyGraphHash,
+      workflowStructureHash: next.workflowStructureHash,
+      configFingerprint: otherChanged ? prev.configFingerprint : next.configFingerprint,
+      revisionToken: otherChanged ? prev.revisionToken : next.revisionToken,
+    };
+    return {
+      nextScopeRevision,
+      nextCombinedRevision: otherChanged ? nextScopeRevision : next,
+      otherScopeChangedRemotely: otherChanged,
+    };
+  }
+  const otherChanged =
+    prev.mappingAssetId !== next.mappingAssetId ||
+    prev.mappingVersion !== next.mappingVersion ||
+    prev.mappingContentHash !== next.mappingContentHash ||
+    prev.mappingRevisionSeq !== next.mappingRevisionSeq;
+  const nextScopeRevision: E9WorkflowConfigRevision = {
+    ...prev,
+    ruleAssetId: next.ruleAssetId,
+    ruleVersion: next.ruleVersion,
+    ruleContentHash: next.ruleContentHash,
+    ruleRevisionSeq: next.ruleRevisionSeq,
+    processAssetId: next.processAssetId,
+    processVersion: next.processVersion,
+    processContentHash: next.processContentHash,
+    processRevisionSeq: next.processRevisionSeq,
+    dependencyGraphHash: next.dependencyGraphHash,
+    workflowStructureHash: next.workflowStructureHash,
+    configFingerprint: otherChanged ? prev.configFingerprint : next.configFingerprint,
+    revisionToken: otherChanged ? prev.revisionToken : next.revisionToken,
+  };
+  return {
+    nextScopeRevision,
+    nextCombinedRevision: otherChanged ? nextScopeRevision : next,
+    otherScopeChangedRemotely: otherChanged,
+  };
+}
+
 export function formatConflictValue(key: string, value: unknown): string {
   if (value === undefined || value === null || value === '') return '空';
   if (key === 'approvalThreshold' || key.endsWith(':threshold')) {
@@ -245,7 +320,26 @@ export interface MergeDiffRow {
   baseValue: unknown;
   localValue: unknown;
   remoteValue: unknown;
-  defaultChoice: MergeChoice;
+  defaultChoice: MergeChoice | null;
+  requiresExplicitChoice?: boolean;
+}
+
+export function isConflictMergeRow(row: MergeDiffRow): boolean {
+  return (
+    row.kind === 'same_field_conflict' ||
+    row.kind === 'structural_conflict' ||
+    Boolean(row.requiresExplicitChoice) ||
+    row.defaultChoice === null
+  );
+}
+
+export function getUnresolvedMergeConflictRows(
+  rows: MergeDiffRow[],
+  choices: Record<string, MergeChoice | undefined>
+): MergeDiffRow[] {
+  return (rows || []).filter(
+    (row) => isConflictMergeRow(row) && choices[row.id] !== 'local' && choices[row.id] !== 'remote'
+  );
 }
 
 const eq = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
@@ -263,7 +357,7 @@ export function analyzeRuleMerge(
   hasStructuralConflict: boolean;
   remoteOnlyCount: number;
   localOnlyCount: number;
-  buildMergedRules: (choices: Record<string, MergeChoice>) => E9StructuredRuleItem[];
+  buildMergedRules: (choices: Record<string, MergeChoice | undefined>) => E9StructuredRuleItem[];
 } {
   const bMap = new Map((baseRules || []).map((r) => [r.ruleCode, r]));
   const lMap = new Map((localRules || []).map((r) => [r.ruleCode, r]));
@@ -294,7 +388,8 @@ export function analyzeRuleMerge(
           baseValue: b.enabled ? '存在' : '停用',
           localValue: '已删除',
           remoteValue: '已修改并保留',
-          defaultChoice: 'remote',
+          defaultChoice: null,
+          requiresExplicitChoice: true,
         });
       } else {
         localOnlyCount += 1;
@@ -323,7 +418,8 @@ export function analyzeRuleMerge(
           baseValue: b.enabled ? '存在' : '停用',
           localValue: '已修改并保留',
           remoteValue: '已删除',
-          defaultChoice: 'remote',
+          defaultChoice: null,
+          requiresExplicitChoice: true,
         });
       } else {
         remoteOnlyCount += 1;
@@ -351,7 +447,8 @@ export function analyzeRuleMerge(
           baseValue: null,
           localValue: '本地新增',
           remoteValue: '对方新增',
-          defaultChoice: 'remote',
+          defaultChoice: null,
+          requiresExplicitChoice: true,
         });
       }
       continue;
@@ -419,7 +516,8 @@ export function analyzeRuleMerge(
           baseValue: bv,
           localValue: lv,
           remoteValue: rv,
-          defaultChoice: 'remote',
+          defaultChoice: null,
+          requiresExplicitChoice: true,
         });
       } else if (rChanged && !lChanged) {
         remoteOnlyCount += 1;
@@ -449,7 +547,11 @@ export function analyzeRuleMerge(
     }
   }
 
-  const buildMergedRules = (choices: Record<string, MergeChoice>): E9StructuredRuleItem[] => {
+  const buildMergedRules = (choices: Record<string, MergeChoice | undefined>): E9StructuredRuleItem[] => {
+    const unresolved = getUnresolvedMergeConflictRows(rows, choices);
+    if (unresolved.length > 0) {
+      throw new Error(`存在未明确选择的冲突项「${unresolved[0].label}」，请先选择保留本地修改或采用最新配置后再保存。`);
+    }
     const out: E9StructuredRuleItem[] = [];
     for (const code of allCodes) {
       const b = bMap.get(code);
@@ -457,17 +559,20 @@ export function analyzeRuleMerge(
       const r = rMap.get(code);
 
       if (!l && r && b) {
-        const ch = choices[`rule:${code}:__struct`] || (!eq(b, r) ? 'remote' : 'local');
+        const ch = choices[`rule:${code}:__struct`] || (!eq(b, r) ? undefined : 'local');
         if (ch === 'remote') out.push(JSON.parse(JSON.stringify(r)));
         continue;
       }
       if (l && !r && b) {
-        const ch = choices[`rule:${code}:__struct`] || 'remote';
+        const ch = choices[`rule:${code}:__struct`] || (!eq(b, l) ? undefined : 'remote');
         if (ch === 'local') out.push(JSON.parse(JSON.stringify(l)));
         continue;
       }
       if (!b && l && r) {
-        const ch = choices[`rule:${code}:__struct`] || 'remote';
+        const ch = choices[`rule:${code}:__struct`];
+        if (!eq(l, r) && !ch) {
+          throw new Error(`存在未明确选择的新增规则冲突（${code}），请先明确选择后再保存。`);
+        }
         out.push(JSON.parse(JSON.stringify(ch === 'local' ? l : r)));
         continue;
       }
@@ -486,7 +591,7 @@ export function analyzeRuleMerge(
       const pick = (prop: string, applyLocal: () => void) => {
         const row = rows.find((x) => x.id === `rule:${code}:${prop}`);
         if (!row) return;
-        const ch = choices[row.id] || row.defaultChoice;
+        const ch = choices[row.id] ?? row.defaultChoice;
         if (ch === 'local') applyLocal();
       };
       pick('threshold', () => {
@@ -524,7 +629,7 @@ export function analyzeMappingMerge(
   hasStructuralConflict: boolean;
   remoteOnlyCount: number;
   localOnlyCount: number;
-  buildMergedMapping: (choices: Record<string, MergeChoice>) => { entries: E9FieldMappingEntry[]; remarkFieldId: string };
+  buildMergedMapping: (choices: Record<string, MergeChoice | undefined>) => { entries: E9FieldMappingEntry[]; remarkFieldId: string };
 } {
   const bMap = new Map((baseEntries || []).map((e) => [e.semanticKey, e]));
   const lMap = new Map((localEntries || []).map((e) => [e.semanticKey, e]));
@@ -553,7 +658,8 @@ export function analyzeMappingMerge(
       baseValue: br,
       localValue: lr,
       remoteValue: rr,
-      defaultChoice: 'remote',
+      defaultChoice: null,
+      requiresExplicitChoice: true,
     });
   } else if (rrChanged && !lrChanged) {
     remoteOnlyCount += 1;
@@ -614,7 +720,7 @@ export function analyzeMappingMerge(
       const rCh = b ? !eq(bv, rv) : false;
       if (lCh && rCh && !eq(lv, rv)) {
         hasSameFieldConflict = true;
-        rows.push({ id: `map:${key}:${p.prop}`, label: p.label, fieldKey: p.fieldKey, kind: 'same_field_conflict', baseValue: bv, localValue: lv, remoteValue: rv, defaultChoice: 'remote' });
+        rows.push({ id: `map:${key}:${p.prop}`, label: p.label, fieldKey: p.fieldKey, kind: 'same_field_conflict', baseValue: bv, localValue: lv, remoteValue: rv, defaultChoice: null, requiresExplicitChoice: true });
       } else if (rCh && !lCh) {
         remoteOnlyCount += 1;
         rows.push({ id: `map:${key}:${p.prop}`, label: p.label, fieldKey: p.fieldKey, kind: 'remote_only', baseValue: bv, localValue: lv, remoteValue: rv, defaultChoice: 'remote' });
@@ -625,9 +731,13 @@ export function analyzeMappingMerge(
     }
   }
 
-  const buildMergedMapping = (choices: Record<string, MergeChoice>) => {
+  const buildMergedMapping = (choices: Record<string, MergeChoice | undefined>) => {
+    const unresolved = getUnresolvedMergeConflictRows(rows, choices);
+    if (unresolved.length > 0) {
+      throw new Error(`存在未明确选择的冲突项「${unresolved[0].label}」，请先选择保留本地修改或采用最新配置后再保存。`);
+    }
     const rRow = rows.find((x) => x.id === 'remarkFieldId');
-    const remarkFieldId = rRow && (choices.remarkFieldId || rRow.defaultChoice) === 'local' ? lr : rr;
+    const remarkFieldId = rRow && (choices.remarkFieldId ?? rRow.defaultChoice) === 'local' ? lr : rr;
     const entries: E9FieldMappingEntry[] = [];
     for (const key of allKeys) {
       const l = lMap.get(key);
@@ -639,7 +749,7 @@ export function analyzeMappingMerge(
       const pick = (prop: string, applyLocal: () => void) => {
         const row = rows.find((x) => x.id === `map:${key}:${prop}`);
         if (!row) return;
-        if ((choices[row.id] || row.defaultChoice) === 'local') applyLocal();
+        if ((choices[row.id] ?? row.defaultChoice) === 'local') applyLocal();
       };
       pick('physicalFieldId', () => { merged.physicalFieldId = l.physicalFieldId; });
       pick('unit', () => { merged.unit = l.unit; });

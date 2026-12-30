@@ -285,6 +285,56 @@ export function createE9WorkbenchRouter(deps: E9WorkbenchRouterDeps): Router {
     } catch (err) { handleErr(err, res); }
   });
 
+  router.post('/e9-workbench/workflows/:workflowId/drafts', security.requireAuth, (req, res) => {
+    try {
+      if (!requireConfigAdmin(req, res, '原子保存字段映射与业务规则草稿')) return;
+      const b = req.body || {};
+      const parseFormKind = (v: unknown): 'expense_payment' | 'employee_expense' | 'generic' =>
+        v === 'employee_expense' ? 'employee_expense' : v === 'generic' ? 'generic' : 'expense_payment';
+      const parseOptionalFormKind = (v: unknown): 'expense_payment' | 'employee_expense' | 'generic' | undefined =>
+        v === 'employee_expense' || v === 'generic' || v === 'expense_payment' ? v : undefined;
+
+      const mappingPayload = b.mapping && typeof b.mapping === 'object' ? b.mapping as Record<string, unknown> : null;
+      const rulesPayload = b.rules && typeof b.rules === 'object' ? b.rules as Record<string, unknown> : null;
+
+      const result = e9Workbench.saveWorkflowDraftsAtomic({
+        workflowId: req.params.workflowId,
+        mapping: mappingPayload
+          ? {
+              workflowName: typeof mappingPayload.workflowName === 'string' ? mappingPayload.workflowName : undefined,
+              formId: typeof mappingPayload.formId === 'string' ? mappingPayload.formId : undefined,
+              isBill: typeof mappingPayload.isBill === 'string' ? mappingPayload.isBill : undefined,
+              formKind: parseFormKind(mappingPayload.formKind),
+              entries: Array.isArray(mappingPayload.entries) ? mappingPayload.entries : [],
+              remarkFieldId: typeof mappingPayload.remarkFieldId === 'string' ? mappingPayload.remarkFieldId : undefined,
+              expectedRevision:
+                mappingPayload.expectedRevision && typeof mappingPayload.expectedRevision === 'object'
+                  ? mappingPayload.expectedRevision as Record<string, unknown>
+                  : null,
+              baseEntries: Array.isArray(mappingPayload.baseEntries) ? mappingPayload.baseEntries : undefined,
+              baseRemarkFieldId:
+                typeof mappingPayload.baseRemarkFieldId === 'string' ? mappingPayload.baseRemarkFieldId : undefined,
+              baseFormKind: parseOptionalFormKind(mappingPayload.baseFormKind),
+            }
+          : null,
+        rules: rulesPayload
+          ? {
+              formKind: parseFormKind(rulesPayload.formKind),
+              rules: Array.isArray(rulesPayload.rules) ? rulesPayload.rules : [],
+              expectedRevision:
+                rulesPayload.expectedRevision && typeof rulesPayload.expectedRevision === 'object'
+                  ? rulesPayload.expectedRevision as Record<string, unknown>
+                  : null,
+              baseRules: Array.isArray(rulesPayload.baseRules) ? rulesPayload.baseRules : undefined,
+              baseFormKind: parseOptionalFormKind(rulesPayload.baseFormKind),
+            }
+          : null,
+        actor: { id: req.auth!.user.id, name: req.auth!.user.name },
+      });
+      res.json(result);
+    } catch (err) { handleErr(err, res); }
+  });
+
   // ---- C. Runtime Manifest (Business-access endpoint — strictly locked published ONLY) ----
   router.post('/e9-workbench/runtime/resolve-manifest', security.requireAuth, (req, res) => {
     try {

@@ -5,6 +5,12 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHAFlowApp } from '../server/app';
+import {
+  analyzeMappingMerge,
+  analyzeRuleMerge,
+  getUnresolvedMergeConflictRows,
+  mergeRevisionBaselineForScope,
+} from '../src/utils/e9RevisionState';
 
 const TEST_PWD = 'E9-R22-Unit-Password-2026!';
 
@@ -1174,6 +1180,201 @@ test('R22 shared asset invalidation, rollback, idempotent freeze retry, audit lo
     assert.equal(invGet.status, 200);
     assert.ok(((invGet.body.items as unknown[]) || []).length >= 300);
     assert.ok(elapsedMs < 10000, `300-workflow import+list took too long: ${elapsedMs}ms`);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('R22 cross-asset concurrency: independent baselines, atomic /drafts rollback & explicit conflict selection (P1-01, P1-02, P2-01)', async () => {
+  const env = await bootTestEnv();
+  try {
+    await env.seedWorkflow('301', '对公付款审批流程301');
+
+    // Seed initial mapping (yuan) and rules (50,000)
+    const m0 = await env.apiA('/api/e9-workbench/workflows/301/field-mapping', {
+      method: 'POST',
+      body: JSON.stringify({
+        formKind: 'expense_payment',
+        remarkFieldId: 'remark',
+        entries: env.defaultMappingEntries('301', 'yuan'),
+        expectedRevision: { expectAbsent: true },
+      }),
+    });
+    assert.equal(m0.status, 200);
+    const r0 = await env.apiA('/api/e9-workbench/workflows/301/rules', {
+      method: 'POST',
+      body: JSON.stringify({
+        formKind: 'expense_payment',
+        rules: env.defaultRules(50000, '2025制度'),
+        expectedRevision: { expectAbsent: true },
+      }),
+    });
+    assert.equal(r0.status, 200);
+
+    const baseDet = await env.getDetail(env.tokenA, '301');
+    const baseRev = baseDet.revision!;
+
+    // Window B updates rules threshold 50000 -> 99000
+    const bSave = await env.apiB('/api/e9-workbench/workflows/301/rules', {
+      method: 'POST',
+      body: JSON.stringify({
+        formKind: 'expense_payment',
+        rules: env.defaultRules(99000, '2025制度'),
+        expectedRevision: {
+          ruleVersion: baseRev.ruleVersion,
+          ruleContentHash: baseRev.ruleContentHash,
+          ruleRevisionSeq: baseRev.ruleRevisionSeq,
+          revisionToken: baseRev.revisionToken,
+        },
+      }),
+    });
+    assert.equal(bSave.status, 200);
+
+    // P1-01 atomic rollback: Window A submits valid mapping update (wan) + stale rules update (50000, policyRef)
+    const atomicConflict = await env.apiA('/api/e9-workbench/workflows/301/drafts', {
+      method: 'POST',
+      body: JSON.stringify({
+        mapping: {
+          formKind: 'expense_payment',
+          remarkFieldId: 'remark',
+          entries: env.defaultMappingEntries('301', 'wan'),
+          expectedRevision: {
+            mappingVersion: baseRev.mappingVersion,
+            mappingContentHash: baseRev.mappingContentHash,
+            mappingRevisionSeq: baseRev.mappingRevisionSeq,
+            revisionToken: baseRev.revisionToken,
+          },
+        },
+        rules: {
+          formKind: 'expense_payment',
+          rules: env.defaultRules(50000, '2026A制度'),
+          expectedRevision: {
+            ruleVersion: baseRev.ruleVersion,
+            ruleContentHash: baseRev.ruleContentHash,
+            ruleRevisionSeq: baseRev.ruleRevisionSeq,
+            revisionToken: baseRev.revisionToken,
+          },
+        },
+      }),
+    });
+    assert.equal(atomicConflict.status, 409, 'atomic /drafts MUST return 409 when rules conflict');
+    assert.equal(atomicConflict.body.conflictScope, 'rules');
+
+    // Verify ZERO partial write: mapping MUST still be yuan and rules MUST still be 99000
+    const afterRollback = await env.getDetail(env.tokenA, '301');
+    const amtEntry = afterRollback.mappingEntries.find((e) => e.semanticKey === 'amount');
+    const thrRule = afterRollback.rules.find((r) => r.ruleCode === 'PARAM_APPROVAL_THRESHOLD');
+    assert.equal(amtEntry?.unit, 'yuan', 'atomic rollback MUST leave mapping untouched at yuan');
+    assert.equal(thrRule?.params?.threshold, 99000, 'atomic rollback MUST preserve B threshold 99000');
+
+    // Verify durable conflict audit log survived transaction rollback
+    const auditRow = env.instance.db.db.prepare(
+      `SELECT action FROM audit_logs WHERE action LIKE '%联合保存草稿冲突%' ORDER BY rowid DESC LIMIT 1`
+    ).get() as { action: string } | undefined;
+    assert.ok(auditRow, 'conflict audit log for rolled-back atomic /drafts must persist');
+
+    // Verify RBAC on /drafts endpoint (standard member denied 403)
+    const empLogin = await fetch(`${env.origin}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 'he.sm@xinghai.cn', password: TEST_PWD }),
+    });
+    assert.equal(empLogin.status, 200);
+    const empToken = ((await empLogin.json()) as { token: string }).token;
+    const empDraft = await env.apiAs(empToken, '/api/e9-workbench/workflows/301/drafts', {
+      method: 'POST',
+      body: JSON.stringify({ mapping: { formKind: 'expense_payment', entries: [], expectedRevision: { expectAbsent: true } } }),
+    });
+    assert.equal(empDraft.status, 403, 'non-admin must be denied 403 on atomic /drafts');
+
+    // Atomic /drafts happy path with valid revisions for both mapping & rules
+    const freshRev = afterRollback.revision!;
+    const atomicOk = await env.apiA('/api/e9-workbench/workflows/301/drafts', {
+      method: 'POST',
+      body: JSON.stringify({
+        mapping: {
+          formKind: 'expense_payment',
+          remarkFieldId: 'remark_atomic',
+          entries: env.defaultMappingEntries('301', 'wan'),
+          expectedRevision: {
+            mappingVersion: freshRev.mappingVersion,
+            mappingContentHash: freshRev.mappingContentHash,
+            mappingRevisionSeq: freshRev.mappingRevisionSeq,
+            revisionToken: freshRev.revisionToken,
+          },
+        },
+        rules: {
+          formKind: 'expense_payment',
+          rules: env.defaultRules(120000, '2026原子保存'),
+          expectedRevision: {
+            ruleVersion: freshRev.ruleVersion,
+            ruleContentHash: freshRev.ruleContentHash,
+            ruleRevisionSeq: freshRev.ruleRevisionSeq,
+            revisionToken: freshRev.revisionToken,
+          },
+        },
+      }),
+    });
+    assert.equal(atomicOk.status, 200);
+    assert.equal(atomicOk.body.atomic, true);
+    const afterOk = await env.getDetail(env.tokenA, '301');
+    assert.equal(afterOk.remarkFieldId, 'remark_atomic');
+    assert.equal(afterOk.mappingEntries.find((e) => e.semanticKey === 'amount')?.unit, 'wan');
+    assert.equal(afterOk.rules.find((r) => r.ruleCode === 'PARAM_APPROVAL_THRESHOLD')?.params?.threshold, 120000);
+
+    // Pure helper unit tests: mergeRevisionBaselineForScope (P1-01 & P1-02)
+    const fakePrev = { ...baseRev };
+    const fakeNextRuleChanged = {
+      ...baseRev,
+      mappingRevisionSeq: baseRev.mappingRevisionSeq + 1,
+      mappingContentHash: 'map_hash_new',
+      ruleRevisionSeq: baseRev.ruleRevisionSeq + 1,
+      ruleContentHash: 'rule_hash_from_b',
+      revisionToken: 'tok_combined_new',
+    };
+    const mergedMap = mergeRevisionBaselineForScope(fakePrev, fakeNextRuleChanged, 'mapping');
+    assert.equal(mergedMap.otherScopeChangedRemotely, true);
+    assert.equal(mergedMap.nextScopeRevision.mappingRevisionSeq, fakeNextRuleChanged.mappingRevisionSeq);
+    assert.equal(mergedMap.nextScopeRevision.ruleRevisionSeq, fakePrev.ruleRevisionSeq, 'saving mapping must NOT advance rule baseline seq');
+    assert.equal(mergedMap.nextCombinedRevision.revisionToken, fakePrev.revisionToken, 'combined token must stay stale when other scope changed');
+
+    const mergedRule = mergeRevisionBaselineForScope(fakePrev, fakeNextRuleChanged, 'rules');
+    assert.equal(mergedRule.otherScopeChangedRemotely, true);
+    assert.equal(mergedRule.nextScopeRevision.ruleRevisionSeq, fakeNextRuleChanged.ruleRevisionSeq);
+    assert.equal(mergedRule.nextScopeRevision.mappingRevisionSeq, fakePrev.mappingRevisionSeq, 'saving rules must NOT advance mapping baseline seq');
+    assert.equal(mergedRule.nextCombinedRevision.revisionToken, fakePrev.revisionToken);
+
+    // P2-01 pure helper unit tests: conflict rows must default to null and refuse merge without explicit choice
+    const baseRules = env.defaultRules(50000, '2025制度') as any[];
+    const localRules = env.defaultRules(80000, '2025制度') as any[];
+    const remoteRules = env.defaultRules(99000, '2025制度') as any[];
+    const ruleMerge = analyzeRuleMerge(baseRules, localRules, remoteRules);
+    const thrRow = ruleMerge.rows.find((r) => r.id === 'rule:PARAM_APPROVAL_THRESHOLD:threshold');
+    assert.ok(thrRow);
+    assert.equal(thrRow.kind, 'same_field_conflict');
+    assert.equal(thrRow.defaultChoice, null, 'P2-01: same_field_conflict must have defaultChoice=null');
+    assert.equal(thrRow.requiresExplicitChoice, true);
+    assert.equal(getUnresolvedMergeConflictRows(ruleMerge.rows, {}).length, 1);
+    assert.throws(() => ruleMerge.buildMergedRules({}), /未明确选择/);
+    const pickedLocal = ruleMerge.buildMergedRules({ [thrRow.id]: 'local' });
+    assert.equal(pickedLocal.find((r) => r.ruleCode === 'PARAM_APPROVAL_THRESHOLD')?.params?.threshold, 80000);
+    const pickedRemote = ruleMerge.buildMergedRules({ [thrRow.id]: 'remote' });
+    assert.equal(pickedRemote.find((r) => r.ruleCode === 'PARAM_APPROVAL_THRESHOLD')?.params?.threshold, 99000);
+
+    const baseMap = env.defaultMappingEntries('301', 'yuan') as any[];
+    const localMap = env.defaultMappingEntries('301', 'wan') as any[];
+    const remoteMap = env.defaultMappingEntries('301', 'yuan').map((e) =>
+      e.semanticKey === 'amount' ? { ...e, unit: 'fen' } : e
+    ) as any[];
+    const mapMerge = analyzeMappingMerge(baseMap, 'remark', localMap, 'remark_l', remoteMap, 'remark_r');
+    const unitRow = mapMerge.rows.find((r) => r.id === 'map:amount:unit');
+    const remarkRow = mapMerge.rows.find((r) => r.id === 'remarkFieldId');
+    assert.equal(unitRow?.defaultChoice, null, 'P2-01: mapping unit conflict must have defaultChoice=null');
+    assert.equal(remarkRow?.defaultChoice, null, 'P2-01: remarkFieldId conflict must have defaultChoice=null');
+    assert.throws(() => mapMerge.buildMergedMapping({ [unitRow!.id]: 'local' }), /未明确选择/);
+    const mergedMapRes = mapMerge.buildMergedMapping({ [unitRow!.id]: 'local', [remarkRow!.id]: 'remote' });
+    assert.equal(mergedMapRes.entries.find((e) => e.semanticKey === 'amount')?.unit, 'wan');
+    assert.equal(mergedMapRes.remarkFieldId, 'remark_r');
   } finally {
     await env.cleanup();
   }

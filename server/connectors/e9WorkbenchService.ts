@@ -2897,6 +2897,104 @@ export class E9WorkbenchService {
     });
   }
 
+  /**
+   * Atomically saves field mapping and/or rule bundle drafts in a single SQLite transaction.
+   * If either fails CAS (409/428) or validation, BOTH roll back with zero partial commit.
+   */
+  public saveWorkflowDraftsAtomic(input: {
+    workflowId: string;
+    mapping?: {
+      workflowName?: string;
+      formId?: string;
+      isBill?: string;
+      formKind: 'expense_payment' | 'employee_expense' | 'generic';
+      entries: E9FieldMappingEntry[];
+      remarkFieldId?: string;
+      expectedRevision?: E9DraftExpectedRevision | null;
+      baseEntries?: E9FieldMappingEntry[];
+      baseRemarkFieldId?: string;
+      baseFormKind?: 'expense_payment' | 'employee_expense' | 'generic';
+    } | null;
+    rules?: {
+      formKind: 'expense_payment' | 'employee_expense' | 'generic';
+      rules: E9StructuredRuleItem[];
+      expectedRevision?: E9DraftExpectedRevision | null;
+      baseRules?: E9StructuredRuleItem[];
+      baseFormKind?: 'expense_payment' | 'employee_expense' | 'generic';
+    } | null;
+    actor: { id: string; name: string };
+  }) {
+    const wfId = String(input.workflowId || '').trim();
+    if (!wfId) throw httpErr('缺少 workflowId', 400);
+    if (!input.mapping && !input.rules) {
+      throw httpErr('至少需要提供字段映射或业务规则草稿', 400);
+    }
+
+    try {
+      return this.db.runInTransaction(() => {
+        const revisionBefore = this.computeWorkflowRevision(wfId);
+        let mappingResult: ReturnType<E9WorkbenchService['saveWorkflowFieldMappingDraft']> | null = null;
+        let rulesResult: ReturnType<E9WorkbenchService['saveWorkflowRuleBundleDraft']> | null = null;
+
+        if (input.mapping) {
+          mappingResult = this.saveWorkflowFieldMappingDraft({
+            workflowId: wfId,
+            workflowName: input.mapping.workflowName,
+            formId: input.mapping.formId,
+            isBill: input.mapping.isBill,
+            formKind: input.mapping.formKind,
+            entries: input.mapping.entries,
+            remarkFieldId: input.mapping.remarkFieldId,
+            expectedRevision: input.mapping.expectedRevision,
+            baseEntries: input.mapping.baseEntries,
+            baseRemarkFieldId: input.mapping.baseRemarkFieldId,
+            baseFormKind: input.mapping.baseFormKind,
+            actor: input.actor,
+          });
+        }
+        if (input.rules) {
+          rulesResult = this.saveWorkflowRuleBundleDraft({
+            workflowId: wfId,
+            formKind: input.rules.formKind,
+            rules: input.rules.rules,
+            expectedRevision: input.rules.expectedRevision,
+            baseRules: input.rules.baseRules,
+            baseFormKind: input.rules.baseFormKind,
+            actor: input.actor,
+          });
+        }
+
+        const nextRevision = this.computeWorkflowRevision(wfId);
+        return {
+          workflowId: wfId,
+          atomic: true,
+          mapping: mappingResult,
+          rules: rulesResult,
+          blockingIssues: mappingResult?.blockingIssues || [],
+          revision: nextRevision,
+          previousRevision: revisionBefore,
+        };
+      });
+    } catch (err) {
+      const e = err as { statusCode?: number; status?: number; code?: string; payload?: Record<string, unknown>; message?: string };
+      const st = e?.statusCode || e?.status;
+      if (st === 409 || st === 428) {
+        this.security.recordAudit({
+          actorType: 'human',
+          actorId: input.actor.id,
+          actorName: input.actor.name,
+          category: '系统集成',
+          entityType: 'Source',
+          entityId: 'src-weaver-oa',
+          action: '泛微 E9 联合保存草稿冲突（已整体回滚）',
+          result: '失败',
+          detail: `workflowId=${wfId}，conflictScope=${String(e.payload?.conflictScope || 'unknown')}，code=${String(e.payload?.code || e.code || '')}`,
+        });
+      }
+      throw err;
+    }
+  }
+
   // ---- C. Strict Attachment Verification ----
 
   private checkAttachmentRateLimit(actorId: string, maxPerMinute = 30): boolean {
