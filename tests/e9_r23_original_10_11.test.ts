@@ -427,3 +427,173 @@ test('R23-11 [原始场景]: 组合保存成功但响应丢失，同幂等键及
     await env.cleanup();
   }
 });
+
+// ═══════════════════════════════════════════════════════════════════════════
+// R23-10 补充：真实数据库写入异常注入
+// 通过 SQLite 触发器在 /drafts 事务内第二项（规则资产）写入时抛出真实 RAISE(ABORT)，
+// 验证第一项（映射）已完成的数据库写入被整体回滚，版本与依赖零部分变化。
+// ═══════════════════════════════════════════════════════════════════════════
+test('R23-10 补充: 真实 SQLite 写入异常注入验证事务整体回滚', async () => {
+  const env = await bootTestEnv();
+  const triggerName = 'r23_10_inject_rules_write_failure';
+  try {
+    await env.seed();
+    const before = await env.getDetail(env.tokenA);
+    const rev = before.revision;
+    const snapshotBefore = env.versionAndDependencySnapshot();
+    const mapAuditsBefore = env.countSuccessAudit('保存泛微 E9 字段映射草稿');
+    const ruleAuditsBefore = env.countSuccessAudit('保存泛微 E9 业务规则草稿');
+
+    // 可控故障注入：仅拦截第二项（规则包资产 config_assets 更新），模拟真实数据库写入异常
+    env.instance.db.db.exec(`
+      CREATE TRIGGER ${triggerName}
+      BEFORE UPDATE ON config_assets
+      WHEN NEW.asset_key = 'e9.rules.${WF_ID}'
+      BEGIN
+        SELECT RAISE(ABORT, 'R23-10 injected real SQLite write failure on second draft item');
+      END;
+    `);
+
+    const body = JSON.stringify({
+      mapping: {
+        formKind: 'expense_payment',
+        remarkFieldId: 'remark_db_fault_r23_10',
+        entries: env.defaultEntries('wan'),
+        expectedRevision: {
+          mappingVersion: rev.mappingVersion,
+          mappingContentHash: rev.mappingContentHash,
+          mappingRevisionSeq: rev.mappingRevisionSeq,
+          revisionToken: rev.revisionToken,
+        },
+      },
+      rules: {
+        formKind: 'expense_payment',
+        rules: env.defaultRules(99000, '2026故障注入制度'),
+        expectedRevision: {
+          ruleVersion: rev.ruleVersion,
+          ruleContentHash: rev.ruleContentHash,
+          ruleRevisionSeq: rev.ruleRevisionSeq,
+          revisionToken: rev.revisionToken,
+        },
+      },
+    });
+
+    const faultResp = await env.apiA(`/api/e9-workbench/workflows/${WF_ID}/drafts`, {
+      method: 'POST',
+      body,
+    });
+    assert.equal(faultResp.status, 500, 'R23-10 补充: 真实数据库写入异常应导致请求失败');
+    assert.match(String(faultResp.body.error || ''), /R23-10 injected real SQLite write failure/);
+
+    const afterFault = await env.getDetail(env.tokenA);
+    assert.equal(afterFault.mappingEntries.find((e) => e.semanticKey === 'amount')?.unit, 'yuan', '第一项映射写入必须整体回滚');
+    assert.equal(afterFault.remarkFieldId, 'remark', '第一项 remarkFieldId 写入必须整体回滚');
+    assert.equal(afterFault.rules.find((r) => r.ruleCode === 'PARAM_APPROVAL_THRESHOLD')?.params?.threshold, 50000);
+    assert.equal(afterFault.rules.find((r) => r.ruleCode === 'PARAM_APPROVAL_THRESHOLD')?.policyRef, '2025年财务授权表');
+    assert.deepEqual(
+      {
+        mappingVersion: afterFault.revision.mappingVersion,
+        mappingRevisionSeq: afterFault.revision.mappingRevisionSeq,
+        ruleVersion: afterFault.revision.ruleVersion,
+        ruleRevisionSeq: afterFault.revision.ruleRevisionSeq,
+        processVersion: afterFault.revision.processVersion,
+        dependencyGraphHash: afterFault.revision.dependencyGraphHash,
+        workflowStructureHash: afterFault.revision.workflowStructureHash,
+        configFingerprint: afterFault.revision.configFingerprint,
+        revisionToken: afterFault.revision.revisionToken,
+      },
+      {
+        mappingVersion: rev.mappingVersion,
+        mappingRevisionSeq: rev.mappingRevisionSeq,
+        ruleVersion: rev.ruleVersion,
+        ruleRevisionSeq: rev.ruleRevisionSeq,
+        processVersion: rev.processVersion,
+        dependencyGraphHash: rev.dependencyGraphHash,
+        workflowStructureHash: rev.workflowStructureHash,
+        configFingerprint: rev.configFingerprint,
+        revisionToken: rev.revisionToken,
+      }
+    );
+    assert.deepEqual(env.versionAndDependencySnapshot(), snapshotBefore, '版本表与依赖表不得发生部分变化');
+    assert.equal(env.countSuccessAudit('保存泛微 E9 字段映射草稿'), mapAuditsBefore, '回滚不得残留第一项成功审计');
+    assert.equal(env.countSuccessAudit('保存泛微 E9 业务规则草稿'), ruleAuditsBefore);
+
+    // 清除故障注入后，用同一请求体重试应完整成功
+    env.instance.db.db.exec(`DROP TRIGGER ${triggerName}`);
+    const recovered = await env.apiA(`/api/e9-workbench/workflows/${WF_ID}/drafts`, { method: 'POST', body });
+    assert.equal(recovered.status, 200);
+    const afterRecover = await env.getDetail(env.tokenA);
+    assert.equal(afterRecover.mappingEntries.find((e) => e.semanticKey === 'amount')?.unit, 'wan');
+    assert.equal(afterRecover.rules.find((r) => r.ruleCode === 'PARAM_APPROVAL_THRESHOLD')?.params?.threshold, 99000);
+  } finally {
+    try {
+      env.instance.db.db.exec(`DROP TRIGGER IF EXISTS ${triggerName}`);
+    } catch {
+      // 触发器可能已在用例内删除
+    }
+    await env.cleanup();
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// R23-11 补充：直接复用首次请求的完整请求体，禁止刷新版本号
+// ═══════════════════════════════════════════════════════════════════════════
+test('R23-11 补充: 直接复用首次请求完整请求体（不刷新版本号）的幂等重试', async () => {
+  const env = await bootTestEnv();
+  try {
+    await env.seed();
+    const before = await env.getDetail(env.tokenA);
+    const idempotencyKey = 'r23-11-reuse-exact-first-body';
+    const firstBody = JSON.stringify({
+      mapping: {
+        formKind: 'expense_payment',
+        remarkFieldId: 'remark_exact_body_r23_11',
+        entries: env.defaultEntries('wan'),
+        expectedRevision: {
+          mappingVersion: before.revision.mappingVersion,
+          mappingContentHash: before.revision.mappingContentHash,
+          mappingRevisionSeq: before.revision.mappingRevisionSeq,
+          revisionToken: before.revision.revisionToken,
+        },
+      },
+      rules: {
+        formKind: 'expense_payment',
+        rules: env.defaultRules(99000, '2026原样重试制度'),
+        expectedRevision: {
+          ruleVersion: before.revision.ruleVersion,
+          ruleContentHash: before.revision.ruleContentHash,
+          ruleRevisionSeq: before.revision.ruleRevisionSeq,
+          revisionToken: before.revision.revisionToken,
+        },
+      },
+    });
+
+    // 首次请求到达服务端并已提交，客户端丢弃响应（模拟响应丢失，无随机延时）
+    await env.apiA(`/api/e9-workbench/workflows/${WF_ID}/drafts`, {
+      method: 'POST',
+      headers: { 'Idempotency-Key': idempotencyKey },
+      body: firstBody,
+    });
+    const afterFirst = await env.getDetail(env.tokenA);
+    const versionRowsAfterFirst = env.versionAndDependencySnapshot().versions.length;
+    const mapAuditsAfterFirst = env.countSuccessAudit('保存泛微 E9 字段映射草稿');
+    const ruleAuditsAfterFirst = env.countSuccessAudit('保存泛微 E9 业务规则草稿');
+
+    // 严格复用首次请求完整请求体（含原 expectedRevision，禁止刷新版本号）
+    const retry = await env.apiA(`/api/e9-workbench/workflows/${WF_ID}/drafts`, {
+      method: 'POST',
+      headers: { 'Idempotency-Key': idempotencyKey },
+      body: firstBody,
+    });
+    assert.equal(retry.status, 200, 'R23-11 补充: 同幂等键 + 完全相同请求体重试必须返回首次成功结果');
+
+    const afterRetry = await env.getDetail(env.tokenA);
+    assert.equal(afterRetry.revision.mappingRevisionSeq, afterFirst.revision.mappingRevisionSeq);
+    assert.equal(afterRetry.revision.ruleRevisionSeq, afterFirst.revision.ruleRevisionSeq);
+    assert.equal(env.versionAndDependencySnapshot().versions.length, versionRowsAfterFirst);
+    assert.equal(env.countSuccessAudit('保存泛微 E9 字段映射草稿'), mapAuditsAfterFirst);
+    assert.equal(env.countSuccessAudit('保存泛微 E9 业务规则草稿'), ruleAuditsAfterFirst);
+  } finally {
+    await env.cleanup();
+  }
+});

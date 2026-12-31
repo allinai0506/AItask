@@ -202,6 +202,13 @@ async function saveAndContinue(page: Page) {
   return modal;
 }
 
+/** 按 row id 选择「保留我的」（local）或「采用最新」（remote） */
+async function chooseMergeRadio(panel: ReturnType<Page['getByTestId']>, rowId: string, side: 'local' | 'remote') {
+  const radios = panel.locator(`input[name="merge-${rowId}"]`);
+  await expect(radios).toHaveCount(2);
+  await radios.nth(side === 'local' ? 0 : 1).check();
+}
+
 // ─── API 仅用于读取最终结果 ─────────────────────────────────────────────────
 
 interface ServerDetail {
@@ -699,6 +706,63 @@ test('R23-12 [原始场景]: 组合保存冲突后点击取消并重新登录 �
     expect(policyRefOf(finalDetail)).toBe('2025年财务授权表');
     expect(finalDetail.revision?.mappingVersion).toBe(afterB.revision?.mappingVersion);
     expect(finalDetail.revision?.ruleVersion).toBe(afterB.revision?.ruleVersion);
+
+    await pageA.close();
+    await pageB.close();
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// R23-09 补充：使用能够区分双方贡献的数据验证整体合并
+// A：合同金额单位→万元、阈值→60000、制度依据→2026年R23-09-A制度
+// B：付款金额单位→万元、阈值→99000
+// 合并后四项贡献可逐一归属，验证两个资产整体合并而非单范围覆盖
+// ═══════════════════════════════════════════════════════════════════════════
+test('R23-09 补充: 使用可区分双方贡献的数据验证整体合并', async ({ browser }) => {
+  test.setTimeout(120000);
+  const ctx = await bootUiServer();
+  try {
+    const tokenA = await ctx.loginToken('zhao.kai@xinghai.cn');
+    await seedWorkflow301(ctx.origin, tokenA);
+
+    const pageA = await browser.newPage();
+    const pageB = await browser.newPage();
+    await loginAndOpenWorkbench(pageA, ctx.origin, 'zhao.kai@xinghai.cn');
+    await loginAndOpenWorkbench(pageB, ctx.origin, 'shen.mz@xinghai.cn');
+    await selectMappingTab(pageA);
+    await selectMappingTab(pageB);
+
+    // A 独有贡献：合同总金额单位（yuan→wan）+ 规则阈值 60000 + 制度依据
+    await pageA.getByLabel('合同总金额单位').selectOption('wan');
+    await selectRulesTab(pageA);
+    await pageA.getByLabel('审批阈值(元)').fill('60000');
+    await pageA.getByLabel('阈值制度依据').fill('2026年R23-09-A制度');
+
+    // B 独有贡献：付款金额单位（yuan→wan）+ 规则阈值 99000
+    await bSaveAmountUnit(pageB, 'wan');
+    await bSaveThreshold(pageB, 99000);
+
+    const conflictModal = await saveAndContinue(pageA);
+
+    // 弹窗必须同时展示两个范围的全部相关冲突（映射金额单位 + 规则阈值 old → new）
+    await expect(conflictModal.getByText(/本次付款金额/)).toBeVisible({ timeout: 5000 });
+    await expect(conflictModal.getByText(/50,000\s*元\s*→\s*99,000\s*元/)).toBeVisible({ timeout: 5000 });
+
+    // 合并确认：阈值采用 B 的 99,000，同时保留 A 的合同金额单位与制度依据
+    await pageA.getByTestId('e9-conflict-reapply-merge').click();
+    const panel = await pageA.getByTestId('e9-conflict-merge-panel');
+    await expect(panel).toBeVisible({ timeout: 5000 });
+    await chooseMergeRadio(panel, 'rule:PARAM_APPROVAL_THRESHOLD:threshold', 'remote');
+    await pageA.getByTestId('e9-conflict-confirm-merge-save').click();
+    await expect(conflictModal).toHaveCount(0, { timeout: 10000 });
+
+    const finalDetail = await serverDetail(ctx.origin, tokenA);
+    expect(unitOf(finalDetail, 'amount')).toBe('wan');
+    expect(unitOf(finalDetail, 'contractAmountYuan')).toBe('wan');
+    expect(thresholdOf(finalDetail)).toBe(99000);
+    expect(policyRefOf(finalDetail)).toBe('2026年R23-09-A制度');
 
     await pageA.close();
     await pageB.close();
