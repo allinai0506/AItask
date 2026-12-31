@@ -299,6 +299,7 @@ export function createE9WorkbenchRouter(deps: E9WorkbenchRouterDeps): Router {
 
       const result = e9Workbench.saveWorkflowDraftsAtomic({
         workflowId: req.params.workflowId,
+        idempotencyKey: req.get('Idempotency-Key') || null,
         mapping: mappingPayload
           ? {
               workflowName: typeof mappingPayload.workflowName === 'string' ? mappingPayload.workflowName : undefined,

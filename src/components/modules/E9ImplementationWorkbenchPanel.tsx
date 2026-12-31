@@ -226,6 +226,12 @@ const STATUS_LABEL: Record<string, string> = {
   unconfigured: '未配置',
 };
 
+function newIdempotencyKey(): string {
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `e9-drafts-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
 const DEFAULT_MAPPING_ROWS: E9FieldMappingEntry[] = [
   { semanticKey: 'title', semanticLabel: '单据标题', physicalFieldId: 'requestname', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
   { semanticKey: 'amount', semanticLabel: '本次付款金额', physicalFieldId: '', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: true },
@@ -358,6 +364,9 @@ export function E9ImplementationWorkbenchPanel({
   } | null>(null);
   const [switchModalSaving, setSwitchModalSaving] = useState(false);
   const [switchModalError, setSwitchModalError] = useState<string | null>(null);
+  // 独立保存操作的幂等键：网络超时/响应丢失/重复点击重试时复用，成功后或开启新操作时重置
+  const atomicDraftKeyRef = useRef<string | null>(null);
+  const mergeDraftKeyRef = useRef<string | null>(null);
   const [staleBatchErrors, setStaleBatchErrors] = useState<Record<string, string>>({});
   const [selectedTemplateId, setSelectedTemplateId] = useState('expense_payment');
   const [selectedTemplateWfIds, setSelectedTemplateWfIds] = useState<string[]>([]);
@@ -1750,12 +1759,14 @@ export function E9ImplementationWorkbenchPanel({
       const saveRules = rulesDirtyRef.current;
       if (saveMapping && saveRules) {
         atomicDraftSave = true;
+        if (!atomicDraftKeyRef.current) atomicDraftKeyRef.current = newIdempotencyKey();
         const mapRevAtSave = mappingEditRevRef.current;
         const ruleRevAtSave = rulesEditRevRef.current;
         const atomicRes = await apiRequest<{ revision?: E9WorkflowConfigRevision }>(
           `/e9-workbench/workflows/${encodeURIComponent(wfIdAtSave)}/drafts`,
           {
             method: 'POST',
+            headers: { 'Idempotency-Key': atomicDraftKeyRef.current },
             body: {
               mapping: {
                 workflowName: selectedWorkflow?.workflowName || wfIdAtSave,
@@ -1779,6 +1790,7 @@ export function E9ImplementationWorkbenchPanel({
             },
           }
         );
+        atomicDraftKeyRef.current = null;
         if (atomicRes.revision) {
           setBaselineSnapshot({
             revision: atomicRes.revision,
@@ -1854,6 +1866,7 @@ export function E9ImplementationWorkbenchPanel({
     } catch (err) {
       // On 409/428 conflict, HALT pending navigation and keep local edits intact!
       if (openConflictFromError(err, mappingDirtyRef.current ? 'mapping' : 'rules', wfIdAtSave, atomicDraftSave ? 'both' : undefined)) {
+        atomicDraftKeyRef.current = null;
         setSwitchModalError('当前流程已被其他窗口修改，已暂停切换并保留您的编辑，请先在冲突窗口中处理。');
         return;
       }
@@ -1865,6 +1878,8 @@ export function E9ImplementationWorkbenchPanel({
 
   const handleDiscardConflictAndReload = async () => {
     if (!conflictState) return;
+    atomicDraftKeyRef.current = null;
+    mergeDraftKeyRef.current = null;
     const wfId = conflictState.workflowId;
     setConflictState(null);
     setPendingSwitchAction(null);
@@ -2013,6 +2028,7 @@ export function E9ImplementationWorkbenchPanel({
         const mergedMapping = mappingAnalysis.buildMergedMapping(conflictState.mergeChoices);
         const mergedRules = rulesAnalysis ? rulesAnalysis.buildMergedRules(conflictState.mergeChoices) : rules;
         const currentFormKind = conflictState.currentFormKind || formKind;
+        if (!mergeDraftKeyRef.current) mergeDraftKeyRef.current = newIdempotencyKey();
         const res = await apiRequest<{
           revision?: E9WorkflowConfigRevision;
           version?: string;
@@ -2020,6 +2036,7 @@ export function E9ImplementationWorkbenchPanel({
           rules?: { version?: string };
         }>(`/e9-workbench/workflows/${encodeURIComponent(wfId)}/drafts`, {
           method: 'POST',
+          headers: { 'Idempotency-Key': mergeDraftKeyRef.current },
           body: {
             mapping: {
               workflowName: selectedWorkflow?.workflowName || wfId,
@@ -2042,6 +2059,7 @@ export function E9ImplementationWorkbenchPanel({
             },
           },
         });
+        mergeDraftKeyRef.current = null;
         setMappingRows(mergedMapping.entries);
         setRemarkFieldId(mergedMapping.remarkFieldId);
         setRules(mergedRules);
@@ -2065,6 +2083,7 @@ export function E9ImplementationWorkbenchPanel({
       await handleDiscardConflictAndReload();
     } catch (err) {
       if (openConflictFromError(err, conflictState.scope, wfId, conflictState.saveScope)) {
+        mergeDraftKeyRef.current = null;
         showNotice('warning', '合并保存期间又检测到新的版本更新，已为您刷新最新差异，请再次确认。');
         return;
       }
@@ -4018,6 +4037,7 @@ export function E9ImplementationWorkbenchPanel({
                 data-testid="e9-switch-cancel"
                 disabled={switchModalSaving}
                 onClick={() => {
+                  atomicDraftKeyRef.current = null;
                   setPendingSwitchAction(null);
                   setSwitchModalError(null);
                 }}
@@ -4030,6 +4050,7 @@ export function E9ImplementationWorkbenchPanel({
                 data-testid="e9-switch-discard"
                 disabled={switchModalSaving}
                 onClick={() => {
+                  atomicDraftKeyRef.current = null;
                   const actionToRun = pendingSwitchAction;
                   setPendingSwitchAction(null);
                   setSwitchModalError(null);
