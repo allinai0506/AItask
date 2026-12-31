@@ -244,5 +244,5 @@ PR #1 审核发现的 2 处失实表述，逐条对照代码验证后修正：
 
 ## [2026-12-31] fix | 第一批修复：E9 双范围冲突展示、整体合并保存与冲突审计
 
-基于 `20c5f4e` 修复 `saveWorkflowDraftsAtomic` 双范围冲突：`server/connectors/e9WorkbenchService.ts` 在事务写入前预检字段映射与业务规则版本，双范围均过期时一次返回两范围 `changedFields` 与 `conflictScope=both`，并将事务外冲突审计的 `conflictScope` 从 `unknown` 修正为准确范围（与 HTTP 响应一致）；`src/components/modules/E9ImplementationWorkbenchPanel.tsx` 扩展 `'both'` 冲突状态、同屏展示两范围冲突行并按合并选择通过单次 `/drafts` 事务整体保存，合并期间再次并发修改时重新检测冲突并保留本地编辑。新增 `tests/e9_r23_dual_scope_audit.test.ts` 与 `tests/browser/e9_r23_dual_scope_merge_concurrency.spec.ts`；3 项 R23-09 全部转绿，R23-11 幂等缺陷留待第二批。同步 `wiki/connectors-integrations.md`。
+基于 `20c5f4e` 修复 `saveWorkflowDraftsAtomic` 双范围冲突：`server/connectors/e9WorkbenchService.ts` 在事务写入前预检字段映射与业务规则版本，双范围均过期时一次返回两范围 `changedFields` 与 `conflictScope=both`，并将事务外冲突审计的 `conflictScope` 从 `unknown` 修正为准确范围（与 HTTP 响应一致）；`src/components/modules/E9ImplementationWorkbenchPanel.tsx` 扩展 `'both'` 冲突状态、同屏展示两范围冲突行并按合并选择通过单次 `/drafts` 事务整体保存，合并期间再次并发修改时重新检测冲突并保留本地编辑。新增 `tests/e9_r23_dual_scope_audit.test.ts` 与 `tests/browser/e9_r23_dual_scope_merge_concurrency.spec.ts`；3 项 R23-09 全部转绿，R23-11 幂等缺陷留待第二批。针对独立复核发现的单范围再次并发修改导致联合保存降级缺陷，在 `ConflictModalState` 独立维护 `saveScope` 与当前 `scope`，联合保存后续任意冲突始终展示两范围合并行并经 `/drafts` 整体提交，补入「仅规则再次并发修改」「仅映射再次并发修改」两项浏览器反例回归。同步 `wiki/connectors-integrations.md`。
 

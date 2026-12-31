@@ -245,3 +245,111 @@ test('双范围合并期间第三次并发修改: 重新检测冲突、保留本
     await ctx.cleanup();
   }
 });
+
+/** 双范围冲突 + A 进入合并面板并预选阈值采用最新 */
+async function prepareDualScopeMerge(pageA: Page, pageB: Page, ctx: Awaited<ReturnType<typeof bootUiServer>>, tokenA: string) {
+  await seedWorkflow301(ctx.origin, tokenA);
+  await loginAndOpenWorkbench(pageA, ctx.origin, 'zhao.kai@xinghai.cn');
+  await loginAndOpenWorkbench(pageB, ctx.origin, 'shen.mz@xinghai.cn');
+  await selectMappingTab(pageA);
+  await selectMappingTab(pageB);
+
+  await pageA.getByLabel('合同总金额单位').selectOption('wan');
+  await selectRulesTab(pageA);
+  await pageA.getByLabel('审批阈值(元)').fill('60000');
+  await pageA.getByLabel('阈值制度依据').fill('2026合并单范围并发A制度');
+
+  await pageB.getByLabel('本次付款金额单位').selectOption('wan');
+  await pageB.getByRole('button', { name: '保存字段映射草稿' }).first().click();
+  await expect(pageB.getByText(/已保存字段映射/).first()).toBeVisible({ timeout: 10000 });
+  await selectRulesTab(pageB);
+  await pageB.getByLabel('审批阈值(元)').fill('99000');
+  await pageB.getByRole('button', { name: '保存规则包草稿' }).first().click();
+  await expect(pageB.getByText(/已保存 3 层结构化业务规则包/).first()).toBeVisible({ timeout: 10000 });
+
+  const conflictModal = await saveAndContinue(pageA);
+  await expect(conflictModal.getByText(/50,000\s*元\s*→\s*99,000\s*元/)).toBeVisible({ timeout: 5000 });
+  await pageA.getByTestId('e9-conflict-reapply-merge').click();
+  const panel = await pageA.getByTestId('e9-conflict-merge-panel');
+  await expect(panel).toBeVisible({ timeout: 5000 });
+  await chooseThresholdRemote(panel);
+  return conflictModal;
+}
+
+/** 反例一：合并期间其他顾问只修改规则，整体合并不得退化为 /rules 单独保存 */
+test('双范围合并期间仅规则再次并发修改: 仍须 /drafts 整体保存两范围', async ({ browser }) => {
+  test.setTimeout(120000);
+  const ctx = await bootUiServer();
+  try {
+    const tokenA = await ctx.loginToken('zhao.kai@xinghai.cn');
+    const pageA = await browser.newPage();
+    const pageB = await browser.newPage();
+    const conflictModal = await prepareDualScopeMerge(pageA, pageB, ctx, tokenA);
+    // 第三次并发修改仅涉及规则
+    await pageB.getByLabel('审批阈值(元)').fill('111000');
+    await pageB.getByRole('button', { name: '保存规则包草稿' }).first().click();
+    await expect(pageB.getByText(/已保存 3 层结构化业务规则包/).first()).toBeVisible({ timeout: 10000 });
+
+    await pageA.getByTestId('e9-conflict-confirm-merge-save').click();
+    await expect(pageA.getByText(/合并保存期间又检测到新的版本更新/).first()).toBeVisible({ timeout: 5000 });
+    await expect(conflictModal).toBeVisible({ timeout: 10000 });
+
+    await pageA.getByTestId('e9-conflict-reapply-merge').click();
+    const panel2 = await pageA.getByTestId('e9-conflict-merge-panel');
+    await expect(panel2).toBeVisible({ timeout: 5000 });
+    await chooseThresholdRemote(panel2);
+    await pageA.getByTestId('e9-conflict-confirm-merge-save').click();
+    await expect(conflictModal).toHaveCount(0, { timeout: 10000 });
+
+    const finalDetail = await serverDetail(ctx.origin, tokenA);
+    expect(unitOf(finalDetail, 'amount')).toBe('wan');
+    expect(unitOf(finalDetail, 'contractAmountYuan')).toBe('wan');
+    expect(thresholdOf(finalDetail)).toBe(111000);
+    expect(policyRefOf(finalDetail)).toBe('2026合并单范围并发A制度');
+
+    await pageA.close();
+    await pageB.close();
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+/** 反例二：合并期间其他顾问只修改映射，整体合并不得退化为 /field-mapping 单独保存 */
+test('双范围合并期间仅映射再次并发修改: 仍须 /drafts 整体保存两范围', async ({ browser }) => {
+  test.setTimeout(120000);
+  const ctx = await bootUiServer();
+  try {
+    const tokenA = await ctx.loginToken('zhao.kai@xinghai.cn');
+    const pageA = await browser.newPage();
+    const pageB = await browser.newPage();
+    const conflictModal = await prepareDualScopeMerge(pageA, pageB, ctx, tokenA);
+
+    // 第三次并发修改仅涉及映射
+    await selectMappingTab(pageB);
+    await pageB.getByLabel('本次付款金额单位').selectOption('yuan');
+    await pageB.getByRole('button', { name: '保存字段映射草稿' }).first().click();
+    await expect(pageB.getByText(/已保存字段映射/).first()).toBeVisible({ timeout: 10000 });
+
+    await pageA.getByTestId('e9-conflict-confirm-merge-save').click();
+    await expect(pageA.getByText(/合并保存期间又检测到新的版本更新/).first()).toBeVisible({ timeout: 5000 });
+    await expect(conflictModal).toBeVisible({ timeout: 10000 });
+
+    await pageA.getByTestId('e9-conflict-reapply-merge').click();
+    const panel2 = await pageA.getByTestId('e9-conflict-merge-panel');
+    await expect(panel2).toBeVisible({ timeout: 5000 });
+    await chooseThresholdRemote(panel2);
+    await pageA.getByTestId('e9-conflict-confirm-merge-save').click();
+    await expect(conflictModal).toHaveCount(0, { timeout: 10000 });
+
+    const finalDetail = await serverDetail(ctx.origin, tokenA);
+    expect(unitOf(finalDetail, 'amount')).toBe('yuan');
+    expect(unitOf(finalDetail, 'contractAmountYuan')).toBe('wan');
+    expect(thresholdOf(finalDetail)).toBe(99000);
+    expect(policyRefOf(finalDetail)).toBe('2026合并单范围并发A制度');
+
+    await pageA.close();
+    await pageB.close();
+  } finally {
+    await ctx.cleanup();
+  }
+});

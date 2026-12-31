@@ -147,6 +147,8 @@ interface ConflictWorkflowItem {
 
 interface ConflictModalState {
   scope: 'mapping' | 'rules' | 'both' | 'freeze' | 'template';
+  /** 顾问原本准备保存的范围，独立于本次冲突范围；联合保存后续冲突仍须整体提交 */
+  saveScope?: 'mapping' | 'rules' | 'both';
   workflowId: string;
   message: string;
   changedFields: E9ChangedFieldDiff[];
@@ -860,7 +862,8 @@ export function E9ImplementationWorkbenchPanel({
   const openConflictFromError = useCallback((
     err: unknown,
     fallbackScope: 'mapping' | 'rules' | 'both' | 'freeze' | 'template',
-    fallbackWfId: string
+    fallbackWfId: string,
+    originalSaveScope?: 'mapping' | 'rules' | 'both'
   ): boolean => {
     if (!(err instanceof ApiRequestError)) return false;
     const code = String(err.payload?.code || '');
@@ -888,7 +891,23 @@ export function E9ImplementationWorkbenchPanel({
     let mergeRows: MergeDiffRow[] = [];
     let hasSameFieldConflict = false;
     let hasStructuralConflict = false;
-    if (scope === 'rules' && currentRules) {
+    const showBothScopes = originalSaveScope === 'both' || scope === 'both';
+    if (showBothScopes) {
+      const m = currentMapping
+        ? analyzeMappingMerge(
+            baseMappingRowsRef.current,
+            baseRemarkFieldIdRef.current,
+            mappingRows,
+            remarkFieldId,
+            currentMapping,
+            currentRemarkFieldId || 'remark'
+          )
+        : null;
+      const r = currentRules ? analyzeRuleMerge(baseRulesRef.current, rules, currentRules) : null;
+      mergeRows = [...(m?.rows || []), ...(r?.rows || [])];
+      hasSameFieldConflict = Boolean(m?.hasSameFieldConflict || r?.hasSameFieldConflict);
+      hasStructuralConflict = Boolean(m?.hasStructuralConflict || r?.hasStructuralConflict);
+    } else if (scope === 'rules' && currentRules) {
       const m = analyzeRuleMerge(baseRulesRef.current, rules, currentRules);
       mergeRows = m.rows;
       hasSameFieldConflict = m.hasSameFieldConflict;
@@ -905,21 +924,6 @@ export function E9ImplementationWorkbenchPanel({
       mergeRows = m.rows;
       hasSameFieldConflict = m.hasSameFieldConflict;
       hasStructuralConflict = m.hasStructuralConflict;
-    } else if (scope === 'both') {
-      const m = currentMapping
-        ? analyzeMappingMerge(
-            baseMappingRowsRef.current,
-            baseRemarkFieldIdRef.current,
-            mappingRows,
-            remarkFieldId,
-            currentMapping,
-            currentRemarkFieldId || 'remark'
-          )
-        : null;
-      const r = currentRules ? analyzeRuleMerge(baseRulesRef.current, rules, currentRules) : null;
-      mergeRows = [...(m?.rows || []), ...(r?.rows || [])];
-      hasSameFieldConflict = Boolean(m?.hasSameFieldConflict || r?.hasSameFieldConflict);
-      hasStructuralConflict = Boolean(m?.hasStructuralConflict || r?.hasStructuralConflict);
     }
     const mergeChoices: Record<string, MergeChoice | undefined> = {};
     for (const r of mergeRows) {
@@ -931,6 +935,7 @@ export function E9ImplementationWorkbenchPanel({
     setRemoteChangedWhileDirty(true);
     setConflictState({
       scope,
+      saveScope: originalSaveScope || (scope === 'both' ? 'both' : undefined),
       workflowId: wfId,
       message: err.message,
       changedFields,
@@ -1739,10 +1744,12 @@ export function E9ImplementationWorkbenchPanel({
     setSwitchModalSaving(true);
     setSwitchModalError(null);
     const wfIdAtSave = selectedWfId;
+    let atomicDraftSave = false;
     try {
       const saveMapping = mappingDirtyRef.current;
       const saveRules = rulesDirtyRef.current;
       if (saveMapping && saveRules) {
+        atomicDraftSave = true;
         const mapRevAtSave = mappingEditRevRef.current;
         const ruleRevAtSave = rulesEditRevRef.current;
         const atomicRes = await apiRequest<{ revision?: E9WorkflowConfigRevision }>(
@@ -1846,7 +1853,7 @@ export function E9ImplementationWorkbenchPanel({
       showNotice('success', '已保存当前流程草稿并完成切换');
     } catch (err) {
       // On 409/428 conflict, HALT pending navigation and keep local edits intact!
-      if (openConflictFromError(err, mappingDirtyRef.current ? 'mapping' : 'rules', wfIdAtSave)) {
+      if (openConflictFromError(err, mappingDirtyRef.current ? 'mapping' : 'rules', wfIdAtSave, atomicDraftSave ? 'both' : undefined)) {
         setSwitchModalError('当前流程已被其他窗口修改，已暂停切换并保留您的编辑，请先在冲突窗口中处理。');
         return;
       }
@@ -1893,7 +1900,7 @@ export function E9ImplementationWorkbenchPanel({
     setConflictState((prev) => (prev ? { ...prev, reapplying: true, error: null } : null));
     const wfId = conflictState.workflowId;
     try {
-      if (conflictState.scope === 'rules' && conflictState.currentRules) {
+      if (conflictState.saveScope !== 'both' && conflictState.scope === 'rules' && conflictState.currentRules) {
         const analysis = analyzeRuleMerge(baseRulesRef.current, rules, conflictState.currentRules);
         const mergedRules = analysis.buildMergedRules(conflictState.mergeChoices);
         const res = await apiRequest<{ revision?: E9WorkflowConfigRevision; version?: string }>(
@@ -1935,7 +1942,7 @@ export function E9ImplementationWorkbenchPanel({
         return;
       }
 
-      if (conflictState.scope === 'mapping' && conflictState.currentMapping) {
+      if (conflictState.saveScope !== 'both' && conflictState.scope === 'mapping' && conflictState.currentMapping) {
         const analysis = analyzeMappingMerge(
           baseMappingRowsRef.current,
           baseRemarkFieldIdRef.current,
@@ -1991,7 +1998,7 @@ export function E9ImplementationWorkbenchPanel({
         return;
       }
 
-      if (conflictState.scope === 'both' && conflictState.currentRevision && conflictState.currentMapping) {
+      if ((conflictState.saveScope === 'both' || conflictState.scope === 'both') && conflictState.currentRevision && conflictState.currentMapping) {
         const mappingAnalysis = analyzeMappingMerge(
           baseMappingRowsRef.current,
           baseRemarkFieldIdRef.current,
@@ -2057,7 +2064,7 @@ export function E9ImplementationWorkbenchPanel({
       // Freeze conflict or template conflict: reload latest for explicit review
       await handleDiscardConflictAndReload();
     } catch (err) {
-      if (openConflictFromError(err, conflictState.scope, wfId)) {
+      if (openConflictFromError(err, conflictState.scope, wfId, conflictState.saveScope)) {
         showNotice('warning', '合并保存期间又检测到新的版本更新，已为您刷新最新差异，请再次确认。');
         return;
       }
