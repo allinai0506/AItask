@@ -146,7 +146,7 @@ interface ConflictWorkflowItem {
 }
 
 interface ConflictModalState {
-  scope: 'mapping' | 'rules' | 'freeze' | 'template';
+  scope: 'mapping' | 'rules' | 'both' | 'freeze' | 'template';
   workflowId: string;
   message: string;
   changedFields: E9ChangedFieldDiff[];
@@ -859,7 +859,7 @@ export function E9ImplementationWorkbenchPanel({
 
   const openConflictFromError = useCallback((
     err: unknown,
-    fallbackScope: 'mapping' | 'rules' | 'freeze' | 'template',
+    fallbackScope: 'mapping' | 'rules' | 'both' | 'freeze' | 'template',
     fallbackWfId: string
   ): boolean => {
     if (!(err instanceof ApiRequestError)) return false;
@@ -905,6 +905,21 @@ export function E9ImplementationWorkbenchPanel({
       mergeRows = m.rows;
       hasSameFieldConflict = m.hasSameFieldConflict;
       hasStructuralConflict = m.hasStructuralConflict;
+    } else if (scope === 'both') {
+      const m = currentMapping
+        ? analyzeMappingMerge(
+            baseMappingRowsRef.current,
+            baseRemarkFieldIdRef.current,
+            mappingRows,
+            remarkFieldId,
+            currentMapping,
+            currentRemarkFieldId || 'remark'
+          )
+        : null;
+      const r = currentRules ? analyzeRuleMerge(baseRulesRef.current, rules, currentRules) : null;
+      mergeRows = [...(m?.rows || []), ...(r?.rows || [])];
+      hasSameFieldConflict = Boolean(m?.hasSameFieldConflict || r?.hasSameFieldConflict);
+      hasStructuralConflict = Boolean(m?.hasStructuralConflict || r?.hasStructuralConflict);
     }
     const mergeChoices: Record<string, MergeChoice | undefined> = {};
     for (const r of mergeRows) {
@@ -1973,6 +1988,69 @@ export function E9ImplementationWorkbenchPanel({
             ? `已按您的合并选择保存字段映射草稿${res.version ? `（${res.version}）` : ''}；业务规则仍有未保存修改，请核对后继续保存`
             : `已按您的合并选择保存字段映射草稿${res.version ? `（${res.version}）` : ''}，请重新运行验收`
         );
+        return;
+      }
+
+      if (conflictState.scope === 'both' && conflictState.currentRevision && conflictState.currentMapping) {
+        const mappingAnalysis = analyzeMappingMerge(
+          baseMappingRowsRef.current,
+          baseRemarkFieldIdRef.current,
+          mappingRows,
+          remarkFieldId,
+          conflictState.currentMapping,
+          conflictState.currentRemarkFieldId || 'remark'
+        );
+        const rulesAnalysis = conflictState.currentRules
+          ? analyzeRuleMerge(baseRulesRef.current, rules, conflictState.currentRules)
+          : null;
+        const mergedMapping = mappingAnalysis.buildMergedMapping(conflictState.mergeChoices);
+        const mergedRules = rulesAnalysis ? rulesAnalysis.buildMergedRules(conflictState.mergeChoices) : rules;
+        const currentFormKind = conflictState.currentFormKind || formKind;
+        const res = await apiRequest<{
+          revision?: E9WorkflowConfigRevision;
+          version?: string;
+          mapping?: { version?: string };
+          rules?: { version?: string };
+        }>(`/e9-workbench/workflows/${encodeURIComponent(wfId)}/drafts`, {
+          method: 'POST',
+          body: {
+            mapping: {
+              workflowName: selectedWorkflow?.workflowName || wfId,
+              formId: selectedWorkflow?.formId || '',
+              isBill: selectedWorkflow?.isBill || '',
+              formKind: currentFormKind,
+              entries: mergedMapping.entries,
+              remarkFieldId: mergedMapping.remarkFieldId,
+              expectedRevision: buildExpectedRevision('mapping', conflictState.currentRevision),
+              baseEntries: conflictState.currentMapping,
+              baseRemarkFieldId: conflictState.currentRemarkFieldId || 'remark',
+              baseFormKind: currentFormKind,
+            },
+            rules: {
+              formKind: currentFormKind,
+              rules: mergedRules,
+              expectedRevision: buildExpectedRevision('rules', conflictState.currentRevision),
+              baseRules: conflictState.currentRules,
+              baseFormKind: currentFormKind,
+            },
+          },
+        });
+        setMappingRows(mergedMapping.entries);
+        setRemarkFieldId(mergedMapping.remarkFieldId);
+        setRules(mergedRules);
+        clearMappingDirty();
+        clearRulesDirty();
+        const nextRevision = res.revision || conflictState.currentRevision;
+        updateMappingBaseline(nextRevision, mergedMapping.entries, mergedMapping.remarkFieldId, currentFormKind);
+        updateRulesBaseline(nextRevision, mergedRules, currentFormKind);
+        setRemoteChangedWhileDirty(false);
+        setVersionNeedsConfirmation(false);
+        setLastReloadChanges([]);
+        setConflictState(null);
+        setPendingSwitchAction(null);
+        await loadAll();
+        await loadWorkflowDetail(wfId, { skipConfirmOnRemoteChange: true });
+        showNotice('success', `已按您的合并选择整体保存字段映射与业务规则草稿${res.version ? `（${res.version}）` : ''}，请重新运行验收`);
         return;
       }
 
@@ -4185,7 +4263,7 @@ export function E9ImplementationWorkbenchPanel({
               >
                 放弃我的修改并加载最新配置
               </button>
-              {(conflictState.scope === 'rules' || conflictState.scope === 'mapping') && conflictState.currentRevision && (
+              {(conflictState.scope === 'rules' || conflictState.scope === 'mapping' || conflictState.scope === 'both') && conflictState.currentRevision && (
                 conflictState.showMergePanel ? (
                   <button
                     type="button"

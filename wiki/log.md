@@ -242,3 +242,7 @@ PR #1 审核发现的 2 处失实表述，逐条对照代码验证后修正：
 
 基于恢复基线 `154ccf6` 修复 3 项问题：在 `src/utils/e9RevisionState.ts` 新增 `mergeRevisionBaselineForScope` 与 `getUnresolvedMergeConflictRows`/`isConflictMergeRow`，并将 `same_field_conflict`/`structural_conflict` 的 `defaultChoice` 设为 `null` 且在合并函数中拒绝未明确选择项（P2-01）；在 `src/components/modules/E9ImplementationWorkbenchPanel.tsx` 将 `baseRevisionRef`/`baseFormKindRef` 拆分为独立的字段映射与规则基线，防止任一作用域保存污染另一作用域基线（P1-01、P1-02），并在合并冲突弹窗中默认不选中任何冲突单选框且禁用提交直至用户逐项选择；在 `server/connectors/e9WorkbenchService.ts` 新增 `saveWorkflowDraftsAtomic` 并暴露 `POST /api/e9-workbench/workflows/:workflowId/drafts`（单事务原子提交，任一 `409`/`428` 整体回滚并在事务外留存审计），由 `保存并继续` 在映射与规则同时有未保存修改时调用。新增 `tests/browser/e9_cross_asset_concurrency.spec.ts` 并扩展 `tests/e9_round22_revision_consistency.test.ts` 验证。
 
+## [2026-12-31] fix | 第一批修复：E9 双范围冲突展示、整体合并保存与冲突审计
+
+基于 `20c5f4e` 修复 `saveWorkflowDraftsAtomic` 双范围冲突：`server/connectors/e9WorkbenchService.ts` 在事务写入前预检字段映射与业务规则版本，双范围均过期时一次返回两范围 `changedFields` 与 `conflictScope=both`，并将事务外冲突审计的 `conflictScope` 从 `unknown` 修正为准确范围（与 HTTP 响应一致）；`src/components/modules/E9ImplementationWorkbenchPanel.tsx` 扩展 `'both'` 冲突状态、同屏展示两范围冲突行并按合并选择通过单次 `/drafts` 事务整体保存，合并期间再次并发修改时重新检测冲突并保留本地编辑。新增 `tests/e9_r23_dual_scope_audit.test.ts` 与 `tests/browser/e9_r23_dual_scope_merge_concurrency.spec.ts`；3 项 R23-09 全部转绿，R23-11 幂等缺陷留待第二批。同步 `wiki/connectors-integrations.md`。
+

@@ -2933,6 +2933,80 @@ export class E9WorkbenchService {
     try {
       return this.db.runInTransaction(() => {
         const revisionBefore = this.computeWorkflowRevision(wfId);
+
+        // Pre-check both scopes BEFORE any write so dual-scope conflicts are reported
+        // in one response with complete changed fields, without partial writes.
+        const existingMapping = this.configAssets.getAssetByKey('default', 'field_mapping', `e9.mapping.${wfId}`);
+        const existingRule = this.configAssets.getAssetByKey('default', 'rule_bundle', `e9.rules.${wfId}`);
+        const mappingCheck = input.mapping
+          ? verifyDraftExpectedRevision({
+              scope: 'mapping',
+              assetExists: Boolean(existingMapping),
+              currentVersion: existingMapping?.currentVersion || null,
+              currentContentHash: existingMapping?.contentHash || null,
+              currentRevisionSeq: Number(existingMapping?.revisionSeq ?? 0),
+              currentRevision: revisionBefore,
+              expected: input.mapping.expectedRevision,
+            })
+          : null;
+        const rulesCheck = input.rules
+          ? verifyDraftExpectedRevision({
+              scope: 'rules',
+              assetExists: Boolean(existingRule),
+              currentVersion: existingRule?.currentVersion || null,
+              currentContentHash: existingRule?.contentHash || null,
+              currentRevisionSeq: Number(existingRule?.revisionSeq ?? 0),
+              currentRevision: revisionBefore,
+              expected: input.rules.expectedRevision,
+            })
+          : null;
+
+        if (mappingCheck || rulesCheck) {
+          const mappingView = this.extractMappingView(existingMapping);
+          const ruleView = this.extractRuleView(existingRule);
+          const changedFields: E9ChangedFieldDiff[] = [
+            ...(mappingCheck && existingMapping
+              ? computeMappingDiffFields(
+                  input.mapping?.baseEntries || [],
+                  input.mapping?.baseRemarkFieldId || 'remark',
+                  mappingView.entries,
+                  mappingView.remarkFieldId,
+                  input.mapping?.baseFormKind,
+                  mappingView.formKind
+                )
+              : []),
+            ...(rulesCheck && existingRule
+              ? computeRuleDiffFields(
+                  input.rules?.baseRules || [],
+                  ruleView.rules,
+                  input.rules?.baseFormKind,
+                  ruleView.formKind
+                )
+              : []),
+          ];
+          const conflictScope = mappingCheck && rulesCheck ? 'both' : mappingCheck ? 'mapping' : 'rules';
+          const primary =
+            (mappingCheck?.statusCode === 409 ? mappingCheck : rulesCheck?.statusCode === 409 ? rulesCheck : mappingCheck || rulesCheck)!;
+          const code = primary.code;
+          const statusCode = primary.statusCode;
+          const message =
+            mappingCheck && rulesCheck
+              ? `${mappingCheck.message}；${rulesCheck.message}`
+              : primary.message;
+          throw httpErr(message, statusCode, {
+            code,
+            workflowId: wfId,
+            conflictScope,
+            changedFields,
+            requiresRefresh: true,
+            currentRevision: revisionBefore,
+            currentMapping: mappingView.entries,
+            currentRemarkFieldId: mappingView.remarkFieldId,
+            currentFormKind: mappingView.formKind,
+            currentRules: ruleView.rules,
+          });
+        }
+
         let mappingResult: ReturnType<E9WorkbenchService['saveWorkflowFieldMappingDraft']> | null = null;
         let rulesResult: ReturnType<E9WorkbenchService['saveWorkflowRuleBundleDraft']> | null = null;
 
@@ -2976,7 +3050,14 @@ export class E9WorkbenchService {
         };
       });
     } catch (err) {
-      const e = err as { statusCode?: number; status?: number; code?: string; payload?: Record<string, unknown>; message?: string };
+      const e = err as {
+        statusCode?: number;
+        status?: number;
+        code?: string;
+        conflictScope?: string;
+        payload?: Record<string, unknown>;
+        message?: string;
+      };
       const st = e?.statusCode || e?.status;
       if (st === 409 || st === 428) {
         this.security.recordAudit({
@@ -2988,7 +3069,7 @@ export class E9WorkbenchService {
           entityId: 'src-weaver-oa',
           action: '泛微 E9 联合保存草稿冲突（已整体回滚）',
           result: '失败',
-          detail: `workflowId=${wfId}，conflictScope=${String(e.payload?.conflictScope || 'unknown')}，code=${String(e.payload?.code || e.code || '')}`,
+          detail: `workflowId=${wfId}，conflictScope=${String(e.conflictScope || e.payload?.conflictScope || 'unknown')}，code=${String(e.code || e.payload?.code || '')}`,
         });
       }
       throw err;
