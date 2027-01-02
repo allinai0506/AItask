@@ -2897,12 +2897,94 @@ export class E9WorkbenchService {
     });
   }
 
+  /** 剥离预期基线与编辑基线，仅保留业务内容用于幂等键指纹 */
+  private canonicalizeDraftsBusinessContent(input: {
+    mapping?: Record<string, unknown> | null;
+    rules?: Record<string, unknown> | null;
+  }): Record<string, unknown> {
+    const stripBaseline = (obj: Record<string, unknown> | null | undefined) => {
+      if (!obj) return null;
+      const {
+        expectedRevision: _expectedRevision,
+        baseEntries: _baseEntries,
+        baseRemarkFieldId: _baseRemarkFieldId,
+        baseFormKind: _baseFormKind,
+        baseRules: _baseRules,
+        ...business
+      } = obj;
+      return business;
+    };
+    return {
+      mapping: stripBaseline(input.mapping),
+      rules: stripBaseline(input.rules),
+    };
+  }
+
+  private computeDraftsRequestHash(business: unknown): string {
+    const stable = (v: unknown): unknown => {
+      if (Array.isArray(v)) return v.map(stable);
+      if (v && typeof v === 'object') {
+        const rec = v as Record<string, unknown>;
+        return Object.fromEntries(Object.keys(rec).sort().map((k) => [k, stable(rec[k])]));
+      }
+      return v;
+    };
+    return crypto.createHash('sha256').update(JSON.stringify(stable(business))).digest('hex');
+  }
+
+  private findDraftsIdempotency(wfId: string, actorId: string, key: string): { requestHash: string; responseJson: string } | undefined {
+    return this.db.db.prepare(
+      `SELECT request_hash AS requestHash, response_json AS responseJson
+       FROM e9_drafts_idempotency
+       WHERE actor_id = ? AND workflow_id = ? AND operation = 'save_drafts' AND idempotency_key = ?`
+    ).get(actorId, wfId, key) as { requestHash: string; responseJson: string } | undefined;
+  }
+
+  /**
+   * Read-only idempotency result lookup for lost-response verification.
+   * Scoped to the caller's own actor + workflow + operation + key (permission isolation preserved).
+   * Zero writes: no audit, no revision advance, no idempotency row insert.
+   * `storedRevision` is the revision stored with the committed result (the revision the
+   * confirmed submit should advance to); `currentRevision` reflects the server's live state
+   * (may have moved ahead if another actor saved in between — display/diagnostic only).
+   */
+  public queryDraftsIdempotencyResult(input: {
+    workflowId: string;
+    idempotencyKey?: string | null;
+    actor: { id: string; name: string };
+  }): {
+    found: boolean;
+    requestHash: string | null;
+    result: unknown | null;
+    storedRevision: E9WorkflowConfigRevision | null;
+    currentRevision: E9WorkflowConfigRevision;
+  } {
+    const wfId = String(input.workflowId || '').trim();
+    if (!wfId) throw httpErr('缺少 workflowId', 400);
+    const key = typeof input.idempotencyKey === 'string' ? input.idempotencyKey.trim() : '';
+    if (!key) throw httpErr('缺少幂等键，无法执行只读结果查询', 400);
+    const actorId = String(input.actor?.id || '').trim();
+    if (!actorId) throw httpErr('缺少操作者身份，无法执行只读结果查询', 400);
+
+    const currentRevision = this.computeWorkflowRevision(wfId);
+    const row = this.findDraftsIdempotency(wfId, actorId, key);
+    if (!row) {
+      return { found: false, requestHash: null, result: null, storedRevision: null, currentRevision };
+    }
+    const parsed = JSON.parse(row.responseJson) as Record<string, unknown>;
+    const storedRevision =
+      parsed.revision && typeof parsed.revision === 'object' ? (parsed.revision as E9WorkflowConfigRevision) : null;
+    return { found: true, requestHash: row.requestHash, result: parsed, storedRevision, currentRevision };
+  }
+
   /**
    * Atomically saves field mapping and/or rule bundle drafts in a single SQLite transaction.
    * If either fails CAS (409/428) or validation, BOTH roll back with zero partial commit.
+   * Idempotent replay (same user/workflow/operation/key/business content) precedes version checks.
    */
   public saveWorkflowDraftsAtomic(input: {
     workflowId: string;
+    idempotencyKey?: string | null;
     mapping?: {
       workflowName?: string;
       formId?: string;
@@ -2929,10 +3011,113 @@ export class E9WorkbenchService {
     if (!input.mapping && !input.rules) {
       throw httpErr('至少需要提供字段映射或业务规则草稿', 400);
     }
+    const idempotencyKey = typeof input.idempotencyKey === 'string' ? input.idempotencyKey.trim() : '';
+    const requestHash = idempotencyKey
+      ? this.computeDraftsRequestHash(
+          this.canonicalizeDraftsBusinessContent({
+            mapping: input.mapping as unknown as Record<string, unknown> | null,
+            rules: input.rules as unknown as Record<string, unknown> | null,
+          })
+        )
+      : null;
+    const rejectKeyReuse = () =>
+      httpErr('相同幂等键对应不同的业务内容，已拒绝重复提交', 409, {
+        code: 'E9_IDEMPOTENCY_CONFLICT',
+        workflowId: wfId,
+      });
+    const replayFrom = (row: { requestHash: string; responseJson: string }) => {
+      if (row.requestHash !== requestHash) throw rejectKeyReuse();
+      return JSON.parse(row.responseJson) as unknown;
+    };
+
+    // Replay check MUST precede version conflict check so retries after response loss never 409.
+    if (idempotencyKey && requestHash) {
+      const existing = this.findDraftsIdempotency(wfId, input.actor.id, idempotencyKey);
+      if (existing) return replayFrom(existing);
+    }
 
     try {
       return this.db.runInTransaction(() => {
+        // Re-check inside transaction to make concurrent identical submits commit only once.
+        if (idempotencyKey && requestHash) {
+          const inTxExisting = this.findDraftsIdempotency(wfId, input.actor.id, idempotencyKey);
+          if (inTxExisting) return replayFrom(inTxExisting);
+        }
         const revisionBefore = this.computeWorkflowRevision(wfId);
+
+        // Pre-check both scopes BEFORE any write so dual-scope conflicts are reported
+        // in one response with complete changed fields, without partial writes.
+        const existingMapping = this.configAssets.getAssetByKey('default', 'field_mapping', `e9.mapping.${wfId}`);
+        const existingRule = this.configAssets.getAssetByKey('default', 'rule_bundle', `e9.rules.${wfId}`);
+        const mappingCheck = input.mapping
+          ? verifyDraftExpectedRevision({
+              scope: 'mapping',
+              assetExists: Boolean(existingMapping),
+              currentVersion: existingMapping?.currentVersion || null,
+              currentContentHash: existingMapping?.contentHash || null,
+              currentRevisionSeq: Number(existingMapping?.revisionSeq ?? 0),
+              currentRevision: revisionBefore,
+              expected: input.mapping.expectedRevision,
+            })
+          : null;
+        const rulesCheck = input.rules
+          ? verifyDraftExpectedRevision({
+              scope: 'rules',
+              assetExists: Boolean(existingRule),
+              currentVersion: existingRule?.currentVersion || null,
+              currentContentHash: existingRule?.contentHash || null,
+              currentRevisionSeq: Number(existingRule?.revisionSeq ?? 0),
+              currentRevision: revisionBefore,
+              expected: input.rules.expectedRevision,
+            })
+          : null;
+
+        if (mappingCheck || rulesCheck) {
+          const mappingView = this.extractMappingView(existingMapping);
+          const ruleView = this.extractRuleView(existingRule);
+          const changedFields: E9ChangedFieldDiff[] = [
+            ...(mappingCheck && existingMapping
+              ? computeMappingDiffFields(
+                  input.mapping?.baseEntries || [],
+                  input.mapping?.baseRemarkFieldId || 'remark',
+                  mappingView.entries,
+                  mappingView.remarkFieldId,
+                  input.mapping?.baseFormKind,
+                  mappingView.formKind
+                )
+              : []),
+            ...(rulesCheck && existingRule
+              ? computeRuleDiffFields(
+                  input.rules?.baseRules || [],
+                  ruleView.rules,
+                  input.rules?.baseFormKind,
+                  ruleView.formKind
+                )
+              : []),
+          ];
+          const conflictScope = mappingCheck && rulesCheck ? 'both' : mappingCheck ? 'mapping' : 'rules';
+          const primary =
+            (mappingCheck?.statusCode === 409 ? mappingCheck : rulesCheck?.statusCode === 409 ? rulesCheck : mappingCheck || rulesCheck)!;
+          const code = primary.code;
+          const statusCode = primary.statusCode;
+          const message =
+            mappingCheck && rulesCheck
+              ? `${mappingCheck.message}；${rulesCheck.message}`
+              : primary.message;
+          throw httpErr(message, statusCode, {
+            code,
+            workflowId: wfId,
+            conflictScope,
+            changedFields,
+            requiresRefresh: true,
+            currentRevision: revisionBefore,
+            currentMapping: mappingView.entries,
+            currentRemarkFieldId: mappingView.remarkFieldId,
+            currentFormKind: mappingView.formKind,
+            currentRules: ruleView.rules,
+          });
+        }
+
         let mappingResult: ReturnType<E9WorkbenchService['saveWorkflowFieldMappingDraft']> | null = null;
         let rulesResult: ReturnType<E9WorkbenchService['saveWorkflowRuleBundleDraft']> | null = null;
 
@@ -2965,7 +3150,7 @@ export class E9WorkbenchService {
         }
 
         const nextRevision = this.computeWorkflowRevision(wfId);
-        return {
+        const result = {
           workflowId: wfId,
           atomic: true,
           mapping: mappingResult,
@@ -2974,11 +3159,33 @@ export class E9WorkbenchService {
           revision: nextRevision,
           previousRevision: revisionBefore,
         };
+        if (idempotencyKey && requestHash) {
+          this.db.db.prepare(
+            `INSERT INTO e9_drafts_idempotency
+              (idempotency_key, actor_id, workflow_id, operation, request_hash, response_json, created_at)
+             VALUES (?, ?, ?, 'save_drafts', ?, ?, ?)`
+          ).run(idempotencyKey, input.actor.id, wfId, requestHash, JSON.stringify(result), nowTimestamp());
+        }
+        return result;
       });
     } catch (err) {
-      const e = err as { statusCode?: number; status?: number; code?: string; payload?: Record<string, unknown>; message?: string };
+      // Concurrent identical submit: transaction could not upgrade snapshot / hit unique key.
+      // Return the already-committed first success result instead of failing or double-saving.
+      const message = err instanceof Error ? err.message : String(err);
+      if (idempotencyKey && requestHash && /UNIQUE constraint failed: e9_drafts_idempotency|SQLITE_BUSY|database is locked/i.test(message)) {
+        const committed = this.findDraftsIdempotency(wfId, input.actor.id, idempotencyKey);
+        if (committed) return replayFrom(committed);
+      }
+      const e = err as {
+        statusCode?: number;
+        status?: number;
+        code?: string;
+        conflictScope?: string;
+        payload?: Record<string, unknown>;
+        message?: string;
+      };
       const st = e?.statusCode || e?.status;
-      if (st === 409 || st === 428) {
+      if ((st === 409 || st === 428) && e.code !== 'E9_IDEMPOTENCY_CONFLICT') {
         this.security.recordAudit({
           actorType: 'human',
           actorId: input.actor.id,
@@ -2988,7 +3195,7 @@ export class E9WorkbenchService {
           entityId: 'src-weaver-oa',
           action: '泛微 E9 联合保存草稿冲突（已整体回滚）',
           result: '失败',
-          detail: `workflowId=${wfId}，conflictScope=${String(e.payload?.conflictScope || 'unknown')}，code=${String(e.payload?.code || e.code || '')}`,
+          detail: `workflowId=${wfId}，conflictScope=${String(e.conflictScope || e.payload?.conflictScope || 'unknown')}，code=${String(e.code || e.payload?.code || '')}`,
         });
       }
       throw err;
