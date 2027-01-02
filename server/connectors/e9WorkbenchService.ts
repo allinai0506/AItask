@@ -159,6 +159,44 @@ export function normalizeAmountToYuan(
   return { value: res.yuan };
 }
 
+// Only use authoritative inventory metadata for cross-role checks. Fuzzy recommendations
+// (for example "amount" inside "contractAmount") are not proof of a field's meaning.
+const financialRoles = [
+  { key: 'amount', label: '本次付款金额', name: /^(本次付款金额|本次金额|本次支付金额|付款金额|支付金额|报销金额|amount|paymentamount|currentpaymentamount|amountyuan)$/ },
+  { key: 'contractAmountYuan', label: '合同总金额', name: /^(合同总金额|合同金额|合同总额|contractamt|contractamount|contractamountyuan|contracttotal)$/ },
+  { key: 'historicalPaidYuan', label: '历史已付金额', name: /^(历史已付金额|历史已付|累计已付金额|累计已付|已付金额|histpaid|historicalpaid|historicalpaidyuan|paidtodate)$/ },
+];
+
+function financialMappingIssues(
+  fieldMap: Record<string, string>,
+  fields: E9InventoryFieldMeta[]
+): E9MissingProdSourceItem[] {
+  const issues: E9MissingProdSourceItem[] = [];
+  const owners = new Map<string, string>();
+  const normalize = (s: string) => String(s || '').normalize('NFKC').toLowerCase().replace(/[\s_-]/g, '');
+  for (const role of financialRoles) {
+    const id = String(fieldMap[role.key] || '').trim();
+    if (!id) continue;
+    const key = id.toLowerCase();
+    const owner = owners.get(key);
+    const meta = fields.find(f => String(f.fieldId || '').trim().toLowerCase() === key);
+    const label = normalize(meta?.fieldLabel || '').replace(/\((?:人民币)?万?元\)$/, '');
+    const source = financialRoles.find(r => r.name.test(label))
+      ?? financialRoles.find(r => r.name.test(normalize(meta?.fieldName || '')));
+    const reason = owner
+      ? `「${owner}」与「${role.label}」不能共用字段 ${id}，请分别绑定。`
+      : source && source.key !== role.key
+        ? `「${role.label}」绑定了「${source.label}」字段 ${id}，请核对并重新选择。`
+        : '';
+    if (!owner) owners.set(key, role.label);
+    if (reason) issues.push({
+      semanticKey: role.key, label: role.label, ruleCode: 'E9_FINANCIAL_MAPPING_CONFLICT',
+      blocking: true, reason, fixTarget: 'mapping',
+    });
+  }
+  return issues;
+}
+
 function computeSchemaFingerprint(fields: E9InventoryFieldMeta[], nodes: E9InventoryNodeMeta[]): string {
   const canonicalFields = [...fields]
     .map((f) => ({
@@ -2581,6 +2619,13 @@ export class E9WorkbenchService {
           tableMark: e.tableMark,
           maskedSample: e.maskedSample ? maskSensitiveSample(e.maskedSample) : '',
         };
+      }
+
+      const conflicts = financialMappingIssues(fieldMap, inv?.fieldsSnapshot || []);
+      if (conflicts.length) {
+        throw httpErr(conflicts.map(issue => issue.reason).join('；'), 422, {
+          code: 'E9_FINANCIAL_MAPPING_CONFLICT', workflowId: wfId,
+        });
       }
 
       const remarkFieldId = String(input.remarkFieldId || 'remark').trim() || 'remark';
@@ -6120,7 +6165,9 @@ export class E9WorkbenchService {
     fieldSpecs: Record<string, Record<string, unknown>>;
     rules: StructuredBundleRule[];
   }): E9ProductionDataReadiness {
-    const missingSources: E9MissingProdSourceItem[] = [];
+    const missingSources = financialMappingIssues(
+      params.fieldMap, this.getInventoryItem(params.workflowId)?.fieldsSnapshot || []
+    );
     const runtimeDisclosures: string[] = [];
     const hasPhys = (semKey: string) => Boolean(String(params.fieldMap?.[semKey] || '').trim());
     const enabledCodes = new Set(
