@@ -1,3 +1,4 @@
+import { confirmFixtureAmount } from './helpers/e9ConfirmFixture.ts';
 import assert from 'node:assert/strict';
 import { fetchExpectedConfigurations, fetchExpectedRevision } from './helpers/e9RevisionHelper.ts';
 import crypto from 'node:crypto';
@@ -206,6 +207,7 @@ async function setupR12Server() {
     headers: ownerHeaders,
   });
   assert.equal(genRes.status, 200, await genRes.text());
+  await confirmFixtureAmount(baseUrl, ownerHeaders, BILL_X, '100');
   const valRes = await fetch(`${baseUrl}/api/e9-workbench/workflows/301/validation/run`, {
     method: 'POST',
     headers: ownerHeaders,

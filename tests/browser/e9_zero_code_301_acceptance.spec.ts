@@ -9,7 +9,7 @@ import { createHAFlowApp } from '../../server/app';
 import { generateThinE9LoaderScript } from '../../server/connectors/e9LoaderContract';
 
 const E9_301_PWD = process.env.E9_301_TEST_PWD || 'E9-301-ZeroCode-2026!';
-const SHOT_DIR = resolve('docs/screenshots/e9-301');
+
 
 /**
  * Full Zero-Code Consultant Acceptance E2E for Workflow #301 (on top of 300 existing workflows):
@@ -25,12 +25,13 @@ const SHOT_DIR = resolve('docs/screenshots/e9-301');
  *    verifies non-gray user is excluded, asserts zero approval/submit/payment write calls.
  * 9. Rolls back batch -> verifies 300 existing workflows untouched.
  */
-test('Workflow #301 zero-code consultant acceptance: 300 existing + #301 trial consistency, release gate, gray publish, OA parity & rollback', async ({
+for (const custom of [false, true]) test((custom ? 'Custom E9 labels and swapped binding: ' : '') + 'Workflow #301 zero-code consultant acceptance: 300 existing + #301 trial consistency, release gate, gray publish, OA parity & rollback', async ({
   browser,
 }) => {
   test.setTimeout(120000);
-  mkdirSync(SHOT_DIR, { recursive: true });
   const dir = mkdtempSync(join(tmpdir(), 'haflow-e9-301-e2e-'));
+  const SHOT_DIR = custom ? dir : resolve('docs/screenshots/e9-301');
+  mkdirSync(SHOT_DIR, { recursive: true });
   const prevPwd = process.env.DEMO_USER_PASSWORD;
   const prevHosts = process.env.WEAVER_OA_ALLOWED_HOSTS;
   process.env.DEMO_USER_PASSWORD = E9_301_PWD;
@@ -96,8 +97,8 @@ test('Workflow #301 zero-code consultant acceptance: 300 existing + #301 trial c
                     { fieldName: 'field30101', fieldShowName: '本次付款金额', fieldValue: '6' },
                     { fieldName: 'field30102', fieldShowName: '付款类型', fieldValue: '含票付款' },
                     { fieldName: 'field30103', fieldShowName: '是否有合同', fieldValue: '1' },
-                    { fieldName: 'field30104', fieldShowName: '合同总金额', fieldValue: '100000' },
-                    { fieldName: 'field30105', fieldShowName: '历史已付金额', fieldValue: '90000' },
+                    { fieldName: 'field30104', fieldShowName: custom ? '合同含税总额' : '合同总金额', fieldValue: '100000' },
+                    { fieldName: 'field30105', fieldShowName: custom ? '截至上期已付款' : '历史已付金额', fieldValue: '90000' },
                   ],
                 },
               ],
@@ -299,6 +300,13 @@ test('Workflow #301 zero-code consultant acceptance: 300 existing + #301 trial c
     await wbPage.getByLabel('本次付款金额对应字段').selectOption({ label: '本次付款金额（主表 · 金额）' });
     await wbPage.getByLabel('本次付款金额单位').selectOption('wan');
     await wbPage.getByLabel('付款类型对应字段').selectOption({ label: '付款类型（主表 · 文本）' });
+    if (custom) {
+      const add = wbPage.getByLabel('补回单个映射');
+      await add.selectOption('contractAmountYuan');
+      await add.selectOption('historicalPaidYuan');
+      await wbPage.getByLabel('合同总金额对应字段').selectOption('field30105');
+      await wbPage.getByLabel('历史已付金额对应字段').selectOption('field30104');
+    }
     await wbPage.getByRole('button', { name: '保存字段映射草稿' }).click();
     await expect(wbPage.getByText(/已保存字段映射与流程配置草稿/).first()).toBeVisible();
     await wbPage.screenshot({ path: join(SHOT_DIR, '02-mapping-wan.png'), fullPage: false });
@@ -308,6 +316,29 @@ test('Workflow #301 zero-code consultant acceptance: 300 existing + #301 trial c
     await wbPage.getByLabel('审批阈值(元)').fill('50000');
     await wbPage.getByRole('button', { name: '保存规则包草稿' }).click();
     await expect(wbPage.getByText(/已保存 3 层结构化业务规则包/).first()).toBeVisible();
+
+    if (custom) {
+      await wbPage.getByRole('button', { name: '一键生成规则边界用例' }).click();
+      await expect(wbPage.getByRole('button', { name: '一键生成规则边界用例' })).toBeEnabled();
+      const review = wbPage.getByRole('button', { name: '确认当前最新配置' });
+      if (await review.isVisible()) await review.click();
+      await wbPage.getByLabel('泛微原单编号').fill('90301');
+      await wbPage.getByLabel('原单本次付款金额（元）').fill('60000');
+      await wbPage.getByLabel('原单合同总金额（元）').fill('100000');
+      await wbPage.getByLabel('原单历史已付金额（元）').fill('90000');
+      await wbPage.getByRole('button', { name: '读取原单并比对' }).click();
+      await expect(wbPage.getByRole('alert').filter({ hasText:'合同总金额' })).toBeVisible();
+      await wbPage.getByRole('button', { name: '运行全部必测验收' }).click();
+      const blocked = wbPage.getByTestId('e9-release-gate-card');
+      await expect(blocked).toContainText('18/18');
+      await expect(blocked).toContainText('验收未通过');
+      await wbPage.getByRole('button', { name: '分组、模板与字段映射' }).click();
+      await wbPage.getByLabel('合同总金额对应字段').selectOption('field30104');
+      await wbPage.getByLabel('历史已付金额对应字段').selectOption('field30105');
+      await wbPage.getByRole('button', { name: '保存字段映射草稿' }).click();
+      await expect(wbPage.getByText(/已保存字段映射与流程配置草稿/).first()).toBeVisible();
+      await wbPage.getByRole('button', { name: '规则与试跑' }).click();
+    }
 
     // Trial 1: 30000 yuan with wan mapping -> MUST stay 30000.00 (NEVER 300000000!)
     await wbPage.getByLabel('本次金额(元)').fill('30000');
@@ -349,6 +380,21 @@ test('Workflow #301 zero-code consultant acceptance: 300 existing + #301 trial c
     // Remove the wrong case, re-run validation -> gate PASSED!
     await wbPage.getByRole('button', { name: '删除用例错误预期阻断验证' }).click();
     await expect(wbPage.getByText('错误预期阻断验证')).toHaveCount(0);
+    await expect(wbPage.getByRole('button', { name: '一键生成规则边界用例' })).toBeEnabled();
+    const confirmCurrent = wbPage.getByRole('button', { name: '确认当前最新配置' });
+    if (await confirmCurrent.isVisible()) await confirmCurrent.click();
+    await wbPage.getByLabel('泛微原单编号').fill('90301');
+    await wbPage.getByLabel('原单本次付款金额（元）').fill('60000');
+    await wbPage.getByLabel('原单合同总金额（元）').fill('90000');
+    await wbPage.getByLabel('原单历史已付金额（元）').fill('100000');
+    await wbPage.getByRole('button', { name: '读取原单并比对' }).click();
+    await expect(wbPage.getByRole('alert').filter({hasText:'与原单不一致'})).toBeVisible();
+    await wbPage.getByLabel('原单合同总金额（元）').fill('100000');
+    await wbPage.getByLabel('原单历史已付金额（元）').fill('90000');
+    await wbPage.getByRole('button', { name: '读取原单并比对' }).click();
+    await expect(wbPage.getByText(/映射单位 万元 · 折合 60000.00 元/)).toBeVisible();
+    await wbPage.getByRole('button', { name: '确认原单金额与单位一致' }).click();
+    await expect(wbPage.getByText(/当前版本已核对原单/)).toBeVisible();
     await wbPage.getByRole('button', { name: '运行全部必测验收' }).click();
     await expect(gateCard).toContainText('已验收通过，可冻结', { timeout: 10000 });
     await wbPage.screenshot({ path: join(SHOT_DIR, '05-gate-passed.png'), fullPage: false });

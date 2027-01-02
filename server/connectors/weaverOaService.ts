@@ -1322,6 +1322,7 @@ export class WeaverOaService {
   }
 
   public async getWorkflowRequest(params: {
+    requireReturnedId?: boolean;
     requestId: string;
     userId?: string;
     actorId: string;
@@ -1356,7 +1357,7 @@ export class WeaverOaService {
     const payloadObj = (root.data && typeof root.data === 'object' && !Array.isArray(root.data)
       ? root.data
       : root) as Record<string, unknown>;
-    const workflow = parseWorkflowItem({ requestId: reqId, ...payloadObj });
+    const workflow = parseWorkflowItem(params.requireReturnedId ? payloadObj : { requestId: reqId, ...payloadObj });
 
     this.security.recordAudit({
       actorType: 'human',

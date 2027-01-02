@@ -392,6 +392,19 @@ export function createE9WorkbenchRouter(deps: E9WorkbenchRouterDeps): Router {
   });
 
   // ---- D. Dry Run (Zero Side Effects) ----
+  router.post('/e9-workbench/workflows/:workflowId/mapping-proof', security.requireAuth, async (req, res) => {
+    try {
+      if (!requireConfigAdmin(req, res, '核对泛微原单金额映射')) return;
+      res.set('Cache-Control', 'no-store');
+      const body = req.body || {};
+      const result = await e9Workbench.checkMappingProof(req.auth!, req.params.workflowId, {
+        requestId: body.requestId, revisionToken: body.revisionToken, expected: body.expected,
+        ticket: typeof body.ticket === 'string' ? body.ticket : undefined,
+      });
+      res.json(result);
+    } catch (err) { handleErr(err, res); }
+  });
+
   router.post('/e9-workbench/dry-run', security.requireAuth, async (req, res) => {
     try {
       const b = req.body || {};

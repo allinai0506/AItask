@@ -101,6 +101,7 @@ test('Acceptance 09: Zero-ID UI-driven workbench workflow (discover -> Chinese d
           status: true,
           data: {
             requestId: '90301',
+            currentNodeId: 'n_fin',
             requestName: '差旅对公付款申请',
             workflowBaseInfo: { workflowId: '301', workflowName: '差旅对公付款流程301', formid: '-301', isbill: '1' },
             workflowMainTableInfo: {
@@ -274,6 +275,17 @@ test('Acceptance 09: Zero-ID UI-driven workbench workflow (discover -> Chinese d
     // Generate & run acceptance cases (required release quality gate!)
     await wbPage.getByRole('button', { name: '一键生成规则边界用例' }).click();
     await expect(wbPage.getByText('阈值下方').first()).toBeVisible({ timeout: 10000 });
+    const verifyAmount = async () => {
+      await expect(wbPage.getByRole('button', { name: '一键生成规则边界用例' })).toBeEnabled();
+      const button = wbPage.getByRole('button', { name: '确认当前最新配置' });
+      if (await button.isVisible()) await button.click();
+      await wbPage.getByLabel('泛微原单编号').fill('90301');
+      await wbPage.getByLabel('原单本次付款金额（元）').fill('60000');
+      await wbPage.getByRole('button', { name: '读取原单并比对' }).click();
+      await wbPage.getByRole('button', { name: '确认原单金额与单位一致' }).click();
+      await expect(wbPage.getByText(/当前版本已核对原单/)).toBeVisible();
+    };
+    await verifyAmount();
     await wbPage.getByRole('button', { name: '运行全部必测验收' }).click();
     await expect(wbPage.getByTestId('e9-release-gate-card')).toContainText('已验收通过，可冻结', { timeout: 10000 });
 
@@ -332,6 +344,7 @@ test('Acceptance 09: Zero-ID UI-driven workbench workflow (discover -> Chinese d
     // Re-generate & re-run acceptance cases after rule change
     await wbPage.getByRole('button', { name: '一键生成规则边界用例' }).click();
     await expect(wbPage.getByText(/80000/).first()).toBeVisible({ timeout: 10000 });
+    await verifyAmount();
     await wbPage.getByRole('button', { name: '运行全部必测验收' }).click();
     await expect(wbPage.getByTestId('e9-release-gate-card')).toContainText('已验收通过，可冻结', { timeout: 10000 });
 

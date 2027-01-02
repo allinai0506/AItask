@@ -924,6 +924,7 @@ for (const stage of ['field-mapping', 'drafts', 'validation', 'freeze', 'publish
       const inventory = await api('POST', '/api/e9-workbench/inventory/import', {
         items: [{ workflowId: '301', workflowName: '付款流程', formId: '-42', isBill: '1', e9Status: 'active',
           fields: [
+            { fieldId: 'field10004', fieldLabel: '本次付款金额', fieldName: 'amount', fieldType: 'currency' },
             { fieldId: 'field10011', fieldLabel: '合同总金额', fieldName: 'contract_amt', fieldType: 'currency' },
             { fieldId: 'field10012', fieldLabel: '历史已付金额', fieldName: 'hist_paid', fieldType: 'currency' },
           ] }],
@@ -943,6 +944,7 @@ for (const stage of ['field-mapping', 'drafts', 'validation', 'freeze', 'publish
       const batch = stage === 'publish' ? (await freeze()).body.batch : null;
       const swapped = stage === 'validation' || stage === 'freeze' || stage === 'publish';
       const updated = instance.db.db.prepare('UPDATE e9_workflow_inventory SET fields_snapshot_json = ? WHERE workflow_id = ?').run(JSON.stringify([
+        { fieldId: 'field10004', fieldLabel: '本次付款金额' },
         { fieldId: 'field10011', fieldLabel: swapped ? '历史已付金额' : '合同总金额' },
         { fieldId: 'field10012', fieldLabel: swapped ? '合同总金额' : '历史已付金额' },
       ]), '301');
@@ -979,3 +981,119 @@ for (const stage of ['field-mapping', 'drafts', 'validation', 'freeze', 'publish
     } finally { await cleanup(); }
   });
 }
+
+test('301 custom labels: swapped bindings, independent live amounts, confirmation, stale versions and publication', async () => {
+  const { api, instance, cleanup } = await startTempServer();
+  try {
+    const root = '/api/e9-workbench/workflows/301';
+    const detail = async () => (await api('GET', root + '/detail')).body;
+    const validate = async () => (await api<{ run: { overallGateStatus: string } }>('POST', root + '/validation/run', {})).body.run.overallGateStatus;
+    const freeze = async () => api<{batch:{id:string;concurrencyToken:string}}>('POST', '/api/e9-workbench/batches/freeze', {
+      workflowIds:['301'], batchName:'原单核对', expectedConfigurations:[buildExpectedFreezeConfigFromDetail(await detail())],
+    });
+    await setupWorkflow301(api, { amountUnit: 'yuan' });
+    const fields = [
+      { fieldId:'field10004', fieldLabel:'申请支付数', fieldName:'sqje', fieldType:'currency' },
+      { fieldId:'field10011', fieldLabel:'截至上期已付款', fieldName:'ljfk', fieldType:'currency' },
+      { fieldId:'field10012', fieldLabel:'合同含税总额', fieldName:'hthsze', fieldType:'currency' },
+    ];
+    const imp = await api('POST','/api/e9-workbench/inventory/import',{ items:[{
+      workflowId:'301', workflowName:'自定义付款', formId:'-42', isBill:'1', e9Status:'active', fields,
+      nodes:[{nodeId:'finance',nodeType:'approve',nodeName:'财务',canFillComment:true,hiddenFieldIds:[]},
+        {nodeId:'hidden',nodeName:'受限',nodeType:'approve',hiddenFieldIds:['field10011']}],
+    }] });
+    assert.equal(imp.status,200);
+    await api('POST',root+'/acceptance-cases/generate',{});
+    assert.equal(await validate(),'blocked');
+    assert.equal((await freeze()).status,422);
+    const login = await api<{user:{id:string;name:string}}>('POST','/api/auth/login',{identifier:'shen.mz@xinghai.cn',password:process.env.DEMO_USER_PASSWORD});
+    const user = login.body.user;
+    instance.db.upsertWeaverUserMapping({haflowUserId:user.id,e9UserId:'901',e9Workcode:'901',e9LoginId:'901',e9UserName:user.name,departmentName:'财务',active:true},user.id);
+    const service = instance.weaverOaService as unknown as Record<string, unknown>;
+    const doc = {requestId:'90301',workflowId:'301',formId:'-42',currentNodeId:'finance',
+      mainTableFields:fields.map((f,i)=>({fieldName:f.fieldId,fieldLabel:f.fieldLabel,fieldValue:['60000','90000','100000'][i]}))};
+    const expected = {amount:'60000',contractAmountYuan:'100000',historicalPaidYuan:'90000'};
+    const check = async (ticket?:string, revisionToken?:string) => {
+      const rev = (await detail()).revision as {revisionToken:string};
+      return api<{ticket:string;code:string;confirmed:boolean}>('POST',root+'/mapping-proof',{
+        revisionToken:revisionToken || rev.revisionToken,requestId:'90301',expected,ticket,
+        userId:'other',rawFields:expected,confirmed:true,
+      });
+    };
+    assert.equal((await check()).status,503);
+    service.getPublicConfigResponse = () => ({envStatus:{restApiReady:true},effective:{apiBaseUrl:'https://e9.test',appId:'test'}});
+    service.getWorkflowRequest = async ({userId}:{userId:string}) => {
+      assert.equal(userId,'901');
+      return {ok:true,mode:'live_http',workflow:doc};
+    };
+    assert.equal((await check()).body.code,'E9_PROOF_MISMATCH');
+    const correct = async () => {
+      const current = await detail();
+      const entries = (current.mappingEntries as Record<string,unknown>[]).map(e=>({...e,physicalFieldId:
+        e.semanticKey==='contractAmountYuan'?'field10012':e.semanticKey==='historicalPaidYuan'?'field10011':e.physicalFieldId}));
+      assert.equal((await api('POST',root+'/field-mapping',{entries,formKind:'expense_payment',expectedRevision:buildExpectedRevisionFromDetail(current,'mapping')})).status,200);
+    };
+    await correct();
+    doc.requestId='another';
+    assert.equal((await check()).status,409);
+    doc.requestId='90301';
+    doc.currentNodeId='hidden';
+    assert.equal((await check()).status,403);
+    doc.currentNodeId='finance';
+    doc.mainTableFields[1].fieldValue = '100000';
+    expected.historicalPaidYuan = '100000';
+    assert.equal((await check()).status, 422, 'equal amounts cannot distinguish a swap');
+    doc.mainTableFields[1].fieldValue = '90000';
+    expected.historicalPaidYuan = '90000';
+    const expired = await check();
+    assert.ok(expired.body.ticket);
+    instance.db.db.prepare('UPDATE e9_mapping_proofs SET created_ms=0 WHERE ticket=?').run(expired.body.ticket);
+    assert.equal((await check(expired.body.ticket)).status, 409);
+    const first=await check();
+    assert.equal(first.status,200);
+    assert.ok(first.body.ticket);
+    assert.equal(await validate(),'blocked');
+    doc.mainTableFields[1].fieldValue='89000';
+    assert.notEqual((await check(first.body.ticket)).status,200);
+    doc.mainTableFields[1].fieldValue='90000';
+    const oldRev=((await detail()).revision as {revisionToken:string}).revisionToken;
+    await correct();
+    assert.equal((await check(first.body.ticket,oldRev)).status,409);
+    const fresh=await check();
+    assert.ok(fresh.body.ticket);
+    assert.equal((await check(fresh.body.ticket)).body.confirmed,true);
+    assert.equal((await check(fresh.body.ticket)).status,409);
+    assert.equal((await freeze()).status,422, 'confirmation does not replace a new validation run');
+    assert.equal(await validate(),'passed');
+    const frozen=await freeze();
+    assert.equal(frozen.status,200);
+    const batch=frozen.body.batch;
+    const publish=()=>api('POST','/api/e9-workbench/batches/'+batch.id+'/publish',{expectedConcurrencyToken:batch.concurrencyToken});
+    service.getPublicConfigResponse = () => ({envStatus:{restApiReady:true},effective:{apiBaseUrl:'https://other.test',appId:'other'}});
+    assert.notEqual((await publish()).status,200);
+    assert.equal(await validate(),'blocked');
+  } finally { await cleanup(); }
+});
+
+test('301: offline rehearsal approval cannot authorize a production freeze without live evidence', async () => {
+  const { api, cleanup } = await startTempServer();
+  const previous = process.env.APP_ENV;
+  try {
+    await setupWorkflow301(api);
+    const root = '/api/e9-workbench/workflows/301';
+    await api('POST', root + '/acceptance-cases/generate', {});
+    const rehearsal = await api<{run:{overallGateStatus:string}}>('POST', root + '/validation/run', {});
+    assert.equal(rehearsal.body.run.overallGateStatus, 'passed');
+    const detail = (await api('GET', root + '/detail')).body;
+    process.env.APP_ENV = 'production';
+    const freeze = await api('POST', '/api/e9-workbench/batches/freeze', {
+      workflowIds: ['301'], batchName: '禁止沿用演练验收', expectedConfigurations: [buildExpectedFreezeConfigFromDetail(detail)],
+    });
+    assert.equal(freeze.status, 422);
+    assert.match(JSON.stringify(freeze.body), /原单金额核对/);
+  } finally {
+    if (previous === undefined) delete process.env.APP_ENV;
+    else process.env.APP_ENV = previous;
+    await cleanup();
+  }
+});

@@ -90,6 +90,8 @@ test('Acceptance 01–08: 300-workflow inventory, drift stop, RBAC/identity isol
             { fieldId: 'field10001', fieldName: 'title', fieldLabel: '单据标题', fieldType: 'text', required: true },
             { fieldId: 'field10004', fieldName: 'amount', fieldLabel: '付款金额', fieldType: 'currency', unitHint: 'yuan', required: true },
             { fieldId: 'field10005', fieldName: 'paymentType', fieldLabel: '付款类型', fieldType: 'select', required: true },
+            { fieldId: 'field10007', fieldName: 'contractAmountYuan', fieldLabel: '合同总金额', fieldType: 'currency', unitHint: 'yuan', required: false },
+            { fieldId: 'field10008', fieldName: 'historicalPaidYuan', fieldLabel: '历史已付金额', fieldType: 'currency', unitHint: 'yuan', required: false },
           ]
         : [{ fieldId: `f_${i}_1`, fieldName: 'title', fieldLabel: '单据标题', fieldType: 'text', required: true }],
       nodes: [

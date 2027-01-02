@@ -16,6 +16,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { E9MappingProof, type MappingProofStatus } from './E9MappingProof';
 import { apiRequest, ApiRequestError } from '../../services/apiClient';
 import {
   analyzeMappingMerge,
@@ -131,6 +132,7 @@ interface WorkflowDetailPayload {
   latestValidation?: E9WorkflowValidationRun | null;
   validationStale?: boolean;
   currentFingerprint?: string;
+  mappingProof?: MappingProofStatus;
   productionDataReadiness?: E9ProductionDataReadiness;
   ruleCoverage?: E9RuleCoverageSummary;
 }
@@ -3715,6 +3717,19 @@ export function E9ImplementationWorkbenchPanel({
               <div className="text-[11px] text-[#64748B]">历史试跑记录共 {dryRuns.length} 条（均与正式台账隔离存储）。</div>
             )}
           </Card>
+
+          {canManage && wfDetail?.mappingProof?.roles.length && wfDetail.revision && loadedDetailWfId === selectedWfId ? (
+            <E9MappingProof
+              key={selectedWfId + ':' + wfDetail.revision.revisionToken + ':' + hasUnsavedChanges}
+              workflowId={selectedWfId}
+              revisionToken={wfDetail.revision.revisionToken}
+              status={wfDetail.mappingProof}
+              disabled={hasUnsavedChanges || isDetailSwitching || busy !== null || versionNeedsConfirmation}
+              refresh={async () => {
+                if (selectedWfIdRef.current === selectedWfId) await loadWorkflowDetail(selectedWfId);
+              }}
+            />
+          ) : null}
 
           {/* Release Quality Gate Card */}
           <div data-testid="e9-release-gate-card">

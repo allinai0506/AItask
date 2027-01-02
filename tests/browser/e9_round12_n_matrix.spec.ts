@@ -1,3 +1,4 @@
+import { confirmFixtureAmount } from '../helpers/e9ConfirmFixture.ts';
 import { test, expect, type Page, type Frame, type Route } from '@playwright/test';
 import { fetchExpectedConfigurations, fetchExpectedRevision } from '../helpers/e9RevisionHelper.ts';
 import express from 'express';
@@ -299,6 +300,7 @@ async function createR12Harness(): Promise<R12Harness> {
   });
   const genRes = await fetch(`${haflowOrigin}/api/e9-workbench/workflows/301/acceptance-cases/generate`, { method: 'POST', headers: authHeaders });
   expect(genRes.status).toBe(200);
+  await confirmFixtureAmount(haflowOrigin, authHeaders, BILL_X, '100');
   const valRes = await fetch(`${haflowOrigin}/api/e9-workbench/workflows/301/validation/run`, { method: 'POST', headers: authHeaders });
   expect(valRes.status).toBe(200);
   const freezeRes = await fetch(`${haflowOrigin}/api/e9-workbench/batches/freeze`, {
@@ -464,8 +466,11 @@ async function createR12Harness(): Promise<R12Harness> {
     getLedgerRowsForBill,
     getLatestLedgerId: (requestId) => getLedgerRowsForBill(requestId)[0]?.id || '',
     close: async () => {
-      await new Promise<void>((r) => hostServer.close(() => r()));
-      await new Promise<void>((r) => haflowServer.close(() => r()));
+      // Chromium can keep speculative sockets open until page teardown, which follows this finally.
+      await Promise.all([hostServer, haflowServer].map(server => new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      })));
       instance.db.close();
       rmSync(dir, { recursive: true, force: true });
       if (prevPwd === undefined) delete process.env.DEMO_USER_PASSWORD;
