@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Browser, type Page } from '@playwright/test';
 import express from 'express';
 import { mkdtempSync, rmSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
@@ -87,9 +87,20 @@ async function loginAndOpenWorkbench(page: Page, origin: string, email: string) 
   await expect(page.getByLabel('付款金额单位')).toBeVisible({ timeout: 10000 });
 }
 
+const extraCases = ['remote-delete', 'keep-local', 'both-delete', 'different-fields', 'same-unit',
+  'edit-during-merge', 'swap', 'duplicate', 'merge-duplicate', 'restore', 'restore-one'] as const;
+
+for (const scenario of extraCases) {
+  test('301 双窗口字段合并 / ' + scenario, async ({ browser }) => runWindows(browser, scenario));
+}
+
 test('Round 22 multi-browser acceptance: isolated baselines (P1-01/P1-02) & explicit conflict selection (P2-01)', async ({
   browser,
 }) => {
+  await runWindows(browser, 'original');
+});
+
+async function runWindows(browser: Browser, scenario: typeof extraCases[number] | 'original') {
   test.setTimeout(180000);
   const { origin, loginToken, cleanup } = await bootUiServer();
 
@@ -124,6 +135,7 @@ test('Round 22 multi-browser acceptance: isolated baselines (P1-01/P1-02) & expl
               { fieldId: 'field30103', fieldName: 'has_contract', fieldLabel: '是否有合同', fieldType: 'boolean' },
               { fieldId: 'field30104', fieldName: 'contract_amt', fieldLabel: '合同总金额', fieldType: 'currency' },
               { fieldId: 'field30105', fieldName: 'hist_paid', fieldLabel: '历史已付金额', fieldType: 'currency' },
+              { fieldId: 'field30106', fieldName: 'custom_value', fieldLabel: '备用金额', fieldType: 'currency' },
             ],
             nodes: [{ nodeId: 'n_fin', nodeName: '财务复核', nodeType: 'approve', canFillComment: true, hiddenFieldIds: [] }],
           },
@@ -185,6 +197,99 @@ test('Round 22 multi-browser acceptance: isolated baselines (P1-01/P1-02) & expl
       loginAndOpenWorkbench(pageA, origin, 'zhao.kai@xinghai.cn'),
       loginAndOpenWorkbench(pageB, origin, 'shen.mz@xinghai.cn'),
     ]);
+
+    if (scenario !== 'original') {
+      const contract = (page: Page) => page.getByLabel('合同总额对应字段');
+      const paid = (page: Page) => page.getByLabel('历史已付对应字段');
+      const amountUnit = (page: Page) => page.getByLabel('付款金额单位');
+      const contractUnit = (page: Page) => page.getByLabel('合同总额单位');
+      const save = async (page: Page, status: number) => {
+        const response = page.waitForResponse(r => r.url().endsWith('/field-mapping') && r.request().method() === 'POST');
+        await page.getByRole('button', { name: '保存字段映射草稿' }).click();
+        const result = await response;
+        expect(result.status()).toBe(status);
+        if (status === 200) await expect(page.getByText(/已保存字段映射/).first()).toBeVisible();
+        if (status === 422) expect((await result.json()).code).toBe('E9_FINANCIAL_MAPPING_CONFLICT');
+      };
+      const read = async (key: string) => (await getDetail()).mappingEntries.find(e => e.semanticKey === key);
+      try {
+        if (scenario === 'restore' || scenario === 'restore-one') {
+          await contract(pageB).selectOption('');
+          await amountUnit(pageB).selectOption('wan');
+          await save(pageB, 200);
+          await pageA.reload({ waitUntil: 'domcontentloaded' });
+          await loginAndOpenWorkbench(pageA, origin, 'zhao.kai@xinghai.cn');
+          await expect(amountUnit(pageA)).toHaveValue('wan');
+          if (scenario === 'restore-one') {
+            await pageA.getByLabel('补回单个映射').selectOption('contractAmountYuan');
+            await pageA.getByLabel(/合同总.*对应字段/).selectOption('field30104');
+          } else await pageA.getByRole('button', { name: /智能推荐映射/ }).click();
+          await expect(amountUnit(pageA)).toHaveValue('wan');
+          await expect(pageA.getByLabel(/合同总.*对应字段/)).toHaveValue('field30104');
+          await save(pageA, 200);
+          expect((await read('amount'))?.unit).toBe('wan');
+          expect((await read('contractAmountYuan'))?.physicalFieldId).toBe('field30104');
+          return;
+        }
+        if (scenario === 'merge-duplicate') {
+          // Both edits are valid in isolation. Combining them must not silently alias the two amounts.
+          await contract(pageA).selectOption('field30106');
+          await paid(pageB).selectOption('field30106');
+          await save(pageB, 200);
+          await save(pageA, 409);
+          await pageA.getByTestId('e9-conflict-reapply-merge').click();
+          const pending = pageA.waitForResponse(r => r.url().endsWith('/field-mapping') && r.request().method() === 'POST');
+          await pageA.getByTestId('e9-conflict-confirm-merge-save').click();
+          expect((await pending).status()).toBe(422);
+          await expect(pageA.getByTestId('e9-version-conflict-modal')).toContainText('不能共用字段');
+          expect((await read('contractAmountYuan'))?.physicalFieldId).toBe('field30104');
+          expect((await read('historicalPaidYuan'))?.physicalFieldId).toBe('field30106');
+          return;
+        }
+        if (scenario === 'swap' || scenario === 'duplicate') {
+          // B attempts the first half of a swap while A independently edits the draft.
+          if (scenario === 'swap') await contract(pageA).selectOption('field30105');
+          else await amountUnit(pageA).selectOption('wan');
+          await paid(pageB).selectOption('field30104');
+          await save(pageB, 422);
+          await expect(pageB.getByText(/历史已付金额.*合同总金额|合同总金额.*历史已付金额/).first()).toBeVisible();
+          if (scenario === 'swap') await paid(pageA).selectOption('field30104');
+          await save(pageA, scenario === 'swap' ? 422 : 200);
+          expect((await read('contractAmountYuan'))?.physicalFieldId).toBe('field30104');
+          expect((await read('historicalPaidYuan'))?.physicalFieldId).toBe('field30105');
+          return;
+        }
+        if (scenario === 'both-delete' || scenario === 'edit-during-merge') await contract(pageA).selectOption('');
+        else if (scenario === 'different-fields') await amountUnit(pageA).selectOption('wan');
+        else await contractUnit(pageA).selectOption('wan');
+        if (scenario === 'same-unit' || scenario === 'edit-during-merge') await contractUnit(pageB).selectOption('wan');
+        else await contract(pageB).selectOption('');
+        await save(pageB, 200);
+        await save(pageA, 409);
+        await pageA.getByTestId('e9-conflict-reapply-merge').click();
+        const confirm = pageA.getByTestId('e9-conflict-confirm-merge-save');
+        const choices = pageA.locator('input[name="merge-map:contractAmountYuan:__struct"]');
+        if (['remote-delete', 'keep-local', 'edit-during-merge'].includes(scenario)) {
+          await expect(confirm).toBeDisabled();
+          await (scenario === 'remote-delete' ? choices.last() : choices.first()).check();
+        }
+        if (scenario === 'edit-during-merge') {
+          await amountUnit(pageB).selectOption('wan');
+          await save(pageB, 200);
+        }
+        const response = pageA.waitForResponse(r => r.url().endsWith('/field-mapping') && r.request().method() === 'POST');
+        await confirm.click();
+        expect((await response).status()).toBe(scenario === 'edit-during-merge' ? 409 : 200);
+        if (['keep-local', 'same-unit', 'edit-during-merge'].includes(scenario)) {
+          expect(await read('contractAmountYuan')).toMatchObject({ physicalFieldId: 'field30104', unit: 'wan' });
+        } else expect((await read('contractAmountYuan'))?.physicalFieldId || '').toBe('');
+        if (scenario === 'different-fields' || scenario === 'edit-during-merge') expect((await read('amount'))?.unit).toBe('wan');
+      } finally {
+        await ctxA.close();
+        await ctxB.close();
+      }
+      return;
+    }
 
     // ===== Scenario 1: P1-01 via "保存并继续" =====
     // A edits rule policyRef='新制度' AND mapping amount.unit='wan' without saving
@@ -346,4 +451,4 @@ test('Round 22 multi-browser acceptance: isolated baselines (P1-01/P1-02) & expl
   } finally {
     await cleanup();
   }
-});
+}

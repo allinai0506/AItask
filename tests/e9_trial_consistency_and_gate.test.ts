@@ -914,3 +914,68 @@ test('D01-D06: Cross-check unit + contract + invoice + production data readiness
     await cleanup();
   }
 });
+
+// Simulate metadata becoming available after an older draft was accepted.
+for (const stage of ['field-mapping', 'drafts', 'validation', 'freeze', 'publish']) {
+  test(`301 financial mapping integrity: ${stage} checks physical sources independently`, async () => {
+    const { api, instance, cleanup } = await startTempServer();
+    try {
+      await setupWorkflow301(api);
+      const inventory = await api('POST', '/api/e9-workbench/inventory/import', {
+        items: [{ workflowId: '301', workflowName: '付款流程', formId: '-42', isBill: '1', e9Status: 'active',
+          fields: [
+            { fieldId: 'field10011', fieldLabel: '合同总金额', fieldName: 'contract_amt', fieldType: 'currency' },
+            { fieldId: 'field10012', fieldLabel: '历史已付金额', fieldName: 'hist_paid', fieldType: 'currency' },
+          ] }],
+      });
+      assert.equal(inventory.status, 200);
+      const root = '/api/e9-workbench/workflows/301';
+      const freeze = async () => {
+        const detail = await api('GET', root + '/detail');
+        return api<{ batch: { id: string; concurrencyToken: string } }>('POST', '/api/e9-workbench/batches/freeze', {
+          batchName: '301 来源复核', workflowIds: ['301'],
+          expectedConfigurations: [buildExpectedFreezeConfigFromDetail(detail.body)],
+        });
+      };
+      const validate = () => api<{run: {overallGateStatus: string; missingProdSources: {reason: string}[]}}>('POST', root + '/validation/run', {});
+      await api('POST', root + '/acceptance-cases/generate', {});
+      assert.equal((await validate()).body.run.overallGateStatus, 'passed');
+      const batch = stage === 'publish' ? (await freeze()).body.batch : null;
+      const swapped = stage === 'validation' || stage === 'freeze' || stage === 'publish';
+      const updated = instance.db.db.prepare('UPDATE e9_workflow_inventory SET fields_snapshot_json = ? WHERE workflow_id = ?').run(JSON.stringify([
+        { fieldId: 'field10011', fieldLabel: swapped ? '历史已付金额' : '合同总金额' },
+        { fieldId: 'field10012', fieldLabel: swapped ? '合同总金额' : '历史已付金额' },
+      ]), '301');
+      assert.equal(updated.changes, 1);
+      if (stage === 'validation') {
+        const run = (await validate()).body.run;
+        assert.equal(run.overallGateStatus, 'blocked');
+        assert.match(JSON.stringify(run.missingProdSources), /合同总金额/);
+      } else if (stage === 'freeze') {
+        assert.equal((await freeze()).status, 422);
+      } else if (stage === 'publish') {
+        assert.ok(batch);
+        const result = await api('POST', '/api/e9-workbench/batches/' + batch.id + '/publish', {expectedConcurrencyToken: batch.concurrencyToken});
+        assert.equal(result.status, 422);
+        assert.match(String(result.body.error), /合同总金额/);
+      } else {
+        const before = (await api('GET', root + '/detail')).body;
+        for (const duplicate of [true, false]) {
+          const entries = (before.mappingEntries as Record<string, unknown>[]).map(entry => ({
+            ...entry,
+            physicalFieldId: entry.semanticKey === 'historicalPaidYuan' ? 'field10011'
+              : !duplicate && entry.semanticKey === 'contractAmountYuan' ? 'field10012' : entry.physicalFieldId,
+          }));
+          const mapping = { formKind: 'expense_payment', expectedRevision: buildExpectedRevisionFromDetail(before, 'mapping'), entries };
+          const res = await api('POST', root + '/' + stage, stage === 'drafts' ? { mapping } : mapping);
+          assert.equal(res.status, 422);
+          assert.equal(res.body.code, 'E9_FINANCIAL_MAPPING_CONFLICT');
+          assert.match(String(res.body.error), /历史已付金额/);
+          const after = (await api('GET', root + '/detail')).body;
+          assert.deepEqual(after.mappingEntries, before.mappingEntries);
+          assert.deepEqual(buildExpectedRevisionFromDetail(after, 'mapping'), mapping.expectedRevision);
+        }
+      }
+    } finally { await cleanup(); }
+  });
+}

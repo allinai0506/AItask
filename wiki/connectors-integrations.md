@@ -69,6 +69,9 @@ Evidence:
 
 ## 泛微 E9 零代码实施工作台、薄加载器 v2.1.0 与身份/附件加固（FACT）
 
+本次付款、合同总金额与历史已付金额禁止共用物理字段。单独保存、联合保存及生产数据就绪检查共用服务端字段校验，验收、冻结、发布复核当前盘点信息。已知金额名称错绑会阻断，未知自定义名称仍需人工核对。推荐仅补齐缺项，单项恢复可从下拉框补回空行。
+
+
 - **数据模型与服务**（迁移 `db/migrations/042_e9_nocode_workbench.sql`、`db/migrations/045_e9_snapshot_v2_and_attempt.sql`）：新增 `e9_global_control`（全局应急停机开关）、`e9_capability_diagnostics`、`e9_inventory_scan_checkpoints`、`e9_workflow_inventory`、`e9_workflow_active_bindings`、`e9_workflow_batches`、`e9_legacy_mapping_migrations` 与 `e9_dry_run_records`；`045` 为 `embed_prereview_ledger` 增加 `snapshot_version`、`snapshot_payload_json`、`adopted_attempt_id` 与 `adopted_opinion_hash`。核心服务 `server/connectors/e9WorkbenchService.ts#E9WorkbenchService` 与路由 `server/routes/e9WorkbenchRoutes.ts#createE9WorkbenchRouter` 严格分离配置管理权限（`org:manage`/`connector:manage`）与普通业务访问权限。
 - **单版本薄加载器 v2.1.0 与 `postMessage` v2 最小定位握手**：`server/connectors/e9LoaderContract.ts#generateThinE9LoaderScript` 是唯一脚本生成源（`weaverE9SetupAssistant.ts#generatePrefilledEcodeSnippet` 直接委托），`deploy/e9-lite/e9-ecode-snippet.js` 与之同步。加载器不内置映射、规则、密钥或灰度名单，不做全页 DOM 盲扫，仅经 `WfForm` 读取锁定白名单字段；SPA 路由切换发 `haflow:context-reset`，只读节点禁回填，已有意见覆写需用户确认，零业务写接口调用。`EmbedApprovalCardView.tsx` 与 `src/utils/e9Protocol.ts` 执行 `protocolVersion: '2.0'`、`protocolRevision: '2026-12-e9-r7'` 能力协商（必需 `page_state_reread`、`overwrite_baseline_match`、`authoritative_wfform_readback`、`receipt_attempt_binding`）；旧版或缺失能力宿主自动降级为只读建议与手动复制，已移除 v1 写入旁路。
 - **身份、附件与规则硬边界**：

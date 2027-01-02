@@ -1097,6 +1097,9 @@ export function E9ImplementationWorkbenchPanel({
 
   const schemaFields = selectedWorkflow?.fieldsSnapshot || [];
   const schemaNodes = selectedWorkflow?.nodesSnapshot || [];
+  const omittedMappings = (wfDetail?.fieldCandidates?.candidates || []).filter(
+    candidate => !mappingRows.some(row => row.semanticKey === candidate.semanticKey)
+  );
 
   // ---- Control Plane Handlers (NO JSON.stringify!) ----
 
@@ -3230,20 +3233,54 @@ export function E9ImplementationWorkbenchPanel({
                 {isDetailSwitching && (
                   <span className="mr-auto text-[11px] text-[#465B78]">正在加载所选流程配置...</span>
                 )}
+                {omittedMappings.length > 0 && (
+                  <select
+                    aria-label="补回单个映射"
+                    className={selectCls}
+                    disabled={busy !== null || isDetailSwitching}
+                    value=""
+                    onChange={(e) => {
+                      const candidate = omittedMappings.find(row => row.semanticKey === e.target.value);
+                      if (!candidate) return;
+                      setMappingRows([...mappingRows, { ...candidate, physicalFieldId: '' }]);
+                      markMappingDirty();
+                      showNotice('warning', '已补回「' + candidate.semanticLabel + '」，请选择对应字段并核对单位后保存');
+                    }}
+                  >
+                    <option value="">补回单个映射</option>
+                    {omittedMappings.map(row => (
+                      <option key={row.semanticKey} value={row.semanticKey}>{row.semanticLabel}</option>
+                    ))}
+                  </select>
+                )}
                 <button
                   type="button"
                   disabled={busy !== null || isDetailSwitching}
                   onClick={() => {
-                    if (wfDetail?.fieldCandidates?.candidates?.length) {
-                      setMappingRows(wfDetail.fieldCandidates.candidates.filter((c) => c.required || Boolean(c.physicalFieldId)));
-                      markMappingDirty();
-                      showNotice('success', '已按字段中文语义自动推荐映射，请核对后保存');
+                    const candidates = wfDetail?.fieldCandidates?.candidates || [];
+                    const missing = candidates.filter(c => c.physicalFieldId &&
+                      !mappingRows.some(row => row.semanticKey === c.semanticKey && row.physicalFieldId.trim()));
+                    if (!missing.length) {
+                      showNotice('warning', '没有可自动补齐的映射，已保留当前配置');
+                      return;
                     }
+                    const next = [...mappingRows];
+                    for (const candidate of missing) {
+                      const index = next.findIndex(row => row.semanticKey === candidate.semanticKey);
+                      if (index < 0) next.push(candidate);
+                      else next[index] = {
+                        ...next[index], physicalFieldId: candidate.physicalFieldId,
+                        source: candidate.source, tableMark: candidate.tableMark,
+                      };
+                    }
+                    setMappingRows(next);
+                    markMappingDirty();
+                    showNotice('success', '已补齐：' + missing.map(c => c.semanticLabel).join('、') + '。请核对字段和金额单位后保存');
                   }}
                   className={btnSecondary}
                 >
                   <Sparkles className="w-3.5 h-3.5" />
-                  智能推荐映射
+                  智能推荐映射（仅补齐缺失项）
                 </button>
                 <button type="button" onClick={() => void handleSaveMapping()} disabled={busy !== null || isDetailSwitching} className={btnPrimary}>
                   保存字段映射草稿
