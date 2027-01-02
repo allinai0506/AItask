@@ -50,7 +50,7 @@ import { computeContentHash } from '../configAssets/canonicalJson';
 import { ConfigAssetService } from '../configAssets/configAssetService';
 import { HAFlowDatabase } from '../db/database';
 import { nowTimestamp } from '../db/seedBootstrap';
-import { AuthContext, SecurityService } from '../security/auditAndRbac';
+import { AuthContext, SecurityService, isProductionEnv } from '../security/auditAndRbac';
 import {
   MAX_DOCUMENT_BYTES,
   parseUploadedDocument,
@@ -167,22 +167,24 @@ const financialRoles = [
   { key: 'historicalPaidYuan', label: '历史已付金额', name: /^(历史已付金额|历史已付|累计已付金额|累计已付|已付金额|histpaid|historicalpaid|historicalpaidyuan|paidtodate)$/ },
 ];
 
+const normalizeFinancialName = (s: string) => String(s || '').normalize('NFKC').toLowerCase().replace(/[\s_-]/g, '');
+
 function financialMappingIssues(
   fieldMap: Record<string, string>,
   fields: E9InventoryFieldMeta[]
 ): E9MissingProdSourceItem[] {
   const issues: E9MissingProdSourceItem[] = [];
   const owners = new Map<string, string>();
-  const normalize = (s: string) => String(s || '').normalize('NFKC').toLowerCase().replace(/[\s_-]/g, '');
+
   for (const role of financialRoles) {
     const id = String(fieldMap[role.key] || '').trim();
     if (!id) continue;
     const key = id.toLowerCase();
     const owner = owners.get(key);
     const meta = fields.find(f => String(f.fieldId || '').trim().toLowerCase() === key);
-    const label = normalize(meta?.fieldLabel || '').replace(/\((?:人民币)?万?元\)$/, '');
+    const label = normalizeFinancialName(meta?.fieldLabel || '').replace(/\((?:人民币)?万?元\)$/, '');
     const source = financialRoles.find(r => r.name.test(label))
-      ?? financialRoles.find(r => r.name.test(normalize(meta?.fieldName || '')));
+      ?? financialRoles.find(r => r.name.test(normalizeFinancialName(meta?.fieldName || '')));
     const reason = owner
       ? `「${owner}」与「${role.label}」不能共用字段 ${id}，请分别绑定。`
       : source && source.key !== role.key
@@ -2357,6 +2359,7 @@ export class E9WorkbenchService {
       validationStale: latestValPack.isStale,
       currentFingerprint: latestValPack.currentFingerprint,
       testCaseSetFingerprint: currentSnap.casesHash,
+      mappingProof: this.proofStatus(wfId, revision.revisionToken, currentSnap.fieldMap),
       productionDataReadiness: latestValPack.productionDataReadiness,
       ruleCoverage: latestValPack.ruleCoverage,
     };
@@ -5806,6 +5809,129 @@ export class E9WorkbenchService {
     return this.getBatchById(batch.id)!;
   }
 
+  // Evidence is separate from dry runs. Re-read the same source at confirmation.
+  private mappingSourceHash(wfId: string) {
+    const cfg = this.envProvider.getWeaverOaService?.()?.getPublicConfigResponse()?.effective;
+    const fields = this.getInventoryItem(wfId)?.fieldsSnapshot || [];
+    // The revision's schema fingerprint omits display labels.
+    const labels = fields.map(f => [f.fieldId, f.fieldLabel]).sort(([a], [b]) => a.localeCompare(b));
+    return computeContentHash([cfg?.apiBaseUrl || '', cfg?.appId || '', labels]);
+  }
+
+  private proofStatus(wfId: string, revisionToken: string, fieldMap: Record<string,string>) {
+    const inventory = this.getInventoryItem(wfId);
+    const fields = inventory?.fieldsSnapshot || [];
+    const roles = financialRoles.filter(r => fieldMap[r.key]);
+    const custom = roles.some(role => {
+      const field = fields.find(f => f.fieldId === fieldMap[role.key]);
+      if (!field) return fields.length > 0;
+      const label = normalizeFinancialName(field.fieldLabel || field.fieldName).replace(/\((?:人民币)?万?元\)$/, '');
+      return !(role.key === 'amount' && label === '金额') && !role.name.test(label);
+    });
+    const cfg = this.envProvider.getWeaverOaService?.()?.getPublicConfigResponse();
+    const connected = Boolean(cfg?.effective?.apiBaseUrl && cfg?.effective?.appId);
+    // An offline development rehearsal with standard bindings cannot attest a production deployment.
+    const required = roles.length > 0 && (isProductionEnv() || custom || connected);
+    const proof = this.db.db.prepare(`
+      SELECT confirmed_ms, previous_run_id FROM e9_mapping_proofs
+      WHERE workflow_id=? AND revision_token=? AND source_hash=? AND confirmed_ms IS NOT NULL
+      ORDER BY confirmed_ms DESC, rowid DESC LIMIT 1
+    `).get(wfId, revisionToken, this.mappingSourceHash(wfId)) as {confirmed_ms:number;previous_run_id:string|null}|undefined;
+    return { required, confirmed: !!proof && !!cfg?.envStatus?.restApiReady, previousRunId: proof?.previous_run_id,
+      roles: roles.map(({key,label}) => ({ key, label })) };
+  }
+
+  public async checkMappingProof(auth: AuthContext, workflowId: string, input: {
+    requestId?: string; revisionToken?: string; expected?: Record<string,string>; ticket?: string;
+  }) {
+    const wfId = workflowId.trim();
+    const requestId = String(input.requestId || '').trim();
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(requestId)) throw httpErr('请输入有效的泛微原单编号', 400);
+    const revision = this.computeWorkflowRevision(wfId);
+    const token = revision.revisionToken;
+    if (token !== input.revisionToken) throw httpErr('配置版本已变化，请刷新并重新核对原单', 409);
+    const inv = this.getInventoryItem(wfId);
+    const snap = this.computeWorkflowConfigFingerprint(wfId, revision.dependencyGraphHash);
+    const roles = financialRoles.filter(r => snap.fieldMap[r.key]);
+    if (!inv?.formId || !roles.length || financialMappingIssues(snap.fieldMap, inv.fieldsSnapshot || []).length) {
+      throw httpErr('请先盘点表单并保存有效的金额映射', 422);
+    }
+    const weaver = this.envProvider.getWeaverOaService?.();
+    if (!weaver?.getPublicConfigResponse().envStatus.restApiReady) throw httpErr('尚未连接泛微 E9，无法核对原单', 503);
+    const identity = this.resolveVerifiedSelfWeaverUserId(auth);
+    if (!identity.ok || !identity.e9UserId) throw httpErr('需要当前用户的唯一个人 E9 映射', 403);
+    const source = this.mappingSourceHash(wfId);
+    const actor = auth.user;
+    const pending = input.ticket ? this.db.db.prepare(`
+      SELECT document_hash FROM e9_mapping_proofs WHERE ticket=? AND workflow_id=? AND actor_id=?
+      AND revision_token=? AND source_hash=? AND confirmed_ms IS NULL AND created_ms>?
+    `).get(input.ticket, wfId, actor.id, token, source, Date.now()-600000) as {document_hash:string}|undefined : undefined;
+    if (input.ticket && !pending) throw httpErr('核对已过期或已使用，请重新读取原单', 409);
+    const response = await weaver.getWorkflowRequest({
+      requestId, userId: identity.e9UserId, actorId: actor.id, actorName: actor.name, requireReturnedId: true,
+    });
+    const doc = response.workflow;
+    if (!response.ok || response.mode !== 'live_http' || !doc) throw httpErr('无法读取本人有权查看的泛微原单', 403);
+    if (doc.requestId !== requestId || doc.workflowId !== wfId || doc.formId !== inv.formId) {
+      throw httpErr('泛微返回的单据、流程或表单与核对目标不一致', 409);
+    }
+    const node = doc.currentNodeId;
+    const policy = this.resolveNodeFieldPolicy(wfId, node);
+    if (!node || !policy.nodePermissionConfirmed) throw httpErr('无法确认原单节点权限', 403);
+    const rows = roles.map(({key,label}) => {
+      const id = snap.fieldMap[key];
+      const spec = snap.fieldSpecs[key];
+      const meta = inv.fieldsSnapshot?.find(f => f.fieldId === id);
+      if (policy.hiddenFieldIds.has(id) || !['visible', 'readonly'].includes(String(spec?.visibility)) || spec?.source !== 'wfform_main' ||
+          meta?.isDetail || (meta?.visibleOnNodes?.length && !meta.visibleOnNodes.includes(node))) {
+        throw httpErr('原单存在不可核对的金额字段，请检查节点可见性及主表来源', 403);
+      }
+      const matches = (doc.mainTableFields || []).filter(f => f.fieldName === id);
+      const raw = matches[0]?.fieldValue;
+      const unit = spec?.unit;
+      if (matches.length !== 1 || (unit !== 'yuan' && unit !== 'wan') || raw == null ||
+          (meta?.unitHint && meta.unitHint !== 'unknown' && meta.unitHint !== unit) ||
+          (unit === 'yuan' && String(raw).includes('万')) || (unit === 'wan' && /[0-9]\s*元/.test(String(raw)))) {
+        throw httpErr('原单金额缺失、来源不唯一或单位不符，请重新核对', 422);
+      }
+      const amount = convertRawAmountToFen(raw, unit);
+      const entered = String(input.expected?.[key] ?? '').trim();
+      const expected = parseAmountToFen(entered);
+      if (!/^\d+(?:\.\d{1,2})?$/.test(entered) || !amount.ok || !expected.ok || amount.fen !== expected.fen) {
+        throw httpErr(`「${label}」与原单不一致，请检查字段映射、单位和核对金额`, 422, { code:'E9_PROOF_MISMATCH' });
+      }
+      return {key, label, id, fieldLabel: matches[0].fieldLabel || meta?.fieldLabel || id,
+        unit, raw: String(raw), yuan: amount.normalizedText, fen: amount.fen};
+    });
+    if (new Set(rows.map(row => row.fen)).size !== rows.length) {
+      throw httpErr('关键金额存在相同值，无法区分错绑，请换一张金额互不相同的原单', 422);
+    }
+    const digest = computeContentHash([requestId, wfId, inv.formId, node, identity.e9UserId, rows]);
+    if (pending && pending.document_hash !== digest) throw httpErr('原单或核对身份已变化，请重新读取', 409);
+    return this.db.runInTransaction(() => {
+      const current = this.resolveVerifiedSelfWeaverUserId(auth);
+      if (!weaver.getPublicConfigResponse().envStatus.restApiReady || !current.ok || current.e9UserId !== identity.e9UserId || this.mappingSourceHash(wfId) !== source ||
+          this.computeWorkflowRevision(wfId).revisionToken !== token) throw httpErr('配置或身份已改变，请重新核对', 409);
+      const now = Date.now();
+      if (!pending) {
+        const ticket = crypto.randomUUID();
+        this.db.db.prepare('DELETE FROM e9_mapping_proofs WHERE confirmed_ms IS NULL AND created_ms<=?').run(now-600000);
+        this.db.db.prepare(`INSERT INTO e9_mapping_proofs
+          (ticket,workflow_id,revision_token,source_hash,actor_id,document_hash,created_ms) VALUES(?,?,?,?,?,?,?)`)
+          .run(ticket,wfId,token,source,actor.id,digest,now);
+        return { ticket, rows, confirmed:false };
+      }
+      const changed = this.db.db.prepare(`UPDATE e9_mapping_proofs SET confirmed_ms=?,previous_run_id=(
+        SELECT id FROM e9_validation_runs WHERE workflow_id=? ORDER BY executed_at DESC,rowid DESC LIMIT 1)
+        WHERE ticket=? AND confirmed_ms IS NULL AND created_ms>?`).run(now,wfId,input.ticket!,now-600000);
+      if (!changed.changes) throw httpErr('核对已失效，请重新读取',409);
+      this.security.recordAudit({actorType:'human',actorId:actor.id,actorName:actor.name,category:'系统集成',
+        entityType:'Source',entityId:'src-weaver-oa',action:'泛微 E9 金额字段原单核对',result:'成功',
+        detail:`workflowId=${wfId} revision=${token} documentHash=${digest}`});
+      return {confirmed:true};
+    });
+  }
+
   // ---- G. Side-Effect-Free Dry Run ----
 
   public async runDryRun(input: {
@@ -6159,6 +6285,7 @@ export class E9WorkbenchService {
   // ---- H. Business Acceptance Cases, Production Data Readiness & Release Quality Gate ----
 
   public evaluateProductionDataReadiness(params: {
+    revisionToken?: string;
     workflowId: string;
     formKind: 'expense_payment' | 'employee_expense' | 'generic';
     fieldMap: Record<string, string>;
@@ -6168,6 +6295,13 @@ export class E9WorkbenchService {
     const missingSources = financialMappingIssues(
       params.fieldMap, this.getInventoryItem(params.workflowId)?.fieldsSnapshot || []
     );
+    if (params.revisionToken) {
+      const proof = this.proofStatus(params.workflowId, params.revisionToken, params.fieldMap);
+      if (proof.required && !proof.confirmed) missingSources.push({
+        semanticKey: 'mappingProof', label: '原单金额核对', ruleCode: 'E9_MAPPING_PROOF_REQUIRED',
+        blocking: true, reason: '请在规则与试跑中读取本人可见的 E9 原单，核对金额及单位后确认。', fixTarget: 'mapping',
+      });
+    }
     const runtimeDisclosures: string[] = [];
     const hasPhys = (semKey: string) => Boolean(String(params.fieldMap?.[semKey] || '').trim());
     const enabledCodes = new Set(
@@ -6852,6 +6986,7 @@ export class E9WorkbenchService {
     const revisionBefore = this.computeWorkflowRevision(wfId);
     const snap = this.computeWorkflowConfigFingerprint(wfId, revisionBefore.dependencyGraphHash);
     const readiness = this.evaluateProductionDataReadiness({
+      revisionToken: revisionBefore.revisionToken,
       workflowId: wfId,
       formKind: snap.formKind,
       fieldMap: snap.fieldMap,
@@ -7189,6 +7324,7 @@ export class E9WorkbenchService {
     const currentRevision = this.computeWorkflowRevision(wfId);
     const snap = this.computeWorkflowConfigFingerprint(wfId, currentRevision.dependencyGraphHash);
     const readiness = this.evaluateProductionDataReadiness({
+      revisionToken: currentRevision.revisionToken,
       workflowId: wfId,
       formKind: snap.formKind,
       fieldMap: snap.fieldMap,
@@ -7215,6 +7351,8 @@ export class E9WorkbenchService {
       };
     }
     const mapped = this.mapValidationRunRow(row, snap.fingerprint, currentRevision.revisionToken);
+    const proof = this.proofStatus(wfId, currentRevision.revisionToken, snap.fieldMap);
+    if (proof.required && ((!proof.confirmed && mapped.overallGateStatus === 'passed') || proof.previousRunId === row.id)) mapped.isStale = true;
     return {
       latestRun: { ...mapped, runtimeDisclosures: readiness.runtimeDisclosures, ruleCoverage },
       currentFingerprint: snap.fingerprint,

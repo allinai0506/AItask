@@ -69,7 +69,9 @@ Evidence:
 
 ## 泛微 E9 零代码实施工作台、薄加载器 v2.1.0 与身份/附件加固（FACT）
 
-本次付款、合同总金额与历史已付金额禁止共用物理字段。单独保存、联合保存及生产数据就绪检查共用服务端字段校验，验收、冻结、发布复核当前盘点信息。已知金额名称错绑会阻断，未知自定义名称仍需人工核对。推荐仅补齐缺项，单项恢复可从下拉框补回空行。
+金额原单验收由服务端按本人唯一 E9 身份两次读取同单，并用分值比对独立录入的预期。确认绑定版本、连接来源、字段标签及单据摘要。生产环境、配置连接的工作台和自定义金额映射在验收、冻结、发布时检查凭据，非生产离线标准样例只供演练。原单明文金额不写入核对表。见 `db/migrations/052_e9_mapping_proofs.sql`、`src/components/modules/E9MappingProof.tsx`。
+
+本次付款、合同总金额与历史已付金额禁止共用物理字段。单独保存、联合保存及生产数据就绪检查共用服务端字段校验，验收、冻结、发布复核当前盘点信息。已知金额名称错绑会阻断，自定义金额必须通过原单核对。推荐仅补齐缺项，单项恢复可从下拉框补回空行。
 
 
 - **数据模型与服务**（迁移 `db/migrations/042_e9_nocode_workbench.sql`、`db/migrations/045_e9_snapshot_v2_and_attempt.sql`）：新增 `e9_global_control`（全局应急停机开关）、`e9_capability_diagnostics`、`e9_inventory_scan_checkpoints`、`e9_workflow_inventory`、`e9_workflow_active_bindings`、`e9_workflow_batches`、`e9_legacy_mapping_migrations` 与 `e9_dry_run_records`；`045` 为 `embed_prereview_ledger` 增加 `snapshot_version`、`snapshot_payload_json`、`adopted_attempt_id` 与 `adopted_opinion_hash`。核心服务 `server/connectors/e9WorkbenchService.ts#E9WorkbenchService` 与路由 `server/routes/e9WorkbenchRoutes.ts#createE9WorkbenchRouter` 严格分离配置管理权限（`org:manage`/`connector:manage`）与普通业务访问权限。
