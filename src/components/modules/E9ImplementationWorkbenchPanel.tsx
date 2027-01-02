@@ -226,6 +226,47 @@ const STATUS_LABEL: Record<string, string> = {
   unconfigured: '未配置',
 };
 
+function newIdempotencyKey(): string {
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `e9-drafts-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+/** /drafts 联合保存请求体（保留实际发送内容，供响应丢失后原样重放验证） */
+interface DraftsSaveRequest {
+  mapping: Record<string, unknown>;
+  rules: Record<string, unknown>;
+}
+
+/**
+ * 业务内容指纹：镜像后端 canonicalizeDraftsBusinessContent + computeDraftsRequestHash 的语义——
+ * 剥离五个基线字段（expectedRevision/baseEntries/baseRemarkFieldId/baseFormKind/baseRules），
+ * 仅对业务内容做键排序稳定 JSON。基线变化不影响指纹：同一业务内容重试复用旧幂等键。
+ */
+function draftsBusinessFingerprint(req: DraftsSaveRequest): string {
+  const stripBaseline = (obj: Record<string, unknown> | null | undefined): Record<string, unknown> | null => {
+    if (!obj) return null;
+    const {
+      expectedRevision: _expectedRevision,
+      baseEntries: _baseEntries,
+      baseRemarkFieldId: _baseRemarkFieldId,
+      baseFormKind: _baseFormKind,
+      baseRules: _baseRules,
+      ...business
+    } = obj;
+    return business;
+  };
+  const stable = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(stable);
+    if (v && typeof v === 'object') {
+      const rec = v as Record<string, unknown>;
+      return Object.fromEntries(Object.keys(rec).sort().map((k) => [k, stable(rec[k])]));
+    }
+    return v;
+  };
+  return JSON.stringify(stable({ mapping: stripBaseline(req.mapping), rules: stripBaseline(req.rules) }));
+}
+
 const DEFAULT_MAPPING_ROWS: E9FieldMappingEntry[] = [
   { semanticKey: 'title', semanticLabel: '单据标题', physicalFieldId: 'requestname', fieldType: 'text', source: 'wfform_main', visibility: 'visible', required: true },
   { semanticKey: 'amount', semanticLabel: '本次付款金额', physicalFieldId: '', fieldType: 'currency', source: 'wfform_main', visibility: 'visible', unit: 'yuan', required: true },
@@ -358,6 +399,27 @@ export function E9ImplementationWorkbenchPanel({
   } | null>(null);
   const [switchModalSaving, setSwitchModalSaving] = useState(false);
   const [switchModalError, setSwitchModalError] = useState<string | null>(null);
+  // 独立保存操作的幂等键：网络超时/响应丢失/重复点击重试时复用，成功后或开启新操作时重置
+  const atomicDraftKeyRef = useRef<string | null>(null);
+  const mergeDraftKeyRef = useRef<string | null>(null);
+  // 与幂等键同生命周期的业务内容指纹与已发送原始请求体：
+  // 内容未变重试复用旧键；内容变更换新键；响应丢失时先用旧键+原始请求体验证服务端结果
+  const atomicDraftFingerprintRef = useRef<string | null>(null);
+  const atomicDraftPendingRef = useRef<DraftsSaveRequest | null>(null);
+  const mergeDraftFingerprintRef = useRef<string | null>(null);
+  const mergeDraftPendingRef = useRef<DraftsSaveRequest | null>(null);
+  // 响应丢失后的"先验证再提交"状态：verify 阶段展示确认横幅，'verified' 阶段阻止自动重发
+  const [draftVerifyState, setDraftVerifyState] = useState<{
+    flow: 'atomic' | 'merge';
+    phase: 'verifying' | 'verified' | 'confirm' | 'error';
+    message: string;
+  } | null>(null);
+  // 镜像 ref：保存处理器同步读取，避免异步闭包读到过期 state
+  const draftVerifyStateRef = useRef<typeof draftVerifyState>(null);
+  const applyDraftVerifyState = (next: typeof draftVerifyState) => {
+    draftVerifyStateRef.current = next;
+    setDraftVerifyState(next);
+  };
   const [staleBatchErrors, setStaleBatchErrors] = useState<Record<string, string>>({});
   const [selectedTemplateId, setSelectedTemplateId] = useState('expense_payment');
   const [selectedTemplateWfIds, setSelectedTemplateWfIds] = useState<string[]>([]);
@@ -955,6 +1017,70 @@ export function E9ImplementationWorkbenchPanel({
     });
     return true;
   }, [mappingRows, remarkFieldId, rules]);
+
+  /**
+   * 响应丢失后的"先验证再提交"：用原幂等键做只读结果查询（GET /drafts/idempotency-result，
+   * 零写入：无审计、无修订推进、无幂等记录新增），绝不重放 POST /drafts。
+   * - found：服务端已保存上次内容。仅推进基线修订令牌至该次保存落库时的修订
+   *   （合并流同步推进 conflictState.currentRevision）；清除 pending 但保留键+指纹：
+   *   内容未变的下次重试仍复用原键，内容变更则换新键。
+   * - not-found：服务端无记录（首次请求可能未送达）。明确提示并进入 confirm 阶段等待
+   *   用户确认；确认前不发生任何写入，本地编辑保留。
+   * - error/未知：暂停提交，允许重查。
+   * 验证完成后绝不自动重发业务内容，必须由顾问显式确认后再提交。
+   */
+  const verifyLostDraftsSave = useCallback(async (
+    flow: 'atomic' | 'merge',
+    wfId: string,
+    key: string
+  ): Promise<void> => {
+    applyDraftVerifyState({ flow, phase: 'verifying', message: '上次保存响应丢失，正在只读查询服务端保存结果，请稍候…' });
+    try {
+      const res = await apiRequest<{
+        found: boolean;
+        requestHash: string | null;
+        result: unknown | null;
+        storedRevision: E9WorkflowConfigRevision | null;
+        currentRevision: E9WorkflowConfigRevision;
+      }>(
+        `/e9-workbench/workflows/${encodeURIComponent(wfId)}/drafts/idempotency-result?key=${encodeURIComponent(key)}`,
+        { skipCache: true }
+      );
+      if (res.found) {
+        const stored = res.storedRevision || null;
+        if (stored) {
+          // 仅推进修订令牌至该次保存落库时的修订；基线内容保持本地编辑基线，待下次保存成功后整体重写
+          baseMappingRevisionRef.current = stored;
+          baseRulesRevisionRef.current = stored;
+          baseRevisionRef.current = stored;
+          setBaseRevision(stored);
+        }
+        if (flow === 'merge') {
+          // 合并流 expectedRevision 取自 conflictState.currentRevision，须同步推进，否则重提必撞版本
+          setConflictState((prev) => (prev && stored ? { ...prev, currentRevision: stored } : prev));
+        }
+        if (flow === 'atomic') atomicDraftPendingRef.current = null;
+        else mergeDraftPendingRef.current = null;
+        applyDraftVerifyState({
+          flow,
+          phase: 'verified',
+          message: `已验证：上次保存已在服务端生效${stored ? `（修订已推进至 seq ${stored.mappingRevisionSeq}/${stored.ruleRevisionSeq}）` : ''}。您的本地编辑已保留；内容未变重试将复用原幂等键，内容已变更将使用新幂等键重新提交。`,
+        });
+        return;
+      }
+      // 服务端无记录：首次请求可能未送达。明确提示并等待用户确认，确认前不发生任何写入
+      if (flow === 'atomic') atomicDraftPendingRef.current = null;
+      else mergeDraftPendingRef.current = null;
+      applyDraftVerifyState({
+        flow,
+        phase: 'confirm',
+        message: '查询结果：服务端未找到上次保存的记录（首次请求可能未送达）。本地编辑已保留；请点击「确认并继续保存」重新提交（将使用新幂等键），或取消/关闭页面。确认前不会写入任何数据。',
+      });
+    } catch (err) {
+      // 验证查询自身失败（网络/异常）：暂停提交，保留键/指纹/pending，允许重查
+      applyDraftVerifyState({ flow, phase: 'error', message: '验证查询未能送达服务端（网络不可用或服务异常）。本地编辑已保留，请点击「重试验证」或修改内容后重新提交。' });
+    }
+  }, []);
 
   const selectedWorkflow = useMemo(
     () => inventory.find((i) => i.workflowId === selectedWfId) || null,
@@ -1741,6 +1867,16 @@ export function E9ImplementationWorkbenchPanel({
       setSwitchModalError('流程配置正在加载，请稍候再保存。');
       return;
     }
+    // 响应丢失"先验证再提交"门禁：验证进行中/已验证未确认时，禁止绕过横幅直接重发
+    const atomicVerifyGate = draftVerifyStateRef.current;
+    if (atomicVerifyGate && atomicVerifyGate.flow === 'atomic' && (atomicVerifyGate.phase === 'verifying' || atomicVerifyGate.phase === 'verified')) {
+      setSwitchModalError(
+        atomicVerifyGate.phase === 'verifying'
+          ? '正在验证上次保存的服务端结果，请稍候，勿重复提交。'
+          : '上次保存结果已验证生效。请点击确认横幅中的「确认并继续保存」按钮提交：内容未变将复用原幂等键，内容已变更将使用新幂等键。'
+      );
+      return;
+    }
     setSwitchModalSaving(true);
     setSwitchModalError(null);
     const wfIdAtSave = selectedWfId;
@@ -1752,33 +1888,54 @@ export function E9ImplementationWorkbenchPanel({
         atomicDraftSave = true;
         const mapRevAtSave = mappingEditRevRef.current;
         const ruleRevAtSave = rulesEditRevRef.current;
+        const atomicBody: DraftsSaveRequest = {
+          mapping: {
+            workflowName: selectedWorkflow?.workflowName || wfIdAtSave,
+            formId: selectedWorkflow?.formId || '',
+            isBill: selectedWorkflow?.isBill || '',
+            formKind,
+            entries: mappingRows,
+            remarkFieldId,
+            expectedRevision: buildExpectedRevision('mapping', baseMappingRevisionRef.current),
+            baseEntries: baseMappingRowsRef.current,
+            baseRemarkFieldId: baseRemarkFieldIdRef.current,
+            baseFormKind: baseMappingFormKindRef.current,
+          },
+          rules: {
+            formKind,
+            rules,
+            expectedRevision: buildExpectedRevision('rules', baseRulesRevisionRef.current),
+            baseRules: baseRulesRef.current,
+            baseFormKind: baseRulesFormKindRef.current,
+          },
+        };
+        // 幂等键生命周期：内容未变（指纹一致）重试复用原键；内容已变且上次响应未验证 → 先验证旧请求；否则换新键
+        let saveKey = atomicDraftKeyRef.current;
+        const atomicFp = draftsBusinessFingerprint(atomicBody);
+        if (saveKey && atomicDraftFingerprintRef.current === atomicFp) {
+          // 内容未变：复用原幂等键，后端按键重放首次结果，不产生重复 revision/审计
+        } else if (saveKey && atomicDraftPendingRef.current) {
+          // 内容已变但上次响应丢失未验证：先只读验证旧请求落库结果，阻止本次提交，避免双重保存
+          await verifyLostDraftsSave('atomic', wfIdAtSave, saveKey);
+          return;
+        } else {
+          saveKey = newIdempotencyKey();
+          atomicDraftKeyRef.current = saveKey;
+          atomicDraftFingerprintRef.current = atomicFp;
+        }
+        atomicDraftPendingRef.current = atomicBody;
         const atomicRes = await apiRequest<{ revision?: E9WorkflowConfigRevision }>(
           `/e9-workbench/workflows/${encodeURIComponent(wfIdAtSave)}/drafts`,
           {
             method: 'POST',
-            body: {
-              mapping: {
-                workflowName: selectedWorkflow?.workflowName || wfIdAtSave,
-                formId: selectedWorkflow?.formId || '',
-                isBill: selectedWorkflow?.isBill || '',
-                formKind,
-                entries: mappingRows,
-                remarkFieldId,
-                expectedRevision: buildExpectedRevision('mapping', baseMappingRevisionRef.current),
-                baseEntries: baseMappingRowsRef.current,
-                baseRemarkFieldId: baseRemarkFieldIdRef.current,
-                baseFormKind: baseMappingFormKindRef.current,
-              },
-              rules: {
-                formKind,
-                rules,
-                expectedRevision: buildExpectedRevision('rules', baseRulesRevisionRef.current),
-                baseRules: baseRulesRef.current,
-                baseFormKind: baseRulesFormKindRef.current,
-              },
-            },
+            headers: { 'Idempotency-Key': saveKey },
+            body: atomicBody,
           }
         );
+        atomicDraftKeyRef.current = null;
+        atomicDraftFingerprintRef.current = null;
+        atomicDraftPendingRef.current = null;
+        applyDraftVerifyState(null);
         if (atomicRes.revision) {
           setBaselineSnapshot({
             revision: atomicRes.revision,
@@ -1852,8 +2009,28 @@ export function E9ImplementationWorkbenchPanel({
       executePendingSwitch(actionToRun);
       showNotice('success', '已保存当前流程草稿并完成切换');
     } catch (err) {
+      // 幂等键冲突（409 + E9_IDEMPOTENCY_CONFLICT）：键对应内容不一致，必须独立报错，严禁误报为"其他窗口修改"
+      if (err instanceof ApiRequestError && err.status === 409 && String(err.payload?.code || '') === 'E9_IDEMPOTENCY_CONFLICT') {
+        atomicDraftKeyRef.current = null;
+        atomicDraftFingerprintRef.current = null;
+        atomicDraftPendingRef.current = null;
+        applyDraftVerifyState(null);
+        setSwitchModalError('幂等键校验失败：本次提交内容与该幂等键首次请求的业务内容不一致，已重置幂等键，请重试保存。');
+        return;
+      }
+      // 响应丢失（网络层错误而非 ApiRequestError）：联合保存已发出——保留全部幂等记录并提示用户重试。
+      // 此处不自动验证：重试决策交回保存函数入口的幂等键生命周期——
+      // 内容未变 → 复用原键直接重发（服务端按键重放首次结果）；内容已变 → 先验证再提交。
+      if (atomicDraftSave && !(err instanceof ApiRequestError)) {
+        setSwitchModalError('本次保存的网络响应丢失（请求可能已到达服务端）。请再次点击「保存并继续」：内容未变将复用原幂等键重放服务端保存结果；内容已变更将先验证服务端保存结果再重新提交。');
+        return;
+      }
       // On 409/428 conflict, HALT pending navigation and keep local edits intact!
       if (openConflictFromError(err, mappingDirtyRef.current ? 'mapping' : 'rules', wfIdAtSave, atomicDraftSave ? 'both' : undefined)) {
+        atomicDraftKeyRef.current = null;
+        atomicDraftFingerprintRef.current = null;
+        atomicDraftPendingRef.current = null;
+        applyDraftVerifyState(null);
         setSwitchModalError('当前流程已被其他窗口修改，已暂停切换并保留您的编辑，请先在冲突窗口中处理。');
         return;
       }
@@ -1865,6 +2042,13 @@ export function E9ImplementationWorkbenchPanel({
 
   const handleDiscardConflictAndReload = async () => {
     if (!conflictState) return;
+    atomicDraftKeyRef.current = null;
+    mergeDraftKeyRef.current = null;
+    atomicDraftFingerprintRef.current = null;
+    atomicDraftPendingRef.current = null;
+    mergeDraftFingerprintRef.current = null;
+    mergeDraftPendingRef.current = null;
+    applyDraftVerifyState(null);
     const wfId = conflictState.workflowId;
     setConflictState(null);
     setPendingSwitchAction(null);
@@ -1884,6 +2068,22 @@ export function E9ImplementationWorkbenchPanel({
 
   const handleConfirmReapplyMerge = async () => {
     if (!conflictState || !conflictState.currentRevision) return;
+    // 响应丢失"先验证再提交"门禁：验证进行中/已验证未确认时，禁止绕过横幅直接重发
+    const mergeVerifyGate = draftVerifyStateRef.current;
+    if (mergeVerifyGate && mergeVerifyGate.flow === 'merge' && (mergeVerifyGate.phase === 'verifying' || mergeVerifyGate.phase === 'verified')) {
+      setConflictState((prev) =>
+        prev
+          ? {
+              ...prev,
+              error:
+                mergeVerifyGate.phase === 'verifying'
+                  ? '正在验证上次保存的服务端结果，请稍候，勿重复提交。'
+                  : '上次保存结果已验证生效。请点击确认横幅中的「确认并保存」按钮提交：内容未变将复用原幂等键，内容已变更将使用新幂等键。',
+            }
+          : prev
+      );
+      return;
+    }
     const unresolved = getUnresolvedMergeConflictRows(conflictState.mergeRows, conflictState.mergeChoices);
     if (unresolved.length > 0) {
       setConflictState((prev) =>
@@ -2013,6 +2213,43 @@ export function E9ImplementationWorkbenchPanel({
         const mergedMapping = mappingAnalysis.buildMergedMapping(conflictState.mergeChoices);
         const mergedRules = rulesAnalysis ? rulesAnalysis.buildMergedRules(conflictState.mergeChoices) : rules;
         const currentFormKind = conflictState.currentFormKind || formKind;
+        const mergeBody: DraftsSaveRequest = {
+          mapping: {
+            workflowName: selectedWorkflow?.workflowName || wfId,
+            formId: selectedWorkflow?.formId || '',
+            isBill: selectedWorkflow?.isBill || '',
+            formKind: currentFormKind,
+            entries: mergedMapping.entries,
+            remarkFieldId: mergedMapping.remarkFieldId,
+            expectedRevision: buildExpectedRevision('mapping', conflictState.currentRevision),
+            baseEntries: conflictState.currentMapping,
+            baseRemarkFieldId: conflictState.currentRemarkFieldId || 'remark',
+            baseFormKind: currentFormKind,
+          },
+          rules: {
+            formKind: currentFormKind,
+            rules: mergedRules,
+            expectedRevision: buildExpectedRevision('rules', conflictState.currentRevision),
+            baseRules: conflictState.currentRules,
+            baseFormKind: currentFormKind,
+          },
+        };
+        // 幂等键生命周期：与原子联合保存完全一致（内容未变复用原键 / 未验证先验证 / 否则换新键）
+        let mergeSaveKey = mergeDraftKeyRef.current;
+        const mergeFp = draftsBusinessFingerprint(mergeBody);
+        if (mergeSaveKey && mergeDraftFingerprintRef.current === mergeFp) {
+          // 内容未变：复用原幂等键，后端按键重放首次结果，不产生重复 revision/审计
+        } else if (mergeSaveKey && mergeDraftPendingRef.current) {
+          // 内容已变但上次响应丢失未验证：先只读验证旧请求落库结果，阻止本次提交
+          setConflictState((prev) => (prev ? { ...prev, reapplying: false } : prev));
+          await verifyLostDraftsSave('merge', wfId, mergeSaveKey);
+          return;
+        } else {
+          mergeSaveKey = newIdempotencyKey();
+          mergeDraftKeyRef.current = mergeSaveKey;
+          mergeDraftFingerprintRef.current = mergeFp;
+        }
+        mergeDraftPendingRef.current = mergeBody;
         const res = await apiRequest<{
           revision?: E9WorkflowConfigRevision;
           version?: string;
@@ -2020,28 +2257,13 @@ export function E9ImplementationWorkbenchPanel({
           rules?: { version?: string };
         }>(`/e9-workbench/workflows/${encodeURIComponent(wfId)}/drafts`, {
           method: 'POST',
-          body: {
-            mapping: {
-              workflowName: selectedWorkflow?.workflowName || wfId,
-              formId: selectedWorkflow?.formId || '',
-              isBill: selectedWorkflow?.isBill || '',
-              formKind: currentFormKind,
-              entries: mergedMapping.entries,
-              remarkFieldId: mergedMapping.remarkFieldId,
-              expectedRevision: buildExpectedRevision('mapping', conflictState.currentRevision),
-              baseEntries: conflictState.currentMapping,
-              baseRemarkFieldId: conflictState.currentRemarkFieldId || 'remark',
-              baseFormKind: currentFormKind,
-            },
-            rules: {
-              formKind: currentFormKind,
-              rules: mergedRules,
-              expectedRevision: buildExpectedRevision('rules', conflictState.currentRevision),
-              baseRules: conflictState.currentRules,
-              baseFormKind: currentFormKind,
-            },
-          },
+          headers: { 'Idempotency-Key': mergeSaveKey },
+          body: mergeBody,
         });
+        mergeDraftKeyRef.current = null;
+        mergeDraftFingerprintRef.current = null;
+        mergeDraftPendingRef.current = null;
+        applyDraftVerifyState(null);
         setMappingRows(mergedMapping.entries);
         setRemarkFieldId(mergedMapping.remarkFieldId);
         setRules(mergedRules);
@@ -2064,7 +2286,39 @@ export function E9ImplementationWorkbenchPanel({
       // Freeze conflict or template conflict: reload latest for explicit review
       await handleDiscardConflictAndReload();
     } catch (err) {
+      // 幂等键冲突（409 + E9_IDEMPOTENCY_CONFLICT）：必须独立报错，严禁误报为"其他窗口修改"
+      if (err instanceof ApiRequestError && err.status === 409 && String(err.payload?.code || '') === 'E9_IDEMPOTENCY_CONFLICT') {
+        mergeDraftKeyRef.current = null;
+        mergeDraftFingerprintRef.current = null;
+        mergeDraftPendingRef.current = null;
+        applyDraftVerifyState(null);
+        setConflictState((prev) =>
+          prev
+            ? { ...prev, reapplying: false, error: '幂等键校验失败：本次提交内容与该幂等键首次请求的业务内容不一致，已重置幂等键，请重试保存。' }
+            : prev
+        );
+        return;
+      }
+      // 响应丢失（网络层错误而非 ApiRequestError）：联合合并保存已发出——保留全部幂等记录并提示用户重试。
+      // 此处不自动验证：重试决策交回保存函数入口的幂等键生命周期——
+      // 内容未变 → 复用原键直接重发（服务端按键重放首次结果）；内容已变 → 先验证再提交。
+      if (!(err instanceof ApiRequestError) && mergeDraftPendingRef.current && mergeDraftKeyRef.current) {
+        setConflictState((prev) =>
+          prev
+            ? {
+                ...prev,
+                reapplying: false,
+                error: '本次合并保存的网络响应丢失（请求可能已到达服务端）。请再次点击「确认合并并保存」：内容未变将复用原幂等键重放服务端保存结果；内容已变更将先验证服务端保存结果再重新提交。',
+              }
+            : prev
+        );
+        return;
+      }
       if (openConflictFromError(err, conflictState.scope, wfId, conflictState.saveScope)) {
+        mergeDraftKeyRef.current = null;
+        mergeDraftFingerprintRef.current = null;
+        mergeDraftPendingRef.current = null;
+        applyDraftVerifyState(null);
         showNotice('warning', '合并保存期间又检测到新的版本更新，已为您刷新最新差异，请再次确认。');
         return;
       }
@@ -4012,12 +4266,75 @@ export function E9ImplementationWorkbenchPanel({
                 {switchModalError}
               </div>
             )}
+            {draftVerifyState?.flow === 'atomic' && (
+              <div
+                data-testid="e9-atomic-verify-banner"
+                data-phase={draftVerifyState.phase}
+                className={
+                  draftVerifyState.phase === 'error'
+                    ? 'rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs text-[#991B1B]'
+                    : 'rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-2 text-xs text-[#1D4ED8]'
+                }
+              >
+                <div className="leading-5">{draftVerifyState.message}</div>
+                <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+                  {(draftVerifyState.phase === 'verified' || draftVerifyState.phase === 'confirm') && (
+                    <>
+                      <button
+                        type="button"
+                        data-testid="e9-atomic-verify-confirm"
+                        disabled={switchModalSaving}
+                        onClick={() => {
+                          applyDraftVerifyState(null);
+                          void handleSaveAndContinueSwitch();
+                        }}
+                        className={btnPrimary}
+                      >
+                        确认并继续保存
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="e9-atomic-verify-dismiss"
+                        disabled={switchModalSaving}
+                        onClick={() => applyDraftVerifyState(null)}
+                        className={btnSecondary}
+                      >
+                        稍后处理
+                      </button>
+                    </>
+                  )}
+                  {draftVerifyState.phase === 'error' && (
+                    <button
+                      type="button"
+                      data-testid="e9-atomic-verify-retry"
+                      disabled={switchModalSaving}
+                      onClick={() => {
+                        // 只读重查：验证查询失败后仅重新 GET 结果，不直接重发业务内容
+                        const key = atomicDraftKeyRef.current;
+                        if (key && atomicDraftPendingRef.current) {
+                          void verifyLostDraftsSave('atomic', selectedWfId || '', key);
+                        } else {
+                          void handleSaveAndContinueSwitch();
+                        }
+                      }}
+                      className={btnPrimary}
+                    >
+                      重试验证
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
             <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
               <button
                 type="button"
                 data-testid="e9-switch-cancel"
                 disabled={switchModalSaving}
                 onClick={() => {
+                  atomicDraftKeyRef.current = null;
+                  atomicDraftFingerprintRef.current = null;
+                  atomicDraftPendingRef.current = null;
+                  applyDraftVerifyState(null);
                   setPendingSwitchAction(null);
                   setSwitchModalError(null);
                 }}
@@ -4030,6 +4347,10 @@ export function E9ImplementationWorkbenchPanel({
                 data-testid="e9-switch-discard"
                 disabled={switchModalSaving}
                 onClick={() => {
+                  atomicDraftKeyRef.current = null;
+                  atomicDraftFingerprintRef.current = null;
+                  atomicDraftPendingRef.current = null;
+                  applyDraftVerifyState(null);
                   const actionToRun = pendingSwitchAction;
                   setPendingSwitchAction(null);
                   setSwitchModalError(null);
@@ -4240,6 +4561,66 @@ export function E9ImplementationWorkbenchPanel({
               </div>
             )}
 
+            {draftVerifyState?.flow === 'merge' && (
+              <div
+                data-testid="e9-merge-verify-banner"
+                data-phase={draftVerifyState.phase}
+                className={
+                  draftVerifyState.phase === 'error'
+                    ? 'rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs text-[#991B1B]'
+                    : 'rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-2 text-xs text-[#1D4ED8]'
+                }
+              >
+                <div className="leading-5">{draftVerifyState.message}</div>
+                <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+                  {(draftVerifyState.phase === 'verified' || draftVerifyState.phase === 'confirm') && (
+                    <>
+                      <button
+                        type="button"
+                        data-testid="e9-merge-verify-confirm"
+                        disabled={Boolean(conflictState.reapplying)}
+                        onClick={() => {
+                          applyDraftVerifyState(null);
+                          void handleConfirmReapplyMerge();
+                        }}
+                        className={btnPrimary}
+                      >
+                        确认并重新应用合并
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="e9-merge-verify-dismiss"
+                        disabled={Boolean(conflictState.reapplying)}
+                        onClick={() => applyDraftVerifyState(null)}
+                        className={btnSecondary}
+                      >
+                        稍后处理
+                      </button>
+                    </>
+                  )}
+                  {draftVerifyState.phase === 'error' && (
+                    <button
+                      type="button"
+                      data-testid="e9-merge-verify-retry"
+                      disabled={Boolean(conflictState.reapplying)}
+                      onClick={() => {
+                        // 只读重查：验证查询失败后仅重新 GET 结果，不直接重发业务内容
+                        const key = mergeDraftKeyRef.current;
+                        if (key && mergeDraftPendingRef.current) {
+                          void verifyLostDraftsSave('merge', conflictState.workflowId, key);
+                        } else {
+                          void handleConfirmReapplyMerge();
+                        }
+                      }}
+                      className={btnPrimary}
+                    >
+                      重试验证
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#E2E8F0]">
               <button
                 type="button"
@@ -4256,7 +4637,13 @@ export function E9ImplementationWorkbenchPanel({
                 type="button"
                 data-testid="e9-conflict-return-edit"
                 disabled={Boolean(conflictState.reapplying)}
-                onClick={() => setConflictState(null)}
+                onClick={() => {
+                  mergeDraftKeyRef.current = null;
+                  mergeDraftFingerprintRef.current = null;
+                  mergeDraftPendingRef.current = null;
+                  applyDraftVerifyState(null);
+                  setConflictState(null);
+                }}
                 className={btnSecondary}
               >
                 返回当前编辑
