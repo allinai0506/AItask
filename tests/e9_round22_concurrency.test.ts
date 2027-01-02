@@ -293,3 +293,36 @@ test('E9 workbench API concurrency: force forbidden, isolated baselines, exact P
     else process.env.DEMO_USER_PASSWORD = prevPwd;
   }
 });
+
+import { analyzeMappingMerge, getUnresolvedMergeConflictRows } from '../src/utils/e9RevisionState';
+
+for (const deletedSide of ['local', 'remote'] as const) {
+  for (const mode of ['missing', 'cleared'] as const) {
+    test(`R22 mapping: ${deletedSide} deletion (${mode}) vs edit requires an explicit whole-row choice`, () => {
+      const [amount, contract] = makeBaseMapping().entries;
+      const edited = { ...contract, physicalFieldId: 'field99999', unit: 'wan' as const };
+      const deleted = mode === 'missing' ? [] : [{ ...contract, physicalFieldId: '' }];
+      const local = deletedSide === 'local' ? deleted : [edited];
+      const remote = deletedSide === 'remote' ? deleted : [edited];
+      const plan = analyzeMappingMerge([amount, contract], 'remark', [amount, ...local], 'remark', [amount, ...remote], 'remark');
+      assert.ok(plan.hasStructuralConflict);
+      const pending = getUnresolvedMergeConflictRows(plan.rows, {});
+      assert.equal(pending.length, 1);
+      assert.equal(pending[0].defaultChoice, null);
+      assert.throws(() => plan.buildMergedMapping({}), /未明确选择/);
+      for (const side of ['local', 'remote'] as const) {
+        assert.deepEqual(plan.buildMergedMapping({ [pending[0].id]: side }).entries, [amount, ...(side === deletedSide ? deleted : [edited])]);
+      }
+    });
+  }
+}
+
+test('R22 mapping: unopposed and matching deletions stay deleted, new bindings survive', () => {
+  const base = makeBaseMapping().entries;
+  const one = base.slice(0, 1);
+  for (const [local, remote] of [[one, base], [base, one], [one, one]]) {
+    const plan = analyzeMappingMerge(base, '', local, '', remote, '');
+    assert.deepEqual(plan.buildMergedMapping({}).entries, one);
+  }
+  assert.deepEqual(analyzeMappingMerge(one, '', one, '', base, '').buildMergedMapping({}).entries, base);
+});

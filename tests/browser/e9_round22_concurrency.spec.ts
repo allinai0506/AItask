@@ -100,7 +100,7 @@ test('Round 22 multi-browser acceptance: isolated baselines (P1-01/P1-02) & expl
     const getDetail = async () => {
       const r = await fetch(`${origin}/api/e9-workbench/workflows/301/detail`, { headers: hdrA });
       return (await r.json()) as {
-        mappingEntries: Array<{ semanticKey: string; unit?: string }>;
+        mappingEntries: Array<{ semanticKey: string; physicalFieldId?: string; unit?: string }>;
         rules: Array<{ ruleCode: string; policyRef?: string; params?: { threshold?: number } }>;
       };
     };
@@ -316,6 +316,30 @@ test('Round 22 multi-browser acceptance: isolated baselines (P1-01/P1-02) & expl
 
     const after3 = await getDetail();
     expect(after3.rules.find((r) => r.ruleCode === 'PARAM_APPROVAL_THRESHOLD')?.params?.threshold).toBe(80000);
+
+    // Same optional binding: stale window clears it while the other changes only its unit.
+    for (const [page, email] of [[pageA, 'zhao.kai@xinghai.cn'], [pageB, 'shen.mz@xinghai.cn']] as const) {
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await loginAndOpenWorkbench(page, origin, email);
+      await expect(page.getByLabel('合同总额对应字段')).toHaveValue('field30104');
+    }
+    await pageA.getByLabel('合同总额对应字段').selectOption('');
+    await pageB.getByLabel('合同总额单位').selectOption('yuan');
+    await pageB.getByRole('button', { name: '保存字段映射草稿' }).click();
+    await expect(pageB.getByText(/已保存字段映射/).first()).toBeVisible();
+    await pageA.getByRole('button', { name: '保存字段映射草稿' }).click();
+    await pageA.getByTestId('e9-conflict-reapply-merge').click();
+    const binding = conflictModal.locator('input[name="merge-map:contractAmountYuan:__struct"]');
+    await expect(binding).toHaveCount(2);
+    await expect(binding.first()).not.toBeChecked();
+    await expect(binding.last()).not.toBeChecked();
+    await expect(confirmBtn).toBeDisabled();
+    const readContract = async () => (await getDetail()).mappingEntries.find(e => e.semanticKey === 'contractAmountYuan');
+    expect(await readContract()).toMatchObject({ physicalFieldId: 'field30104', unit: 'yuan' });
+    await binding.first().check();
+    await confirmBtn.click();
+    await expect(conflictModal).toBeHidden();
+    expect((await readContract())?.physicalFieldId || '').toBe('');
 
     await ctxA.close();
     await ctxB.close();

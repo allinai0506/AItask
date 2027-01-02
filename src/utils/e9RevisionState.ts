@@ -712,8 +712,6 @@ export function analyzeMappingMerge(
       rows.push({ id: `map:${key}:__add`, label: `您新增的映射「${labelName}」`, fieldKey: `mapping:${key}`, kind: 'local_only', baseValue: null, localValue: l.physicalFieldId, remoteValue: null, defaultChoice: 'local' });
       continue;
     }
-    if (!l || !r) continue;
-
     const props: Array<{ prop: string; fieldKey: string; label: string; get: (x: E9FieldMappingEntry) => unknown }> = [
       { prop: 'physicalFieldId', fieldKey: `mapping:${key}:physicalFieldId`, label: `${labelName} · 绑定表单字段`, get: (x) => x.physicalFieldId || '' },
       { prop: 'unit', fieldKey: `mapping:${key}:unit`, label: `${labelName} · 金额单位`, get: (x) => x.unit || 'unknown' },
@@ -722,6 +720,33 @@ export function analyzeMappingMerge(
       { prop: 'source', fieldKey: `mapping:${key}:source`, label: `${labelName} · 数据来源`, get: (x) => x.source || 'wfform_main' },
       { prop: 'tableMark', fieldKey: `mapping:${key}:tableMark`, label: `${labelName} · 明细表标记`, get: (x) => x.tableMark || '' },
     ];
+    // The editor clears a binding in place. Saved drafts can omit that row entirely.
+    if (b?.physicalFieldId?.trim() && (!l?.physicalFieldId?.trim() || !r?.physicalFieldId?.trim())) {
+      const localDeleted = !l?.physicalFieldId?.trim();
+      const remoteDeleted = !r?.physicalFieldId?.trim();
+      if (localDeleted && remoteDeleted) continue;
+      const survivor = localDeleted ? r : l;
+      const conflict = !!survivor && props.some(p => !eq(p.get(b), p.get(survivor)));
+      if (conflict) hasStructuralConflict = true;
+      else if (localDeleted) localOnlyCount++;
+      else remoteOnlyCount++;
+      const describe = (entry?: E9FieldMappingEntry) => {
+        if (!entry?.physicalFieldId?.trim()) return '删除映射';
+        const changes = props.filter(p => !eq(p.get(b), p.get(entry)))
+          .map(p => p.label.split(' · ').pop() + ' ' + formatConflictValue(p.fieldKey, p.get(entry)));
+        return [entry.physicalFieldId, ...changes].join('，');
+      };
+      rows.push({
+        id: `map:${key}:__struct`, fieldKey: `mapping:${key}`,
+        label: labelName + (conflict ? ' · 删除与修改冲突' : ' · 删除映射'),
+        kind: conflict ? 'structural_conflict' : localDeleted ? 'local_only' : 'remote_only',
+        baseValue: describe(b), localValue: describe(l), remoteValue: describe(r),
+        defaultChoice: conflict ? null : localDeleted ? 'local' : 'remote',
+        requiresExplicitChoice: conflict,
+      });
+      continue;
+    }
+    if (!l || !r) continue;
     for (const p of props) {
       const bv = b ? p.get(b) : undefined;
       const lv = p.get(l);
@@ -752,6 +777,13 @@ export function analyzeMappingMerge(
     for (const key of allKeys) {
       const l = lMap.get(key);
       const r = rMap.get(key);
+      if (bMap.get(key)?.physicalFieldId?.trim() && (!l?.physicalFieldId?.trim() || !r?.physicalFieldId?.trim())) {
+        const row = rows.find(x => x.id === `map:${key}:__struct`);
+        // Both deleted: keep an empty editor row if available, never restore the old binding.
+        const selected = row ? ((choices[row.id] ?? row.defaultChoice) === 'local' ? l : r) : (l ?? r);
+        if (selected) entries.push(structuredClone(selected));
+        continue;
+      }
       if (!l && r) { entries.push(JSON.parse(JSON.stringify(r))); continue; }
       if (l && !r) { entries.push(JSON.parse(JSON.stringify(l))); continue; }
       if (!l || !r) continue;
