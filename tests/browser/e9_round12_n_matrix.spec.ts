@@ -466,8 +466,11 @@ async function createR12Harness(): Promise<R12Harness> {
     getLedgerRowsForBill,
     getLatestLedgerId: (requestId) => getLedgerRowsForBill(requestId)[0]?.id || '',
     close: async () => {
-      await new Promise<void>((r) => hostServer.close(() => r()));
-      await new Promise<void>((r) => haflowServer.close(() => r()));
+      // Chromium can keep speculative sockets open until page teardown, which follows this finally.
+      await Promise.all([hostServer, haflowServer].map(server => new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      })));
       instance.db.close();
       rmSync(dir, { recursive: true, force: true });
       if (prevPwd === undefined) delete process.env.DEMO_USER_PASSWORD;
