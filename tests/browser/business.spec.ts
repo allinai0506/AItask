@@ -16,6 +16,7 @@ test('meeting file stays pending until human confirmation, then appears on the d
   await expect(inbox(page).or(expand).first()).toBeVisible();
   if (!(await inbox(page).isVisible())) await expand.click();
   await inbox(page).click();
+  await expect(page.getByRole('heading', { name: '会议与消息待办中心' })).toBeVisible();
   await page.getByRole('button', { name: '上传会议纪要', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '上传会议纪要' });
   await dialog.locator('input[type=file]').setInputFiles({

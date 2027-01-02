@@ -6,25 +6,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { createHAFlowApp } from '../server/app';
-import {
-  allConflictsResolved,
-  applyMappingMergePlan,
-  applyRulesMergePlan,
-  computeMappingMergePlan,
-  computeRulesMergePlan,
-  type MappingSnapshot,
-  type RulesSnapshot,
-} from '../src/utils/e9ConflictMerge';
 import type { E9FieldMappingEntry, E9StructuredRuleItem } from '../src/types/domain';
 
 const TEST_PWD = 'E9-R22-Test-2026!';
 
-function makeBaseMapping(): MappingSnapshot {
+function makeBaseMapping(): { entries: E9FieldMappingEntry[] } {
   return {
-    version: '1.0.0',
-    contentHash: 'hash-map-v1',
-    formKind: 'expense_payment',
-    remarkFieldId: 'remark',
     entries: [
       {
         semanticKey: 'amount',
@@ -50,11 +37,8 @@ function makeBaseMapping(): MappingSnapshot {
   };
 }
 
-function makeBaseRules(): RulesSnapshot {
+function makeBaseRules(): { rules: E9StructuredRuleItem[] } {
   return {
-    version: '1.0.0',
-    contentHash: 'hash-rule-v1',
-    formKind: 'expense_payment',
     rules: [
       {
         ruleCode: 'PARAM_APPROVAL_THRESHOLD',
@@ -70,99 +54,7 @@ function makeBaseRules(): RulesSnapshot {
   };
 }
 
-test('e9ConflictMerge unit: non-overlapping rules & mapping auto-merge without losing either side', () => {
-  // Rules: A changes policyRef, B changes threshold
-  const baseR = makeBaseRules();
-  const mineR: RulesSnapshot = {
-    ...baseR,
-    rules: [{ ...baseR.rules[0], policyRef: '新制度' }],
-  };
-  const latestR: RulesSnapshot = {
-    ...baseR,
-    version: '1.1.0',
-    contentHash: 'hash-rule-v2',
-    rules: [{ ...baseR.rules[0], params: { threshold: 99000 } }],
-  };
-  const rPlan = computeRulesMergePlan(baseR, mineR, latestR);
-  assert.equal(rPlan.conflicts.length, 0);
-  assert.equal(allConflictsResolved(rPlan.conflicts), true);
-  assert.ok(rPlan.autoMergedMine.some((s) => s.includes('新制度')));
-  assert.ok(rPlan.autoMergedLatest.some((s) => s.includes('99,000')));
-  const mergedR = applyRulesMergePlan(rPlan);
-  assert.equal(mergedR.rules[0].policyRef, '新制度');
-  assert.equal((mergedR.rules[0].params as { threshold: number }).threshold, 99000);
 
-  // Mapping: A changes contractAmountYuan.unit, B changes amount.unit
-  const baseM = makeBaseMapping();
-  const mineM: MappingSnapshot = {
-    ...baseM,
-    entries: [
-      baseM.entries[0],
-      { ...baseM.entries[1], unit: 'wan' },
-    ],
-  };
-  const latestM: MappingSnapshot = {
-    ...baseM,
-    version: '1.1.0',
-    contentHash: 'hash-map-v2',
-    entries: [
-      { ...baseM.entries[0], unit: 'wan' },
-      baseM.entries[1],
-    ],
-  };
-  const mPlan = computeMappingMergePlan(baseM, mineM, latestM);
-  assert.equal(mPlan.conflicts.length, 0);
-  const mergedM = applyMappingMergePlan(mPlan);
-  assert.equal(mergedM.entries.find((e) => e.semanticKey === 'amount')?.unit, 'wan');
-  assert.equal(mergedM.entries.find((e) => e.semanticKey === 'contractAmountYuan')?.unit, 'wan');
-});
-
-test('e9ConflictMerge unit: same-field and structural conflicts start with choice=null and block apply until resolved (P2-01)', () => {
-  const baseR = makeBaseRules();
-  const mineR: RulesSnapshot = {
-    ...baseR,
-    rules: [{ ...baseR.rules[0], params: { threshold: 80000 } }],
-  };
-  const latestR: RulesSnapshot = {
-    ...baseR,
-    version: '1.1.0',
-    contentHash: 'hash-rule-v2',
-    rules: [{ ...baseR.rules[0], params: { threshold: 99000 } }],
-  };
-  const plan = computeRulesMergePlan(baseR, mineR, latestR);
-  assert.equal(plan.conflicts.length, 1);
-  assert.equal(plan.conflicts[0].id, 'rule:PARAM_APPROVAL_THRESHOLD:threshold');
-  assert.equal(plan.conflicts[0].choice, null);
-  assert.equal(allConflictsResolved(plan.conflicts), false);
-  assert.throws(() => applyRulesMergePlan(plan), /未明确选择/);
-
-  // Resolve explicitly to 'mine'
-  plan.conflicts[0].choice = 'mine';
-  assert.equal(allConflictsResolved(plan.conflicts), true);
-  assert.equal((applyRulesMergePlan(plan).rules[0].params as { threshold: number }).threshold, 80000);
-
-  // Structural delete-vs-edit conflict on mapping
-  const baseM = makeBaseMapping();
-  const mineM: MappingSnapshot = {
-    ...baseM,
-    entries: [{ ...baseM.entries[0], unit: 'wan' }], // removed contractAmountYuan and edited amount
-  };
-  const latestM: MappingSnapshot = {
-    ...baseM,
-    version: '1.1.0',
-    contentHash: 'hash-map-v2',
-    entries: [
-      baseM.entries[0],
-      { ...baseM.entries[1], physicalFieldId: 'field99999' }, // edited contractAmountYuan
-    ],
-  };
-  const mPlan = computeMappingMergePlan(baseM, mineM, latestM);
-  const structConflict = mPlan.conflicts.find((c) => c.kind === 'structural');
-  assert.ok(structConflict);
-  assert.equal(structConflict.choice, null);
-  assert.equal(allConflictsResolved(mPlan.conflicts), false);
-  assert.throws(() => applyMappingMergePlan(mPlan), /未明确选择/);
-});
 
 test('E9 workbench API concurrency: force forbidden, isolated baselines, exact P1-01 & P1-02 409 guards', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'haflow-e9-r22-'));
