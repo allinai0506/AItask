@@ -6,23 +6,28 @@ on:
       - main
       - master
   pull_request:
+  merge_group:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  verify:
-    name: Lint, Build & Test (Node.js 22)
+  backend:
+    name: Node tests and production Docker smoke
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v5
@@ -46,13 +51,124 @@ jobs:
         run: npx tsx --test tests/ai_base_m1.test.ts tests/ai_base_m2.test.ts tests/ai_base_m3.test.ts tests/ai_base_m4.test.ts
 
       - name: Run all automated unit, integration & E2E tests
-        run: npm test
+        shell: bash
+        run: npm test 2>&1 | tee node-tests.log
+
+      - name: Build and boot the production Docker image
+        run: bash scripts/ci-docker-smoke.sh
+
+      - name: Save failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostics-${{ github.job }}-${{ github.run_attempt }}
+          retention-days: 5
+          if-no-files-found: warn
+          path: |
+            test-results/
+            playwright-report/
+            e9-browser.json
+            e9-node.tap
+            node-tests.log
+
+  browser:
+    name: Full Chromium workflows
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies (npm ci)
+        run: npm ci
+
+      - name: Production full-stack build (Vite + Server runtime)
+        run: npm run build
 
       - name: Install Chromium for browser tests
         run: npx playwright install --with-deps chromium
 
       - name: Run Chromium business workflows
-        run: npm run test:browser
+        run: npm run test:browser -- --reporter=list,html
+        env:
+          PLAYWRIGHT_HTML_OPEN: never
+      - name: Save failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostics-${{ github.job }}-${{ github.run_attempt }}
+          retention-days: 5
+          if-no-files-found: warn
+          path: |
+            test-results/
+            playwright-report/
+            e9-browser.json
+            e9-node.tap
+            node-tests.log
 
-      - name: Build and boot the production Docker image
-        run: bash scripts/ci-docker-smoke.sh
+  e9:
+    name: E9 protected acceptance (14 Node + 30 Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - run: bash scripts/e9-acceptance.sh check
+
+      - name: Install dependencies (npm ci)
+        run: npm ci
+
+      - name: Production full-stack build (Vite + Server runtime)
+        run: npm run build
+
+      - name: Install Chromium for browser tests
+        run: npx playwright install --with-deps chromium
+
+      - run: bash scripts/e9-acceptance.sh node
+      - run: bash scripts/e9-acceptance.sh browser
+      - name: Save failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostics-${{ github.job }}-${{ github.run_attempt }}
+          retention-days: 5
+          if-no-files-found: warn
+          path: |
+            test-results/
+            playwright-report/
+            e9-browser.json
+            e9-node.tap
+            node-tests.log
+
+  verify:
+    name: Lint, Build & Test (Node.js 22)
+    if: always()
+    needs: [backend, browser, e9]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every job to succeed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | jq -e 'length == 3 and all(.[]; .result == "success")'

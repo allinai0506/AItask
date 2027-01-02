@@ -451,8 +451,12 @@ async function createR13Harness(): Promise<R13Harness> {
     getLedgerRowsForBill,
     getLatestLedgerId: (requestId) => getLedgerRowsForBill(requestId)[0]?.id || '',
     close: async () => {
-      await new Promise<void>((r) => hostServer.close(() => r()));
-      await new Promise<void>((r) => haflowServer.close(() => r()));
+      // Playwright owns the page until after this finally block. Release open
+      // browser sockets after stopping accepts so teardown cannot hang on them.
+      await Promise.all([hostServer, haflowServer].map(server => new Promise<void>(resolve => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      })));
       instance.db.close();
       rmSync(dir, { recursive: true, force: true });
       if (prevPwd === undefined) delete process.env.DEMO_USER_PASSWORD;
@@ -730,12 +734,15 @@ test('R13 P1-3: same-bill re-review: delayed failure from record A retry MUST NO
   try {
     let feedbackMode: 'fail_once' | 'hold_and_fail' | 'normal' = 'fail_once';
     let heldRetryRoute: Route | null = null;
-    const heldRetryReady = makeGate();
+    let ledgerBId = '';
+    let retryId = '';
     let ledgerAId = '';
 
     await page.route('**/api/approval-agent/embed-ledger/*/feedback', async (route) => {
-      const url = route.request().url();
+      // Bind each feedback to its actual ledger, even when two reviews share a timestamp.
+      const id = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-2)!);
       if (feedbackMode === 'fail_once') {
+        ledgerAId = id;
         feedbackMode = 'normal';
         await route.fulfill({
           status: 503,
@@ -744,12 +751,13 @@ test('R13 P1-3: same-bill re-review: delayed failure from record A retry MUST NO
         });
         return;
       }
-      if (feedbackMode === 'hold_and_fail' && ledgerAId && url.includes(encodeURIComponent(ledgerAId))) {
+      if (feedbackMode === 'hold_and_fail') {
         feedbackMode = 'normal';
         heldRetryRoute = route;
-        heldRetryReady.resolve();
+        retryId = id;
         return;
       }
+      ledgerBId = id;
       await route.continue();
     });
 
@@ -759,20 +767,26 @@ test('R13 P1-3: same-bill re-review: delayed failure from record A retry MUST NO
     await env.installNoticeObserver(frame);
 
     // Record A backfill succeeds on WfForm, ledger sync fails -> pending
-    ledgerAId = env.getLatestLedgerId(BILL_X);
     await frame.getByRole('button', { name: '一键回填到泛微 OA' }).click();
     await expect(frame.locator('[data-testid="e9-pending-ledger-sync"]')).toBeVisible({ timeout: 15000 });
+
+    const pending = frame.getByTestId('e9-pending-ledger-sync');
+    await expect(pending).toContainText('record A initial outage', { timeout: 15000 });
+    expect(ledgerAId).toBeTruthy();
+    expect(env.getLedgerRow(ledgerAId)?.externalId).toBe(BILL_X);
+    await expect(pending).toContainText(ledgerAId);
 
     // Start retry on record A and hold its failure response
     feedbackMode = 'hold_and_fail';
     await frame.getByRole('button', { name: '重试同步台账' }).click();
-    await heldRetryReady.promise;
+    await expect.poll(() => retryId, {
+      message: 'Retry must send feedback for ledger A before re-review',
+      timeout: 15000,
+    }).toBe(ledgerAId);
 
     // Re-review SAME bill X -> new record B
     await frame.locator('button[title="重新执行规则预审"]').click();
     await expect(frame.getByText('建议通过', { exact: true })).toBeVisible({ timeout: 15000 });
-    const ledgerBId = env.getLatestLedgerId(BILL_X);
-    expect(ledgerBId).not.toBe(ledgerAId);
 
     // Record A now shows inside historical pending list
     await expect(frame.locator('[data-testid="e9-historical-pending-syncs"]')).toBeVisible();
@@ -784,6 +798,11 @@ test('R13 P1-3: same-bill re-review: delayed failure from record A retry MUST NO
     await env.clearCapturedNotices(frame);
     await frame.getByRole('button', { name: '确认覆盖' }).click();
     await expect(frame.getByText(/已同步台账/)).toBeVisible({ timeout: 15000 });
+
+    expect(ledgerBId).toBeTruthy();
+    expect(ledgerBId).not.toBe(ledgerAId);
+    expect(env.getLedgerRow(ledgerBId)?.externalId).toBe(BILL_X);
+    await expect(frame.getByRole('button', { name: '补录中...' })).toBeDisabled();
 
     // Now release record A's delayed retry failure!
     await env.clearCapturedNotices(frame);
@@ -815,10 +834,12 @@ test('R13 P2: historical backfill receipt verification MUST reject swapped adopt
   try {
     let feedbackMode: 'fail_once' | 'swap_action' | 'normal' = 'fail_once';
     let ledgerAId = '';
+    let originalAction: unknown;
 
     await page.route('**/api/approval-agent/embed-ledger/*/feedback', async (route) => {
       const url = route.request().url();
       if (feedbackMode === 'fail_once') {
+        ledgerAId = decodeURIComponent(new URL(url).pathname.split('/').at(-2)!);
         feedbackMode = 'normal';
         await route.fulfill({
           status: 503,
@@ -832,6 +853,7 @@ test('R13 P2: historical backfill receipt verification MUST reject swapped adopt
         const json = (await resp.json()) as { entry?: Record<string, unknown> };
         if (json.entry) {
           // Deliberately swap classification from adopted_edited -> adopted_direct!
+          originalAction = json.entry.feedbackAction;
           json.entry.feedbackAction = 'adopted_direct';
         }
         await route.fulfill({
@@ -849,23 +871,31 @@ test('R13 P2: historical backfill receipt verification MUST reject swapped adopt
     await expect(frame.getByText('建议通过', { exact: true })).toBeVisible({ timeout: 15000 });
 
     // Edit opinion on record A so action MUST be adopted_edited
-    ledgerAId = env.getLatestLedgerId(BILL_X);
+    const beforeReview = new Set(env.getLedgerRowsForBill(BILL_X).map(row => row.id));
     await frame.locator('#embed-opinion').fill(EDITED_OPINION_A);
     await frame.getByRole('button', { name: '一键回填到泛微 OA' }).click();
     await expect(frame.locator('[data-testid="e9-pending-ledger-sync"]')).toBeVisible({ timeout: 15000 });
+    await expect(frame.getByTestId('e9-pending-ledger-sync')).toContainText('initial failure for A');
+    expect(beforeReview.has(ledgerAId)).toBe(true);
+    await expect(frame.getByRole('button', { name: '重试同步台账' })).toBeEnabled();
     const writesAfterA = (await env.getWfState(page)).writeCalls;
     expect(writesAfterA).toBe(1);
 
     // Re-review SAME bill X -> now viewing record B, record A is historical
     await frame.locator('button[title="重新执行规则预审"]').click();
     await expect(frame.getByText('建议通过', { exact: true })).toBeVisible({ timeout: 15000 });
-    const ledgerBId = env.getLatestLedgerId(BILL_X);
+    const newReview = () => env.getLedgerRowsForBill(BILL_X).find(row => !beforeReview.has(row.id));
+    await expect.poll(() => newReview()?.id, { timeout: 15000 }).toBeTruthy();
+    const ledgerBId = newReview()!.id;
     expect(ledgerBId).not.toBe(ledgerAId);
     await expect(frame.locator('[data-testid="e9-historical-pending-syncs"]')).toContainText(ledgerAId);
 
     // Click historical backfill while proxy swaps feedbackAction to adopted_direct
     feedbackMode = 'swap_action';
-    await frame.getByRole('button', { name: '补录此历史记录' }).click();
+    const retry = frame.getByRole('button', { name: '补录此历史记录' });
+    await retry.click({ timeout: 15000 });
+    await expect(retry).toBeEnabled({ timeout: 15000 });
+    await expect.poll(() => originalAction).toBe('adopted_edited');
 
     // Receipt check MUST reject the swapped classification and keep A in historical pending list!
     await expect(frame.locator('[data-testid="e9-historical-pending-syncs"]')).toContainText(ledgerAId, { timeout: 10000 });

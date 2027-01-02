@@ -1127,19 +1127,23 @@ test('Boundaries: cancel/reject/truncate3 preserve pending op; single-flight ret
   const h = await createHarness();
   const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 } });
   const page = await ctx.newPage();
+  page.setDefaultTimeout(15000);
   const net = attachFeedbackInterceptor(page);
   await net.install();
 
   try {
     const frame = await openCardAndLogin(page, h);
-    const ledgerX = h.getLatestLedgerId(BILL_X);
+    const retry = frame.getByRole('button', { name: '重试同步台账' });
 
     // 1. First write fails -> pending op seq=1
     net.setMode('hold_abort');
     await fillOpinionAndConfirmIfNeeded(frame, OPINION_A);
     await net.waitForCount(1);
     const req1 = net.captured[0];
+    const ledgerX = req1.ledgerId;
+    expect(h.getLedgerRow(ledgerX)?.externalId).toBe(BILL_X);
     await net.abortItem(req1);
+    await expect(retry).toBeEnabled();
     await expect(frame.getByTestId('e9-pending-ledger-sync')).toContainText('seq=1');
 
     // 2a. Cancel overwrite keeps seq=1 intact
@@ -1153,20 +1157,22 @@ test('Boundaries: cancel/reject/truncate3 preserve pending op; single-flight ret
     // 2b. WfForm reject keeps seq=1 intact
     await h.setWfRejectMode(page, 'reject');
     await fillOpinionAndConfirmIfNeeded(frame, OPINION_B);
+    await expect(frame.getByText(/拒绝写入/).first()).toBeVisible({ timeout: 10000 });
     await expect(frame.getByTestId('e9-pending-ledger-sync')).toContainText(String(req1.body.attemptId));
 
     // 2c. Read-back truncation (3 chars) keeps seq=1 intact
     await h.setWfRejectMode(page, 'truncate3');
     await fillOpinionAndConfirmIfNeeded(frame, OPINION_B);
+    await expect(frame.getByText(/模型回读全文与目标意见不一致/).first()).toBeVisible({ timeout: 10000 });
     await expect(frame.getByTestId('e9-pending-ledger-sync')).toContainText(String(req1.body.attemptId));
     await h.setWfRejectMode(page, 'none');
 
     // 3. Rapid double-click on 重试同步台账 sends ONLY 1 request (single-flight)
     net.setMode('hold_commit_then_fulfill');
-    const retryBtn = frame.getByRole('button', { name: '重试同步台账' });
-    await retryBtn.dblclick();
+    await retry.dblclick();
     await net.waitForCount(2);
-    await page.waitForTimeout(150);
+    await expect.poll(() => net.captured[1].serverStatus).toBe(200);
+    await expect(frame.getByTestId('e9-pending-ledger-sync').getByRole('button')).toBeDisabled();
     expect(net.captured.length).toBe(2);
     const reqRetry1 = net.captured[1];
     expect(reqRetry1.body.attemptId).toBe(req1.body.attemptId);
@@ -1178,15 +1184,18 @@ test('Boundaries: cancel/reject/truncate3 preserve pending op; single-flight ret
     const reqB = net.captured[2];
     expect(reqB.body.revisionSeq).toBe(2); // did NOT burn sequences on cancel/reject/truncate3!
     await net.abortItem(reqB);
+    await expect(retry).toBeEnabled();
     await expect(frame.getByTestId('e9-pending-ledger-sync')).toContainText(String(reqB.body.attemptId));
 
+    const received = page.waitForResponse(r => r.request() === reqRetry1.route.request());
     await net.fulfillItem(reqRetry1);
+    await (await received).finished();
     await page.waitForTimeout(150);
     await expect(frame.getByTestId('e9-pending-ledger-sync')).toContainText(String(reqB.body.attemptId));
 
     // Complete B cleanly
     net.setMode('passthrough');
-    await frame.getByRole('button', { name: '重试同步台账' }).click();
+    await retry.click();
     await net.waitForCount(4);
     await expect.poll(() => h.getLedgerRow(ledgerX)?.finalOpinion).toBe(OPINION_B);
 
