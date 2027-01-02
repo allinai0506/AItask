@@ -2941,6 +2941,43 @@ export class E9WorkbenchService {
   }
 
   /**
+   * Read-only idempotency result lookup for lost-response verification.
+   * Scoped to the caller's own actor + workflow + operation + key (permission isolation preserved).
+   * Zero writes: no audit, no revision advance, no idempotency row insert.
+   * `storedRevision` is the revision stored with the committed result (the revision the
+   * confirmed submit should advance to); `currentRevision` reflects the server's live state
+   * (may have moved ahead if another actor saved in between — display/diagnostic only).
+   */
+  public queryDraftsIdempotencyResult(input: {
+    workflowId: string;
+    idempotencyKey?: string | null;
+    actor: { id: string; name: string };
+  }): {
+    found: boolean;
+    requestHash: string | null;
+    result: unknown | null;
+    storedRevision: E9WorkflowConfigRevision | null;
+    currentRevision: E9WorkflowConfigRevision;
+  } {
+    const wfId = String(input.workflowId || '').trim();
+    if (!wfId) throw httpErr('缺少 workflowId', 400);
+    const key = typeof input.idempotencyKey === 'string' ? input.idempotencyKey.trim() : '';
+    if (!key) throw httpErr('缺少幂等键，无法执行只读结果查询', 400);
+    const actorId = String(input.actor?.id || '').trim();
+    if (!actorId) throw httpErr('缺少操作者身份，无法执行只读结果查询', 400);
+
+    const currentRevision = this.computeWorkflowRevision(wfId);
+    const row = this.findDraftsIdempotency(wfId, actorId, key);
+    if (!row) {
+      return { found: false, requestHash: null, result: null, storedRevision: null, currentRevision };
+    }
+    const parsed = JSON.parse(row.responseJson) as Record<string, unknown>;
+    const storedRevision =
+      parsed.revision && typeof parsed.revision === 'object' ? (parsed.revision as E9WorkflowConfigRevision) : null;
+    return { found: true, requestHash: row.requestHash, result: parsed, storedRevision, currentRevision };
+  }
+
+  /**
    * Atomically saves field mapping and/or rule bundle drafts in a single SQLite transaction.
    * If either fails CAS (409/428) or validation, BOTH roll back with zero partial commit.
    * Idempotent replay (same user/workflow/operation/key/business content) precedes version checks.

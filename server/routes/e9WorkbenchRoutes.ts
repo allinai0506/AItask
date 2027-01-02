@@ -336,6 +336,25 @@ export function createE9WorkbenchRouter(deps: E9WorkbenchRouterDeps): Router {
     } catch (err) { handleErr(err, res); }
   });
 
+  // Read-only idempotency result lookup for lost-response verification — zero writes:
+  // no audit on success, no revision advance, no idempotency row insert. Scoped to the
+  // caller's own actor/workflow/operation/key. Key comes from the Idempotency-Key header
+  // or the `key` query parameter.
+  router.get('/e9-workbench/workflows/:workflowId/drafts/idempotency-result', security.requireAuth, (req, res) => {
+    try {
+      if (!requireConfigAdmin(req, res, '只读查询泛微 E9 联合保存结果')) return;
+      const headerKey = req.get('Idempotency-Key');
+      const queryKey = typeof req.query.key === 'string' ? req.query.key : '';
+      const key = headerKey && headerKey.trim() ? headerKey : queryKey;
+      const result = e9Workbench.queryDraftsIdempotencyResult({
+        workflowId: req.params.workflowId,
+        idempotencyKey: key || null,
+        actor: { id: req.auth!.user.id, name: req.auth!.user.name },
+      });
+      res.json(result);
+    } catch (err) { handleErr(err, res); }
+  });
+
   // ---- C. Runtime Manifest (Business-access endpoint — strictly locked published ONLY) ----
   router.post('/e9-workbench/runtime/resolve-manifest', security.requireAuth, (req, res) => {
     try {
